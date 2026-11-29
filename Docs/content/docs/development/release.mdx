@@ -17,7 +17,7 @@ flowchart TD
 
 ## 实例
 
-实例是带 `instance.json`（如 `{"name":"prod"}`）的存储目录，数据、运行状态和装好的程序都在里面，结构见[存储](../overview/storage.mdx#目录)。macOS 上的两个实例约定如下。
+实例是带 `instance.json`（如 `{"name":"prod"}`）的存储目录，数据、运行状态和装好的程序都在里面，结构见[存储](../overview/storage.mdx#目录)。macOS 上的两个实例约定如下；Windows 上目录在 `%LOCALAPPDATA%\Orisumi`、`%LOCALAPPDATA%\Orisumi-dev`，名字、端口和程序来源相同，托管见 [Windows 托管](#windows-托管)。
 
 | | 生产 | 开发 |
 | --- | --- | --- |
@@ -37,8 +37,8 @@ flowchart TD
 | | macOS | Windows |
 | --- | --- | --- |
 | 构建目标 | `osx-arm64`，已在开发实例验证 NativeAOT | `win-x64`，已在开发实例验证 NativeAOT |
-| 宿主命令 | 查询、采集管理、采集器命令转发、安装与更新 | 同 macOS；`update` 和生产实例待阶段 4 |
-| 桌面集成 | 系统采集器、launchd 托管、菜单栏和签名发布 | 系统采集器、计划任务加托管进程（见 [Windows 托管](#windows-托管)）、托盘（见 [GUI](#gui)）；发布见 [Windows 客户端](./windows.mdx) |
+| 宿主命令 | 查询、采集管理、采集器命令转发、安装与更新 | 同 macOS |
+| 桌面集成 | 系统采集器、launchd 托管、菜单栏和签名发布 | 系统采集器、计划任务加托管进程（见 [Windows 托管](#windows-托管)）、托盘（见 [GUI](#gui)）、不签名的发布 |
 
 根目录的 `Directory.Build.props` 按目标运行时标识（RID）选择源文件。例如 `dotnet build Host/Cli -r win-x64` 编入各项目的 `Platforms/Windows/`，而 `-r osx-arm64` 编入 `Platforms/MacOS/`。省略 `-r` 时取本机 SDK 的 RID。CA1416 按目标平台检查 API，用错平台会构建失败。只属于一个平台的整个程序也按这条规则放：`Host/Platforms/<平台>/`。
 
@@ -70,12 +70,18 @@ orisumi-dev deploy [组件…]
 orisumi-dev release [版本]
 ```
 
-1. 只在 `main`、工作树干净、`HEAD` 等于 `origin/main` 时运行：tag 建在 GitHub 上，提交要先推送。版本不给时取最新 `v5.*` tag 的第二位加一，没有时为 `5.0.0`；tag 已存在就拒绝。
-2. 构建全部组件。每个组件的标识必须等于开发实例装着的，否则拒绝：发出的代码一定在开发实例里跑过。打印开发实例的安装时间和 `capture status`，不设门槛，也没有强制开关。
-3. 和上一个发布清单比较库结构，规则见[数据库结构](../capture/index.mdx#数据库结构)。不兼容就列出每处并拒绝。
-4. 打包 `orisumi-<版本>-osx-arm64.tar.gz`，清单加上包名和 SHA-256 存成 `orisumi-<版本>-osx-arm64.json`，`gh release create` 上传两者，说明里列出各组件相对上一版是否改变。
+1. 只在 `main`、工作树干净、`HEAD` 等于 `origin/main` 时运行：tag 建在 GitHub 上，提交要先推送。一个 tag 可以只带一个平台的包，另一平台之后在同一提交上追加：
 
-不用 CI：签名证书只在本机。签名和 `gh` 的登录都在登录钥匙串里，SSH 会话读不到；远程运行 `deploy`、`release` 要放进图形会话（如一次性的 LaunchAgent）。
+   | 情况 | 行为 |
+   | --- | --- |
+   | 给了版本，tag 不存在 | 新建 |
+   | 给了版本，tag 存在 | tag 必须指向 `HEAD`，且还没有本平台的包，才追加；否则拒绝 |
+   | 不给版本 | 最新的 `v5.*` tag 指向 `HEAD` 时按上一行处理，否则取它的第二位加一新建；没有 tag 时为 `5.0.0` |
+2. 构建全部组件。每个组件的标识必须等于开发实例装着的，否则拒绝：发出的代码一定在开发实例里跑过。打印开发实例的安装时间和 `capture status`，不设门槛，也没有强制开关。
+3. 和版本更小、含本平台清单的最新发布比较库结构，规则见[数据库结构](../capture/index.mdx#数据库结构)；没有这样的发布就跳过。不兼容就列出每处并拒绝。
+4. 打包 `orisumi-<版本>-<RID>.tar.gz`，清单加上包名和 SHA-256 存成 `orisumi-<版本>-<RID>.json`，新建发布或追加到已有发布。说明按平台分节（`## <RID>`），列出各组件相对第 3 步那一版是否改变；追加时接在原说明后面。上传和改说明是两次操作，上传成功而改说明失败时，重跑会因本平台的包已存在而拒绝，要用 `gh release edit` 手动补上说明。
+
+不用 CI：macOS 的签名证书只在本机，Windows 包只能在 Windows 上构建（NativeAOT 不能交叉编译）。签名和 `gh` 的登录都在登录钥匙串里，SSH 会话读不到；远程运行 `deploy`、`release` 要放进图形会话（如一次性的 LaunchAgent）。
 
 ## 更新
 
@@ -83,7 +89,18 @@ orisumi-dev release [版本]
 orisumi update [版本] [--from <目录>]
 ```
 
-只用于生产。从 GitHub Release（不给版本取最新）或 `--from` 指定的本地目录读清单；各组件标识都和已装的相同就结束。否则下载包、核对 SHA-256 和包内清单，核对宿主签名证书的 SHA-256，用 `VACUUM INTO` 把生产库拍到 `backups/<旧版本>/`（v5 之前为 `pre-v5`，保留最近两份），再按[安装](#安装与启停)只替换和重启变了的组件。结构只增不改，所以装回旧版本也安全。不自动更新。
+只用于生产。从 GitHub Release（不给版本取含本平台包的最新正式发布）或 `--from` 指定的本地目录读清单；各组件标识都和已装的相同就结束。否则下载包、核对 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），用 `VACUUM INTO` 把生产库拍到 `backups/<旧版本>/`（v5 之前为 `pre-v5`，保留最近两份），再按[安装](#安装与启停)只替换和重启变了的组件。结构只增不改，所以装回旧版本也安全。不自动更新。
+
+没给 `--store`、而程序所在目录往上找不到 `instance.json` 时，`update` 在默认生产目录建 `prod` 实例，所以新机器直接运行解包出的宿主即可：
+
+```powershell
+$v = "5.2.0"; $rid = "win-x64"
+foreach ($ext in "json", "tar.gz") { curl.exe -LO "https://github.com/shenxianovo/Orisumi/releases/download/v$v/orisumi-$v-$rid.$ext" }
+mkdir pkg; tar -xf "orisumi-$v-$rid.tar.gz" -C pkg
+pkg\host\orisumi.exe update $v --from .
+```
+
+装好后运行 `orisumi capture start`。
 
 v5 之前装的生产没有 `update`，第一次用新版宿主更新：
 
@@ -104,7 +121,7 @@ v5/host/Orisumi.app/Contents/MacOS/orisumi --store ~/Library/Application\ Suppor
 | 更新已有采集器 | 原先已加载的按新 `describe` 参数重启，已停用的保持停止 |
 | 新增采集器 | 实例原先有任一采集任务已加载时启动 |
 
-组件和启动配置全部应用成功后才替换 `app/manifest.json`。中途失败会换回旧组件，恢复已动过的启动配置和加载状态。安装也会写入生产命令链接、GUI 的登录项，以及浏览器扩展的 `config.json`（实例名和端口）和扩展名后缀 `(<名字>)`。
+组件和启动配置全部应用成功后才替换 `app/manifest.json`。中途失败会换回旧组件，恢复已动过的启动配置和加载状态。安装也会写入生产命令（macOS 链接到 `~/.local/bin`；Windows 把 `<存储>\app\host` 加进用户 `Path` 并广播 `WM_SETTINGCHANGE`，桌面里新开的终端生效；从 SSH 安装时广播到不了桌面会话，要重新登录；不用链接，因为从链接启动时 `AppContext.BaseDirectory` 是链接所在目录，找不到实例）、GUI 的登录项，以及浏览器扩展的 `config.json`（实例名和端口）和扩展名后缀 `(<名字>)`。
 
 `capture start` 用各采集器 `describe` 给出的参数，把它们装成 LaunchAgent 并启动；已在运行的先停掉。`capture` 命令只管采集器，不动 GUI。所有 LaunchAgent 都标明属于实例的 bundle ID，系统设置的「登录项」里列在对应 app 下。它们在登录时启动，退出后 10 秒重启。`capture stop` 停掉并删除它们，每次运行以 `completed` 结束。日志在 `logs/<来源>.{out,err}.log`。
 
@@ -146,7 +163,7 @@ flowchart LR
 
 ## Chrome 扩展
 
-两个实例的扩展各装在自己的 `app/collectors/browser/extension`，同一个 Chrome 里都要加载。Chrome 给未打包扩展的 ID，是加载路径 SHA-256 的前 32 位十六进制，`0-f` 依次映射为 `a-p`；接收端按路径算出 ID 来核对来源。Windows 上先把盘符转成大写，再按 UTF-16LE 计算。路径固定，所以只在第一次手动加载，而且必须加载打印出的那条路径：接收端展开了符号链接，Chrome 不展开，从链接路径加载会得到另一个 ID。在 Chrome 扩展页打开开发者模式，加载这个目录；`orisumi-dev deploy` 第一次装上浏览器采集器时打印路径和预期 ID。之后扩展连上接收端时报告自己的版本，和接收端不同就自己重新加载，见[浏览器](../capture/sources/browser.mdx)。
+两个实例的扩展各装在自己的 `app/collectors/browser/extension`，同一个 Chrome 里都要加载。Chrome 给未打包扩展的 ID，是加载路径 SHA-256 的前 32 位十六进制，`0-f` 依次映射为 `a-p`；接收端按路径算出 ID 来核对来源。Windows 上先把盘符转成大写，再按 UTF-16LE 计算。路径固定，所以只在第一次手动加载，而且必须加载打印出的那条路径：接收端展开了符号链接，Chrome 不展开，从链接路径加载会得到另一个 ID。在 Chrome 扩展页打开开发者模式，加载这个目录；实例第一次装上浏览器采集器时（`deploy` 或 `update`），安装打印路径和预期 ID。之后扩展连上接收端时报告自己的版本，和接收端不同就自己重新加载，见[浏览器](../capture/sources/browser.mdx)。
 
 ## GUI
 

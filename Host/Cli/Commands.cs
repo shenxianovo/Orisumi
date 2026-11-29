@@ -15,7 +15,8 @@ internal static partial class Commands
     internal static RootCommand Create(TextWriter? output = null, string? baseDirectory = null) =>
         Create(CurrentDesktop(), output ?? Console.Out, baseDirectory);
 
-    internal static RootCommand Create(DesktopServices? desktop, TextWriter output, string? baseDirectory = null)
+    internal static RootCommand Create(DesktopServices? desktop, TextWriter output, string? baseDirectory = null,
+        string? productionRoot = null)
     {
         var store = new Option<string?>("--store")
         {
@@ -48,7 +49,7 @@ internal static partial class Commands
                 desktop.Installation(instance), output, token);
         });
         root.Add(install);
-        root.Add(UpdateCommand.Create(store, desktop, output, baseDirectory));
+        root.Add(UpdateCommand.Create(store, desktop, output, baseDirectory, productionRoot));
         return root;
     }
 }

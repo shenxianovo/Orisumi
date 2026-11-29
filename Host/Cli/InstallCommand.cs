@@ -123,6 +123,8 @@ internal static class InstallCommand
 
             if (components.ContainsKey("host")) platform.LinkCommand();
             foreach (var result in results) output.WriteLine(result);
+            if (release.Components.ContainsKey("browser") && installed?.Components.ContainsKey("browser") != true)
+                ChromeExtension.PrintLocation(instance, output);
         }
         finally
         {

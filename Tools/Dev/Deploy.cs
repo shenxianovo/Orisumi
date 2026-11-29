@@ -29,10 +29,8 @@ internal static class Deploy
             var release = await ReleaseBuild.Build(checkout, temporary.FullName, instance.Name, null, components, rid, dotnet, token, host, installed);
             if (release.Components.Count > 0)
             {
-                var newBrowser = release.Components.ContainsKey("browser") && installed?.Components.ContainsKey("browser") != true;
                 var built = Store.HostExecutableIn(ReleaseManifest.ComponentDirectory(temporary.FullName, "host"));
                 await RunHost(File.Exists(built) ? built : store.HostExecutable, "install", temporary.FullName);
-                if (newBrowser) ChromeExtension.PrintLocation(instance, output);
             }
             else
             {

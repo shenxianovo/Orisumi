@@ -26,16 +26,6 @@ description: Windows 的开发方式、已在真机核实的事实，以及发�
 在 Mac 上改代码，把工作树镜像到 Windows 检出 `E:\Code\Personal\Projects\Orisumi` 再跑 `orisumi-dev check`，不用为同步提交：用临时 index 对工作树 `git add -A`、`write-tree`、`commit-tree`，推到 Windows 检出的 `sync` 分支（`--receive-pack='git receive-pack'`，Windows 登录 shell 找不到 `git-receive-pack`），在那边 `checkout -f --detach sync` 和 `clean -fd`。两边 tree 哈希相同，组件标识也相同。Windows 检出是 `core.autocrlf=true`，代码按 CRLF 工作树也要正确。
 
 
-## 生产实例与发布
-
-| 和 macOS 的差别 | 做法 |
-| --- | --- |
-| 命令链接 | 链接后 `AppContext.BaseDirectory` 指向链接所在目录，找不到实例；改为把生产实例的宿主目录加进用户 `PATH` |
-| 签名 | 不做 Authenticode；`update` 只核对 GitHub Release 清单里的 SHA-256 |
-| 发布包 | NativeAOT 不能从 macOS 交叉编译，Windows 包在 Windows PC 上构建 |
-
-发布可以只发一个平台。`orisumi-dev release` 在标签已存在时追加本平台的包（要求标签指向同一提交）；结构兼容检查与上一个含本平台清单的发布比较；`update` 取最新一个含本平台包的发布。
-
 ## 音频和摄像头
 
 在 `Collectors/Windows` 里只增不改地加表：音频用 WASAPI 会话（`IAudioSessionManager2`，按进程，渲染端是出声、采集端是麦克风），摄像头读 `CapabilityAccessManager\ConsentStore\webcam` 的使用时间（能知道是哪个应用在用）。都是读现值。
@@ -55,10 +45,14 @@ description: Windows 的开发方式、已在真机核实的事实，以及发�
 | 4 | Windows 发布与生产实例 | 发布、安装、`update` 一次 |
 | 5 | 音频和摄像头 | 只增不改地加表 |
 
-下一步按这个顺序：
+阶段 4 的代码已完成（发布可以只发一个平台、追加到已有 tag，`update` 只看含本平台包的发布，首次安装和用户 `Path`，见[发布](./release.mdx#发布)和[更新](./release.mdx#更新)），待在 `windows-pc` 上实际验收：
 
-1. 注销或关机一次，确认各来源的运行都以 `completed` 结束（见下表“注销与关机”）。
-2. 阶段 4。生产实例一装上就长期采集，所以放在 1 之后。
+1. 修好 `windows-pc` 上 `gh` 的登录：用户环境变量 `GITHUB_TOKEN` 和默认账号的 token 都已失效（2026-11-29）。
+2. 在 Windows 检出切到与 `origin/main` 相同的 `main`，`deploy` 后 `release`。
+3. 在桌面会话里按[更新](./release.mdx#更新)首次安装（从 SSH 装，`Path` 要重新登录才生效），`capture start`，在 Chrome 和 Edge 加载打印出的扩展路径；新开终端确认 `orisumi` 可用。
+4. 之后再发一版，`orisumi update` 一次。
+
+注销或关机后各来源的运行是否以 `completed` 结束还没验证（见下表“注销与关机”），生产实例装上后会照常采集，下次注销或关机时一并检查。
 
 ## 已知要改的代码与待验证
 

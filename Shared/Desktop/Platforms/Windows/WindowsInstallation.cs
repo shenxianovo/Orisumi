@@ -1,8 +1,10 @@
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
 using Orisumi.Core;
 
 namespace Orisumi.Desktop;
 
-internal sealed class WindowsInstallation(Instance instance) : IDesktopInstallation
+internal sealed partial class WindowsInstallation(Instance instance) : IDesktopInstallation
 {
     internal const string SupervisorExecutable = "orisumi-supervisor.exe";
     internal const string AppExecutable = "orisumi-app.exe";
@@ -64,5 +66,23 @@ internal sealed class WindowsInstallation(Instance instance) : IDesktopInstallat
 
     public Task<ILoginRegistration> PrepareLogin(CancellationToken token) =>
         Task.FromResult<ILoginRegistration>(new WindowsLoginRegistration(WindowsScheduledTask.App(instance), token));
-    public void LinkCommand() { }
+    public void LinkCommand()
+    {
+        if (instance.Name != "prod") return;
+        using var environment = Registry.CurrentUser.CreateSubKey("Environment");
+        const string name = "Path";
+        var raw = environment.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+        if (raw is not (null or string)) throw new InvalidDataException(@"HKCU\Environment\Path 不是字符串。");
+        var directory = Path.GetDirectoryName(instance.Store.HostExecutable)!;
+        var updated = WindowsPath.Append((string?)raw, directory, Environment.ExpandEnvironmentVariables);
+        if (updated is null) return;
+        environment.SetValue(name, updated, raw is null ? RegistryValueKind.ExpandString : environment.GetValueKind(name));
+
+        const int HWND_BROADCAST = 0xffff, WM_SETTINGCHANGE = 0x001a, SMTO_ABORTIFHUNG = 0x0002;
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, "Environment", SMTO_ABORTIFHUNG, 5000, out _);
+    }
+
+    [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial nint SendMessageTimeoutW(nint window, uint message, nuint wParam, string lParam,
+        uint flags, uint timeout, out nuint result);
 }

@@ -25,6 +25,7 @@ try
 {
     program = await FixtureProgram.Build(Under("fixture tool"));
     Resolution();
+    GitHubVersions();
     TaskDefinition();
     await AppLogin();
     var source = await Identity();
@@ -81,6 +82,31 @@ void TaskDefinition()
         Check(Value("Actions", "Exec", "Command") == command && Value("Actions", "Exec", "Arguments") == (capture ? $"--store \"{root}\"" : null),
             "task action preserves paths and passes --store only to capture");
     }
+}
+
+void GitHubVersions()
+{
+    using var json = JsonDocument.Parse("""
+        [
+          {"tag_name":"v5.15.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-5.15.0-osx-arm64.json"}]},
+          {"tag_name":"v5.14.0","draft":true,"prerelease":false,"assets":[{"name":"orisumi-5.14.0-win-x64.json"}]},
+          {"tag_name":"v5.13.0","draft":false,"prerelease":true,"assets":[{"name":"orisumi-5.13.0-win-x64.json"}]},
+          {"tag_name":"v6.0.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-6.0.0-win-x64.json"}]},
+          {"tag_name":"5.12.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-5.12.0-win-x64.json"}]},
+          {"tag_name":"v5.11.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-5.10.0-win-x64.json"}]},
+          {"tag_name":"v5.10.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-5.10.0-win-x64.json"}]},
+          {"tag_name":"v5.9.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-5.9.0-win-x64.json"}]}
+        ]
+        """);
+    var releases = json.RootElement;
+    Check(UpdateCommand.SelectGitHubVersion(releases, null, "win-x64") == new Version(5, 10, 0) &&
+        UpdateCommand.SelectGitHubVersion(releases, null, "osx-arm64") == new Version(5, 15, 0),
+        "latest stable v5 release with an exact platform manifest uses numeric order");
+    var explicitVersion = new Version(5, 15, 0);
+    Check(UpdateCommand.SelectGitHubVersion(releases[0], explicitVersion, "osx-arm64") == explicitVersion, "explicit platform release");
+    Expect<InvalidDataException>(() => UpdateCommand.SelectGitHubVersion(releases, null, "other"));
+    Expect<InvalidDataException>(() => UpdateCommand.SelectGitHubVersion(releases[0], explicitVersion, "win-x64"),
+        "v5.15.0 没有 win-x64 的发布包");
 }
 
 async Task AppLogin()
@@ -423,6 +449,9 @@ async Task Deployment(string source)
 
 async Task Release(string source, string fixture, string dotnet, Instance dev, IHostBuilder host)
 {
+    var commands = new RootCommand();
+    DevPlatform.AddCommands(commands);
+    Check(commands.Subcommands.Any(command => command.Name == "release"), "release is registered on the current platform");
     var remote = Directory.CreateDirectory(Path.Combine(fixture, "remote")).FullName;
     program.Tool(fixture, "gh");
     var installed = ReleaseManifest.Read(dev.Store.Manifest);
@@ -430,20 +459,20 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     var origin = Under("origin.git");
     await Git("init", "--bare", "--initial-branch=main", origin);
     await Git("remote", "add", "origin", origin);
-    await Refused(null, 0, "main");
+    await Refused(null, "main");
     await Git("switch", "-C", "main");
-    await Refused(null, 0, "未提交");
+    await Refused(null, "未提交");
     Check(!File.Exists(Path.Combine(source, ".git", "FETCH_HEAD")), "release refuses a dirty tree before fetch");
     await Git("add", "-A");
     await Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
         "commit", "-m", "tested component inputs");
-    await Refused(null, 0, "请先推送");
+    await Refused(null, "请先推送");
     Check(File.Exists(Path.Combine(source, ".git", "FETCH_HEAD")), "release fetched the local origin");
     await Git("push", "origin", "main");
     File.WriteAllText(Path.Combine(remote, "head"), (await Git("rev-parse", "HEAD")).Trim());
     await Git("tag", "v4.99.99");
-    await Git("tag", "v5.9.7");
-    await Refused("5.9.7", 0, "已存在");
+    await Git("tag", "v5.9.7", "HEAD^");
+    await Refused("5.9.7", "与 HEAD 不同");
     await ExpectAsync<ArgumentException>(() => Run("5.2"), "无效的发布版本");
     Check(Events().Length == 0, "early refusals use no gh operation");
     await Git("tag", "-d", "v5.9.7");
@@ -455,7 +484,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     };
     components.Remove("browser");
     (installed with { Components = components }).Write(dev.Store.Manifest);
-    await Refused(null, 0, "browser, codex, extra");
+    await Refused(null, "browser, codex, extra");
     installed.Write(dev.Store.Manifest);
 
     var publishLog = Path.Combine(fixture, "publishes");
@@ -470,14 +499,37 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     var first = ReadAssets("v5.0.0");
     Check(first.Version == "5.0.0" && first.Instance == "prod" && first.HasSameComponents(installed) &&
         first.Schema.Keys.Order().SequenceEqual(["browser", "codex"]), "release builds prod with the chosen version and collector schemas");
-    Check(File.ReadAllLines(Path.Combine(remote, "v5.0.0", "notes")).All(line => line.Contains("changed (5.0.0+")),
-        "first release notes list each component as changed");
+    var firstNotes = File.ReadAllLines(Path.Combine(remote, "v5.0.0", "notes"));
+    Check(firstNotes[0] == $"## {Platforms.CurrentRid}" && firstNotes.Skip(2).Count() == first.Components.Count &&
+        firstNotes.Skip(2).All(line => line.Contains(": changed (5.0.0+")), "first release has one section with every component changed");
+
+    // Start a separate release history whose first two tags were published only on the other platform.
+    Directory.Delete(Path.Combine(remote, "v5.0.0"), recursive: true);
+    var otherRid = Platforms.CurrentRid == "win-x64" ? "osx-arm64" : "win-x64";
+    await OtherPlatform("5.0.0", "HEAD^");
+    await OtherPlatform("5.1.0", "HEAD");
+    var beforeAppend = Events().Length;
+    await Run(null);
+    var appended = Path.Combine(remote, "v5.1.0");
+    Check(Events().Skip(beforeAppend).SequenceEqual(["assets v5.1.0", "assets v5.0.0", "upload v5.1.0", "edit v5.1.0"]),
+        "latest tag at HEAD appends without downloading a nonexistent previous platform manifest");
+    var expectedFiles = new[] { Platforms.CurrentRid, otherRid }.SelectMany(platform =>
+        new[] { $"orisumi-5.1.0-{platform}.json", $"orisumi-5.1.0-{platform}.tar.gz" }).Append("notes");
+    var appendedNotes = File.ReadAllText(Path.Combine(appended, "notes"));
+    Check(Directory.GetFiles(appended).Select(Path.GetFileName).Order().SequenceEqual(expectedFiles.Order()) &&
+        appendedNotes.StartsWith($"## {otherRid}\n\n- host: original\n\n## {Platforms.CurrentRid}\n\n") &&
+        appendedNotes.Split(": changed (").Length - 1 == first.Components.Count,
+        "append preserves both platform assets and the original notes, then lists first-time components as changed");
+    await Refused("5.1.0", "已有", Platforms.CurrentRid);
+    await Refused(null, "已有", Platforms.CurrentRid);
 
     var priorTag = "v5.9.7";
     var priorVersion = priorTag[1..];
     var priorDir = Directory.CreateDirectory(Path.Combine(remote, priorTag)).FullName;
     var priorPath = Path.Combine(priorDir, $"orisumi-{priorVersion}-{Platforms.CurrentRid}.json");
-    foreach (var tag in new[] { "v5.9.3", "v5.8.99", priorTag, "v6.0.0" }) await Git("tag", tag);
+    await Git("tag", priorTag, "HEAD^");
+    await OtherPlatform("5.9.8", "HEAD^");
+    await Git("tag", "v6.0.0");
     var id = first.Schema["browser"][0].Columns[0];
     var removed = new SchemaColumn("removed", "TEXT", 0, null, 0);
     var prior = first with
@@ -491,10 +543,18 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         },
     };
     prior.Write(priorPath);
-    await Refused(null, 1, "lost_source: source removed", "browser.lost: table removed", "browser.entries.removed: column removed",
+    await Refused(null, "lost_source: source removed", "browser.lost: table removed", "browser.entries.removed: column removed",
         "browser.entries.id: type changed", "browser.entries.id: notnull changed", "browser.entries.id: default changed",
         "browser.entries.id: pk changed", "browser.entries.required: new NOT NULL column has no default");
-    Check(Events().Last() == "download v5.9.7", "schema checks download the numerically latest v5 manifest");
+    Check(Events().TakeLast(3).SequenceEqual(["assets v5.9.8", "assets v5.9.7", "download v5.9.7"]),
+        "schema checks skip a newer release with only the other platform's assets");
+
+    // The incompatible 5.9.7 manifest must not be compared when backfilling an older release.
+    await OtherPlatform("5.2.0", "HEAD");
+    await Run("5.2.0");
+    Check(File.ReadAllText(Path.Combine(remote, "v5.2.0", "notes")).Contains("codex: unchanged") &&
+        Events().TakeLast(3).SequenceEqual(["download v5.1.0", "upload v5.2.0", "edit v5.2.0"]),
+        "explicit append compares against the nearest strictly earlier same-platform release");
 
     prior.Schema.Remove("lost_source");
     prior.Schema["browser"] = [new("entries", [id, first.Schema["browser"][0].Columns[1]])];
@@ -515,13 +575,26 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Task<string> Git(params string[] arguments) => Repository.Query("git", source, default, arguments);
     string[] Events() => File.Exists(Path.Combine(remote, "events")) ? File.ReadAllLines(Path.Combine(remote, "events")) : [];
 
-    async Task Refused(string? version, int uploads, params string[] messages)
+    async Task OtherPlatform(string version, string commit)
     {
+        var tag = $"v{version}";
+        await Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "tag.gpgSign=false",
+            "tag", "-a", tag, "-m", tag, commit);
+        var directory = Directory.CreateDirectory(Path.Combine(remote, tag)).FullName;
+        foreach (var suffix in new[] { ".json", ".tar.gz" })
+            File.WriteAllText(Path.Combine(directory, $"orisumi-{version}-{otherRid}" + suffix), "other platform");
+        File.WriteAllText(Path.Combine(directory, "notes"), $"## {otherRid}\n\n- host: original");
+    }
+
+    async Task Refused(string? version, params string[] messages)
+    {
+        var before = Events().Length;
         try { await Run(version); }
         catch (InvalidDataException error)
         {
             Check(messages.All(message => error.Message.Contains(message)), error.Message);
-            Check(Events().Count(line => line.StartsWith("create ")) == uploads, "a refused release attempted an upload");
+            Check(!Events().Skip(before).Any(line => line.StartsWith("create ") || line.StartsWith("upload ") || line.StartsWith("edit ")),
+                "a refused release leaves the remote assets and notes alone");
             return;
         }
         throw new Exception("release should have refused: " + string.Join(", ", messages));
@@ -590,6 +663,7 @@ async Task Update()
     await Assets("5.1.0", 'a', 'b');
     await Assets("5.2.0", 'a', 'c');
     await Assets("5.10.0", 'd', 'c');
+    await FirstUpdate();
     using var output = new StringWriter();
     await ExpectAsync<ArgumentException>(() => UpdateCommand.Run(dev, null, assets, jobs, platform, output, default), "prod");
     var archive = Asset("5.0.1", "tar.gz");
@@ -652,11 +726,36 @@ async Task Update()
 
     async Task Assets(string version, char hostId, char collectorId)
     {
-        var directory = Package("update-release-" + version, prod, version, ("host", hostId, ""), ("codex", collectorId, "capture"));
+        var directory = Package("update-release-" + version, prod, version,
+            ("host", hostId, ""), ("codex", collectorId, "capture"), ("browser", 'e', "capture"));
         var release = ReleaseManifest.Read(Path.Combine(directory, ReleaseManifest.FileName));
         var path = Asset(version, "tar.gz");
         await Repository.Query("tar", checkout, default, ["-czf", path, "-C", directory, "."]);
         (release with { Package = new(Path.GetFileName(path), ReleaseManifest.HashFile(path)) }).Write(Asset(version, "json"));
+    }
+
+    async Task FirstUpdate()
+    {
+        var root = Under("first production install");
+        using var log = new StringWriter();
+        var desktop = new DesktopServices(_ => new MemoryJobs(), _ => new FixtureInstallation());
+        var extractedHost = Path.GetDirectoryName(Store.HostExecutableIn(Under("update-release-5.0.1/host")))!;
+        var cli = Commands.Create(desktop, log, extractedHost, root);
+        var config = new InvocationConfiguration { EnableDefaultExceptionHandler = false };
+        string[] update = ["update", "5.0.1", "--from", assets];
+        var missing = Under("explicit missing store");
+        await ExpectAsync<FileNotFoundException>(() => cli.Parse(["--store", missing, .. update]).InvokeAsync(config), "实例配置");
+        Check(!Directory.Exists(root) && !Directory.Exists(missing), "an explicit missing store never bootstraps production");
+        Check(await cli.Parse(update).InvokeAsync(config) == 0, "update from an unpacked host succeeds");
+        var instance = Instance.Open(root);
+        var extension = ChromeExtension.DirectoryFor(instance);
+        Check(instance.Name == "prod" && ReleaseManifest.Read(instance.Store.Manifest).Version == "5.0.1" &&
+            log.ToString().Contains($"Load unpacked Chrome extension: {extension}") &&
+            log.ToString().Contains($"Expected Chrome extension ID: {ChromeExtension.Id(extension)}"),
+            "first update creates prod and prints the installed extension path and ID");
+
+        var nested = Commands.Create(desktop, log, Path.GetDirectoryName(dev.Store.HostExecutable), root);
+        await ExpectAsync<ArgumentException>(() => nested.Parse(update).InvokeAsync(config), "prod");
     }
 
     static string DatabaseHash(string path)
@@ -758,10 +857,10 @@ string Package(string directory, Instance instance, string? release, params (str
 
 string Under(string path) => Path.Combine(temp.FullName, path);
 
-static void Expect<T>(Action action) where T : Exception
+static void Expect<T>(Action action, string? message = null) where T : Exception
 {
     try { action(); }
-    catch (T) { return; }
+    catch (T error) when (message is null || error.Message.Contains(message)) { return; }
     throw new Exception($"Expected {typeof(T).Name}");
 }
 

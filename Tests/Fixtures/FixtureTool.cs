@@ -44,6 +44,22 @@ switch (name, args)
         Event("download " + tag);
         File.Copy(Path.Combine(remote, tag, asset), Path.Combine(download, asset));
         return 0;
+    case ("gh", ["release", "view", var tag, "--json", "assets", "--jq", ".assets[].name"]):
+        Event("assets " + tag);
+        foreach (var file in Directory.GetFiles(Path.Combine(remote, tag)))
+            if (Path.GetFileName(file) != "notes") Console.WriteLine(Path.GetFileName(file));
+        return 0;
+    case ("gh", ["release", "view", var tag, "--json", "body", "--jq", ".body"]):
+        Console.WriteLine(File.ReadAllText(Path.Combine(remote, tag, "notes")));
+        return 0;
+    case ("gh", ["release", "upload", var tag, var package, var manifest]):
+        Event("upload " + tag);
+        foreach (var file in new[] { package, manifest }) File.Copy(file, Path.Combine(remote, tag, Path.GetFileName(file)));
+        return 0;
+    case ("gh", ["release", "edit", var tag, "--notes", var notes]):
+        Event("edit " + tag);
+        File.WriteAllText(Path.Combine(remote, tag, "notes"), notes);
+        return 0;
     case ("gh", ["release", "create", var tag, "--target", var commit, "--title", var title, "--notes", var notes,
         var package, var manifest]) when tag == title && commit == File.ReadAllText(Path.Combine(remote, "head")):
         Event("create " + tag);

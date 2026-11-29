@@ -7,14 +7,16 @@ namespace Orisumi.Cli;
 
 internal static class UpdateCommand
 {
-    internal static Command Create(Option<string?> store, DesktopServices desktop, TextWriter output, string? baseDirectory)
+    internal static Command Create(Option<string?> store, DesktopServices desktop, TextWriter output, string? baseDirectory,
+        string? productionRoot)
     {
         var version = new Argument<string?>("version") { Arity = ArgumentArity.ZeroOrOne };
         var from = new Option<string?>("--from") { Description = "从本地目录读取发布文件。" };
         var command = new Command("update", "将生产实例更新到指定版本或最新版本。") { version, from };
         command.SetAction((result, token) =>
         {
-            var instance = Instance.Open(result.GetValue(store) ?? Instance.Resolve(baseDirectory ?? AppContext.BaseDirectory).Store.Root);
+            var instance = result.GetValue(store) is { } root ? Instance.Open(root) :
+                Instance.Find(baseDirectory ?? AppContext.BaseDirectory) ?? Instance.Create(productionRoot ?? Instance.ProductionRoot(), "prod");
             return Run(instance, result.GetValue(version), result.GetValue(from), desktop.Jobs(instance), desktop.Installation(instance), output, token);
         });
         return command;
@@ -94,19 +96,43 @@ internal static class UpdateCommand
 
     private static async Task<Version> GitHubVersion(HttpClient client, Version? requested, CancellationToken token)
     {
-        var endpoint = requested is null ? "latest" : $"tags/v{requested}";
+        var endpoint = requested is null ? "?per_page=100" : $"/tags/v{requested}";
         try
         {
-            using var stream = await client.GetStreamAsync($"https://api.github.com/repos/shenxianovo/Orisumi/releases/{endpoint}", token);
+            using var stream = await client.GetStreamAsync($"https://api.github.com/repos/shenxianovo/Orisumi/releases{endpoint}", token);
             using var json = await JsonDocument.ParseAsync(stream, cancellationToken: token);
-            if (!json.RootElement.TryGetProperty("tag_name", out var tag) || tag.ValueKind != JsonValueKind.String ||
-                ReleaseVersion.Parse(tag.GetString()!) is not { } version || requested is not null && version != requested)
-                throw new InvalidDataException("GitHub Release 缺少有效的版本标签。");
-            return version;
+            return SelectGitHubVersion(json.RootElement, requested, Platforms.CurrentRid);
         }
         catch (HttpRequestException error)
         {
             throw new IOException($"无法读取 GitHub Release：{error.Message}", error);
+        }
+    }
+
+    internal static Version SelectGitHubVersion(JsonElement json, Version? requested, string rid)
+    {
+        if (requested is not null)
+        {
+            if (json.GetProperty("tag_name").GetString() != $"v{requested}")
+                throw new InvalidDataException($"GitHub Release 的标签与 v{requested} 不符。");
+            if (!HasManifest(json, requested)) throw new InvalidDataException($"v{requested} 没有 {rid} 的发布包");
+            return requested;
+        }
+
+        Version? latest = null;
+        foreach (var release in json.EnumerateArray())
+        {
+            if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean()) continue;
+            var tag = release.GetProperty("tag_name").GetString();
+            if (tag?.StartsWith("v5.", StringComparison.Ordinal) == true && ReleaseVersion.Parse(tag) is { } version &&
+                version > latest && HasManifest(release, version)) latest = version;
+        }
+        return latest ?? throw new InvalidDataException($"找不到含 {rid} 发布包的 v5 发布。");
+
+        bool HasManifest(JsonElement release, Version version)
+        {
+            var name = ReleaseVersion.AssetPrefix(version, rid) + ".json";
+            return release.GetProperty("assets").EnumerateArray().Any(asset => asset.GetProperty("name").GetString() == name);
         }
     }
 

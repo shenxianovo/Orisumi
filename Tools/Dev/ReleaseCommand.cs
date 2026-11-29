@@ -33,12 +33,20 @@ internal static class ReleaseCommand
             throw new InvalidDataException("HEAD 必须等于 origin/main。请先推送提交，再发布。");
 
         var tags = (await Git("tag", "--list")).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var previousVersion = tags.Where(tag => tag.StartsWith("v5.", StringComparison.Ordinal))
-            .Select(ReleaseVersion.Parse).Max();
-        var version = requested is not null ? ReleaseVersion.Require(requested) :
-            previousVersion is null ? new Version(5, 0, 0) : new Version(5, checked(previousVersion.Minor + 1), 0);
+        var versions = tags.Where(tag => tag.StartsWith("v5.", StringComparison.Ordinal))
+            .Select(ReleaseVersion.Parse).OfType<Version>().OrderDescending().ToArray();
+        var version = requested is null ? versions.FirstOrDefault() ?? new Version(5, 0, 0) : ReleaseVersion.Require(requested);
         var tag = $"v{version}";
-        if (tags.Contains(tag, StringComparer.Ordinal)) throw new InvalidDataException($"标签 {tag} 已存在。");
+        var append = tags.Contains(tag, StringComparer.Ordinal);
+        if (append && (await Git("rev-parse", $"refs/tags/{tag}^{{commit}}")).Trim() != source.Commit)
+        {
+            if (requested is not null) throw new InvalidDataException($"标签 {tag} 指向的提交与 HEAD 不同。");
+            version = new Version(5, checked(version.Minor + 1), 0);
+            tag = $"v{version}";
+            append = false;
+        }
+        if (append && await HasManifest(version))
+            throw new InvalidDataException($"发布 {tag} 已有 {rid} 的发布包。");
 
         var temporary = Directory.CreateTempSubdirectory("orisumi-release-");
         try
@@ -60,8 +68,9 @@ internal static class ReleaseCommand
             await WriteDevStatus(dev.Store, installed!, output, token, host);
 
             ReleaseManifest? previous = null;
-            if (previousVersion is not null)
+            foreach (var previousVersion in versions.Where(candidate => candidate < version))
             {
+                if (!await HasManifest(previousVersion)) continue;
                 var name = ReleaseVersion.AssetPrefix(previousVersion, rid) + ".json";
                 var download = Directory.CreateDirectory(Path.Combine(temporary.FullName, "previous")).FullName;
                 await Gh("release", "download", $"v{previousVersion}", "--pattern", name, "--dir", download);
@@ -71,6 +80,7 @@ internal static class ReleaseCommand
                 var violations = SchemaCompatibility.Violations(previous, release);
                 if (violations.Count > 0)
                     throw new InvalidDataException("数据库结构有不兼容的改动：\n" + string.Join('\n', violations));
+                break;
             }
 
             var prefix = ReleaseVersion.AssetPrefix(version, rid);
@@ -79,15 +89,27 @@ internal static class ReleaseCommand
             await Repository.Query("tar", checkout, token, ["-czf", package, "-C", directory, "."]);
             (release with { Package = new(Path.GetFileName(package), ReleaseManifest.HashFile(package)) }).Write(manifest);
 
-            var notes = string.Join('\n', release.Components.OrderBy(item => item.Key, StringComparer.Ordinal)
+            var notes = $"## {rid}\n\n" + string.Join('\n', release.Components.OrderBy(item => item.Key, StringComparer.Ordinal)
                 .Select(item => $"- {item.Key}: {(previous?.Components.GetValueOrDefault(item.Key)?.Identity == item.Value.Identity
                     ? "unchanged" : "changed")} ({item.Value.Version})"));
-            output.Write(await Gh("release", "create", tag, "--target", source.Commit, "--title", tag, "--notes", notes, package, manifest));
+            if (append)
+            {
+                var body = (await Gh("release", "view", tag, "--json", "body", "--jq", ".body")).TrimEnd('\r', '\n');
+                if (body.Length > 0) notes = body + "\n\n" + notes;
+                output.Write(await Gh("release", "upload", tag, package, manifest));
+                output.Write(await Gh("release", "edit", tag, "--notes", notes));
+            }
+            else
+                output.Write(await Gh("release", "create", tag, "--target", source.Commit, "--title", tag, "--notes", notes, package, manifest));
         }
         finally { temporary.Delete(recursive: true); }
 
         Task<string> Git(params string[] arguments) => Repository.Query("git", checkout, token, arguments);
         Task<string> Gh(params string[] arguments) => Repository.Query("gh", checkout, token, arguments);
+        async Task<bool> HasManifest(Version candidate) =>
+            (await Gh("release", "view", $"v{candidate}", "--json", "assets", "--jq", ".assets[].name"))
+                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                .Contains(ReleaseVersion.AssetPrefix(candidate, rid) + ".json", StringComparer.Ordinal);
     }
 
     private static InvalidDataException DevMismatch(IEnumerable<string> components) =>

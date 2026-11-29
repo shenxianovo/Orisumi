@@ -10,6 +10,7 @@ internal static class DevPlatform
     {
         static ICollectorJobs Jobs(Instance instance) => new WindowsCollectorJobs(instance);
         root.Add(Deploy.Create(Platforms.CurrentRid, Jobs, new WindowsHostBuilder()));
+        root.Add(ReleaseCommand.Create(Platforms.CurrentRid, new WindowsHostBuilder()));
         root.Add(DevInstance.ResetCommand(Jobs));
     }
 

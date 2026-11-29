@@ -31,6 +31,7 @@ internal static class CheckCommand
                 ("Windows compile", [.. Repository.ManagedProjects(checkout, windows).Select(project =>
                     Dotnet("build", project, "-c", "Release", "-r", windows, "-p:PublishAot=false", "-warnaserror", "-tl:off"))]),
                 FileCheck("Platform"),
+                FileCheck("WindowsPath"),
                 FileCheck("CaptureStartup"),
                 FileCheck("CaptureStatus"),
                 FileCheck("Schema"),
