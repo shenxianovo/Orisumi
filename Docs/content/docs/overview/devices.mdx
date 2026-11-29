@@ -12,7 +12,7 @@ Orisumi 要在 macOS、Windows、Android 等多台设备上采集，再合到一
 | 概念 | 怎么来 | 状态 |
 | --- | --- | --- |
 | 库实例 | `database_identity.database_id`，建库时生成，即库文件名 | 已实现，见[存储](./storage.mdx) |
-| 建库主机 | `database_identity` 的平台和原始主机标识随库保留 | macOS 已验证，Windows 待真机验证 |
+| 建库主机 | `database_identity` 的平台和原始主机标识随库保留 | macOS、Windows 已在真机验证 |
 | 主机观测 | 每次运行开始时，通过 `host_observations` 记录主机、系统和用户的变化 | 字段按[数据库结构](../capture/index.mdx#数据库结构)记录 |
 | 设备 | 主机键加 `rules/devices.json` 里的合并和命名 | 未实现，做法见下 |
 | 来源实例 | 浏览器扩展安装（`profile_id`）、`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 等 | 已由各来源记录；浏览器是哪个 Chrome 配置在派生层判断 |

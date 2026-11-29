@@ -113,12 +113,14 @@ internal sealed class DaySystem(DayDatabase database, DayTitles titles, string s
                 var foreground = new Foreground(null, NoApp);
                 if (DayDatabase.Number(row, 3) == 1)
                 {
+                    var name = DayDatabase.Text(row, 5);
                     var id = DayDatabase.Text(row, 6);
                     // Windows databases are also read on macOS, where backslash is not a path separator.
-                    if (windows && string.IsNullOrEmpty(id))
-                        id = DayDatabase.Text(row, 7) is { Length: > 0 } exe
-                            ? exe[(exe.LastIndexOfAny(['/', '\\']) + 1)..].ToLowerInvariant() : null;
-                    foreground = new(DayDatabase.Text(row, 4), new(DayDatabase.Text(row, 5), id));
+                    var exe = windows && DayDatabase.Text(row, 7) is { Length: > 0 } path ? path[(path.LastIndexOfAny(['/', '\\']) + 1)..] : null;
+                    if (exe != null && string.IsNullOrEmpty(id)) id = exe.ToLowerInvariant();
+                    // An executable without a version description is named by its file.
+                    if (exe != null && string.IsNullOrEmpty(name)) name = exe;
+                    foreground = new(DayDatabase.Text(row, 4), new(name, id));
                 }
                 return new DayChange<Foreground>(DayDatabase.Position(row), foreground);
             });

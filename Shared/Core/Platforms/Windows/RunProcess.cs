@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 
 namespace Orisumi.Core;
 
@@ -14,21 +13,29 @@ public static partial class RunProcess
     {
         private readonly EventWaitHandle stop = new(false, EventResetMode.ManualReset, StopEvent(Environment.ProcessId));
         private readonly RegisteredWaitHandle wait;
-        private readonly PosixSignalRegistration signal;
+        private readonly ManualResetEvent finished = new(false);
+        private readonly SessionWindow session;
 
         internal Termination(CancellationTokenSource cancellation)
         {
-            signal = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ => cancellation.Cancel());
             // Cancel off the wait callback: a continuation that runs inline could reach Dispose, which waits for this callback.
             wait = ThreadPool.RegisterWaitForSingleObject(stop, (_, _) => _ = cancellation.CancelAsync(), null, Timeout.Infinite, true);
+            // Hold the session open until the cancelled work has run to Dispose, so a capture run records its end.
+            session = new SessionWindow("Orisumi", () =>
+            {
+                _ = cancellation.CancelAsync();
+                finished.WaitOne(ChildStopTimeout);
+            });
         }
 
         public void Dispose()
         {
-            signal.Dispose();
+            finished.Set();
+            session.Dispose();
             using var drained = new ManualResetEvent(false);
             if (wait.Unregister(drained)) drained.WaitOne();
             stop.Dispose();
+            finished.Dispose();
         }
     }
 

@@ -83,6 +83,7 @@ try
     Check(host.ExitCode == 0 && !files.Alive() && files.Status().Count == 0, "empty desired set exits cleanly");
     await CheckCaptureTask();
     await CheckStopEventCallbackMayDispose();
+    await CheckSessionEndRecordsStop();
     Console.WriteLine("PASS: status, append logs, lock, throttle, crash and graceful run records, desired changes, job lifetime and empty exit");
     return 0;
 }
@@ -106,6 +107,35 @@ async Task CheckStopEventCallbackMayDispose()
     try { await disposed.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
     catch (TimeoutException) { throw new Exception("disposing the termination from its own cancellation deadlocked"); }
     Console.WriteLine("PASS: the stop event cancels without deadlocking a disposal that runs on its callback");
+}
+
+// At logoff or shutdown a collector may be terminated as soon as WM_ENDSESSION returns, so its run must end first.
+async Task CheckSessionEndRecordsStop()
+{
+    var completed = Count("stop_reason='completed'");
+    var confirmed = Count("confirmed_until_utc_ms IS NOT NULL");
+    var start = new ProcessStartInfo(claude, ["--store", store.Root, "capture"]) { UseShellExecute = false, CreateNoWindow = true };
+    start.Environment["CLAUDE_CONFIG_DIR"] = config;
+    using var child = Process.Start(start)!;
+    try
+    {
+        nint window = 0;
+        var timer = Stopwatch.StartNew();
+        while ((window = SessionWindows.Find(child.Id)) == 0 || Count("confirmed_until_utc_ms IS NOT NULL") == confirmed)
+        {
+            if (child.HasExited || timer.Elapsed.TotalSeconds > 20) throw new Exception($"collector session window: exited={child.HasExited}");
+            await Task.Delay(75);
+        }
+        Check(SessionWindows.Send(window, 0x11, 0, 0x80000000) == 1, "the collector allows the session to end");
+        SessionWindows.Send(window, 0x16, 1, 0x80000000); // WM_ENDSESSION, ENDSESSION_LOGOFF
+        Check(Count("stop_reason='completed'") == completed + 1, "the run is completed before WM_ENDSESSION returns");
+        await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+    finally
+    {
+        if (!child.HasExited) { child.Kill(); await child.WaitForExitAsync(); }
+    }
+    Console.WriteLine("PASS: a session end completes the collector's run before letting the session end");
 }
 
 async Task CheckCaptureTask()
@@ -214,4 +244,35 @@ sealed class FixtureCaptureTask(Action start) : IWindowsScheduledTask
     }
     public void End(CancellationToken token) => throw new InvalidOperationException();
     public void Delete(CancellationToken token) { Edits.Add("Delete"); xml = null; }
+}
+
+static class SessionWindows
+{
+    private delegate bool Visit(nint window, nint data);
+    [System.Runtime.InteropServices.DllImport("user32")] private static extern bool EnumWindows(Visit visit, nint data);
+    [System.Runtime.InteropServices.DllImport("user32")] private static extern uint GetWindowThreadProcessId(nint window, out int pid);
+    [System.Runtime.InteropServices.DllImport("user32", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetClassNameW(nint window, System.Text.StringBuilder name, int capacity);
+    [System.Runtime.InteropServices.DllImport("user32")]
+    private static extern nint SendMessageTimeoutW(nint window, uint message, nuint w, nint l, uint flags, uint timeout, out nint result);
+
+    internal static nint Find(int pid)
+    {
+        nint found = 0;
+        EnumWindows((window, _) =>
+        {
+            var name = new System.Text.StringBuilder(64);
+            if (GetWindowThreadProcessId(window, out var owner) != 0 && owner == pid &&
+                GetClassNameW(window, name, name.Capacity) > 0 && name.ToString() == "Static") found = window;
+            return found == 0;
+        }, 0);
+        return found;
+    }
+
+    internal static nint Send(nint window, uint message, nuint w, long l)
+    {
+        if (SendMessageTimeoutW(window, message, w, (nint)l, 0, 40_000, out var result) == 0)
+            throw new Exception($"SendMessage 0x{message:X} timed out or failed");
+        return result;
+    }
 }

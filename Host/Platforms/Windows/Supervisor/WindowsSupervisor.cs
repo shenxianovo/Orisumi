@@ -17,7 +17,7 @@ internal static class WindowsSupervisor
         using var changed = new AutoResetEvent(false);
         using var ending = new ManualResetEvent(false);
         using var stopped = new ManualResetEvent(false);
-        using var window = new SessionWindow(() => { ending.Set(); stopped.WaitOne(); });
+        using var window = new SessionWindow("Orisumi Capture", () => { ending.Set(); stopped.WaitOne(); });
         using var group = new CollectorJobObject();
         using var watcher = new FileSystemWatcher(files.DirectoryPath, "*.json");
         watcher.Created += Wake;

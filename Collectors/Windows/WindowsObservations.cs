@@ -168,8 +168,8 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
     internal void Foreground(nint hwnd)
     {
         if (!Observing) return;
-        bool? exists = hwnd == 0 ? false : source.WindowExists(hwnd) ? true : null;
-        var process = exists is true ? source.Owner(hwnd) : null;
+        (hwnd, var process) = Live(hwnd);
+        var exists = hwnd != 0;
         if (process != null)
         {
             Identity(process);
@@ -184,21 +184,35 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
         var initialFocus = !last.ContainsKey("focus");
         if (!Changed("focus", (hwnd, exists, process?.Id))) return;
         focused = hwnd;
-        focusId = exists is true ? Guid.NewGuid().ToString("N") : null;
+        focusId = exists ? Guid.NewGuid().ToString("N") : null;
         if (focusId is { } id)
         {
             var owner = process?.Id;
             pending.Add((command, run) => command.Execute("INSERT INTO window_focus_instances VALUES($p0,$p1,$p2,$p3)",
                 id, run, owner, (long)hwnd));
         }
-        Channel("windows", exists.HasValue);
+        Channel("windows", true);
         var title = focusId != null ? source.Title(focused) : null;
-        Channel("window_title", title != null, exists == false ? "no_focused_window" : null);
+        var gone = focusId != null && title == null && !source.WindowExists(focused);
+        if (!gone) Channel("window_title", title != null, exists ? null : "no_focused_window");
         // Availability must precede the first value at the same observation time in run sequence.
         seq = ++sequence;
-        Row("focused_window_events", seq, at, exists is null ? "read_failed" : initialFocus ? "snapshot" : "focus_changed", exists, focusId);
+        Row("focused_window_events", seq, at, initialFocus ? "snapshot" : "focus_changed", exists, focusId);
         last["title"] = title;
-        if (focusId != null) Row("window_title_observations", seq, at, focusId, title);
+        if (focusId != null && !gone) Row("window_title_observations", seq, at, focusId, title);
+    }
+
+    // A window can be destroyed before its notification is handled or between reads: the foreground has moved on,
+    // so read it once more. A second destroyed window counts as no foreground window.
+    private (nint Hwnd, ProcessFacts? Process) Live(nint hwnd, bool retry = true)
+    {
+        if (hwnd == 0) return (0, null);
+        if (source.WindowExists(hwnd))
+        {
+            var process = source.Owner(hwnd);
+            if (process != null || source.WindowExists(hwnd)) return (hwnd, process);
+        }
+        return retry ? Live(source.Foreground(), retry: false) : (0, null);
     }
 
     internal void Title(nint hwnd)
@@ -209,6 +223,8 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
     private void ReadTitle(long seq, long at)
     {
         var title = source.Title(focused);
+        // A destroyed window is not a failed read; its notification or the next reconcile reads the new foreground.
+        if (title == null && !source.WindowExists(focused)) return;
         if (Channel("window_title", title != null)) seq = ++sequence;
         if (Changed("title", title)) Row("window_title_observations", seq, at, focusId, title);
     }

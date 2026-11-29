@@ -217,9 +217,9 @@ try
         INSERT INTO afk_events VALUES (1,1,{from},'active'),(1,4,{from+150},'idle'),(1,8,{from+260},NULL);
         CREATE TABLE process_instances(process_instance_id,app_name,executable_path,aumid);
         INSERT INTO process_instances VALUES ('c','Chrome','C:\Program Files\Chrome\CHROME.EXE',''),
-            ('s','Editor','C:\Apps\EDITOR.EXE','Example.Editor_pkg!App');
+            ('s','Editor','C:\Apps\EDITOR.EXE','Example.Editor_pkg!App'), ('g','','D:\Games\Game-Win64.exe','');
         CREATE TABLE foreground_app_events(run_id,run_sequence,observed_at_utc_ms,has_app,process_instance_id);
-        INSERT INTO foreground_app_events VALUES (1,2,{from},1,'c'),(1,5,{from+200},1,'s'),(1,7,{from+250},NULL,NULL);
+        INSERT INTO foreground_app_events VALUES (1,2,{from},1,'c'),(1,5,{from+200},1,'s'),(1,7,{from+250},NULL,NULL),(1,9,{from+270},1,'g');
         CREATE TABLE focused_window_events(run_id,run_sequence,observed_at_utc_ms,has_window,focus_id);
         INSERT INTO focused_window_events VALUES (1,3,{from},1,'f1'),(1,6,{from+200},1,'f2');
         CREATE TABLE window_focus_instances(focus_id,process_instance_id);
@@ -246,6 +246,8 @@ try
     Check(Text(windowsAttention[1], "app_id") == "Example.Editor_pkg!App" && Text(windowsAttention[1], "title") == "Text - Chrome" &&
         !windowsAttention[1].TryGetProperty("tab", out _), "packaged app identity takes precedence");
     Check(Text(windowsAttention[2], "app_id") is null, "unknown foreground ends the previous Windows app");
+    Check(Text(windowsAttention[3], "app") == "Game-Win64.exe" && Text(windowsAttention[3], "app_id") == "game-win64.exe",
+        "an executable without a version description is named by its file");
     var windowsApps = Rows(windows.GetProperty("summary"), "apps");
     Equal(150L, windowsApps[0].GetProperty("active_ms").GetInt64(), "Windows foreground and active time intersect");
     Check(!windows.GetProperty("this_host").GetBoolean(), "a Windows copy is remote on macOS");

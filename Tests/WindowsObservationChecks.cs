@@ -46,9 +46,17 @@ try
     source.Text = "A"; observe.Title(10);
     observe.Title(11);
     source.Handle = 0; observe.Foreground(0);
-    source.Valid = false;
+    // Destroyed before it was read: the foreground has moved on to 11.
+    source.Handle = 11; observe.Foreground(12);
+    // The current foreground is destroyed too: no foreground window.
     source.Handle = 12; observe.Foreground(12);
-    source.Valid = true;
+    // Destroyed between the window check and the owner read, with no foreground left: unchanged.
+    source.Live.Add(13); source.DiesBeforeOwner = 13; source.Handle = 0; observe.Foreground(13);
+    source.Handle = 10; observe.Foreground(10);
+    // Destroyed while its title is read: nothing is recorded until its destruction reads the foreground.
+    source.Live.Remove(10); observe.Title(10);
+    source.Handle = 11; observe.Destroyed(10);
+    source.Live.Add(10);
     source.Handle = 10; observe.Foreground(10);
     source.Taskbar = false; observe.Applications();
     source.Taskbar = true; observe.Applications();
@@ -69,9 +77,12 @@ try
     Save();
 
     Check(Text("SELECT group_concat(value,',') FROM (SELECT coalesce(has_app,'?') value FROM foreground_app_events ORDER BY run_sequence)") ==
-        "1,1,1,0,?,1", "foreground A B A, empty, failed and recovered");
-    Check(Number("SELECT COUNT(*) FROM window_focus_instances WHERE hwnd=10") == 3, "returning to one HWND starts another focus interval");
-    Check(Number("SELECT COUNT(*) FROM focused_window_events WHERE has_window IS NULL AND event_kind='read_failed'") == 1, "failed focus is unknown");
+        "1,1,1,0,1,0,1,1,1", "foreground A B A, empty, destroyed windows, and back");
+    Check(Number("SELECT COUNT(*) FROM window_focus_instances WHERE hwnd=10") == 4 &&
+        Number("SELECT COUNT(*) FROM window_focus_instances WHERE hwnd IN (12,13)") == 0, "returning to one HWND starts another focus interval");
+    Check(Number("SELECT COUNT(*) FROM focused_window_events WHERE event_kind='read_failed'") == 0 &&
+        Number("SELECT COUNT(*) FROM capture_channel_events WHERE channel IN ('windows','window_title') AND reason='read_failed'") == 1,
+        "destroyed windows are not failed reads; only the failed title is");
     Check(Number("SELECT COUNT(*) FROM window_history WHERE window_title=''") == 1 &&
         Number("SELECT COUNT(*) FROM window_title_observations WHERE title IS NULL") == 1, "empty and failed titles stay distinct");
     Check(Number("SELECT COUNT(*) FROM process_instances WHERE app_name='Editor' AND is_elevated=1") == 1,
@@ -171,15 +182,27 @@ sealed class Fixture : IDesktopSource
     private readonly ProcessFacts browser = new("two",11,456,"C:\\Browser.exe","Pkg!Browser","Browser",false);
     public Action<string,string,int>? Report;
     public nint Handle = 10;
-    public bool Valid = true, WithEditor = true;
+    public HashSet<nint> Live = [10, 11];
+    public nint DiesBeforeOwner;
+    public bool WithEditor = true;
     public bool? Taskbar = true;
     public long? Idle = 100;
     public Zone? Zone = new("Asia/Shanghai", "iana");
     public string? Text = "A";
     public nint Foreground() => Handle;
-    public bool WindowExists(nint hwnd) => Valid;
-    public ProcessFacts? Owner(nint hwnd) => hwnd == 10 ? Editor : browser;
-    public string? Title(nint hwnd) { Report?.Invoke("window_title", "fixture/title", Text == null ? 5 : 0); return Text; }
+    public bool WindowExists(nint hwnd) => Live.Contains(hwnd);
+    public ProcessFacts? Owner(nint hwnd)
+    {
+        if (hwnd != DiesBeforeOwner) return hwnd == 10 ? Editor : browser;
+        Live.Remove(hwnd);
+        return null;
+    }
+    public string? Title(nint hwnd)
+    {
+        if (!Live.Contains(hwnd)) return null;
+        Report?.Invoke("window_title", "fixture/title", Text == null ? 5 : 0);
+        return Text;
+    }
     public IReadOnlyList<AppSample> Applications() => WithEditor ? [new(Editor, Taskbar), new(browser, true)] : [new(browser, true)];
     public Session Session() => new(true, false);
     public long? IdleMilliseconds() { Report?.Invoke("afk", "fixture/idle", Idle == null ? 5 : 0); return Idle; }

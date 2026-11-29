@@ -17,12 +17,7 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
 
     public nint Foreground() => Native.GetForegroundWindow();
 
-    public bool WindowExists(nint hwnd)
-    {
-        var exists = Native.IsWindow(hwnd) != 0;
-        ReadStatus("windows", "foreground HWND", exists ? 0 : 1400);
-        return exists;
-    }
+    public bool WindowExists(nint hwnd) => Native.IsWindow(hwnd) != 0;
 
     public string? Title(nint hwnd)
     {
@@ -33,7 +28,8 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
             {
                 var count = Native.InternalGetWindowText(hwnd, text, capacity);
                 var error = count == 0 ? Marshal.GetLastPInvokeError() : 0;
-                if (error == 0 && count == 0 && Native.IsWindow(hwnd) == 0) error = 1400;
+                // A destroyed window has no title to read; the caller sees it gone.
+                if (count == 0 && Native.IsWindow(hwnd) == 0) return null;
                 ReadStatus("window_title", "InternalGetWindowText", error);
                 if (error != 0) return null;
                 if (count < capacity - 1) return new string(text, 0, count);
@@ -51,7 +47,8 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
     {
         if (Native.GetWindowThreadProcessId(hwnd, out var pid) == 0)
         {
-            ReadStatus("applications", "GetWindowThreadProcessId", Marshal.GetLastPInvokeError());
+            var error = Marshal.GetLastPInvokeError();
+            if (Native.IsWindow(hwnd) != 0) ReadStatus("applications", "GetWindowThreadProcessId", error);
             return 0;
         }
         ReadStatus("applications", "GetWindowThreadProcessId", 0);

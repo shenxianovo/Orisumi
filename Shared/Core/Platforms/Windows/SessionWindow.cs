@@ -1,18 +1,23 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 
-namespace Orisumi.Supervisor;
+namespace Orisumi.Core;
 
+// Processes that load user32 get no CTRL_SHUTDOWN_EVENT at logoff or shutdown, only these messages, and may be
+// terminated as soon as WM_ENDSESSION returns. `ending` runs on the window thread and returns once the process
+// has finished what it must write.
 internal sealed class SessionWindow : IDisposable
 {
     private readonly Thread thread;
     private readonly TaskCompletionSource<nint> created = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly string title;
     private readonly Action ending;
     private readonly WindowProcedure procedure;
     private nint original;
 
-    internal SessionWindow(Action ending)
+    internal SessionWindow(string title, Action ending)
     {
+        this.title = title;
         this.ending = ending;
         procedure = Handle;
         thread = new Thread(Pump) { IsBackground = true, Name = "Orisumi session messages" };
@@ -22,7 +27,7 @@ internal sealed class SessionWindow : IDisposable
 
     private void Pump()
     {
-        var window = CreateWindowExW(0, "STATIC", "Orisumi Capture", 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        var window = CreateWindowExW(0, "STATIC", title, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         if (window == 0) { created.SetException(new Win32Exception(Marshal.GetLastPInvokeError())); return; }
         try
         {

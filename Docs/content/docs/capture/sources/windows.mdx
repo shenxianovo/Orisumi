@@ -11,10 +11,10 @@ description: 前台应用、窗口、输入、离开、屏幕与会话。
 | --- | --- |
 | `process_instances` | 进程：`pid`、创建时间 `created_at_filetime`（和 pid 一起区分 pid 复用）、`executable_path`、`aumid`（打包应用的 AppUserModelID，没有为 `''`）、`app_name`（文件版本信息）、`is_elevated`。都是不变属性，读不到为 NULL，之后可以补上 |
 | `running_app_observations` / `taskbar_window_observations` / `taskbar_app_intervals` | 进程存在（初值、出现、退出）／是否有任务栏式窗口的变化／有任务栏窗口的区间，对应 macOS 的激活策略 |
-| `foreground_app_events` / `foreground_app_history` | 前台应用的初值和切换；`has_app=0` 没有前台窗口，NULL 读不到 |
+| `foreground_app_events` / `foreground_app_history` | 前台应用的初值和切换；`has_app=0` 没有前台窗口 |
 | `window_focus_instances` / `focused_window_events` / `window_title_observations` / `window_history` | 同 macOS。焦点是前台顶层窗口，`hwnd` 在窗口生命期内稳定，销毁后可能被复用；每次重新获得焦点是新的一段 |
 
-只记人摆出来的应用：进程第一次被看到时有任务栏式顶层窗口（可见、非工具窗口、未被 DWM 隐藏、无所有者或带 `WS_EX_APPWINDOW`），或进入过前台。前台取 `EVENT_SYSTEM_FOREGROUND`；前台是 `ApplicationFrameHost.exe` 时归到它子窗口 `Windows.UI.Core.CoreWindow` 的进程。标题取 `EVENT_OBJECT_NAMECHANGE`，每 60 秒核对，用 `InternalGetWindowText` 读：它不向目标进程发消息，目标卡死时不会卡住采集。任务栏状态在窗口显示、隐藏、销毁时和每秒核对。
+只记人摆出来的应用：进程第一次被看到时有任务栏式顶层窗口（可见、非工具窗口、未被 DWM 隐藏、无所有者或带 `WS_EX_APPWINDOW`），或进入过前台。前台取 `EVENT_SYSTEM_FOREGROUND`，窗口在读到之前或读的途中已销毁时重读一次前台，仍是已销毁的窗口就记没有前台窗口，不算读取失败；前台是 `ApplicationFrameHost.exe` 时归到它子窗口 `Windows.UI.Core.CoreWindow` 的进程；商店应用刚启动时这个子窗口还没挂上，先记成 `ApplicationFrameHost.exe`，下一次每秒核对时改正。标题取 `EVENT_OBJECT_NAMECHANGE`，每 60 秒核对，用 `InternalGetWindowText` 读：它不向目标进程发消息，目标卡死时不会卡住采集。任务栏状态在窗口显示、隐藏、销毁时和每秒核对。
 
 ## 输入和离开
 
@@ -24,7 +24,7 @@ description: 前台应用、窗口、输入、离开、屏幕与会话。
 | `mouse_button_events` | 按钮按下或松开：按钮（0 左、1 右、2 中、3 X1、4 X2）、读到时的光标位置，单位是虚拟屏幕的物理像素 |
 | `afk_events` | active、idle 的初值和变化 |
 
-输入用 Raw Input（`RIDEV_INPUTSINK`，前台是别的窗口时也收得到），只记键码和按钮，不记输入的文字。离开读 `GetLastInputInfo`（整个会话的最后输入，每秒一次），离开状态下一有输入立即重读。`GetLastInputInfo` 和 WinEvent 的时间按 `GetTickCount64` 对齐：.NET 11 的 `Environment.TickCount64` 在 Windows 上不含睡眠时间。
+输入用 Raw Input（`RIDEV_INPUTSINK`，前台是别的窗口时也收得到），只记键码和按钮，不记输入的文字。提权窗口在前台时收不到输入（标题和进程照常读得到），这段时间没有按键不代表没打字。离开读 `GetLastInputInfo`（整个会话的最后输入，每秒一次），离开状态下一有输入立即重读。`GetLastInputInfo` 和 WinEvent 的时间按 `GetTickCount64` 对齐：.NET 11 的 `Environment.TickCount64` 在 Windows 上不含睡眠时间。
 
 ## 屏幕、会话和时间
 
