@@ -20,6 +20,7 @@ description: Windows 的开发方式、已在真机核实的事实，以及发�
 | 浏览器端口 | 不提权的进程可以用 `HttpListener` 监听 `http://127.0.0.1:<端口>/`，接收端不用改 |
 | 界面语言 | 桌面会话 zh-CN，SSH 会话 en-US |
 | 路径 | `C:\Users\shenx\AppData` 是指向 `E:\Users\shenx\AppData` 的符号链接 |
+| GitHub | SSH 会话没有代理变量，直连 GitHub 时断时续；`git`、`gh`、`update` 前设 `HTTPS_PROXY=http://127.0.0.1:7897`。`gh` 的登录存为明文（`--insecure-storage`），因为 SSH 会话读不到凭据管理器 |
 
 ## 开发循环
 
@@ -42,10 +43,8 @@ description: Windows 的开发方式、已在真机核实的事实，以及发�
 | 1（已完成） | 托管、停止事件、Windows 安装、命令转发、`deploy`；Claude、Codex、浏览器上线 | 从 SSH `deploy` 后采集器在 session 1 运行；强杀后 10 秒内恢复；中文桌面会话里不提权 `capture stop`/`start` 正常，运行以 `completed` 结束；更新一个采集器时其余 PID 不变 |
 | 2（已完成） | `Collectors/Windows`，`day` 读 Windows | 开发实例真实运行；Windows 的库导出到 Mac 后，`day` 读出两台设备 |
 | 3（已完成） | 托盘 | 从 SSH 部署后托盘出现在桌面会话；只改宿主的部署后 25 秒内换成新程序且只有一个；重复启动不多开；图标和菜单符合 [GUI](./release.mdx#gui)；从菜单停止后各运行以 `completed` 结束，再启动正常；重启 `explorer.exe` 后图标恢复 |
-| 4 | Windows 发布与生产实例 | 发布、安装、`update` 一次 |
+| 4（已完成） | Windows 发布与生产实例 | 发布、安装、`update` 一次 |
 | 5 | 音频和摄像头 | 只增不改地加表 |
-
-阶段 4 已发布 v5.2.0、v5.3.0（只含 win-x64），2026-11-29 在 `windows-pc` 上从 SSH 首次安装 v5.3.0：五个组件、托盘和托管进程都在桌面会话，Chrome 和 Edge 加载了生产扩展，桌面里新开的终端能用 `orisumi`，`orisumi update` 连 GitHub 选中 v5.3.0。还差一次带改动的 `update`，下次发版时做。v5.2.0 的宿主在 `C:\Users\shenx\AppData` 这类符号链接下解不了包，不要装它。
 
 注销或关机后各来源的运行是否以 `completed` 结束还没验证（见下表“注销与关机”），下次注销或关机时检查开发和生产两个实例。
 
