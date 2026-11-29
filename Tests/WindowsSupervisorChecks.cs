@@ -81,6 +81,7 @@ try
     Set("fixture", null);
     await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
     Check(host.ExitCode == 0 && !files.Alive() && files.Status().Count == 0, "empty desired set exits cleanly");
+    await CheckExtractThroughSymlink();
     await CheckCaptureTask();
     await CheckStopEventCallbackMayDispose();
     await CheckSessionEndRecordsStop();
@@ -93,6 +94,23 @@ finally
     host?.Dispose();
     SqliteConnection.ClearAllPools();
     temp.Delete(true);
+}
+
+// windows-pc's %TEMP% sits under a directory symlink, and tar.exe refuses to extract through one.
+async Task CheckExtractThroughSymlink()
+{
+    var real = temp.CreateSubdirectory("extract real").FullName;
+    var link = Path.Combine(temp.FullName, "extract link");
+    Directory.CreateSymbolicLink(link, real);
+    var archive = Path.Combine(temp.FullName, "package.tar.gz");
+    var source = temp.CreateSubdirectory("package source");
+    File.WriteAllText(Path.Combine(source.FullName, "manifest.json"), "{}");
+    await using (var file = File.Create(archive))
+    await using (var gzip = new System.IO.Compression.GZipStream(file, System.IO.Compression.CompressionLevel.Fastest))
+        await System.Formats.Tar.TarFile.CreateFromDirectoryAsync(source.FullName, gzip, includeBaseDirectory: false);
+    var destination = Directory.CreateDirectory(Path.Combine(link, "release")).FullName;
+    await new WindowsInstallation(instance).ExtractPackage(archive, destination, default);
+    Check(File.ReadAllText(Path.Combine(real, "release", "manifest.json")) == "{}", "extracts a package through a directory symlink");
 }
 
 // A cancellation continuation can run on the stop-event callback and reach CaptureLifetime.Dispose there,
