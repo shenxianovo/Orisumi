@@ -121,7 +121,7 @@ v5/host/Orisumi.app/Contents/MacOS/orisumi --store ~/Library/Application\ Suppor
 | 更新已有采集器 | 原先已加载的按新 `describe` 参数重启，已停用的保持停止 |
 | 新增采集器 | 实例原先有任一采集任务已加载时启动 |
 
-组件和启动配置全部应用成功后才替换 `app/manifest.json`。中途失败会换回旧组件，恢复已动过的启动配置和加载状态。安装也会写入生产命令（macOS 链接到 `~/.local/bin`；Windows 把 `<存储>\app\host` 加进用户 `Path` 并广播 `WM_SETTINGCHANGE`，桌面里新开的终端生效；从 SSH 安装时广播到不了桌面会话，要重新登录；不用链接，因为从链接启动时 `AppContext.BaseDirectory` 是链接所在目录，找不到实例）、GUI 的登录项，以及浏览器扩展的 `config.json`（实例名和端口）和扩展名后缀 `(<名字>)`。
+组件和启动配置全部应用成功后才替换 `app/manifest.json`。中途失败会换回旧组件，恢复已动过的启动配置和加载状态。安装也会写入生产命令（macOS 链接到 `~/.local/bin`；Windows 把 `<存储>\app\host` 加进用户 `Path` 并广播 `WM_SETTINGCHANGE`，桌面里新开的终端生效；从 SSH 安装时广播到不了桌面会话，要用一次性的 `Interactive` 计划任务在桌面会话里再广播一次（或重新登录）；不用链接，因为从链接启动时 `AppContext.BaseDirectory` 是链接所在目录，找不到实例）、GUI 的登录项，以及浏览器扩展的 `config.json`（实例名和端口）和扩展名后缀 `(<名字>)`。
 
 `capture start` 用各采集器 `describe` 给出的参数，把它们装成 LaunchAgent 并启动；已在运行的先停掉。`capture` 命令只管采集器，不动 GUI。所有 LaunchAgent 都标明属于实例的 bundle ID，系统设置的「登录项」里列在对应 app 下。它们在登录时启动，退出后 10 秒重启。`capture stop` 停掉并删除它们，每次运行以 `completed` 结束。日志在 `logs/<来源>.{out,err}.log`。
 

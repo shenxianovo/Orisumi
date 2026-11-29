@@ -45,14 +45,9 @@ description: Windows 的开发方式、已在真机核实的事实，以及发�
 | 4 | Windows 发布与生产实例 | 发布、安装、`update` 一次 |
 | 5 | 音频和摄像头 | 只增不改地加表 |
 
-阶段 4 的代码已完成（发布可以只发一个平台、追加到已有 tag，`update` 只看含本平台包的发布，首次安装和用户 `Path`，见[发布](./release.mdx#发布)和[更新](./release.mdx#更新)），待在 `windows-pc` 上实际验收：
+阶段 4 已发布 v5.2.0、v5.3.0（只含 win-x64），2026-11-29 在 `windows-pc` 上从 SSH 首次安装 v5.3.0：五个组件、托盘和托管进程都在桌面会话，Chrome 和 Edge 加载了生产扩展，桌面里新开的终端能用 `orisumi`，`orisumi update` 连 GitHub 选中 v5.3.0。还差一次带改动的 `update`，下次发版时做。v5.2.0 的宿主在 `C:\Users\shenx\AppData` 这类符号链接下解不了包，不要装它。
 
-1. 修好 `windows-pc` 上 `gh` 的登录：用户环境变量 `GITHUB_TOKEN` 和默认账号的 token 都已失效（2026-11-29）。
-2. 在 Windows 检出切到与 `origin/main` 相同的 `main`，`deploy` 后 `release`。
-3. 在桌面会话里按[更新](./release.mdx#更新)首次安装（从 SSH 装，`Path` 要重新登录才生效），`capture start`，在 Chrome 和 Edge 加载打印出的扩展路径；新开终端确认 `orisumi` 可用。
-4. 之后再发一版，`orisumi update` 一次。
-
-注销或关机后各来源的运行是否以 `completed` 结束还没验证（见下表“注销与关机”），生产实例装上后会照常采集，下次注销或关机时一并检查。
+注销或关机后各来源的运行是否以 `completed` 结束还没验证（见下表“注销与关机”），下次注销或关机时检查开发和生产两个实例。
 
 ## 已知要改的代码与待验证
 
