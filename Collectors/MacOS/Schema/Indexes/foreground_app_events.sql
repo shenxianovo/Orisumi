@@ -1,0 +1,1 @@
+CREATE INDEX foreground_app_events_by_time ON foreground_app_events(observed_at_utc_ms);

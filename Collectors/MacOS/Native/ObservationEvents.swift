@@ -79,6 +79,7 @@ private func nullable<T>(_ value: T?) -> Any {
 // Handles and observation order are local to this stream. The receiver owns events identities.
 final class ObservationEvents {
     private let send: (Data) throws -> Void
+    private let inputEncoder = JSONEncoder()
     private var pending = Data()
     private var nextInput: Int64 = 0
     private var nextHandle: Int64 = 0
@@ -100,10 +101,14 @@ final class ObservationEvents {
         pending.removeAll(keepingCapacity: true)
     }
 
-    private func emit(_ type: String, at time: Date, input: Int64? = nil, _ fields: [String: Any]) throws {
+    private func emit(_ type: String, at time: Date, _ fields: [String: Any]) throws {
         let event = try JSONSerialization.data(withJSONObject: fields.merging([
-            "type": type, "at": utcMilliseconds(time), "input": nullable(input),
+            "type": type, "at": utcMilliseconds(time),
         ]) { _, header in header })
+        try append(event)
+    }
+
+    private func append(_ event: Data) throws {
         guard pending.count + event.count < ObservationPipe.capacity else { throw ObservationPipe.Failure.backpressure }
         if !pending.isEmpty { pending.append(44) }
         pending.append(event)
@@ -242,23 +247,39 @@ final class ObservationEvents {
         try emit("audio_link", at: Date(), ["instance": instance, "application": application])
     }
 
+    private struct InputStart: Encodable {
+        let type = "input_start"
+        let at, input: Int64
+    }
+
+    private struct Press: Encodable {
+        let type = "keyboard"
+        let at, input, key, modifiers: Int64
+        let released: Int64?
+    }
+
+    private struct Mouse: Encodable {
+        let type = "mouse"
+        let kind: String
+        let at, input, button: Int64
+        let x, y: Double
+    }
+
     func reserveInput(at time: Date) throws -> Int64 {
         nextInput += 1
-        try emit("input_start", at: time, input: nextInput, [:])
+        try append(inputEncoder.encode(InputStart(at: utcMilliseconds(time), input: nextInput)))
         return nextInput
     }
 
     func appendInputBatch(_ observations: [InputObservation]) throws {
         for observation in observations {
+            let at = utcMilliseconds(observation.observedAt)
             switch observation.event {
             case let .keyboardPress(press):
-                try emit("keyboard", at: observation.observedAt, input: observation.token, [
-                    "released": nullable(press.releasedAt.map(utcMilliseconds)), "key": press.keyCode, "modifiers": press.modifiersAtPress,
-                ])
+                try append(inputEncoder.encode(Press(at: at, input: observation.token, key: press.keyCode,
+                    modifiers: press.modifiersAtPress, released: press.releasedAt.map(utcMilliseconds))))
             case let .mouse(kind, x, y, button):
-                try emit("mouse", at: observation.observedAt, input: observation.token, [
-                    "kind": kind, "x": x, "y": y, "button": button,
-                ])
+                try append(inputEncoder.encode(Mouse(kind: kind, at: at, input: observation.token, button: button, x: x, y: y)))
             }
         }
     }

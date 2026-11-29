@@ -28,6 +28,7 @@ internal sealed class BrowserDatabase : IDisposable
                 INSERT INTO browser_runs(run_id,browser,profile_id,browser_session,extension_version)
                 VALUES($p0,'chrome',$p1,$p2,$p3)
                 """, run, profile, browserSession, hello.ExtensionVersion);
+            TabDatabase.TrackOpenTabs(command);
             command.Execute("INSERT OR IGNORE INTO _history_cursors VALUES($p0,$p1,$p1,$p1)", profile, now);
         }, lockIdentity: profile);
     }
@@ -126,7 +127,7 @@ internal sealed class BrowserDatabase : IDisposable
             """, profile, queue, sequence);
 
     internal Reply PollHistory(long now) =>
-        writer.Run((command, _) => new Reply(History: HistoryDatabase.Next(command, profile, now)), confirm: false);
+        writer.Run((command, _) => new Reply(History: HistoryDatabase.Next(command, profile, now)), confirm: false, deferred: true);
 
     internal void SnapshotTimeout(long started) => writer.Run((command, run) =>
         command.Execute("""

@@ -134,12 +134,18 @@ try
         "an interruption ends held keys without a release and pauses the input channel");
     Check(Number("SELECT COUNT(*) FROM capture_channel_events WHERE channel='applications' AND available=0") == 1 &&
         Number("SELECT COUNT(*) FROM capture_channel_events") > initial, "lock and display transitions do not interrupt applications");
+    observe.ReadProcessStatus(10, "QueryFullProcessImageName", 5);
     source.WithEditor = false; observe.Applications(); observe.Applications(); Save();
     Check(Number("SELECT COUNT(*) FROM running_app_observations WHERE event_kind='disappeared' AND process_instance_id='one'") == 1, "process exit recorded once");
     source.WithEditor = true;
     source.Editor = editor with { Id = "three", Created = 999 };
     observe.Applications(); Save();
     Check(Number("SELECT COUNT(*) FROM process_instances WHERE pid=10") == 2, "PID reuse starts another process instance");
+
+    observe.ReadProcessStatus(10, "QueryFullProcessImageName", 5);
+    Save();
+    Check(Number("SELECT COUNT(*) FROM capture_read_failures WHERE error='QueryFullProcessImageName pid=10: win32=5'") == 2,
+        "a new process reusing a PID reports its own access failure");
 
     var confirmation = Number("SELECT confirmed_until_utc_ms FROM capture_runs");
     var invalid = new Batch(confirmation+1000, [
@@ -152,6 +158,20 @@ try
         Number("SELECT confirmed_until_utc_ms FROM capture_runs") == confirmation &&
         Number("SELECT COUNT(*) FROM capture_read_failures WHERE error LIKE '%UNIQUE%'") == 1, "failed batch rolls back facts and confirmation");
 
+    using (var desktop = new DesktopSource { ProcessStatus = observe.ReadProcessStatus, ForgetFailures = observe.ForgetProcessFailures })
+    {
+        desktop.Report(701, "OpenProcess", 5);
+        desktop.ForgetAbsentProcesses([], foreground: 701);
+        desktop.Report(701, "OpenProcess", 5);
+        Save();
+        Check(Number("SELECT COUNT(*) FROM capture_read_failures WHERE error='OpenProcess pid=701: win32=5'") == 1,
+            "a foreground PID outside the taskbar retains its continuous failure");
+        desktop.ForgetAbsentProcesses([], foreground: 0);
+        desktop.Report(701, "OpenProcess", 5);
+        Save();
+        Check(Number("SELECT COUNT(*) FROM capture_read_failures WHERE error='OpenProcess pid=701: win32=5'") == 2,
+            "a PID absent from both observations can report a new failure");
+    }
     foreach (var method in typeof(Native).GetMethods(BindingFlags.Static | BindingFlags.NonPublic))
     {
         if (method.GetCustomAttribute<LibraryImportAttribute>() is not { } import) continue;

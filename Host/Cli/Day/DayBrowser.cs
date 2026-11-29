@@ -27,18 +27,25 @@ internal sealed class DayBrowser(DayDatabase database, DayTitles titles)
         if (!hasCoverage || !hasObservations || !hasFocus || !hasWindows || runs.Count == 0) yield break;
 
         // Browser coverage records whole gaps. The next snapshot supplies fresh tab facts.
-        var gaps = database.Read("""
+        var gaps = database.Read($"""
             SELECT run_id, started_at_utc_ms, stopped_at_utc_ms
             FROM capture_channel_events
-            WHERE scope='tabs' AND evidence IN ('snapshot_timeout','reconciliation_changed')
+            WHERE run_id IN ({database.RunIds}) AND scope='tabs' AND evidence IN ('snapshot_timeout','reconciliation_changed')
               AND (stopped_at_utc_ms IS NULL OR stopped_at_utc_ms > started_at_utc_ms)
             """, row => (Run: row.GetInt64(0), Start: row.GetInt64(1), End: DayDatabase.Number(row, 2) ?? long.MaxValue))
-            .ToLookup(gap => gap.Run);
+            .GroupBy(gap => gap.Run).ToDictionary(group => group.Key, group =>
+            {
+                var ordered = group.OrderBy(gap => gap.Start).ToArray();
+                var furthestEnd = long.MinValue;
+                var cover = ordered.Select(gap => (gap.Start, End: furthestEnd = Math.Max(furthestEnd, gap.End))).ToArray();
+                return (Starts: cover.Select(gap => gap.Start).ToArray(), Ends: cover.Select(gap => gap.End).ToArray(),
+                    OrderedEnds: ordered.Select(gap => gap.End).Order().ToArray());
+            });
 
         var changes = database.Read($"""
             SELECT o.run_id, o.run_sequence, o.observed_at_utc_ms, w.has_window, f.has_tab, f.tab_key,
                    window.observed_at_utc_ms, active.observed_at_utc_ms, {url}, {title}
-            FROM tab_observations o JOIN active_tab_focus f USING(observation_id)
+            FROM {database.Series("tab_observations")} o JOIN active_tab_focus f USING(observation_id)
             LEFT JOIN tab_observations window ON window.observation_id=f.window_focus_observation_id AND window.run_id=o.run_id
             LEFT JOIN browser_window_focus_events w ON w.observation_id=window.observation_id
             LEFT JOIN tab_observations active ON active.observation_id=f.window_active_observation_id AND active.run_id=o.run_id
@@ -47,8 +54,12 @@ internal sealed class DayBrowser(DayDatabase database, DayTitles titles)
             """, row =>
             {
                 var position = DayDatabase.Position(row);
-                var freshSince = gaps[position.Run].Where(gap => gap.End <= position.At)
-                    .Select(gap => gap.End).DefaultIfEmpty(long.MinValue).Max();
+                var freshSince = long.MinValue;
+                if (gaps.TryGetValue(position.Run, out var gap))
+                {
+                    var next = UpperBound(gap.OrderedEnds, position.At);
+                    if (next > 0) freshSince = gap.OrderedEnds[next - 1];
+                }
                 var windowAt = DayDatabase.Number(row, 6);
                 DayBrowserFocus? focus = null;
                 if (DayDatabase.Number(row, 3) == 1 && windowAt is { } focusedAt && focusedAt >= freshSince)
@@ -63,7 +74,7 @@ internal sealed class DayBrowser(DayDatabase database, DayTitles titles)
 
                 string? FreshText(int index) => DayDatabase.Number(row, index + 1) >= freshSince
                     ? DayDatabase.Text(row, index) : null;
-            });
+            }, bounded: true);
 
         foreach (var span in DayTimeline.Values(database.Day, runs, changes, End))
         {
@@ -75,15 +86,24 @@ internal sealed class DayBrowser(DayDatabase database, DayTitles titles)
 
         long? End(DayPosition position)
         {
-            var end = long.MaxValue;
-            foreach (var gap in gaps[position.Run])
-            {
-                if (gap.End <= position.At) continue;
-                if (gap.Start <= position.At) return null;
-                end = Math.Min(end, gap.Start);
-            }
-            return end;
+            if (!gaps.TryGetValue(position.Run, out var gapsForRun)) return long.MaxValue;
+            var next = UpperBound(gapsForRun.Starts, position.At);
+            if (next > 0 && gapsForRun.Ends[next - 1] > position.At) return null;
+            return next < gapsForRun.Starts.Length ? gapsForRun.Starts[next] : long.MaxValue;
         }
+    }
+
+    private static int UpperBound(long[] values, long value)
+    {
+        var low = 0;
+        var high = values.Length;
+        while (low < high)
+        {
+            var middle = low + (high - low) / 2;
+            if (values[middle] <= value) low = middle + 1;
+            else high = middle;
+        }
+        return low;
     }
 
     private (string Columns, string Join) TabFact(string field)

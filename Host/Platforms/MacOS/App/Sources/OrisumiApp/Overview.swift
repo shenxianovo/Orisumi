@@ -16,12 +16,15 @@ struct Overview: View {
     private var day: DateInterval { Calendar.current.dateInterval(of: .day, for: now)! }
 
     var body: some View {
+        let lanes = Dictionary(uniqueKeysWithValues: status.collectors.map {
+            ($0.name, coverage?.channelLanes(for: $0.name, day: day, now: now) ?? [])
+        })
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                header
+                header(lanes)
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Today").font(.headline)
-                    today
+                    today(lanes)
                 }
                 footer
             }
@@ -33,7 +36,7 @@ struct Overview: View {
 
     // MARK: - Header
 
-    private var header: some View {
+    private func header(_ lanes: [String: [Lane]]) -> some View {
         HStack(alignment: .center, spacing: 14) {
             Image(systemName: status.severity.symbol)
                 .font(.system(size: 30))
@@ -42,7 +45,7 @@ struct Overview: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(status.headline).font(.title2.weight(.semibold))
-                if let explanation {
+                if let explanation = explanation(lanes) {
                     Text(explanation.text)
                         .foregroundStyle(explanation.warning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
                         .lineLimit(2)
@@ -62,15 +65,15 @@ struct Overview: View {
 
     /// The first thing to know beyond the headline: the problem when one source has one,
     /// otherwise a channel that is down although its source is fine.
-    private var explanation: (text: String, warning: Bool)? {
+    private func explanation(_ lanes: [String: [Lane]]) -> (text: String, warning: Bool)? {
         let unhealthy = status.collectors.filter { $0.severity != .ok && $0.severity != .stopped }
         if unhealthy.count == 1 {
             return (unhealthy[0].problemSentences(now: now).joined(separator: " · "), false)
         }
         // A channel's last record only says something about now while its source runs.
-        if unhealthy.isEmpty, let coverage {
+        if unhealthy.isEmpty {
             let down = status.collectors.filter { $0.severity == .ok }.flatMap { collector in
-                coverage.channelLanes(for: collector.name, day: day, now: now).compactMap(\.currentProblem)
+                (lanes[collector.name] ?? []).compactMap(\.currentProblem)
             }
             if down.count == 1 { return (down[0], true) }
             if down.count > 1 { return ("\(down.count) channels unavailable", true) }
@@ -80,11 +83,11 @@ struct Overview: View {
 
     // MARK: - Today
 
-    private var today: some View {
+    private func today(_ channelLanes: [String: [Lane]]) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(status.collectors.enumerated()), id: \.element.id) { index, collector in
                 if index > 0 { Divider().padding(.leading, 30) }
-                let lanes = coverage?.channelLanes(for: collector.name, day: day, now: now) ?? []
+                let lanes = channelLanes[collector.name] ?? []
                 SourceRow(collector: collector, status: status, day: day,
                           marks: coverage?.lane(for: collector.name, day: day, now: now),
                           downChannels: lanes.filter { $0.currentProblem != nil }.count,

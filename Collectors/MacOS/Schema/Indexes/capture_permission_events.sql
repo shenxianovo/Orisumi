@@ -1,0 +1,1 @@
+CREATE INDEX capture_permission_events_by_time ON capture_permission_events(observed_at_utc_ms);

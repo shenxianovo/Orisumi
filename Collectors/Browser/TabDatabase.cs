@@ -7,10 +7,30 @@ namespace Orisumi.Collectors.Browser;
 
 internal static class TabDatabase
 {
+    internal const string LastWindowFocusSql = """
+        SELECT f.has_window,w.window_id FROM browser_window_focus_events f LEFT JOIN browser_windows w USING(window_key)
+        JOIN tab_observations o USING(observation_id) JOIN browser_runs r USING(run_id)
+        WHERE r.profile_id=$p0 AND o.browser_session=$p1 ORDER BY o.observation_id DESC LIMIT 1
+        """;
+
     private sealed record Tab(long Key = 0, bool? Present = null, bool? HasWindow = null,
         int? Window = null, string? Url = null, string? Title = null);
     private readonly record struct Focus(bool? HasTarget, int? Id = null);
     private sealed record Window(long Key = 0, bool? Present = null, Focus? Active = null);
+
+    internal static void TrackOpenTabs(SqliteCommand command)
+    {
+        command.Execute("""
+            CREATE TEMP TABLE open_tabs(tab_key INTEGER PRIMARY KEY, browser_session TEXT NOT NULL);
+            CREATE INDEX temp.open_tabs_by_session ON open_tabs(browser_session);
+            CREATE TEMP TABLE open_sessions(browser_session TEXT PRIMARY KEY);
+            CREATE TEMP TRIGGER tab_presence AFTER INSERT ON main.tab_presence_events BEGIN
+                DELETE FROM open_tabs WHERE tab_key=NEW.tab_key AND NEW.is_present=0;
+                INSERT OR IGNORE INTO open_tabs SELECT tab_key,browser_session FROM tabs
+                    WHERE tab_key=NEW.tab_key AND NEW.is_present=1;
+            END;
+            """);
+    }
 
     internal static void Capture(Observation observation)
     {
@@ -21,10 +41,6 @@ internal static class TabDatabase
         var snapshot = observation.IsSnapshot;
         var tabs = new Dictionary<int, (Tab Before, Tab After)>();
         var windows = new Dictionary<int, (Window Before, Window After)>();
-        const string tabQuery = """
-            SELECT tab_id,tab_key,is_present,has_window,w.window_id,url,title FROM tab_state t
-            LEFT JOIN browser_windows w USING(window_key) WHERE t.profile_id=$p0 AND t.browser_session=$p1
-            """;
         const string windowQuery = """
             SELECT window_id,w.window_key,
               (SELECT is_present FROM window_presence_events f WHERE f.window_key=w.window_key ORDER BY observation_id DESC LIMIT 1),
@@ -35,9 +51,20 @@ internal static class TabDatabase
             LEFT JOIN tabs t USING(tab_key)
             WHERE w.profile_id=$p0 AND w.browser_session=$p1
             """;
-        void ReadTabs(string condition, params object?[] values)
+        void ReadTabs(bool openOnly, string condition, params object?[] values)
         {
-            Bind(command, tabQuery + " " + condition, profile, session, values);
+            if (openOnly && command.Execute("INSERT OR IGNORE INTO open_sessions VALUES($p0)", session) == 1)
+                command.Execute("""
+                    INSERT OR IGNORE INTO open_tabs SELECT tab_key,browser_session FROM tab_state
+                    WHERE profile_id=$p0 AND browser_session=$p1 AND is_present=1
+                    """, profile, session);
+            var source = openOnly
+                ? "open_tabs opened CROSS JOIN tab_state t ON t.tab_key=opened.tab_key AND opened.browser_session=$p1"
+                : "tab_state t";
+            Bind(command, $"""
+                SELECT t.tab_id,t.tab_key,t.is_present,t.has_window,w.window_id,t.url,t.title FROM {source}
+                LEFT JOIN browser_windows w USING(window_key) WHERE t.profile_id=$p0 AND t.browser_session=$p1 {condition}
+                """, profile, session, values);
             using var row = command.ExecuteReader();
             while (row.Read())
             {
@@ -60,7 +87,7 @@ internal static class TabDatabase
         {
             if (!tabs.ContainsKey(id))
             {
-                ReadTabs("AND t.tab_id=$p2", id);
+                ReadTabs(false, "AND t.tab_id=$p2", id);
                 tabs.TryAdd(id, (new(), new()));
             }
             return tabs[id].After;
@@ -78,15 +105,12 @@ internal static class TabDatabase
         void WindowChanged(int id, Window state) => windows[id] = (windows[id].Before, state);
         Focus? LastWindowFocus()
         {
-            Bind(command, """
-                SELECT f.has_window,w.window_id FROM browser_window_focus_events f LEFT JOIN browser_windows w USING(window_key)
-                JOIN tab_observations o USING(observation_id) JOIN browser_runs r USING(run_id)
-                WHERE r.profile_id=$p0 AND o.browser_session=$p1 ORDER BY observation_id DESC LIMIT 1
-                """, profile, session, []);
+            Bind(command, LastWindowFocusSql, profile, session, []);
             using var reader = command.ExecuteReader();
             return reader.Read() ? new(Flag(reader, 0), Number(reader, 1)) : null;
         }
-        var beforeWindowFocus = LastWindowFocus();
+        var beforeWindowFocus = observation.Kind is "snapshot" or "window_created" or "window_removed" or "window_focus_changed"
+            ? LastWindowFocus() : null;
         var windowFocus = beforeWindowFocus;
 
         void ObserveTab(JsonElement value)
@@ -120,7 +144,7 @@ internal static class TabDatabase
         switch (observation.Kind)
         {
             case "snapshot":
-                ReadTabs("AND t.is_present=1");
+                ReadTabs(true, "");
                 ReadWindows("AND (SELECT is_present FROM window_presence_events f WHERE f.window_key=w.window_key ORDER BY observation_id DESC LIMIT 1)=1");
                 foreach (var (id, pair) in tabs.ToArray()) TabChanged(id, pair.After with { Present = false });
                 foreach (var (id, pair) in windows.ToArray()) WindowChanged(id, pair.After with { Present = false, Active = new Focus(false) });
@@ -140,7 +164,7 @@ internal static class TabDatabase
             case "window_removed":
                 var removed = Id(data, "windowId");
                 WindowChanged(removed, GetWindow(removed) with { Present = false, Active = new Focus(false) });
-                ReadTabs("AND t.is_present=1 AND w.window_id=$p2", removed);
+                ReadTabs(true, "AND w.window_id=$p2", removed);
                 foreach (var id in tabs.Keys.ToArray()) Depart(id, removed: true);
                 if (windowFocus?.Id == removed) windowFocus = new Focus(null);
                 break;
@@ -205,14 +229,26 @@ internal static class TabDatabase
             INSERT INTO tab_observations(event_id,browser_session,run_id,run_sequence,observed_at_utc_ms,event_kind)
             VALUES($p0,$p1,$p2,$p3,$p4,$p5) RETURNING observation_id
             """, observation.EventId, session, observation.Run, observation.Sequence, observation.Time, observation.Kind)!;
-        long? WindowKey(int? id) => id is null ? null : (long)command.Scalar("""
-            INSERT INTO browser_windows(profile_id,browser_session,window_id) VALUES($p0,$p1,$p2)
-            ON CONFLICT(profile_id,browser_session,window_id) DO UPDATE SET window_id=excluded.window_id RETURNING window_key
-            """, profile, session, id)!;
-        long? TabKey(int? id) => id is null ? null : (long)command.Scalar("""
-            INSERT INTO tabs(profile_id,browser_session,tab_id) VALUES($p0,$p1,$p2)
-            ON CONFLICT(profile_id,browser_session,tab_id) DO UPDATE SET tab_id=excluded.tab_id RETURNING tab_key
-            """, profile, session, id)!;
+        long? WindowKey(int? id)
+        {
+            if (id is null) return null;
+            if (windows.TryGetValue(id.Value, out var entry) && entry.After.Key != 0) return entry.After.Key;
+            return (long?)command.Scalar("""
+                SELECT window_key FROM browser_windows WHERE profile_id=$p0 AND browser_session=$p1 AND window_id=$p2
+                """, profile, session, id) ?? (long)command.Scalar("""
+                INSERT INTO browser_windows(profile_id,browser_session,window_id) VALUES($p0,$p1,$p2) RETURNING window_key
+                """, profile, session, id)!;
+        }
+        long? TabKey(int? id)
+        {
+            if (id is null) return null;
+            if (tabs.TryGetValue(id.Value, out var entry) && entry.After.Key != 0) return entry.After.Key;
+            return (long?)command.Scalar("""
+                SELECT tab_key FROM tabs WHERE profile_id=$p0 AND browser_session=$p1 AND tab_id=$p2
+                """, profile, session, id) ?? (long)command.Scalar("""
+                INSERT INTO tabs(profile_id,browser_session,tab_id) VALUES($p0,$p1,$p2) RETURNING tab_key
+                """, profile, session, id)!;
+        }
         foreach (var (id, (before, after)) in windows)
         {
             var initial = baseline && after.Present == true;

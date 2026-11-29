@@ -14,13 +14,13 @@ internal static class CaptureStartup
         var programs = await CollectorPrograms.Read(store.Root, token, baseDirectory);
         if (programs.Any(program => program.Description.Name == "browser"))
             ChromeExtension.CheckConfiguration(ChromeExtension.DirectoryFor(instance), instance);
-        await jobs.StopAll(token);
+        await jobs.StopAll(token, programs.Select(program => program.Description.Name));
 
         try
         {
             foreach (var program in programs)
             {
-                var registration = await jobs.Set(program.Description.Name, program.Job(store), token);
+                var registration = await jobs.StartStopped(program.Description.Name, program.Job(store), token);
                 output.WriteLine($"Started {registration}");
             }
         }

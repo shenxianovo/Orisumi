@@ -16,31 +16,44 @@ internal sealed class TranscriptReader(SqliteConnection connection, SqliteTransa
     internal void Read(string projects, IReadOnlyCollection<string>? changedPaths, Observe observe)
     {
         var cursors = LoadCursors();
+        var byIdentity = cursors.ToDictionary(cursor => cursor.File.Identity, StringComparer.Ordinal);
+        var byPath = cursors.ToLookup(cursor => cursor.File.Path, StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         // File order is deterministic; it does not claim a cross-file event order.
         if (changedPaths?.Any(path => !File.Exists(path)) == true) changedPaths = null;
         var files = (changedPaths ?? Directory.EnumerateDirectories(projects)
             .SelectMany(ProjectLogs).ToArray())
             .Order(StringComparer.Ordinal)
-            .Select(path => (Path: path, Identity: JsonlReader.Identify(path))).DistinctBy(file => file.Identity).ToArray();
+            .Select(path =>
+            {
+                using var reader = new JsonlReader(path, stop: stop);
+                return (Path: path, reader.Identity, reader.Length, reader.Modified);
+            }).DistinctBy(file => file.Identity).ToArray();
         // A path replacement may also be a rotation; inspect all paths before reusing its stream identity.
-        if (changedPaths is not null && files.Any(file => !cursors.Any(cursor => cursor.File.Identity == file.Identity)))
+        if (changedPaths is not null && files.Any(file => !byIdentity.ContainsKey(file.Identity)))
         {
             Read(projects, null, observe);
             return;
         }
         var identities = files.Select(file => file.Identity).ToHashSet(StringComparer.Ordinal);
+        using var occurrence = connection.CreateCommand();
+        occurrence.Transaction = transaction;
+        occurrence.CommandText = "SELECT COALESCE(MAX(hash_occurrence),0) FROM source_records WHERE source_id=$id AND record_hash=$hash";
+        var sourceParameter = occurrence.Parameters.Add("$id", SqliteType.Text);
+        var hashParameter = occurrence.Parameters.Add("$hash", SqliteType.Text);
         foreach (var file in files)
         {
             stop.ThrowIfCancellationRequested();
             var path = file.Path;
-            using var reader = new JsonlReader(path, stop: stop);
-            var identity = reader.Identity;
-            if (identity != file.Identity) throw new IOException($"Claude transcript was replaced during enumeration: {path}");
-            var previous = cursors.FirstOrDefault(cursor => cursor.File.Identity == identity)
-                ?? cursors.FirstOrDefault(cursor => cursor.File.Path == path && !identities.Contains(cursor.File.Identity));
+            var identity = file.Identity;
+            var previous = byIdentity.GetValueOrDefault(identity)
+                ?? byPath[path].FirstOrDefault(cursor => !identities.Contains(cursor.File.Identity));
             var sourceId = previous?.SourceId ?? Guid.NewGuid().ToString("N");
             if (!seen.Add(sourceId)) continue;
+            if (previous is { Present: true } && previous.File is var saved && saved.Identity == identity &&
+                saved.Path == path && saved.Length == file.Length && saved.Modified == file.Modified) continue;
+            using var reader = new JsonlReader(path, stop: stop);
+            if (reader.Identity != identity) throw new IOException($"Claude transcript was replaced during enumeration: {path}");
             var plan = reader.Plan(previous?.File);
             string? reason = plan.Resets ? plan.Change.ToString().ToLowerInvariant()
                 : !previous!.Present ? "resumed"
@@ -49,8 +62,12 @@ internal sealed class TranscriptReader(SqliteConnection connection, SqliteTransa
             var occurrences = new Dictionary<string, int>(StringComparer.Ordinal);
             int NextOccurrence(string hash)
             {
-                if (!occurrences.TryGetValue(hash, out var count))
-                    count = plan.Resets ? 0 : Convert.ToInt32(Execute("SELECT COALESCE(MAX(hash_occurrence),0) FROM source_records WHERE source_id=$p0 AND record_hash=$p1", sourceId, hash));
+                if (!occurrences.TryGetValue(hash, out var count) && !plan.Resets)
+                {
+                    sourceParameter.Value = sourceId;
+                    hashParameter.Value = hash;
+                    count = Convert.ToInt32(occurrence.ExecuteScalar());
+                }
                 return occurrences[hash] = count + 1;
             }
             JsonlCursor cursor;

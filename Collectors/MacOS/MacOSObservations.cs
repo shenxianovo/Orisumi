@@ -135,7 +135,7 @@ internal sealed class MacOSObservations
                 command.Execute("""
                     INSERT INTO keyboard_presses(run_id,run_sequence,pressed_at_utc_ms,released_at_utc_ms,key_code,modifiers_at_press)
                     VALUES($p0,$p1,$p2,$p3,$p4,$p5)
-                    """, run, order, at, Number("released"), Number("key"), Number("modifiers"));
+                    """, run, order, at, e.TryGetProperty("released", out _) ? Number("released") : null, Number("key"), Number("modifiers"));
                 break;
             case "mouse":
                 Insert("mouse_button_events", Text("kind"), e.GetProperty("x").GetDouble(), e.GetProperty("y").GetDouble(), Number("button"));
@@ -201,7 +201,6 @@ internal sealed class MacOSObservations
     private static void WriteRow(SqliteCommand command, string table, long run, long order, long at, params object?[] fields)
     {
         object?[] values = [run, order, at, .. fields];
-        var parameters = string.Join(',', Enumerable.Range(0, values.Length).Select(i => $"$p{i}"));
-        command.Execute($"INSERT INTO {table} VALUES({parameters})", values);
+        command.InsertRow(table, values);
     }
 }

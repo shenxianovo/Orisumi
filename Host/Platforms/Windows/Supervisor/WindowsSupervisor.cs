@@ -35,13 +35,10 @@ internal static class WindowsSupervisor
             {
                 var desired = files.Names().Select(name => (Name: name, Bytes: JobFiles.Read(files.Desired(name))))
                     .Where(item => item.Bytes is not null).ToDictionary(item => item.Name, item => item.Bytes!);
-                foreach (var (name, child) in jobs.ToArray())
-                {
-                    if (desired.TryGetValue(name, out var bytes) && JobFiles.Hash(bytes) == child.Hash) continue;
-                    child.Stop().GetAwaiter().GetResult();
-                    jobs.Remove(name);
-                    Publish();
-                }
+                var retiring = jobs.Where(job => !desired.TryGetValue(job.Key, out var bytes) ||
+                    !bytes.AsSpan().SequenceEqual(job.Value.Configuration)).ToArray();
+                Task.WhenAll(retiring.Select(job => job.Value.Stop())).GetAwaiter().GetResult();
+                foreach (var job in retiring) jobs.Remove(job.Key);
                 if (desired.Count == 0) return 0;
                 foreach (var (name, bytes) in desired)
                 {
@@ -50,11 +47,11 @@ internal static class WindowsSupervisor
                     {
                         var spec = JsonSerializer.Deserialize(bytes, JobJson.Default.JobSpec)
                             ?? throw new InvalidDataException($"无效的任务：{name}");
-                        jobs.Add(name, child = new(spec, JobFiles.Hash(bytes)));
+                        jobs.Add(name, child = new(spec, bytes));
                     }
                     child.Reconcile(group);
-                    Publish();
                 }
+                Publish();
             } while (WaitHandle.WaitAny([ending, changed], TimeSpan.FromSeconds(2)) != 0);
             return 0;
         }
@@ -80,13 +77,14 @@ internal static class WindowsSupervisor
         }
     }
 
-    private sealed class Child(JobSpec spec, string hash)
+    private sealed class Child(JobSpec spec, byte[] configuration)
     {
         private Process? process;
         private int? lastExit;
         private long? started;
         private long attempt;
-        internal string Hash => hash;
+        internal byte[] Configuration => configuration;
+        private readonly string hash = JobFiles.Hash(configuration);
         internal JobStatus Status => new(process is null ? "waiting" : "running", process?.Id, lastExit, hash, started);
 
         internal void Reconcile(CollectorJobObject group)

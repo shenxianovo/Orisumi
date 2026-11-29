@@ -1,0 +1,1 @@
+CREATE INDEX user_session_events_by_time ON user_session_events(observed_at_utc_ms);

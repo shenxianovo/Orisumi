@@ -42,6 +42,14 @@ public static partial class ClaudeCollector
             lock (gate) { scan = true; rebind |= bind; }
             signals.Writer.TryWrite(true);
         }
+        bool AffectsTranscripts(string path)
+        {
+            if (path == projects) return true;
+            if (!path.StartsWith(projects + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return false;
+            if (TranscriptReader.IsTranscript(projects, path)) return true;
+            var parts = Path.GetRelativePath(projects, path).Split(Path.DirectorySeparatorChar);
+            return (parts.Length <= 2 || parts is [_, _, "subagents"]) && !File.Exists(path);
+        }
         void Changed(object sender, FileSystemEventArgs change)
         {
             if (change.FullPath != projects && !change.FullPath.StartsWith(projects + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return;
@@ -50,7 +58,8 @@ public static partial class ClaudeCollector
                 if (!TranscriptReader.IsTranscript(projects, change.FullPath)) return;
                 lock (gate) paths.Add(change.FullPath);
             }
-            else { lock (gate) scan = true; }
+            else if (AffectsTranscripts(change.FullPath)) { lock (gate) scan = true; }
+            else return;
             signals.Writer.TryWrite(true);
         }
         void Bind()
@@ -77,7 +86,7 @@ public static partial class ClaudeCollector
             watcher.Renamed += (sender, change) =>
             {
                 Changed(sender, change);
-                if (change.OldFullPath.StartsWith(projects, StringComparison.Ordinal)) RequestScan();
+                if (AffectsTranscripts(change.OldFullPath)) RequestScan();
             };
             watcher.Error += (_, _) => RequestScan(true);
             watcher.EnableRaisingEvents = true;
@@ -91,7 +100,7 @@ public static partial class ClaudeCollector
                 using var reconcile = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                 reconcile.CancelAfter(TimeSpan.FromMinutes(5));
                 try { await signals.Reader.ReadAsync(reconcile.Token); }
-                catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { RequestScan(true); }
+                catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { RequestScan(watcher is null || parentWatcher is null); }
                 await Task.Delay(100, cancellation);
                 while (signals.Reader.TryRead(out _)) { }
                 string[]? changed;

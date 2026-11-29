@@ -40,6 +40,7 @@ final class ApplicationsChannel: CaptureChannel {
     private var frontmostChanged: [(RunningApplication?) -> Void] = []
     private var watches: [Cancel] = []
     private var applications: [AnyHashable: Application] = [:]
+    private var byPID: [pid_t: Application] = [:]
     private var generation = 0
 
     init(source: ApplicationsSource, events: ObservationEvents, failed: @escaping (Error) -> Void) {
@@ -62,7 +63,7 @@ final class ApplicationsChannel: CaptureChannel {
 
     /// The process instance of a running application this channel has recorded, if it is still the same process.
     func observedInstance(pid: pid_t, bundleID: String?) -> String? {
-        guard let entry = applications.values.first(where: { $0.app.pid == pid && $0.metadata.pid == pid }),
+        guard let entry = byPID[pid], entry.app.pid == pid,
               !entry.app.isTerminated, bundleID == nil || bundleID == "" || bundleID == entry.app.bundleID
         else { return nil }
         return entry.instance
@@ -122,6 +123,7 @@ final class ApplicationsChannel: CaptureChannel {
         watches.removeAll()
         for entry in applications.values { entry.policyWatch?() }
         applications.removeAll()
+        byPID.removeAll()
     }
 
     private func record(_ running: [RunningApplication], at observedAt: Date, snapshot: Bool) throws {
@@ -154,15 +156,18 @@ final class ApplicationsChannel: CaptureChannel {
             try events.appendApplicationLifecycle(.disappeared, at: time, app: entry.metadata, instance: instance)
         }
         applications.removeValue(forKey: entry.app.key)
+        byPID.removeValue(forKey: entry.metadata.pid)
     }
 
     private func track(_ app: RunningApplication, at time: Date) throws -> Application {
         if let existing = applications[app.key], matches(app, existing) { return existing }
-        if let previous = applications.values.first(where: { $0.metadata.pid == app.pid || $0.app.key == app.key }) {
+        if let previous = applications[app.key] { try retire(previous, at: time) }
+        if let previous = byPID[app.pid] {
             try retire(previous, at: time)
         }
         let entry = Application(app)
         applications[app.key] = entry
+        byPID[app.pid] = entry
         let generation = self.generation
         entry.policyWatch = app.watchPolicy { [weak self, weak entry] policy in
             let observedAt = Date()

@@ -321,6 +321,54 @@ try
     Equal("/tmp/file", Text(downloads[0], "path"), "latest download path");
     Equal("complete", Text(downloads[0], "state"), "latest download state");
 
+    Fixture("macos", "clock-rollback", hardware, $"""
+        CREATE TABLE capture_runs(run_id INTEGER PRIMARY KEY,started_at_utc_ms,stopped_at_utc_ms,confirmed_until_utc_ms);
+        CREATE INDEX runs_by_start ON capture_runs(started_at_utc_ms);
+        INSERT INTO capture_runs VALUES (1,{from-10},{from+50},NULL),(2,{from-20},{from+70},NULL);
+        CREATE TABLE capture_channel_events(run_id,run_sequence,observed_at_utc_ms,channel,available);
+        CREATE TABLE foreground_app_events(run_id,run_sequence,observed_at_utc_ms,has_app,process_instance_id);
+        INSERT INTO foreground_app_events VALUES (1,1,{from-10},1,'old'),(2,1,{from-20},1,'new');
+        CREATE TABLE process_instances(process_instance_id,app_name,bundle_id);
+        INSERT INTO process_instances VALUES ('old','Old','old'),('new','New','new');
+        CREATE TABLE screen_lock_events(run_id,run_sequence,observed_at_utc_ms);
+        """);
+    var clockPath = Path.Combine(store.Observations("macos"), "clock-rollback.sqlite");
+    using (var clock = new DayDatabase(clockPath, day))
+    using (var empty = new DayDatabase(clockPath, spring))
+    {
+        var device = new DayDevice("clock", true, "macos");
+        new DaySystem(clock, new([]), "macos").ReadInto(device);
+        new DaySystem(empty, new([]), "macos").ReadInto(new("clock", true, "macos"));
+        Equal("new", DayTimeline.Overlay(device.Windows).First().Value.App.Id, "the later run wins after a clock rollback");
+        Check(empty.Missing.SetEquals(clock.Missing) && empty.Missing.Contains("screen_lock_events.is_locked"),
+            "an empty day reports the same missing tables and columns");
+    }
+
+    if (OperatingSystem.IsMacOS())
+    {
+        Fixture("claude", "archived-parent", hardware, """
+            CREATE TABLE sessions(session_id,parent_session_id);
+            INSERT INTO sessions VALUES ('archived-child','inactive'),('inactive','archived-root'),('archived-root',NULL);
+            CREATE TABLE current_sessions(session_id,custom_title,ai_title);
+            INSERT INTO current_sessions VALUES ('archived-root','Archive',NULL);
+            """);
+        Fixture("claude", "only-events", hardware, $"""
+            CREATE TABLE transcript_events(session_id,created_at_utc_ms);
+            INSERT INTO transcript_events VALUES ('archived-child',{from + 1});
+            """);
+        Fixture("claude", "empty", hardware, "CREATE TABLE sessions(session_id,parent_session_id)");
+        var directory = store.Observations("claude");
+        for (var n = 0; n < 260; n++)
+            File.Copy(Path.Combine(directory, "empty.sqlite"), Path.Combine(directory, $"empty-{n}.sqlite"));
+        var limited = await Process.RunAndCaptureTextAsync("/bin/sh", ["-c", "ulimit -n 256 && exec \"$@\"", "day-check",
+            RunProcess.Dotnet, "Host/Cli/bin/Debug/net11.0/orisumi.dll", .. commandLine]);
+        Check(limited.ExitStatus.ExitCode == 0, $"day must release each database before opening the next: {limited.StandardError}");
+        using var result = JsonDocument.Parse(limited.StandardOutput);
+        Check(Rows(result.RootElement, "devices").SelectMany(device => Rows(device, "agent_sessions")).Any(session =>
+            Text(session, "id") == "archived-root" && Text(session, "title") == "Archive"),
+            "a session finds its inactive ancestors and root title in another database");
+    }
+
     foreach (var invalid in new[] {
         """{"rules":[{"field":"tab_title","pattern":"a","replacement":""},{"field":"tab_title","pattern":"[","replacement":""}]}""",
         """{"rules":[{"field":"tab_title","pattern":"a","replacement":""},{"field":"other","pattern":".","replacement":""}]}""",

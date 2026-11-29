@@ -19,6 +19,7 @@ using Orisumi.Core;
 if (args.Length > 1) throw new ArgumentException("Provide at most one Native AOT browser executable.");
 if (args.Length == 1) Fixture.Executable = Path.GetFullPath(args[0]);
 
+FocusQueryPlan();
 WriterFailure();
 WriterConnection();
 WriterCancellation();
@@ -34,6 +35,21 @@ await CorruptDatabase();
 await WebSockets();
 await Termination();
 Console.WriteLine("Browser capture integration checks passed.");
+
+static void FocusQueryPlan()
+{
+    using var fixture = new Fixture();
+    using var writer = new CaptureWriter(fixture.Store, BrowserDatabase.Collector);
+    using var db = fixture.Database();
+    using var query = db.CreateCommand();
+    query.CommandText = "EXPLAIN QUERY PLAN " + TabDatabase.LastWindowFocusSql;
+    query.Parameters.AddWithValue("$p0", "profile");
+    query.Parameters.AddWithValue("$p1", "session");
+    using var rows = query.ExecuteReader();
+    while (rows.Read())
+        if (rows.GetString(3).Contains("TEMP B-TREE", StringComparison.Ordinal))
+            throw new Exception("latest window focus sorts the whole session");
+}
 
 static void WriterFailure()
 {

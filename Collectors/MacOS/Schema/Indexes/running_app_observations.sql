@@ -1,0 +1,1 @@
+CREATE INDEX running_app_observations_by_time ON running_app_observations(observed_at_utc_ms);

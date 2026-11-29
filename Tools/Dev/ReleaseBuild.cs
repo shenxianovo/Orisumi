@@ -7,18 +7,26 @@ internal static class ReleaseBuild
 {
     // Skips components with an installed identity match and writes a release directory only when there is work.
     internal static async Task<ReleaseManifest> Build(string checkout, string destination, string instance, string? version,
-        string[] components, string rid, string dotnet, CancellationToken token, IHostBuilder host, ReleaseManifest? installed = null)
+        string[] components, string rid, string dotnet, CancellationToken token, IHostBuilder host, ReleaseManifest? installed = null,
+        Action<IReadOnlyDictionary<string, string>>? verifyInputs = null)
     {
         var selected = Select(checkout, components, rid);
         var source = await Source(checkout, token);
         var manifest = new ReleaseManifest(version, instance, rid, source,
             new Dictionary<string, ReleaseComponent>(StringComparer.Ordinal));
+        var identities = new Dictionary<string, string>(StringComparer.Ordinal);
+        var projectReferences = new Dictionary<string, string[]>(StringComparer.Ordinal);
         foreach (var (component, project) in selected)
         {
             var root = component == "host" ? "Host" : Path.GetDirectoryName(project)!;
-            var directory = ReleaseManifest.ComponentDirectory(destination, component);
             var roots = component == "host" ? Repository.HostProjects(rid) : [project];
-            var identity = await ComponentIdentity.Read(checkout, root, roots, rid, dotnet, token);
+            identities.Add(component, await ComponentIdentity.Read(checkout, root, roots, rid, dotnet, token, projectReferences));
+        }
+        verifyInputs?.Invoke(identities);
+        foreach (var (component, project) in selected)
+        {
+            var directory = ReleaseManifest.ComponentDirectory(destination, component);
+            var identity = identities[component];
             if (installed?.Platform == rid && installed.Components.GetValueOrDefault(component)?.Identity == identity) continue;
             var informationalVersion = $"{version ?? "dev"}+{identity}";
             await Publish(checkout, directory, component, project, instance, informationalVersion,

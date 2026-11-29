@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace Orisumi.Cli.Day;
 
 internal sealed record DaySession(string Source, string Id, string? Title, string? Cwd, string? Branch,
@@ -16,8 +18,6 @@ internal sealed class DayAgents
 
     internal void ReadClaude(DayDatabase database)
     {
-        ReadMetadata(database, "claude", "sessions", "session_id", "parent_session_id", "current_sessions", ["custom_title", "ai_title"]);
-
         const string table = "transcript_events";
         if (!database.Has(table, "session_id", "created_at_utc_ms")) return;
         var cwd = database.Column(table, "cwd");
@@ -32,8 +32,6 @@ internal sealed class DayAgents
 
     internal void ReadCodex(DayDatabase database)
     {
-        ReadMetadata(database, "codex", "threads", "thread_id", "parent_thread_id", "current_threads", ["name"]);
-
         const string table = "rollout_events";
         if (!database.Has(table, "thread_id")) return;
         var completed = database.Column(table, "completed_at_utc_ms");
@@ -79,8 +77,29 @@ internal sealed class DayAgents
         }
     }
 
+    internal void ReadMetadata(string source, IEnumerable<DayDatabase> databases)
+    {
+        // Parents may have no event today, or live in another database from the same device.
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var ids = sessions.Keys.Where(key => key.Source == source).Select(key => key.Id).ToArray();
+        do
+        {
+            var filter = new JsonArray(ids.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray()).ToJsonString();
+            foreach (var database in databases)
+            {
+                if (source == "claude")
+                    ReadMetadata(database, source, "sessions", "session_id", "parent_session_id", "current_sessions", ["custom_title", "ai_title"], filter);
+                else
+                    ReadMetadata(database, source, "threads", "thread_id", "parent_thread_id", "current_threads", ["name"], filter);
+            }
+            visited.UnionWith(ids);
+            ids = ids.Select(id => sessions.GetValueOrDefault((source, id))?.Parent).OfType<string>()
+                .Where(parent => parent.Length > 0 && !visited.Contains(parent)).Distinct(StringComparer.Ordinal).ToArray();
+        } while (ids.Length > 0);
+    }
+
     private void ReadMetadata(DayDatabase database, string source, string table, string id, string parent,
-        string view, string[] titleColumns)
+        string view, string[] titleColumns, string filter)
     {
         if (!database.Has(table, id)) return;
         var parentColumn = database.Column(table, parent, "s.");
@@ -92,8 +111,9 @@ internal sealed class DayAgents
         var join = hasView ? $"LEFT JOIN {view} t USING({id})" : "";
         foreach (var row in database.Read($"""
             SELECT s.{id}, {parentColumn}, {title}, {cwd}, {branch} FROM {table} s {join}
+            WHERE s.{id} IN (SELECT value FROM json_each($ids))
             """, row => (Id: row.GetString(0), Parent: DayDatabase.Text(row, 1), Title: DayDatabase.Text(row, 2),
-                Cwd: DayDatabase.Text(row, 3), Branch: DayDatabase.Text(row, 4))))
+                Cwd: DayDatabase.Text(row, 3), Branch: DayDatabase.Text(row, 4)), ids: filter))
         {
             var session = Get(source, row.Id);
             session.Parent = row.Parent ?? session.Parent;

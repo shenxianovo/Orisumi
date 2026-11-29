@@ -10,16 +10,19 @@ internal record SavedJob(string Source, bool Registered, bool Supervised, string
 internal interface ICollectorJobs
 {
     Task<IReadOnlyDictionary<string, SavedJob>> Inspect(IEnumerable<string> sources, CancellationToken token);
+    Task<IReadOnlyDictionary<string, SavedJob>> Status(IEnumerable<string> sources, CancellationToken token) => Inspect(sources, token);
     Task<string> Set(string source, JobSpec? desired, CancellationToken token);
+    Task<string> StartStopped(string source, JobSpec spec, CancellationToken token) => Set(source, spec, token);
+    Task StopSources(string[] sources, CancellationToken token) =>
+        Task.WhenAll(sources.Select(source => Set(source, null, token)));
     Task Restore(SavedJob previous, CancellationToken token);
 }
 
 internal static class CollectorJobs
 {
-    internal static async Task StopAll(this ICollectorJobs jobs, CancellationToken token)
+    internal static async Task StopAll(this ICollectorJobs jobs, CancellationToken token, IEnumerable<string>? sources = null)
     {
-        var known = await jobs.Inspect([], token);
-        await Task.WhenAll(known.Values.Where(job => job.Supervised || job.Registered)
-            .Select(job => jobs.Set(job.Source, null, token)));
+        var known = await jobs.Status(sources ?? [], token);
+        await jobs.StopSources(known.Values.Where(job => job.Supervised || job.Registered).Select(job => job.Source).ToArray(), token);
     }
 }

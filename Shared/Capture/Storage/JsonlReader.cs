@@ -28,6 +28,7 @@ public sealed class JsonlReader : IDisposable
     public string Path { get; }
     public string Identity { get; }
     public long Length => length;
+    public long Modified => modified;
 
     public JsonlReader(string path, Func<Stream, Stream>? decodeArchive = null, bool trackCommittedPrefix = false,
         CancellationToken stop = default)
@@ -44,12 +45,6 @@ public sealed class JsonlReader : IDisposable
             modified = File.GetLastWriteTimeUtc(stream.SafeFileHandle).Ticks;
         }
         catch { stream.Dispose(); throw; }
-    }
-
-    public static string Identify(string path)
-    {
-        using var stream = Open(path);
-        return FileIdentity.Of(stream);
     }
 
     public JsonlReadPlan Plan(JsonlCursor? previous, bool reconcile = false, bool wasArchive = false)
@@ -208,14 +203,19 @@ public sealed class JsonlReader : IDisposable
             {
                 var end = Array.IndexOf(buffer, (byte)'\n', begin, count - begin);
                 if (end < 0) { line.Write(buffer, begin, count - begin); break; }
-                line.Write(buffer, begin, end - begin);
+                var bytes = buffer.AsSpan(begin, end - begin);
+                if (line.Length != 0)
+                {
+                    line.Write(bytes);
+                    bytes = line.GetBuffer().AsSpan(0, checked((int)line.Length));
+                }
                 if (committedPrefix is not null)
                 {
-                    committedPrefix.Append(line.GetBuffer().AsSpan(0, checked((int)line.Length)));
+                    committedPrefix.Append(bytes);
                     committedPrefix.Append("\n"u8);
                 }
-                var text = Utf8.GetString(line.GetBuffer(), 0, checked((int)line.Length)).TrimEnd('\r');
-                if (position + end == line.Length && text.StartsWith('\uFEFF')) text = text[1..];
+                var text = Utf8.GetString(bytes).TrimEnd('\r');
+                if (position + end == bytes.Length && text.StartsWith('\uFEFF')) text = text[1..];
                 yield return (text, position + end + 1);
                 line.SetLength(0);
                 begin = end + 1;

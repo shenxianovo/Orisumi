@@ -17,18 +17,14 @@ internal sealed class MacCollectorJobs(Instance instance, SystemLocations locati
             .Select(path => Path.GetFileNameWithoutExtension(path)[instance.CaptureAgentPrefix.Length..])
             .Union(installed.Where(name => name != "host" && Platforms.Runs(name, Platforms.CurrentRid)))
             .Union(sources);
-        var jobs = new Dictionary<string, SavedJob>(StringComparer.Ordinal);
-        foreach (var name in names)
+        var jobs = await Task.WhenAll(names.Select(async name =>
         {
             var path = Launchd.CaptureAgentPlist(instance, locations, name);
             var registration = File.Exists(path) ? File.ReadAllBytes(path) : null;
             var service = Launchd.Service(instance.CaptureAgentLabel(name));
             var details = await Launchd.Print(locations, service, token);
             if (details is null)
-            {
-                jobs.Add(name, new Snapshot(name, registration, false, "not_loaded", null, null));
-                continue;
-            }
+                return new Snapshot(name, registration, false, "not_loaded", null, null);
             var state = Launchd.Field(details, "state") ?? throw new InvalidDataException($"launchctl print {service}: missing state");
             var exit = state == "running" ? null : Launchd.Field(details, "last exit code");
             JsonValue? exitCode = exit switch
@@ -37,9 +33,9 @@ internal sealed class MacCollectorJobs(Instance instance, SystemLocations locati
                 _ when long.TryParse(exit, CultureInfo.InvariantCulture, out var code) => JsonValue.Create(code),
                 _ => JsonValue.Create(exit),
             };
-            jobs.Add(name, new Snapshot(name, registration, true, state, state == "running" ? Launchd.Pid(details) : null, exitCode));
-        }
-        return jobs;
+            return new Snapshot(name, registration, true, state, state == "running" ? Launchd.Pid(details) : null, exitCode);
+        }));
+        return jobs.ToDictionary(job => job.Source, job => (SavedJob)job, StringComparer.Ordinal);
     }
 
     public async Task<string> Set(string source, JobSpec? desired, CancellationToken token)
@@ -47,6 +43,12 @@ internal sealed class MacCollectorJobs(Instance instance, SystemLocations locati
         var path = Launchd.CaptureAgentPlist(instance, locations, source);
         await Launchd.StopAgent(path, locations, token);
         if (desired is null) return instance.CaptureAgentLabel(source);
+        return await StartStopped(source, desired, token);
+    }
+
+    public async Task<string> StartStopped(string source, JobSpec desired, CancellationToken token)
+    {
+        var path = Launchd.CaptureAgentPlist(instance, locations, source);
         token.ThrowIfCancellationRequested();
         Directory.CreateDirectory(instance.Store.Logs);
         Directory.CreateDirectory(locations.Agents);

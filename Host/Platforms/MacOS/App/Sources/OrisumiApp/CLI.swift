@@ -50,7 +50,7 @@ struct CLI: Sendable {
 
     func coverage(from: Date, to: Date) async throws -> Coverage {
         try await decode(Coverage.self, arguments: [
-            "coverage", "--from", from.ISO8601Format(), "--to", to.ISO8601Format(.init(includingFractionalSeconds: true)),
+            "coverage", "--this-host", "--from", from.ISO8601Format(), "--to", to.ISO8601Format(.init(includingFractionalSeconds: true)),
         ])
     }
 
@@ -75,32 +75,27 @@ struct CLI: Sendable {
         let arguments = store + ["capture"] + capture
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result { try Self.call(executable, arguments: arguments) })
+                continuation.resume(with: Result { try Self.call(executable, arguments: arguments, timeout: CaptureAction(rawValue: capture[0]) == nil ? 15 : 90) })
             }
         }
     }
 
-    private static func call(_ executable: URL, arguments: [String]) throws -> Data {
+    static func call(_ executable: URL, arguments: [String], timeout: Int) throws -> Data {
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw CLIError.message("The CLI is missing or is not executable.")
         }
 
         // Files capture both streams without filling a pipe or waiting for a descendant
         // that inherited a descriptor to exit. Keep the output private and short-lived.
-        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("orisumi-app-\(UUID())")
-        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false,
-                                                attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: temporary) }
-        let stdout = temporary.appendingPathComponent("stdout")
-        let stderr = temporary.appendingPathComponent("stderr")
-        try Data().write(to: stdout)
-        try Data().write(to: stderr)
-        let output = try FileHandle(forWritingTo: stdout)
-        let errors = try FileHandle(forWritingTo: stderr)
-        defer {
-            try? output.close()
-            try? errors.close()
+        func outputFile() throws -> FileHandle {
+            guard let file = tmpfile() else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            defer { fclose(file) }
+            let descriptor = dup(fileno(file))
+            guard descriptor >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         }
+        let output = try outputFile()
+        let errors = try outputFile()
 
         let exited = DispatchSemaphore(value: 0)
         let process = Process()
@@ -111,19 +106,47 @@ struct CLI: Sendable {
         process.standardError = errors
         process.terminationHandler = { _ in exited.signal() }
         try process.run()
-        let timedOut = exited.wait(timeout: .now() + 15) == .timedOut
-        if timedOut && process.isRunning {
-            let pid = process.processIdentifier
-            kill(getpgid(pid) == pid ? -pid : pid, SIGKILL)
+        let pid = process.processIdentifier
+        let group = getpgid(pid) == pid
+        let timedOut = exited.wait(timeout: .now() + .seconds(timeout)) == .timedOut
+        if timedOut {
+            if group {
+                func groupExists() -> Bool { kill(-pid, 0) == 0 || errno == EPERM }
+                kill(-pid, SIGTERM)
+                let deadline = ProcessInfo.processInfo.systemUptime + 3
+                while groupExists() && ProcessInfo.processInfo.systemUptime < deadline {
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+                if groupExists() { kill(-pid, SIGKILL) }
+            } else if process.isRunning {
+                kill(pid, SIGTERM)
+                if exited.wait(timeout: .now() + 3) == .timedOut && process.isRunning { kill(pid, SIGKILL) }
+            }
         }
         process.waitUntilExit()
 
         if timedOut || process.terminationStatus != 0 {
-            let error = (try? String(contentsOf: stderr, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cause = timedOut ? "The CLI timed out after 15 seconds." : "The CLI exited with code \(process.terminationStatus)."
+            let error = String(data: try readOutput(errors), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cause = timedOut ? "The CLI timed out after \(timeout) seconds." : "The CLI exited with code \(process.terminationStatus)."
             throw CLIError.message([cause, error].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
         }
-        return try Data(contentsOf: stdout)
+        return try readOutput(output)
+    }
+
+    static func readOutput(_ output: FileHandle) throws -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let count = buffer.withUnsafeMutableBytes {
+                pread(output.fileDescriptor, $0.baseAddress, $0.count, off_t(data.count))
+            }
+            if count == 0 { return data }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw POSIXError(.init(rawValue: errno) ?? .EIO)
+            }
+            data.append(contentsOf: buffer.prefix(count))
+        }
     }
 }
 

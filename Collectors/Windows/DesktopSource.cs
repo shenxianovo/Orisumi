@@ -7,12 +7,25 @@ namespace Orisumi.Collectors.Windows;
 internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
 {
     internal Action<string, string, int> ReadStatus { get; set; } = (_, _, _) => { };
-    private sealed class Tracked(nint handle, uint pid)
+    internal Action<uint, string, int> ProcessStatus { get; set; } = (_, _, _) => { };
+    internal Action<uint> ForgetFailures { get; set; } = _ => { };
+    private readonly HashSet<uint> untrackedFailures = [];
+
+    internal void Report(uint pid, string operation, int error)
+    {
+        ProcessStatus(pid, operation, error);
+        if (error != 0 && !tracked.ContainsKey(pid)) untrackedFailures.Add(pid);
+    }
+
+    private sealed class Tracked(nint handle, uint pid, bool queryAccess)
     {
         internal nint Handle => handle;
+        internal bool IdentityRead;
+        internal bool QueryAccess => queryAccess;
         internal ProcessFacts Facts = new(Guid.NewGuid().ToString("N"), pid, null, null, null, null, null);
     }
 
+    private readonly char[] pathBuffer = new char[32_768];
     private readonly Dictionary<uint, Tracked> tracked = [];
 
     public nint Foreground() => Native.GetForegroundWindow();
@@ -105,13 +118,18 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
                 var pid = ApplicationPid(hwnd);
                 if (pid == 0) continue;
                 var error = styleError != 0 ? styleError : hr;
-                ReadStatus("applications", $"taskbar window pid={pid}", error);
+                Report(pid, "taskbar window", error);
                 if (error == 0)
                 {
                     visible[pid] = true;
                     Track(pid);
                 }
                 else visible.TryAdd(pid, null);
+            }
+            if (untrackedFailures.Count > 0)
+            {
+                var foreground = Foreground();
+                ForgetAbsentProcesses(visible, foreground == 0 ? 0 : ApplicationPid(foreground));
             }
             enumerated = true;
             ReadStatus("applications", "EnumWindows", 0);
@@ -128,15 +146,26 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
         return result;
     }
 
+    internal void ForgetAbsentProcesses(Dictionary<uint, bool?> visible, uint foreground)
+    {
+        foreach (var pid in untrackedFailures.Where(pid => pid != foreground && !visible.ContainsKey(pid)).ToArray())
+        {
+            ForgetFailures(pid);
+            untrackedFailures.Remove(pid);
+        }
+    }
+
     private Tracked? Track(uint pid)
     {
         if (tracked.TryGetValue(pid, out var current) && !RetireIfExited(pid, current)) return current;
         // Keep the live process handle even when its metadata is inaccessible.
         var handle = Native.OpenProcess(0x100000 | 0x1000, 0, pid);
-        if (handle == 0) handle = Native.OpenProcess(0x100000, 0, pid);
-        ReadStatus("applications", $"OpenProcess pid={pid}", handle == 0 ? Marshal.GetLastPInvokeError() : 0);
+        var queryAccess = handle != 0;
+        if (!queryAccess) handle = Native.OpenProcess(0x100000, 0, pid);
+        Report(pid, "OpenProcess", handle == 0 ? Marshal.GetLastPInvokeError() : 0);
         if (handle == 0) return null;
-        var entry = new Tracked(handle, pid);
+        var entry = new Tracked(handle, pid, queryAccess);
+        untrackedFailures.Remove(pid);
         tracked.Add(pid, entry);
         FillIdentity(entry);
         return entry;
@@ -145,15 +174,18 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
     private bool RetireIfExited(uint pid, Tracked entry)
     {
         var wait = Native.WaitForSingleObject(entry.Handle, 0);
-        ReadStatus("applications", $"WaitForSingleObject pid={pid}", wait == uint.MaxValue ? Marshal.GetLastPInvokeError() : 0);
+        Report(pid, "WaitForSingleObject", wait == uint.MaxValue ? Marshal.GetLastPInvokeError() : 0);
         if (wait != 0) return false;
         Native.CloseHandle(entry.Handle);
         tracked.Remove(pid);
+        ForgetFailures(pid);
         return true;
     }
 
     private void FillIdentity(Tracked entry)
     {
+        if (entry.IdentityRead && !entry.QueryAccess) return;
+        entry.IdentityRead = true;
         var p = entry.Facts;
         if (p.Created.HasValue && p.Path != null && p.Aumid != null && p.Name != null && p.Elevated.HasValue) return;
         if (p.Created == null)
@@ -164,9 +196,8 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
         }
         if (p.Path == null)
         {
-            uint size = 32_768;
-            var buffer = new char[size];
-            fixed (char* text = buffer)
+            var size = (uint)pathBuffer.Length;
+            fixed (char* text = pathBuffer)
             {
                 var ok = Native.QueryFullProcessImageName(entry.Handle, 0, text, ref size) != 0;
                 Status("QueryFullProcessImageName", ok ? 0 : Marshal.GetLastPInvokeError());
@@ -220,7 +251,7 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
         }
         entry.Facts = p;
 
-        void Status(string op, int error) => ReadStatus("applications", $"{op} pid={p.Pid}", error);
+        void Status(string op, int error) => Report(p.Pid, op, error);
     }
 
     public Session Session()

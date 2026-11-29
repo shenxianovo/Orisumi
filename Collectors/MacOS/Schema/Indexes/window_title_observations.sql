@@ -1,1 +1,2 @@
 CREATE INDEX window_titles_by_focus ON window_title_observations(focus_id,run_sequence);
+CREATE INDEX window_title_observations_by_time ON window_title_observations(observed_at_utc_ms);

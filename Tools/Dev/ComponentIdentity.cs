@@ -6,8 +6,9 @@ namespace Orisumi.Dev;
 internal static class ComponentIdentity
 {
     internal static async Task<string> Read(string checkout, string componentDirectory, string[] rootProjects, string rid, string dotnet,
-        CancellationToken token)
+        CancellationToken token, Dictionary<string, string[]>? projectReferences = null)
     {
+        projectReferences ??= new(StringComparer.Ordinal);
         var inputs = new HashSet<string>(StringComparer.Ordinal) { Relative(componentDirectory) };
         var projects = new HashSet<string>(StringComparer.Ordinal);
         foreach (var project in rootProjects)
@@ -46,12 +47,17 @@ internal static class ComponentIdentity
                     if (File.Exists(file)) inputs.Add(Relative(file));
                 }
             }
-            var references = await Repository.Query(dotnet, checkout, token,
-                ["msbuild", path, "-nologo", "-p:Configuration=Release", $"-p:RuntimeIdentifier={rid}",
-                    "-p:PublishAot=true", "-getItem:ProjectReference"]);
-            using var json = JsonDocument.Parse(references);
-            foreach (var reference in json.RootElement.GetProperty("Items").GetProperty("ProjectReference").EnumerateArray())
-                await AddProject(reference.GetProperty("FullPath").GetString()!);
+            if (!projectReferences.TryGetValue(path, out var references))
+            {
+                var output = await Repository.Query(dotnet, checkout, token,
+                    ["msbuild", path, "-nologo", "-p:Configuration=Release", $"-p:RuntimeIdentifier={rid}",
+                        "-p:PublishAot=true", "-getItem:ProjectReference"]);
+                using var json = JsonDocument.Parse(output);
+                references = json.RootElement.GetProperty("Items").GetProperty("ProjectReference").EnumerateArray()
+                    .Select(reference => reference.GetProperty("FullPath").GetString()!).ToArray();
+                projectReferences.Add(path, references);
+            }
+            foreach (var reference in references) await AddProject(reference);
         }
 
         string Relative(string path)

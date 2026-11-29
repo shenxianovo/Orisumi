@@ -55,7 +55,8 @@ internal sealed class DaySystem(DayDatabase database, DayTitles titles, string s
         var applications = Channel("applications");
         var windows = Channel("windows");
         var windowTitle = Channel("window_title");
-        foreach (var run in runs.Keys)
+        // Equal clipped starts are resolved by capture order, even if wall time moved backwards.
+        foreach (var run in runs.Keys.Order())
         {
             var apps = DayTimeline.Overlay(DayTimeline.Values(day, runs, foreground[run], applications));
             var focused = DayTimeline.Overlay(DayTimeline.Values(day, runs, focus[run], windows));
@@ -105,9 +106,10 @@ internal sealed class DaySystem(DayDatabase database, DayTitles titles, string s
         var path = windows ? database.Column("process_instances", "executable_path", "p.") : "NULL";
         var columns = hasProcess ? $"e.process_instance_id, {app}, {identifier}, {path}" : "NULL, NULL, NULL, NULL";
         var join = hasProcess ? "LEFT JOIN process_instances p USING(process_instance_id)" : "";
+        if (database.RunIds.Length == 0) return [];
         return database.Read($"""
             SELECT e.run_id, e.run_sequence, e.observed_at_utc_ms, e.has_app, {columns}
-            FROM foreground_app_events e {join}
+            FROM {database.Series(table)} e {join}
             """, row =>
             {
                 var foreground = new Foreground(null, NoApp);
@@ -123,7 +125,7 @@ internal sealed class DaySystem(DayDatabase database, DayTitles titles, string s
                     foreground = new(DayDatabase.Text(row, 4), new(name, id));
                 }
                 return new DayChange<Foreground>(DayDatabase.Position(row), foreground);
-            });
+            }, bounded: true);
     }
 
     private IEnumerable<DayChange<Focus>> ReadFocus()
@@ -134,10 +136,11 @@ internal sealed class DaySystem(DayDatabase database, DayTitles titles, string s
         var hasProcess = id != "NULL" && database.Has("window_focus_instances", "focus_id", "process_instance_id");
         var process = hasProcess ? "f.process_instance_id" : "NULL";
         var join = hasProcess ? "LEFT JOIN window_focus_instances f USING(focus_id)" : "";
+        if (database.RunIds.Length == 0) return [];
         return database.Read($"""
             SELECT e.run_id, e.run_sequence, e.observed_at_utc_ms, e.has_window, {id}, {process}
-            FROM focused_window_events e {join}
+            FROM {database.Series(table)} e {join}
             """, row => new DayChange<Focus>(DayDatabase.Position(row),
-                new(DayDatabase.Number(row, 3), DayDatabase.Text(row, 4), DayDatabase.Text(row, 5))));
+                new(DayDatabase.Number(row, 3), DayDatabase.Text(row, 4), DayDatabase.Text(row, 5))), bounded: true);
     }
 }

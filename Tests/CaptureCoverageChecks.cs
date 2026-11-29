@@ -59,6 +59,16 @@ try
         "query never creates missing source databases");
     Console.WriteLine("PASS: coverage bounds, missing sources, copied source without a collector, database hosts, several databases and unconfirmed intervals");
 
+    Coverage("browser", "11111111111111111111111111111111", "('tabs','snapshot',1000,2000,'read','foreign')", "other-hardware");
+    using var local = new StringWriter();
+    Orisumi.Cli.Capture.CaptureCoverage.Write(store.Root, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1),
+        ["browser"], local, thisHost: true);
+    using var filtered = JsonDocument.Parse(local.ToString());
+    var browser = filtered.RootElement.GetProperty("sources").EnumerateArray()
+        .Where(source => source.GetProperty("source").GetString() == "browser").ToArray();
+    Check(browser.Length == 1 && browser[0].GetProperty("status").GetString() == "no_database" &&
+        browser[0].GetProperty("database").ValueKind == JsonValueKind.Null, "remote-only browser needs a local no_database row");
+
     void Coverage(string source, string databaseId, string rows, string? hardwareUuid = null)
     {
         var directory = Directory.CreateDirectory(store.Observations(source));

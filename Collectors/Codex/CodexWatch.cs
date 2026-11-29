@@ -15,6 +15,9 @@ public static partial class CodexCollector
         var changes = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
         FileSystemWatcher? watcher = null;
         var interrupted = 0;
+        var gate = new Lock();
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        var scan = false;
 
         bool IsSource(string path)
         {
@@ -25,7 +28,13 @@ public static partial class CodexCollector
         }
         void Changed(object sender, FileSystemEventArgs change)
         {
-            if (IsSource(change.FullPath)) changes.Writer.TryWrite(true);
+            if (!IsSource(change.FullPath)) return;
+            lock (gate)
+            {
+                if (change.ChangeType == WatcherChangeTypes.Changed && IsRollout(change.FullPath)) paths.Add(change.FullPath);
+                else if (!Path.GetRelativePath(source, change.FullPath).StartsWith("state_5.sqlite", StringComparison.Ordinal)) scan = true;
+            }
+            changes.Writer.TryWrite(true);
         }
         void Interrupt()
         {
@@ -67,7 +76,9 @@ public static partial class CodexCollector
                         watcher.Changed += Changed; watcher.Created += Changed; watcher.Deleted += Changed;
                         watcher.Renamed += (_, change) =>
                         {
-                            if (IsSource(change.OldFullPath) || IsSource(change.FullPath)) changes.Writer.TryWrite(true);
+                            if (!IsSource(change.OldFullPath) && !IsSource(change.FullPath)) return;
+                            lock (gate) scan = true;
+                            changes.Writer.TryWrite(true);
                         };
                         watcher.Error += (_, _) => Interrupt();
                         watcher.EnableRaisingEvents = true;
@@ -78,13 +89,21 @@ public static partial class CodexCollector
                 reconcile |= clock.GetElapsedTime(lastReconciled, started) >= reconcileInterval;
                 try
                 {
-                    Console.WriteLine(Capture(store, writer, source, reconcile, cancellation));
+                    string[]? changed;
+                    lock (gate)
+                    {
+                        changed = reconcile || scan ? null : paths.ToArray();
+                        paths.Clear();
+                        scan = false;
+                    }
+                    Console.WriteLine(Capture(store, writer, source, reconcile, cancellation, changed));
                     if (reconcile) lastReconciled = started;
                     reconcile = false;
                 }
                 catch (IOException error)
                 {
                     failed = true;
+                    lock (gate) scan = true;
                     Console.Error.WriteLine($"Codex capture failed: {error.Message}");
                 }
                 using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellation);

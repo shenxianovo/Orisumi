@@ -7,7 +7,7 @@ namespace Orisumi.Cli.Capture;
 
 internal static class CaptureCoverage
 {
-    internal static void Write(string store, DateTimeOffset from, DateTimeOffset to, IEnumerable<string> installed, TextWriter output)
+    internal static void Write(string store, DateTimeOffset from, DateTimeOffset to, IEnumerable<string> installed, TextWriter output, bool thisHost = false)
     {
         if (from >= to) throw new ArgumentException("--from 必须早于 --to。");
         using var bytes = new MemoryStream();
@@ -20,16 +20,16 @@ internal static class CaptureCoverage
         var host = HostIdentity.Read();
         foreach (var source in location.Sources().Union(installed).Order(StringComparer.Ordinal))
         {
-            var paths = location.Databases(source);
-            if (paths.Count == 0) WriteSource(source, null);
-            foreach (var path in paths) WriteSource(source, path);
+            var matched = false;
+            foreach (var path in location.Databases(source)) matched |= WriteSource(source, path);
+            if (!matched) WriteSource(source, null);
         }
         json.WriteEndArray();
         json.WriteEndObject();
         json.Flush();
         output.WriteLine(Encoding.UTF8.GetString(bytes.GetBuffer(), 0, (int)bytes.Length));
 
-        void WriteSource(string source, string? path)
+        bool WriteSource(string source, string? path)
         {
             using var database = path is null ? null : new SqliteConnection(new SqliteConnectionStringBuilder
             {
@@ -37,6 +37,7 @@ internal static class CaptureCoverage
             }.ToString());
             database?.Open();
             var databaseHost = database is null ? null : DatabaseHost.Read(database);
+            if (thisHost && databaseHost?.IsThisHost(host) == false) return false;
             json.WriteStartObject();
             json.WriteString("source", source);
             json.WriteString("database", Path.GetFileNameWithoutExtension(path));
@@ -48,6 +49,7 @@ internal static class CaptureCoverage
             if (database is not null) Query(json, database, from, to);
             json.WriteEndArray();
             json.WriteEndObject();
+            return true;
         }
     }
 

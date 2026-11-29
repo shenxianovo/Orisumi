@@ -59,6 +59,7 @@ final class InputChannel: CaptureChannel {
     private var idleTimer: CFRunLoopTimer?
     private var tap: InputTap?
     private var flushTimer: Timer?
+    private var flushEpoch = Date()
     private var pending: [InputObservation] = []
     private var keyboard = KeyboardPressAccumulator()
     private var listening = false
@@ -84,6 +85,7 @@ final class InputChannel: CaptureChannel {
         try events.appendChannel("afk", available: false, reason: reason)
         if tap != nil {
             pending.append(contentsOf: keyboard.interrupt())
+            scheduleFlush()
             _ = tap?.setEnabled(false)
             try events.appendChannel("input", available: false, reason: reason)
         }
@@ -140,12 +142,7 @@ final class InputChannel: CaptureChannel {
             return
         }
         self.tap = tap
-        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            do { try self.flush() } catch { self.closeTap(); self.failed(error) }
-        }
-        flushTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
+        flushEpoch = Date()
         try events.appendChannel("input", available: true, reason: "listener_started")
         reportedTapFailure = false
         try sampleAFK()
@@ -176,6 +173,7 @@ final class InputChannel: CaptureChannel {
             do {
                 try events.appendChannel("input", available: false, reason: "tap_interrupted")
                 pending.append(contentsOf: keyboard.interrupt())
+                scheduleFlush()
                 resetIdle()
                 try sampleAFK()
                 if tap.setEnabled(true) {
@@ -214,6 +212,21 @@ final class InputChannel: CaptureChannel {
             return
         }
         pending.append(observation)
+        scheduleFlush()
+    }
+
+    // Flush on the listener's original 0.2s grid. An empty queue needs no wakeup.
+    private func scheduleFlush() {
+        guard flushTimer == nil, !pending.isEmpty else { return }
+        let interval = 0.2
+        let tick = (floor(Date().timeIntervalSince(flushEpoch) / interval) + 1) * interval
+        let timer = Timer(fire: flushEpoch.addingTimeInterval(tick), interval: 0, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.flushTimer = nil
+            do { try self.flush() } catch { self.closeTap(); self.failed(error) }
+        }
+        flushTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func activity() {

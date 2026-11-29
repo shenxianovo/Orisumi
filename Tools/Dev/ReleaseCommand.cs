@@ -52,20 +52,13 @@ internal static class ReleaseCommand
         try
         {
             var directory = Directory.CreateDirectory(Path.Combine(temporary.FullName, "release")).FullName;
-            var release = await ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), [], rid, dotnet, token, host);
+            var release = await ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), [], rid, dotnet, token, host,
+                verifyInputs: identities => VerifyDev(identities));
             if (release.Source != source || await ReleaseBuild.Source(checkout, token) != source)
                 throw new InvalidDataException("构建期间工作树或 HEAD 发生变化，请重新运行 release。");
 
-            Instance dev;
-            try { dev = DevInstance.Open(devRoot); }
-            catch (FileNotFoundException) { throw DevMismatch(release.Components.Keys.Order(StringComparer.Ordinal)); }
-            var installed = ReleaseManifest.ReadInstalled(dev.Store);
-            var differences = release.Components.Keys.Union(installed?.Components.Keys.AsEnumerable() ?? [], StringComparer.Ordinal)
-                .Where(name => installed?.Platform != rid ||
-                    release.Components.GetValueOrDefault(name)?.Identity != installed.Components.GetValueOrDefault(name)?.Identity)
-                .Order(StringComparer.Ordinal).ToArray();
-            if (differences.Length > 0) throw DevMismatch(differences);
-            await WriteDevStatus(dev.Store, installed!, output, token, host);
+            var (dev, installed) = VerifyDev(release.Components.ToDictionary(pair => pair.Key, pair => pair.Value.Identity));
+            await WriteDevStatus(dev.Store, installed, output, token, host);
 
             ReleaseManifest? previous = null;
             foreach (var previousVersion in versions.Where(candidate => candidate < version))
@@ -103,6 +96,20 @@ internal static class ReleaseCommand
                 output.Write(await Gh("release", "create", tag, "--target", source.Commit, "--title", tag, "--notes", notes, package, manifest));
         }
         finally { temporary.Delete(recursive: true); }
+
+        (Instance Dev, ReleaseManifest Installed) VerifyDev(IReadOnlyDictionary<string, string> identities)
+        {
+            Instance dev;
+            try { dev = DevInstance.Open(devRoot); }
+            catch (FileNotFoundException) { throw DevMismatch(identities.Keys.Order(StringComparer.Ordinal)); }
+            var installed = ReleaseManifest.ReadInstalled(dev.Store);
+            var differences = identities.Keys.Union(installed?.Components.Keys.AsEnumerable() ?? [], StringComparer.Ordinal)
+                .Where(name => installed?.Platform != rid ||
+                    identities.GetValueOrDefault(name) != installed.Components.GetValueOrDefault(name)?.Identity)
+                .Order(StringComparer.Ordinal).ToArray();
+            if (differences.Length > 0) throw DevMismatch(differences);
+            return (dev, installed!);
+        }
 
         Task<string> Git(params string[] arguments) => Repository.Query("git", checkout, token, arguments);
         Task<string> Gh(params string[] arguments) => Repository.Query("gh", checkout, token, arguments);

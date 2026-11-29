@@ -218,22 +218,34 @@ func humanized(_ code: String) -> String {
     return words.prefix(1).uppercased() + words.dropFirst()
 }
 
-func relativeDate(_ date: Date, to now: Date) -> String {
-    guard now.timeIntervalSince(date) >= 1 else { return "now" }
+private let relativeFormatter: RelativeDateTimeFormatter = {
     let formatter = RelativeDateTimeFormatter()
     formatter.locale = appLocale
     formatter.unitsStyle = .abbreviated
-    return formatter.localizedString(for: date, relativeTo: now)
+    return formatter
+}()
+
+private func durationFormatter(_ units: NSCalendar.Unit) -> DateComponentsFormatter {
+    let formatter = DateComponentsFormatter()
+    var calendar = Calendar.autoupdatingCurrent
+    calendar.locale = appLocale
+    formatter.calendar = calendar
+    formatter.allowedUnits = units
+    formatter.unitsStyle = .abbreviated
+    formatter.maximumUnitCount = 2
+    return formatter
+}
+
+private let secondsFormatter = durationFormatter(.second)
+private let daysFormatter = durationFormatter([.day, .hour, .minute])
+
+func relativeDate(_ date: Date, to now: Date) -> String {
+    guard now.timeIntervalSince(date) >= 1 else { return "now" }
+    return relativeFormatter.localizedString(for: date, relativeTo: now)
 }
 
 func elapsedText(from start: Date, to end: Date) -> String {
-    let formatter = DateComponentsFormatter()
-    var calendar = Calendar.current
-    calendar.locale = appLocale
-    formatter.calendar = calendar
-    formatter.allowedUnits = end.timeIntervalSince(start) < 60 ? [.second] : [.day, .hour, .minute]
-    formatter.unitsStyle = .abbreviated
-    formatter.maximumUnitCount = 2
+    let formatter = end.timeIntervalSince(start) < 60 ? secondsFormatter : daysFormatter
     return formatter.string(from: start, to: end) ?? "—"
 }
 

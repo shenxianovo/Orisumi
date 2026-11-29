@@ -17,15 +17,28 @@ internal sealed class WindowsCollectorJobs(Instance instance, IWindowsScheduledT
         : SavedJob(Name, Desired is not null, Status is not null, Status?.State ?? "not_loaded",
             Status?.Pid, Status?.LastExitCode is int code ? JsonValue.Create(code) : null);
 
-    public Task<IReadOnlyDictionary<string, SavedJob>> Inspect(IEnumerable<string> sources, CancellationToken token)
+    public Task<IReadOnlyDictionary<string, SavedJob>> Inspect(IEnumerable<string> sources, CancellationToken token) =>
+        Inspect(sources, token, forRestore: true);
+
+    public Task<IReadOnlyDictionary<string, SavedJob>> Status(IEnumerable<string> sources, CancellationToken token) =>
+        Inspect(sources, token, forRestore: false);
+
+    private Task<IReadOnlyDictionary<string, SavedJob>> Inspect(IEnumerable<string> sources, CancellationToken token, bool forRestore)
     {
         var installed = ReleaseManifest.ReadInstalled(instance.Store)?.Components.Keys.AsEnumerable() ?? [];
         var names = files.Names().Union(installed.Where(name => name != "host" && Platforms.Runs(name, Platforms.CurrentRid))).Union(sources);
         var alive = files.Alive();
         var status = alive ? files.Status() : [];
-        var xml = task.Query(token)?.Xml;
+        var xml = forRestore ? task.Query(token)?.Xml : null;
         return Task.FromResult<IReadOnlyDictionary<string, SavedJob>>(names.ToDictionary(name => name, SavedJob (name) =>
             new Snapshot(name, JobFiles.Read(files.Desired(name)), status.GetValueOrDefault(name), xml, alive)));
+    }
+
+    public async Task StopSources(string[] sources, CancellationToken token)
+    {
+        await edits.WaitAsync(token);
+        try { await Task.WhenAll(sources.Select(name => Apply(name, null, null, null, token))); }
+        finally { edits.Release(); }
     }
 
     public async Task<string> Set(string source, JobSpec? desired, CancellationToken token)

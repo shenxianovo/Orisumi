@@ -150,7 +150,12 @@ public static partial class ClaudeCollector
         var payload = new JsonObject();
         foreach (var key in keys)
             if (value.TryGetProperty(key, out var field))
-                payload[key] = JsonNode.Parse(field.GetRawText());
+                payload[key] = field.ValueKind switch
+                {
+                    JsonValueKind.Object => JsonObject.Create(field),
+                    JsonValueKind.Array => JsonArray.Create(field),
+                    _ => JsonValue.Create(field),
+                };
         return payload;
     }
 

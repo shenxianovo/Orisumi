@@ -127,7 +127,7 @@ finally { temporary.Delete(recursive: true); }
 static void SchemaUpgrade(string temporary, Assembly assembly, SqliteConnection expected)
 {
     var collector = new Orisumi.Capture.Hosting.Collector("browser", assembly);
-    var expectedObjects = TextRows(expected, "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid");
+    var expectedObjects = TextRows(expected, "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND tbl_name <> 'capture_read_failures' ORDER BY rowid");
     const string columns = """
         SELECT t.name || ':' || quote(c.name) || ':' || quote(c.type) || ':' || c."notnull" || ':' || quote(c.dflt_value) || ':' || c.pk
         FROM sqlite_schema AS t, pragma_table_info(t.name) AS c
@@ -216,8 +216,7 @@ static void SchemaUpgrade(string temporary, Assembly assembly, SqliteConnection 
     {
         foreach (var sql in expectedObjects)
         {
-            if (sql.StartsWith("CREATE TABLE capture_read_failures ", StringComparison.Ordinal) ||
-                sql.StartsWith("CREATE INDEX visits_by_time ", StringComparison.Ordinal) ||
+            if (sql.StartsWith("CREATE INDEX visits_by_time ", StringComparison.Ordinal) ||
                 sql.StartsWith("CREATE INDEX browser_runs_by_profile ", StringComparison.Ordinal) ||
                 sql.StartsWith("CREATE VIEW capture_coverage ", StringComparison.Ordinal)) continue;
             Execute(old, sql.StartsWith("CREATE TABLE ", StringComparison.Ordinal) ? tableSql(sql) : sql);

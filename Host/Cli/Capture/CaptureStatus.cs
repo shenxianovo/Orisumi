@@ -25,7 +25,7 @@ internal static partial class CaptureStatus
                 program => program.Description.Name, program => program.Description.Version, StringComparer.Ordinal)
             : manifest.Components.Where(item => item.Key != "host" && Platforms.Runs(item.Key, Platforms.CurrentRid)).ToDictionary(
                 item => item.Key, item => item.Value.Version, StringComparer.Ordinal);
-        var snapshot = await jobs.Inspect(versions.Keys.Concat(store.Sources()), token);
+        var snapshot = await jobs.Status(versions.Keys.Concat(store.Sources()), token);
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var host = HostIdentity.Read();
         var collectors = new List<CollectorStatus>();

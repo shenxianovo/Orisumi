@@ -40,7 +40,7 @@ public sealed class CaptureWriter : IDisposable
     }
 
     public T Run<T>(Func<SqliteCommand, long, T> capture, (string Alias, string Path)[]? readOnlySources = null,
-        long? observedThrough = null, bool confirm = true, string? failureScope = null)
+        long? observedThrough = null, bool confirm = true, string? failureScope = null, bool deferred = false)
     {
         ObjectDisposedException.ThrowIf(stopped, this);
         try
@@ -55,7 +55,7 @@ public sealed class CaptureWriter : IDisposable
                 if (!File.Exists(path)) throw new FileNotFoundException($"{source} source database not found: {path}");
                 command.Execute($"ATTACH DATABASE $p0 AS {alias}", new Uri(Path.GetFullPath(path)).AbsoluteUri + "?mode=ro");
             }
-            using var round = database.BeginTransaction();
+            using var round = database.BeginTransaction(deferred);
             command.Transaction = round;
             var result = capture(command, runId);
             if (confirm)

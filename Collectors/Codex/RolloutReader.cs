@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Storage;
 using ZstdSharp;
@@ -10,7 +11,7 @@ namespace Orisumi.Collectors.Codex;
 
 public static partial class CodexCollector
 {
-    private sealed class RolloutReader(SqliteCommand command, long runId, bool reconcile, CancellationToken stop)
+    private sealed class RolloutReader(SqliteCommand command, long runId, string home, bool reconcile, CancellationToken stop)
     {
         private int events;
         private int usage;
@@ -18,45 +19,72 @@ public static partial class CodexCollector
         private sealed record Cursor(long RolloutId, string? ThreadId, JsonlCursor File,
             long SourceFileEventId, long ReadVersionId, bool Present);
 
-        internal (int Events, int Usage, long BytesRead) Read(string codexHome)
+        internal (int Events, int Usage, long BytesRead) Read(IReadOnlyCollection<string>? changedPaths)
         {
-            var cursors = LoadCursors();
+            if (changedPaths is { Count: 0 }) return (0, 0, 0);
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var directory in RolloutDirectories)
+            if (changedPaths is not null)
             {
-                var root = Path.Combine(codexHome, directory);
-                if (!Directory.Exists(root)) continue;
-                var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false };
-                foreach (var path in Directory.EnumerateFiles(root, "rollout-*.jsonl*", options)
-                    .Where(IsRollout).OrderBy(IsCompressed).ThenBy(path => path, StringComparer.Ordinal))
+                var changed = LoadCursors(changedPaths.Select(Name));
+                if (changedPaths.All(path => changed.TryGetValue(Name(path), out var cursor) &&
+                    cursor.Present && cursor.File.Path == path))
                 {
-                    stop.ThrowIfCancellationRequested();
-                    // A move or compression keeps the rollout name. Distinct rollouts can share a thread ID.
-                    var name = Path.GetFileName(path);
-                    var rolloutId = IsCompressed(path) ? name[..^".jsonl.zst".Length] : name[..^".jsonl".Length];
-                    if (seen.Contains(rolloutId)) continue;
-                    try
+                    foreach (var path in changedPaths.Order(StringComparer.Ordinal))
                     {
-                        ReadFile(rolloutId, path, cursors.GetValueOrDefault(rolloutId));
-                        seen.Add(rolloutId);
+                        var name = Name(path);
+                        if (!TryRead(path, name, changed[name])) break;
+                        seen.Add(name);
                     }
-                    catch (FileNotFoundException) { } // A concurrent move can expose the archive on this or the next scan.
-                    catch (DirectoryNotFoundException) { }
+                    if (seen.Count == changedPaths.Count) return (events, usage, bytesRead);
                 }
             }
-            foreach (var (id, cursor) in cursors)
+
+            var cursors = LoadCursors();
+            foreach (var path in Paths())
             {
-                if (!cursor.Present || seen.Contains(id)) continue;
+                var name = Name(path);
+                if (!seen.Contains(name) && TryRead(path, name, cursors.GetValueOrDefault(name))) seen.Add(name);
+            }
+            foreach (var (name, cursor) in cursors)
+            {
+                if (!cursor.Present || seen.Contains(name)) continue;
                 FileEvent(cursor.RolloutId, cursor.File.Path, cursor.File.Identity, "missing", cursor.File.Offset, null);
                 command.Execute("UPDATE _rollout_cursors SET present=0 WHERE rollout_id=$p0", cursor.RolloutId);
             }
             return (events, usage, bytesRead);
         }
 
-        private void ReadFile(string name, string path, Cursor? previous)
+        private IEnumerable<string> Paths()
         {
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false };
+            foreach (var directory in RolloutDirectories)
+            {
+                var root = Path.Combine(home, directory);
+                if (!Directory.Exists(root)) continue;
+                foreach (var path in Directory.EnumerateFiles(root, "rollout-*.jsonl*", options)
+                    .Where(IsRollout).OrderBy(IsCompressed).ThenBy(path => path, StringComparer.Ordinal))
+                    yield return path;
+            }
+        }
+
+        private static string Name(string path) =>
+            Path.GetFileName(path)[..^(IsCompressed(path) ? ".jsonl.zst".Length : ".jsonl".Length)];
+
+        private bool TryRead(string path, string name, Cursor? previous)
+        {
+            stop.ThrowIfCancellationRequested();
             var archive = IsCompressed(path);
-            using var reader = new JsonlReader(path, archive ? DecodeArchive : null, trackCommittedPrefix: !archive, stop: stop);
+            JsonlReader reader;
+            try { reader = new(path, archive ? DecodeArchive : null, trackCommittedPrefix: !archive, stop: stop); }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            using (reader) ReadFile(reader, name, previous);
+            return true;
+        }
+
+        private void ReadFile(JsonlReader reader, string name, Cursor? previous)
+        {
+            var path = reader.Path;
             var plan = reader.Plan(previous?.File, reconcile, previous is not null && IsCompressed(previous.File.Path));
             var reason = plan.Resets ? plan.Change.ToString().ToLowerInvariant()
                 : !previous!.Present ? "resumed"
@@ -227,7 +255,7 @@ public static partial class CodexCollector
                 ? parent : null;
         }
 
-        private Dictionary<string, Cursor> LoadCursors()
+        private Dictionary<string, Cursor> LoadCursors(IEnumerable<string>? names = null)
         {
             command.Parameters.Clear();
             command.CommandText = """
@@ -236,6 +264,13 @@ public static partial class CodexCollector
                 FROM _rollout_cursors c JOIN rollouts r USING(rollout_id)
                 JOIN source_file_events f ON f.event_id=c.source_file_event_id
                 """;
+            if (names is not null)
+            {
+                var filter = new JsonArray();
+                foreach (var name in names) filter.Add((JsonNode?)JsonValue.Create(name));
+                command.CommandText += " WHERE r.name IN (SELECT value FROM json_each($names))";
+                command.Parameters.AddWithValue("$names", filter.ToJsonString());
+            }
             using var reader = command.ExecuteReader();
             var cursors = new Dictionary<string, Cursor>(StringComparer.Ordinal);
             while (reader.Read())

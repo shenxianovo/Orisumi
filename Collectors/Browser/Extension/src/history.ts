@@ -15,7 +15,7 @@ async function* search(startTime: number, endTime: number): AsyncGenerator<chrom
 
 export async function readHistory(range: Range) {
   let { startTime, endTime } = range;
-  const pages = [];
+  const pages: { url: string; title?: string; visits: chrome.history.VisitItem[] }[] = [];
   let hasPages = true;
   if (range.direction === "backfill") {
     const [newest] = await chrome.history.search({ text: "", startTime, endTime, maxResults: 1 });
@@ -26,12 +26,22 @@ export async function readHistory(range: Range) {
       endTime = latest;
     }
   }
-  if (hasPages)
-    for await (const { url, title } of search(startTime, endTime)) {
-      if (!url) continue;
-      // Chrome searches by the URL's latest visit, so include all retained visits for each URL.
+  const batch: { url: string; title?: string }[] = [];
+  async function readBatch() {
+    const values = await Promise.all(batch.map(async ({ url, title }) => {
       const visits = (await chrome.history.getVisits({ url })).filter(visit => visit.visitTime !== undefined);
-      pages.push({ url, title, visits });
+      return { url, title, visits };
+    }));
+    pages.push(...values);
+    batch.length = 0;
+  }
+  if (hasPages) {
+    for await (const page of search(startTime, endTime)) {
+      if (!page.url) continue;
+      batch.push({ url: page.url, title: page.title });
+      if (batch.length === 8) await readBatch();
     }
+    if (batch.length) await readBatch();
+  }
   return { ...range, startTime, pages };
 }

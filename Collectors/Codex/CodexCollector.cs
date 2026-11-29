@@ -18,11 +18,12 @@ public static partial class CodexCollector
         return Capture(store, writer, SourceHome(), reconcile: true);
     }
 
-    private static string Capture(string store, CaptureWriter writer, string codexHome, bool reconcile, CancellationToken stop = default)
+    private static string Capture(string store, CaptureWriter writer, string codexHome, bool reconcile, CancellationToken stop = default, IReadOnlyCollection<string>? paths = null)
     {
         var state = Path.Combine(codexHome, "state_5.sqlite");
         var hasState = File.Exists(state);
-        var (events, usage, bytesRead) = writer.Run((command, runId) => new RolloutReader(command, runId, reconcile, stop).Read(codexHome));
+        var (events, usage, bytesRead) = writer.Run((command, runId) =>
+            new RolloutReader(command, runId, codexHome, reconcile, stop).Read(paths));
         stop.ThrowIfCancellationRequested();
         try
         {
@@ -47,6 +48,14 @@ public static partial class CodexCollector
             CREATE TEMP VIEW thread_snapshot AS
             SELECT thread_id,NULL AS name,NULL AS archived,NULL AS is_pinned FROM threads;
             """);
+        static string Changed(string table, string column) => $"""
+            s.{column} IS NOT (
+                SELECT o.{column} FROM {table} o WHERE o.thread_id=s.thread_id ORDER BY observation_id DESC LIMIT 1)
+            """;
+        if (command.Scalar($"""
+            SELECT 1 FROM thread_snapshot s WHERE {Changed("thread_name_observations", "name")}
+                OR {Changed("thread_archive_observations", "archived")} OR {Changed("thread_pin_observations", "is_pinned")} LIMIT 1
+            """) is null) return;
         var observation = command.Scalar("""
             INSERT INTO database_observations(run_id,started_at_utc_ms,stopped_at_utc_ms)
             VALUES($p0,$p1,$p1) RETURNING observation_id
@@ -54,17 +63,13 @@ public static partial class CodexCollector
         int Observe(string table, string column) => command.Execute($"""
             INSERT INTO {table}(thread_id,database_observation_id,{column})
             SELECT s.thread_id,$p0,s.{column} FROM thread_snapshot s
-            WHERE s.{column} IS NOT (
-                SELECT o.{column} FROM {table} o WHERE o.thread_id=s.thread_id ORDER BY observation_id DESC LIMIT 1
-            )
+            WHERE {Changed(table, column)}
             """, observation);
-        var changes = Observe("thread_name_observations", "name") +
-            Observe("thread_archive_observations", "archived") + Observe("thread_pin_observations", "is_pinned");
-        if (changes > 0)
-            command.Execute("UPDATE database_observations SET stopped_at_utc_ms=$p0 WHERE observation_id=$p1",
+        Observe("thread_name_observations", "name");
+        Observe("thread_archive_observations", "archived");
+        Observe("thread_pin_observations", "is_pinned");
+        command.Execute("UPDATE database_observations SET stopped_at_utc_ms=$p0 WHERE observation_id=$p1",
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), observation);
-        else
-            command.Execute("DELETE FROM database_observations WHERE observation_id=$p0", observation);
     }
 
     private static string SourceHome()

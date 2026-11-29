@@ -3,6 +3,49 @@ import XCTest
 @testable import OrisumiApp
 
 final class AppTests: XCTestCase {
+    func testGracefulStopCanTakeLongerThanStatusPoll() async throws {
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try "#!/bin/sh\nexec /bin/sleep 16\n".write(to: script, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: script) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let configuration = try CLIConfiguration(arguments: ["--cli", script.path], bundle: script)
+        try await CLI(configuration: configuration).capture(.stop)
+    }
+
+    func testTimeoutStopsDescendantWhenGroupLeaderExitsOnTerm() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pidFile = directory.appendingPathComponent("pid")
+        let script = #"""
+        trap 'exit 0' TERM
+        (trap '' TERM; exec /bin/sleep 60) &
+        echo $! > "$1"
+        wait
+        """#
+        XCTAssertThrowsError(try CLI.call(URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", script, "fixture", pidFile.path], timeout: 1))
+        let pid = try XCTUnwrap(Int32(try String(contentsOf: pidFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer { if kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
+        let deadline = ProcessInfo.processInfo.systemUptime + 1
+        while kill(pid, 0) == 0 && ProcessInfo.processInfo.systemUptime < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        XCTAssertEqual(kill(pid, 0), -1, "the descendant survived the CLI timeout")
+    }
+
+    func testOutputReadPreservesInheritedWriterOffset() throws {
+        let file = try XCTUnwrap(tmpfile())
+        defer { fclose(file) }
+        let handle = FileHandle(fileDescriptor: fileno(file), closeOnDealloc: false)
+        let data = Data(repeating: 65, count: 100_000)
+        try handle.write(contentsOf: data)
+        try handle.seek(toOffset: 3)
+        XCTAssertEqual(try CLI.readOutput(handle), data)
+        XCTAssertEqual(try handle.offset(), 3)
+    }
+
     func testStatusContract() throws {
         let status: CaptureStatus = try fixture("status")
         XCTAssertEqual(status.instance, "app_fixture")

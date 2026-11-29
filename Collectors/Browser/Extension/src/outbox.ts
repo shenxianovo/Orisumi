@@ -11,9 +11,10 @@ export function openOutbox() {
     open.onsuccess = () => resolve(open.result);
     open.onerror = () => reject(open.error);
   }).then(db => {
-    function transact<T>(store: string, mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>) {
+    function transact<T>(store: string, mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>,
+                         durability: IDBTransactionDurability = "strict") {
       return new Promise<T>((resolve, reject) => {
-        const transaction = db.transaction(store, mode, { durability: "strict" });
+        const transaction = db.transaction(store, mode, { durability });
         const request = action(transaction.objectStore(store));
         transaction.oncomplete = () => resolve(request.result);
         transaction.onabort = () => reject(transaction.error);
@@ -24,7 +25,7 @@ export function openOutbox() {
       first: async () => (await transact<IDBCursorWithValue | null>("outbox", "readonly", store => store.openCursor()))
         ?.value as (Delivery & { sequence: number }) | undefined,
       add: (delivery: Delivery) => transact("outbox", "readwrite", store => store.add(delivery)),
-      remove: (sequence: number) => transact("outbox", "readwrite", store => store.delete(sequence)),
+      remove: (sequence: number) => transact("outbox", "readwrite", store => store.delete(sequence), "relaxed"),
     };
   });
 }

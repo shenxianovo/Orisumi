@@ -23,6 +23,8 @@ internal static class WindowsForeground
                 using var source = new DesktopSource();
                 var observations = new WindowsObservations(source, windows, threshold * 1000L, input);
                 source.ReadStatus = observations.ReadStatus;
+                source.ProcessStatus = observations.ReadProcessStatus;
+                source.ForgetFailures = observations.ForgetProcessFailures;
                 new DesktopLoop(source, observations, windows, input, batch => batches.Writer.TryWrite(batch)).Run(stop.Token);
                 batches.Writer.Complete();
             }

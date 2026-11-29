@@ -39,7 +39,7 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
     private readonly Dictionary<string, ProcessFacts> identities = [];
     private readonly Dictionary<string, bool?> running = [];
     private readonly Dictionary<string, bool> availability = [];
-    private readonly Dictionary<string, string> failures = [];
+    private readonly Dictionary<(uint? Pid, string Operation), int> failures = [];
     private nint focused;
     private string? focusId;
     private bool sleeping;
@@ -161,7 +161,8 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
         {
             Event("running_app_observations", "disappeared", id);
             running.Remove(id);
-            identities.Remove(id);
+            if (identities.Remove(id, out var retired) && !current.Any(app => app.Process.Pid == retired.Pid))
+                ForgetProcessFailures(retired.Pid);
         }
     }
 
@@ -331,12 +332,22 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
             """, p.Id, run, (long)p.Pid, p.Created, p.Path, p.Aumid, p.Name, p.Elevated));
     }
 
-    internal void ReadStatus(string scope, string operation, int error)
+    internal void ReadStatus(string scope, string operation, int error) => ReadStatus(scope, operation, null, error);
+
+    internal void ReadProcessStatus(uint pid, string operation, int error) => ReadStatus("applications", operation, pid, error);
+
+    internal void ForgetProcessFailures(uint pid)
     {
-        if (error == 0) { failures.Remove(operation); return; }
-        var detail = $"{operation}: win32={error}";
-        if (failures.TryGetValue(operation, out var previous) && previous == detail) return;
-        failures[operation] = detail;
+        foreach (var key in failures.Keys.Where(key => key.Pid == pid).ToArray()) failures.Remove(key);
+    }
+
+    private void ReadStatus(string scope, string operation, uint? pid, int error)
+    {
+        var key = (pid, operation);
+        if (error == 0) { failures.Remove(key); return; }
+        if (failures.TryGetValue(key, out var previous) && previous == error) return;
+        failures[key] = error;
+        var detail = pid is null ? $"{operation}: win32={error}" : $"{operation} pid={pid}: win32={error}";
         var at = Now;
         pending.Add((command, run) => command.Execute("""
             INSERT INTO capture_read_failures(run_id,observed_at_utc_ms,error,scope) VALUES($p0,$p1,$p2,$p3)
@@ -367,7 +378,7 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
         pending.Add((command, run) =>
         {
             object?[] values = [run, seq, at, .. fields];
-            command.Execute($"INSERT INTO {table} VALUES({string.Join(',', Enumerable.Range(0, values.Length).Select(i => "$p" + i))})", values);
+            command.InsertRow(table, values);
         });
     }
 }

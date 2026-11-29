@@ -15,10 +15,10 @@ internal static partial class StoreExport
         if (DirectoryPaths.Contains(DirectoryPaths.Resolve(sourceStore.Root), DirectoryPaths.Resolve(destinationStore.Root)))
             throw new ArgumentException("导出目标必须位于存储目录之外。");
 
-        var databases = new List<DatabaseResult>();
-        foreach (var source in sourceStore.Sources().Order(StringComparer.Ordinal))
-            foreach (var path in sourceStore.Databases(source))
-                databases.Add(Export(source, path, destinationStore.Observations(source)));
+        var databases = sourceStore.Sources().Order(StringComparer.Ordinal)
+            .SelectMany(source => sourceStore.Databases(source).Select(path => (source, path)))
+            .AsParallel().AsOrdered().WithDegreeOfParallelism(2)
+            .Select(item => Export(item.source, item.path, destinationStore.Observations(item.source))).ToList();
 
         output.WriteLine(JsonSerializer.Serialize(new ExportResult(sourceStore.Root, destinationStore.Root, databases), ExportJson.Default.ExportResult));
         return databases.Any(database => database.Status == "failed") ? 1 : 0;
@@ -47,16 +47,16 @@ internal static partial class StoreExport
 
     internal static void Backup(Store source, Store destination, CancellationToken token)
     {
-        foreach (var name in source.Sources().Order(StringComparer.Ordinal))
-        {
-            foreach (var path in source.Databases(name))
+        var paths = source.Sources().SelectMany(name => source.Databases(name).Select(path => (name, path)));
+        Parallel.ForEachAsync(paths, new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token },
+            (item, cancellation) =>
             {
-                token.ThrowIfCancellationRequested();
-                using var connection = Open(path, SqliteOpenMode.ReadOnly);
-                var directory = Directory.CreateDirectory(destination.Observations(name));
-                Snapshot(connection, null, Path.Combine(directory.FullName, Path.GetFileName(path)));
-            }
-        }
+                cancellation.ThrowIfCancellationRequested();
+                using var connection = Open(item.path, SqliteOpenMode.ReadOnly);
+                var directory = Directory.CreateDirectory(destination.Observations(item.name));
+                Snapshot(connection, null, Path.Combine(directory.FullName, Path.GetFileName(item.path)));
+                return ValueTask.CompletedTask;
+            }).GetAwaiter().GetResult();
     }
 
     private static long Snapshot(SqliteConnection source, string? database, string final)

@@ -9,7 +9,7 @@ internal static class DayTimeline
     internal static IEnumerable<DaySpan<T>> Values<T>(DayRange day, IReadOnlyDictionary<long, DaySpan<long>> runs,
         IEnumerable<DayChange<T>> changes, Func<DayPosition, long?>? channelEnd = null)
     {
-        foreach (var group in changes.GroupBy(change => change.Position.Run))
+        foreach (var group in changes.GroupBy(change => change.Position.Run).OrderBy(group => group.Key))
         {
             if (!runs.TryGetValue(group.Key, out var run)) continue;
             var rows = group.OrderBy(change => change.Position.Sequence).ToArray();

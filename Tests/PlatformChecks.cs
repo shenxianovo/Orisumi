@@ -85,7 +85,9 @@ try
     using var reader = new JsonlReader(log);
     File.Move(log, renamed);
     File.WriteAllText(log, "{\"n\":2}\n");
-    Check(JsonlReader.Identify(renamed) == reader.Identity && JsonlReader.Identify(log) != reader.Identity,
+    using var movedReader = new JsonlReader(renamed);
+    using var replacementReader = new JsonlReader(log);
+    Check(movedReader.Identity == reader.Identity && replacementReader.Identity != reader.Identity,
         "file identity survives rename and changes on replacement while the old file is open");
     Console.WriteLine("PASS: open file identity");
 

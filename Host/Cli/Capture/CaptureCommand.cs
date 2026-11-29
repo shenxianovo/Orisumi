@@ -9,13 +9,16 @@ internal static class CaptureCommand
     {
         var from = TimestampOption.Create("--from", "查询起点（含），必须带 Z 或 UTC 偏移。");
         var to = TimestampOption.Create("--to", "查询终点（不含），必须带 Z 或 UTC 偏移。");
-        var coverage = new Command("coverage", "查询各来源的观测、失败与中断证据。") { from, to };
+        var thisHost = new Option<bool>("--this-host") { Description = "只读本机来源库。" };
+        var coverage = new Command("coverage", "查询各来源的观测、失败与中断证据。") { from, to, thisHost };
         coverage.SetAction(async (result, token) =>
         {
             var location = result.GetValue(store) ?? Instance.DefaultRoot();
-            var programs = await CollectorPrograms.Read(location, token, baseDirectory);
+            var manifest = ReleaseManifest.ReadInstalled(new Store(location));
+            var names = manifest is null ? (await CollectorPrograms.Read(location, token, baseDirectory)).Select(p => p.Description.Name)
+                : manifest.Components.Keys.Where(name => name != "host" && Platforms.Runs(name, Platforms.CurrentRid));
             CaptureCoverage.Write(location, result.GetValue(from), result.GetValue(to),
-                programs.Select(program => program.Description.Name), output);
+                names, output, result.GetValue(thisHost));
         });
         var capture = new Command("capture", "管理本机采集器。");
         if (desktop is not null) AddManagement(capture, store, desktop, output, baseDirectory);

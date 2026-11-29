@@ -25,7 +25,7 @@ internal static class CollectorPrograms
         return null;
     }
 
-    internal static async Task<CollectorProgram[]> Read(string store, CancellationToken token, string? baseDirectory = null)
+    internal static async Task<CollectorProgram[]> Read(string store, CancellationToken token, string? baseDirectory = null, string? name = null)
     {
         baseDirectory ??= AppContext.BaseDirectory;
         var checkout = Checkout(baseDirectory);
@@ -35,7 +35,7 @@ internal static class CollectorPrograms
         var output = managed ? Path.GetRelativePath(Path.Combine(checkout!, "Host", "Cli"), baseDirectory) : "";
         var rid = Platforms.CurrentRid;
         var files = Directory.EnumerateDirectories(directory)
-            .Where(project => managed || Instance.IsName(Path.GetFileName(project)))
+            .Where(project => managed || (name is null || Path.GetFileName(project) == name) && Instance.IsName(Path.GetFileName(project)))
             .Where(project => Platforms.Runs(Path.GetFileName(project).ToLowerInvariant(), rid))
             .Select(project => Path.Combine(project, output))
             .Where(Directory.Exists)
@@ -79,7 +79,7 @@ internal static class CollectorPrograms
                 else if (InlineStore(remaining[i])) store = remaining[i][8..];
             }
             var location = store ?? Instance.DefaultRoot();
-            var programs = await Read(location, token);
+            var programs = await Read(location, token, name: arguments[index]);
             var program = programs.SingleOrDefault(program => program.Description.Name == arguments[index]);
             if (program is null) return null;
             var forwarded = store is not null ? arguments[..index].Concat(remaining).ToArray() : ["--store", location, .. remaining];

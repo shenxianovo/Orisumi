@@ -63,16 +63,18 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
             await Repository.Query(app, checkout, token, ["--badge-icon", master, badged]);
             master = badged;
         }
+        var resizes = new List<Task<string>>();
         foreach (var points in new[] { 16, 32, 128, 256, 512 })
         {
             foreach (var scale in new[] { 1, 2 })
             {
                 var pixels = (points * scale).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 var name = $"icon_{points}x{points}{(scale == 2 ? "@2x" : "")}.png";
-                await Repository.Query("/usr/bin/sips", checkout, token, ["-z", pixels, pixels, master,
-                    "--out", Path.Combine(iconset.FullName, name)]);
+                resizes.Add(Repository.Query("/usr/bin/sips", checkout, token, ["-z", pixels, pixels, master,
+                    "--out", Path.Combine(iconset.FullName, name)]));
             }
         }
+        await Task.WhenAll(resizes);
         await Repository.Query("/usr/bin/iconutil", checkout, token, ["-c", "icns", iconset.FullName,
             "-o", Path.Combine(resources.FullName, "AppIcon.icns")]);
     }
