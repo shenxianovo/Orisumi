@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -42,6 +44,15 @@ internal sealed record AppConfiguration(string Cli, string? Store, bool Installe
 
     internal string Executable => Path.Combine(Path.GetDirectoryName(Cli)!, "orisumi-app.exe");
 
+    /// The window sits in its own folder beside the host, which keeps WinUI's files apart from the host's.
+    internal string Window => Path.Combine(Path.GetDirectoryName(Cli)!, "window", "orisumi-window.exe");
+
+    /// Names one instance for single-instance objects: one icon and one window per instance and user session.
+    internal string Key => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes((Store ?? Cli).ToUpperInvariant())))[..16];
+
+    /// What the window is started with: the same host and instance as the tray.
+    internal IEnumerable<string> Arguments => Store is null ? ["--cli", Cli] : ["--cli", Cli, "--store", Store];
+
     /// The instance name from `<store>\instance.json`; null when it can't be read yet.
     internal string? InstanceName()
     {
@@ -70,6 +81,13 @@ internal sealed class Cli(AppConfiguration configuration)
     }
 
     internal async Task<CaptureStatus> Status() => Presentation.Parse(await Run("status", "--json"));
+
+    /// This machine's evidence in [from, to), as the window's timeline draws it.
+    internal async Task<CoverageReport> Coverage(long fromUtcMs, long toUtcMs) =>
+        Timeline.Parse(await Run("coverage", "--this-host", "--from", Iso(fromUtcMs), "--to", Iso(toUtcMs)));
+
+    private static string Iso(long utcMs) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(utcMs).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
 
     internal Task Capture(string action) => Run(action);
 

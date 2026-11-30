@@ -22,7 +22,7 @@ dotnet run --project Tools/Dev -- dev setup
 
 ## 命令
 
-宿主在 `Host/`：跨平台的 CLI 在 `Host/Cli`，只属于一个平台的程序在 `Host/Platforms/<平台>/`（macOS GUI `MacOS/App`、Windows 托管进程 `Windows/Supervisor`）；采集器在 `Collectors/<来源>`，开发工具在 `Tools/Dev`。共享项目职责、构建目标和 Windows 命令范围见[平台](./release.mdx#平台)。下表列出 macOS 命令。完整选项见 `--help`；省略 `--store` 时用程序所在的[实例](./release.mdx#实例)。
+宿主在 `Host/`：跨平台的 CLI 在 `Host/Cli`，只属于一个平台的程序在 `Host/Platforms/<平台>/`（macOS GUI `MacOS/App`；Windows 托管进程 `Windows/Supervisor`、托盘 `Windows/App`、窗口 `Windows/Window`，以及托盘和窗口共用的 `Windows/AppCore`）；采集器在 `Collectors/<来源>`，开发工具在 `Tools/Dev`。共享项目职责、构建目标和 Windows 命令范围见[平台](./release.mdx#平台)。下表列出 macOS 命令。完整选项见 `--help`；省略 `--store` 时用程序所在的[实例](./release.mdx#实例)。
 
 宿主命令，`orisumi` 作用于生产，`orisumi-dev` 作用于开发实例：
 
@@ -72,7 +72,7 @@ orisumi-dev check
 
 | 检查 | 覆盖 |
 | --- | --- |
-| Windows compile | 按 `win-x64` 托管编译 CLI、开发工具和 Browser、Claude、Codex 三个采集器 |
+| Windows compile | 按 `win-x64` 托管编译开发工具、宿主和 Windows 上的采集器；在 macOS 上跳过窗口（XAML 编译器只能在 Windows 运行），Windows 上由 Build 编译它 |
 | Platform | 主机标识、旧指针与跨平台选库、并发建库、文件改名和替换 |
 | CaptureStartup | 采集器作业参数、日志位置和启动范围 |
 | CaptureStatus | 合并已装采集器、托管状态和来源目录；运行中、未加载、已退出和已停止的运行；不写存储 |
@@ -93,6 +93,14 @@ orisumi-dev check
 | MacOSInstance | 实例路径、launchd 标签与回滚、命令链接、app bundle、签名和证书 |
 | MacOSObservation | 用替身来源让每个通道走一遍开始、核对、中断、恢复；Swift 的 JSONL、入库、积压、回滚、两侧进程退出 |
 | `swift test`（`Host/Platforms/MacOS/App`） | GUI 解码状态和覆盖 JSON、健康与严重程度、时间线上运行和通道的分段、从 app 位置找 CLI 和实例 |
+
+只在 Windows 跑的检查：
+
+| 检查 | 覆盖 |
+| --- | --- |
+| WindowsSupervisor | 托管进程的状态、日志追加、锁、重启节流、崩溃与正常结束的运行记录、期望变化、Job Object 的生命周期；停止事件；会话结束前写完运行 |
+| WindowsObservation | 观测、焦点、任务栏、时间、中断、进程身份和批量回滚 |
+| WindowsApp | 托盘和窗口共用的部分：找 CLI 和实例、文案、状态和覆盖 JSON、严重程度、近期问题、时间线上运行和通道的分段；托盘图标 |
 
 新增采集器的要求见[采集开发](../capture/index.mdx)。
 

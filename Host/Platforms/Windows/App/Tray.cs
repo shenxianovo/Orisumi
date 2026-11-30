@@ -12,7 +12,7 @@ internal sealed class Tray : IDisposable
 {
     private const uint TrayMessage = Native.WM_APP + 1, InvokeMessage = Native.WM_APP + 2;
     private const uint WM_POWERBROADCAST = 0x0218, PBT_APMRESUMEAUTOMATIC = 0x0012;
-    private const uint CommandStart = 1, CommandStop = 2, CommandLogs = 3, CommandQuit = 4;
+    private const uint CommandStart = 1, CommandStop = 2, CommandLogs = 3, CommandQuit = 4, CommandOpen = 5;
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(30);
     private static Tray? current;
 
@@ -100,8 +100,10 @@ internal sealed class Tray : IDisposable
             case TrayMessage:
                 var trayEvent = (uint)(lParam & 0xFFFF);
                 // While a menu or message box is open, a second one would stack on top of it.
-                if (modal == 0 && trayEvent is Native.WM_CONTEXTMENU or Native.NIN_SELECT or Native.NIN_KEYSELECT)
-                    ShowMenu((short)(wParam & 0xFFFF), (short)((wParam >> 16) & 0xFFFF));
+                if (modal > 0) return true;
+                // A click opens the window, as most notification-area apps do; the menu is a right-click away.
+                if (trayEvent is Native.NIN_SELECT or Native.NIN_KEYSELECT) OpenWindow();
+                else if (trayEvent == Native.WM_CONTEXTMENU) ShowMenu((short)(wParam & 0xFFFF), (short)((wParam >> 16) & 0xFFFF));
                 return true;
             case InvokeMessage:
                 while (posted.TryDequeue(out var action)) action();
@@ -222,7 +224,9 @@ internal sealed class Tray : IDisposable
         try
         {
             const uint info = Native.MF_STRING | Native.MF_GRAYED;
-            Native.AppendMenuW(menu, info, 0, Title);
+            Native.AppendMenuW(menu, File.Exists(configuration.Window) ? Native.MF_STRING : Native.MF_GRAYED, CommandOpen, $"Open {Title}");
+            Native.SetMenuDefaultItem(menu, CommandOpen, 0);
+            Native.AppendMenuW(menu, Native.MF_SEPARATOR, 0, null);
             Native.AppendMenuW(menu, info, 0, Headline);
             if (status is null && statusError is not null) Native.AppendMenuW(menu, info, 0, Shorten(statusError));
             if (status is { Collectors.Count: > 0 })
@@ -235,7 +239,7 @@ internal sealed class Tray : IDisposable
             var idle = running is null;
             Native.AppendMenuW(menu, status is { Collectors.Count: > 0 } && idle ? Native.MF_STRING : Native.MF_GRAYED,
                 CommandStart, supervised ? "Restart Capture" : "Start Capture");
-            Native.AppendMenuW(menu, supervised && idle ? Native.MF_STRING : Native.MF_GRAYED, CommandStop, "Stop Capture");
+            Native.AppendMenuW(menu, supervised && idle ? Native.MF_STRING : Native.MF_GRAYED, CommandStop, "Stop Capture…");
             Native.AppendMenuW(menu, configuration.Store is null ? Native.MF_GRAYED : Native.MF_STRING, CommandLogs, "Open Logs Folder");
             Native.AppendMenuW(menu, Native.MF_SEPARATOR, 0, null);
             Native.AppendMenuW(menu, Native.MF_STRING, CommandQuit, $"Quit {Title}");
@@ -262,8 +266,11 @@ internal sealed class Tray : IDisposable
             case CommandStart:
                 Perform(supervised ? "restart" : "start");
                 break;
+            case CommandOpen:
+                OpenWindow();
+                break;
             case CommandStop:
-                if (Show($"Stop capture for {Title}?\n\nCollectors stay stopped until you start capture again.",
+                if (Show($"Stop capture for {Title}?\n\n{Presentation.StopExplanation}",
                         Native.MB_YESNO | Native.MB_ICONWARNING | Native.MB_DEFBUTTON2) == Native.IDYES)
                     Perform("stop");
                 break;
@@ -276,6 +283,22 @@ internal sealed class Tray : IDisposable
                 Native.DestroyWindow(window);
                 break;
         }
+    }
+
+    /// The window is a program of its own, so the tray stays small while it is closed; a second start brings the open one
+    /// forward. The tray holds the foreground after a click and hands it on.
+    private void OpenWindow()
+    {
+        if (!File.Exists(configuration.Window))
+        {
+            Show($"The window isn't installed.\n\n{configuration.Window}", Native.MB_ICONINFORMATION);
+            return;
+        }
+        Native.AllowSetForegroundWindow(-1); // ASFW_ANY
+        var start = new ProcessStartInfo(configuration.Window) { UseShellExecute = false };
+        foreach (var argument in configuration.Arguments) start.ArgumentList.Add(argument);
+        try { Process.Start(start)?.Dispose(); }
+        catch (System.ComponentModel.Win32Exception error) { Show($"Couldn't open the window.\n\n{error.Message}", Native.MB_ICONWARNING); }
     }
 
     /// The window is hidden, so without TOPMOST a box raised later from a finished command sinks behind other windows.

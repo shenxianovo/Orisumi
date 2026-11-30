@@ -40,8 +40,9 @@ struct Coverage: Decodable {
         let runEnds = Dictionary(runs(in: day.start..<now).filter { $0.source == source }.map { ($0.runID, openEnd($0, now: now)) },
                                  uniquingKeysWith: max)
         let rows = rows(of: source).filter { Self.availability.contains($0.evidence) || Self.gaps.contains($0.evidence) }
-        // While the session is locked there is nothing to read; that shows as a plain gap, not a warning.
-        let expected = { (row: Evidence) in row.evidence == "unavailable" && row.detail == "session_paused" }
+        // While the session is locked or the machine sleeps there is nothing to read, and with no focused window there is
+        // no title: a plain gap, not a warning. macOS says session_paused; Windows says which of these it is.
+        let expected = { (row: Evidence) in row.evidence == "unavailable" && row.detail.map(Self.expectedGaps.contains) == true }
         return Dictionary(grouping: rows, by: \.channelID).compactMap { id, rows -> Lane? in
             let marks = rows.compactMap { row -> Mark? in
                 guard !expected(row) else { return nil }
@@ -57,13 +58,16 @@ struct Coverage: Decodable {
             guard !marks.isEmpty, let first = rows.first else { return nil }
             let latest = rows.max { $0.started < $1.started }!
             let current = latest.stopped == nil && latest.evidence != "available" && !expected(latest)
-                ? [latest.channelName, latest.detail.map(humanized)].compactMap { $0 }.joined(separator: ": ") : nil
+                ? [latest.channelName, latest.detail.map(humanized)].compactMap { $0 }.joined(separator: ": ")
+                    + " since \(timeText(latest.started, now: now))"
+                : nil
             return Lane(id: id, scope: first.scope, name: first.channelName, marks: merged(marks, now: now), currentProblem: current)
         }
         .sorted { ($0.order, $0.name) < ($1.order, $1.name) }
     }
 
     private static let availability: Set<String> = ["available", "unavailable", "snapshot_timeout"]
+    private static let expectedGaps: Set<String> = ["session_paused", "session_inactive", "system_sleep", "no_focused_window"]
     private static let gaps: Set<String> = ["delivery_rejected", "reconciliation_changed"]
 
     private func rows(of source: String) -> [Evidence] {

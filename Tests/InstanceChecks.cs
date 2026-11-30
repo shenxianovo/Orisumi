@@ -151,6 +151,7 @@ async Task<string> Identity()
         <ItemGroup><ProjectReference Include="../../../../Shared/AppDependency/Dependency.csproj" /></ItemGroup></Project>
         """));
     Write("Shared/AppDependency/Dependency.csproj", project);
+    Write(Repository.WindowProject, project);
     Write("Shared/Desktop/Installation.cs", "initial installation");
     Write("Collectors/Browser/Platforms/MacOS/Browser.cs", "Mac browser");
     Write("Collectors/Browser/Platforms/Windows/Browser.cs", "Windows browser");
@@ -197,6 +198,10 @@ async Task<string> Identity()
     Write("Shared/AppDependency/Dependency.cs", "updated app dependency");
     Check(await HostId("win-x64") != windowsHost && await HostId("osx-arm64") == macHost,
         "a reference unique to the tray app contributes only to the Windows host identity");
+    windowsHost = await HostId("win-x64");
+    Write("Host/Platforms/Windows/Window/MainWindow.cs", "updated window");
+    Check(await HostId("win-x64") != windowsHost && await HostId("osx-arm64") == macHost,
+        "the window contributes only to the Windows host identity");
     var otherRid = Platforms.Current == "macos" ? "win-x64" : "osx-arm64";
     var otherPlatform = Platforms.Current == "macos" ? "Windows" : "MacOS";
     var otherIdentity = await Id(otherRid);

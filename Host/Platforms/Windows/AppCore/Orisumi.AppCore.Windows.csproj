@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- What the tray and the window share: finding and calling the CLI, the status and coverage it reports, the words
+       for them, and the mascot icons. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Orisumi.AppCore</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="orisumi-app" />
+    <InternalsVisibleTo Include="orisumi-window" />
+    <InternalsVisibleTo Include="WindowsAppChecks" />
+  </ItemGroup>
+</Project>

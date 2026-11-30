@@ -2,8 +2,12 @@ import AppKit
 import SwiftUI
 
 struct AppWindow: View {
-    /// Nil until the user opens or closes a row; until then the sources with problems are open, stopped ones aren't.
-    @State private var expanded: Set<String>?
+    /// Rows the user opened or closed. The others are open while their source needs attention; a source that starts
+    /// needing attention drops its choice and opens.
+    @State private var overrides: [String: Bool]
+    /// The sources that needed attention at the last reading with coverage; without coverage a channel's state is
+    /// unknown, not fine, so a failed reading doesn't count as a recovery.
+    @State private var attended: Set<String> = []
     @State private var confirmingStop = false
     @State private var window = WindowIdentity()
     @Bindable var model: AppModel
@@ -12,12 +16,13 @@ struct AppWindow: View {
     init(model: AppModel, startsInMenuBar: Bool, initialSelection source: String? = nil) {
         self.model = model
         self.startsInMenuBar = startsInMenuBar
-        _expanded = State(initialValue: source.map { [$0] })
+        _overrides = State(initialValue: source.map { [$0: true] } ?? [:])
     }
 
     var body: some View {
         Group {
-            if let error = model.queryError {
+            // Without the status there is nothing to show; without coverage only the lanes are missing.
+            if let error = model.statusError {
                 ContentUnavailableView {
                     Label {
                         Text("Can't Read Orisumi's Status")
@@ -44,16 +49,26 @@ struct AppWindow: View {
                         Text("Deploy Orisumi with `orisumi-dev deploy`, then start capture.")
                     }
                 } else {
-                    Overview(status: status, coverage: model.coverage, expanded: Binding(
-                        get: { expanded ?? Set(status.collectors.filter { $0.severity > .stopped }.map(\.id)) },
-                        set: { expanded = $0 }
-                    ), busy: model.busy) {
+                    Overview(status: status, coverage: model.coverage, coverageError: model.coverageError, expanded: Binding(
+                        get: { Set(status.collectors.filter { overrides[$0.id] ?? attention.contains($0.id) }.map(\.id)) },
+                        set: { open in
+                            for collector in status.collectors
+                            where open.contains(collector.id) != (overrides[collector.id] ?? attention.contains(collector.id)) {
+                                overrides[collector.id] = open.contains(collector.id)
+                            }
+                        }
+                    ), busy: model.busy, retryCoverage: { Task { await model.refresh() } }) {
                         Task { await model.perform(.start) }
                     }
                 }
             } else {
                 ProgressView("Reading capture status…")
             }
+        }
+        .onChange(of: attention) { _, new in
+            guard model.coverage != nil else { return }
+            for id in new.subtracting(attended) { overrides[id] = nil }
+            attended = new
         }
         .frame(minWidth: 680, minHeight: 440)
         .toolbar { toolbar }
@@ -96,6 +111,15 @@ struct AppWindow: View {
         } message: { message in
             Text(message)
         }
+    }
+
+    /// Sources that need a look, counting a channel that is down while its source runs.
+    private var attention: Set<String> {
+        guard let status = model.status else { return [] }
+        let day = Calendar.current.dateInterval(of: .day, for: status.generatedAt)!
+        return Set(status.collectors.filter { collector in
+            collector.severity(lanes: model.coverage?.channelLanes(for: collector.name, day: day, now: status.generatedAt) ?? []) > .stopped
+        }.map(\.id))
     }
 
     private func windowOpened(_ window: NSWindow) {

@@ -125,7 +125,13 @@ internal static unsafe partial class Native
     internal static partial bool DestroyMenu(nint menu);
     [LibraryImport("user32")]
     [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool SetMenuDefaultItem(nint menu, uint item, uint byPosition);
+    [LibraryImport("user32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     internal static partial bool SetForegroundWindow(nint window);
+    [LibraryImport("user32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool AllowSetForegroundWindow(int process);
     [LibraryImport("user32", StringMarshalling = StringMarshalling.Utf16)]
     internal static partial int MessageBoxW(nint window, string text, string caption, uint type);
     [LibraryImport("user32", SetLastError = true)]

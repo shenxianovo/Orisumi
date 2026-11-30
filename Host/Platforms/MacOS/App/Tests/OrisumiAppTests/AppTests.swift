@@ -125,7 +125,16 @@ final class AppTests: XCTestCase {
 
         let lanes = coverage.channelLanes(for: "macos", day: day, now: now)
         XCTAssertEqual(lanes.map(\.name), ["Windows", "Keyboard & mouse", "Microphone"])
-        XCTAssertEqual(lanes[1].currentProblem, "Keyboard & mouse: Permission denied")
+        XCTAssertEqual(lanes[1].currentProblem, "Keyboard & mouse: Permission denied since \(timeText(lanes[1].marks[0].start, now: now))")
+        let fine = try withHealth(try fixture("status"), ["ok", "ok", "ok", "ok"])
+        let macOSCollector = try XCTUnwrap(fine.collectors.first { $0.name == "macos" })
+        XCTAssertEqual(macOSCollector.severity(lanes: lanes), .warning, "a source with a channel down needs attention")
+        XCTAssertEqual(macOSCollector.severity(lanes: []), .ok)
+        XCTAssertEqual(fine.headline(lanes: ["macos": lanes]), "macOS needs attention")
+        XCTAssertEqual(fine.headline(lanes: [:]), "All 4 sources capturing")
+        let mixed = try withHealth(try fixture("status"), ["attention", "ok", "ok", "ok"])
+        XCTAssertEqual(mixed.headline(lanes: ["macos": lanes]), "2 sources need attention",
+                       "a source that needs attention and one with a channel down are both counted")
         XCTAssertEqual(lanes[1].marks.map(\.kind), [.warning])
         XCTAssertEqual(lanes[1].marks.first?.end, now)
         XCTAssertNil(lanes[0].currentProblem)
@@ -197,6 +206,21 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(humanized("permission_denied"), "Permission denied")
         XCTAssertEqual(humanized("some_new_code"), "Some new code")
         XCTAssertNil(status.collectorVersionNote)
+        XCTAssertNil(try withVersions(host: "5.3.1+aaa", ["5.3.1+bbb", "5.3.1+ccc", "5.3.1+ddd", "5.3.1+eee"]).collectorVersionNote,
+                     "each component's own identity is not another version")
+        XCTAssertEqual(try withVersions(host: "5.3.1+aaa", ["5.3.0+bbb", "5.3.1+ccc", "5.3.1+ddd", "5.3.1+eee"]).collectorVersionNote,
+                       "collectors 5.3.0")
+    }
+
+    private func withVersions(host: String, _ versions: [String]) throws -> CaptureStatus {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: fixtureData("status")) as? [String: Any])
+        json["host_version"] = host
+        json["collectors"] = try XCTUnwrap(json["collectors"] as? [[String: Any]]).enumerated().map { index, collector in
+            var collector = collector
+            collector["version"] = versions[index]
+            return collector
+        }
+        return try decodeStatus(json)
     }
 
     private func withHealth(_ status: CaptureStatus, _ health: [String]) throws -> CaptureStatus {

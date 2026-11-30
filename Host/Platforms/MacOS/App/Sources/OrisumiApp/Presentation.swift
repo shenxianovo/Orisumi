@@ -54,16 +54,38 @@ enum Severity: Comparable {
 extension CaptureStatus {
     var severity: Severity { collectors.map(\.severity).max() ?? .stopped }
 
-    /// The other version the collectors run, when they all differ from the host the same way.
-    /// `orisumi-dev deploy` can release the host alone, so this is information, not a problem.
+    /// The headline once the channels are known: the CLI's headline, counting a source with a channel down as one
+    /// that needs attention.
+    func headline(lanes: [String: [Lane]]) -> String {
+        let total = collectors.count
+        guard total > 0 else { return "No sources installed" }
+        let unhealthy = collectors.filter { $0.severity(lanes: lanes[$0.name] ?? []) != .ok }
+        let stopped = unhealthy.filter { $0.severity == .stopped }
+        if unhealthy.isEmpty { return total == 1 ? "\(collectors[0].displayName) capturing" : "All \(total) sources capturing" }
+        if stopped.count == total { return "Capture stopped" }
+        if stopped.count == unhealthy.count {
+            return stopped.count == 1 ? "\(stopped[0].displayName) stopped" : "\(stopped.count) of \(total) sources stopped"
+        }
+        return unhealthy.count == 1 ? "\(unhealthy[0].displayName) needs attention" : "\(unhealthy.count) sources need attention"
+    }
+
+    /// The other version the collectors run, when it differs from the host's. Every component's version ends in its
+    /// own identity (`5.3.1+<tree>`), so only the part before it is compared. `orisumi-dev deploy` can release the host
+    /// alone, so this is information, not a problem.
     var collectorVersionNote: String? {
-        let versions = Set(collectors.compactMap(\.version)).subtracting([hostVersion].compactMap { $0 })
+        let release = { (version: String) in String(version.split(separator: "+", omittingEmptySubsequences: false)[0]) }
+        let versions = Set(collectors.compactMap(\.version).map(release)).subtracting([hostVersion.map(release)].compactMap { $0 })
         guard !versions.isEmpty else { return nil }
-        return versions.count == 1 ? "collectors \(shortVersion(versions.first))" : "collectors on \(versions.count) other versions"
+        return versions.count == 1 ? "collectors \(versions.first!)" : "collectors on \(versions.count) other versions"
     }
 }
 
 extension Collector {
+    /// A source the CLI calls fine needs attention too while one of its channels is down; only the window knows that.
+    func severity(lanes: [Lane]) -> Severity {
+        severity == .ok && lanes.contains { $0.currentProblem != nil } ? .warning : severity
+    }
+
     var severity: Severity {
         if problems.contains(where: { $0 == "run_failed" || $0 == "not_running" }) { return .failure }
         if problems.isEmpty { return .ok }

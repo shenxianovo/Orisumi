@@ -28,7 +28,9 @@ internal static class CheckCommand
             (string Name, (string Executable, string[] Arguments)[] Steps)[] checks =
             [
                 ("Build", [.. DevPlatform.BuildTargets(checkout).Select(project => Dotnet("build", project, "-warnaserror"))]),
-                ("Windows compile", [.. Repository.ManagedProjects(checkout, windows).Select(project =>
+                // WinUI's XAML compiler runs only on Windows, where Build already compiles the window.
+                ("Windows compile", [.. Repository.ManagedProjects(checkout, windows)
+                    .Where(project => OperatingSystem.IsWindows() || project != Repository.WindowProject).Select(project =>
                     Dotnet("build", project, "-c", "Release", "-r", windows, "-p:PublishAot=false", "-warnaserror", "-tl:off"))]),
                 FileCheck("Platform"),
                 FileCheck("WindowsPath"),

@@ -48,7 +48,6 @@ final class AppModel {
     var startTitle: String { hasLoadedCollectors ? "Restart Capture" : "Start Capture" }
     var mayStart: Bool { status?.collectors.isEmpty == false && !busy }
     var mayStop: Bool { hasLoadedCollectors && !busy }
-    var queryError: String? { statusError ?? coverageError }
 
     func startPolling() {
         guard cli != nil else { return }

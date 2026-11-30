@@ -10,7 +10,13 @@
   <Project Path="Host/Platforms/Windows/App/Orisumi.App.Windows.csproj">
     <Build Project="false" />
   </Project>
+  <Project Path="Host/Platforms/Windows/AppCore/Orisumi.AppCore.Windows.csproj">
+    <Build Project="false" />
+  </Project>
   <Project Path="Host/Platforms/Windows/Supervisor/Orisumi.Supervisor.Windows.csproj">
+    <Build Project="false" />
+  </Project>
+  <Project Path="Host/Platforms/Windows/Window/Orisumi.Window.Windows.csproj">
     <Build Project="false" />
   </Project>
   <Project Path="Shared/Capture/Orisumi.Capture.csproj" />

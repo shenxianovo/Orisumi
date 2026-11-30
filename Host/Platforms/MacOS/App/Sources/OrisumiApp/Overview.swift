@@ -6,8 +6,10 @@ import SwiftUI
 struct Overview: View {
     let status: CaptureStatus
     let coverage: Coverage?
+    let coverageError: String?
     @Binding var expanded: Set<String>
     let busy: Bool
+    let retryCoverage: () -> Void
     let start: () -> Void
 
     static let labelWidth: CGFloat = 190
@@ -37,14 +39,15 @@ struct Overview: View {
     // MARK: - Header
 
     private func header(_ lanes: [String: [Lane]]) -> some View {
-        HStack(alignment: .center, spacing: 14) {
-            Image(systemName: status.severity.symbol)
+        let severity = status.collectors.map { $0.severity(lanes: lanes[$0.name] ?? []) }.max() ?? .stopped
+        return HStack(alignment: .center, spacing: 14) {
+            Image(systemName: severity.symbol)
                 .font(.system(size: 30))
-                .foregroundStyle(status.severity == .stopped ? AnyShapeStyle(.secondary) : AnyShapeStyle(status.severity.color))
+                .foregroundStyle(severity == .stopped ? AnyShapeStyle(.secondary) : AnyShapeStyle(severity.color))
                 .symbolRenderingMode(.hierarchical)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(status.headline).font(.title2.weight(.semibold))
+                Text(status.headline(lanes: lanes)).font(.title2.weight(.semibold))
                 if let explanation = explanation(lanes) {
                     Text(explanation.text)
                         .foregroundStyle(explanation.warning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
@@ -53,6 +56,7 @@ struct Overview: View {
                 }
             }
             Spacer(minLength: 16)
+            // Restarting runs the collectors again; it can't bring back a channel whose source runs.
             if status.severity != .ok {
                 Button(status.anyLoaded ? "Restart Capture" : "Start Capture", action: start)
                     .buttonStyle(.borderedProminent)
@@ -85,10 +89,23 @@ struct Overview: View {
 
     private func today(_ channelLanes: [String: [Lane]]) -> some View {
         VStack(spacing: 0) {
+            if let coverageError {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: Severity.warning.symbol).foregroundStyle(Severity.warning.color)
+                    Text("Can't read today's timeline: \(coverageError)")
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Try Again", action: retryCoverage).buttonStyle(.link).disabled(busy)
+                }
+                .font(.callout)
+                .padding(.vertical, 6)
+            }
             ForEach(Array(status.collectors.enumerated()), id: \.element.id) { index, collector in
                 if index > 0 { Divider().padding(.leading, 30) }
                 let lanes = channelLanes[collector.name] ?? []
-                SourceRow(collector: collector, status: status, day: day,
+                SourceRow(collector: collector, status: status, day: day, severity: collector.severity(lanes: lanes),
+                          coverageFailed: coverageError != nil,
                           marks: coverage?.lane(for: collector.name, day: day, now: now),
                           downChannels: lanes.filter { $0.currentProblem != nil }.count,
                           expanded: expanded.contains(collector.id)) {
@@ -136,6 +153,9 @@ private struct SourceRow: View {
     let collector: Collector
     let status: CaptureStatus
     let day: DateInterval
+    /// Counting a channel that is down.
+    let severity: Severity
+    let coverageFailed: Bool
     let marks: [Mark]?
     let downChannels: Int
     let expanded: Bool
@@ -151,7 +171,7 @@ private struct SourceRow: View {
                     .foregroundStyle(.tertiary)
                     .rotationEffect(.degrees(expanded ? 90 : 0))
                     .frame(width: 10)
-                StatusDot(color: collector.severity.color)
+                StatusDot(color: severity.color)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(collector.displayName).fontWeight(.medium)
                     Text(caption)
@@ -163,6 +183,8 @@ private struct SourceRow: View {
             .frame(width: Overview.labelWidth, alignment: .leading)
             if let marks {
                 Track(day: day, now: now, marks: marks)
+            } else if coverageFailed {
+                Color.clear.frame(maxWidth: .infinity, maxHeight: 20)
             } else {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity)
             }

@@ -38,7 +38,7 @@ flowchart TD
 | --- | --- | --- |
 | 构建目标 | `osx-arm64`，已在开发实例验证 NativeAOT | `win-x64`，已在开发实例验证 NativeAOT |
 | 宿主命令 | 查询、采集管理、采集器命令转发、安装与更新 | 同 macOS |
-| 桌面集成 | 系统采集器、launchd 托管、菜单栏和签名发布 | 系统采集器、计划任务加托管进程（见 [Windows 托管](#windows-托管)）、托盘（见 [GUI](#gui)）、不签名的发布 |
+| 桌面集成 | 系统采集器、launchd 托管、菜单栏和签名发布 | 系统采集器、计划任务加托管进程（见 [Windows 托管](#windows-托管)）、托盘和窗口（见 [GUI](#gui)）、不签名的发布 |
 
 根目录的 `Directory.Build.props` 按目标运行时标识（RID）选择源文件。例如 `dotnet build Host/Cli -r win-x64` 编入各项目的 `Platforms/Windows/`，而 `-r osx-arm64` 编入 `Platforms/MacOS/`。省略 `-r` 时取本机 SDK 的 RID。CA1416 按目标平台检查 API，用错平台会构建失败。只属于一个平台的整个程序也按这条规则放：`Host/Platforms/<平台>/`。
 
@@ -167,15 +167,24 @@ flowchart LR
 
 ## GUI
 
-菜单栏图标是吉祥物：彩色表示都在采集，带黄点表示有来源需要注意，变灰表示已停止或读不到状态；开发 app 旁边多一个 DEV 标签。窗口里有今天各来源在本机的运行时段（其他设备的副本不画）、来源汇总，以及每个来源的通道状态、最近运行和读取失败。GUI 不含采集逻辑、不读库：状态来自 `capture status --json`，时段和通道来自 `capture coverage`，启停调用 `capture start` / `capture stop`。它从自己所在的 app 找到旁边的 `orisumi` 和所属实例。退出 GUI 不影响采集。
+菜单栏图标是吉祥物：彩色表示都在采集，带黄点表示有来源需要注意，变灰表示已停止或读不到状态；开发 app 旁边多一个 DEV 标签。窗口里有今天各来源在本机的运行时段（其他设备的副本不画）、来源汇总，以及每个来源的通道状态、最近运行和读取失败。窗口还读通道：来源在运行而它的某个通道断开时，窗口把这个来源算作需要注意，圆点、标题和默认展开都照此显示；菜单栏和托盘只按 CLI 报的健康状态显示。用户展开或折叠过的行保持原样，直到这个来源再次需要注意。读不到覆盖时只有时间线显示错误。GUI 不含采集逻辑、不读库：状态来自 `capture status --json`，时段和通道来自 `capture coverage`，启停调用 `capture start` / `capture stop`。它从自己所在的 app 找到旁边的 `orisumi` 和所属实例。退出 GUI 不影响采集。
 
-Windows 上是托盘程序 `orisumi-app.exe`（`Host/Platforms/Windows/App`），规则同上，暂时没有窗口：
+Windows 上是托盘程序 `orisumi-app.exe`（`Host/Platforms/Windows/App`）和窗口程序 `orisumi-window.exe`（`Host/Platforms/Windows/Window`，WinUI 3），规则和文案同上。两者共用 `Host/Platforms/Windows/AppCore`：找 CLI 和实例、调用 CLI、解读状态和覆盖、吉祥物图标。
 
 - 图标同菜单栏；非生产实例在左上角加靛蓝的 D，变灰时也看得清。悬停显示实例、总状态，以及放得下的需要注意的来源。
-- 左右键都弹出菜单：实例、总状态、每个来源一行、启动或重启、停止（先确认）、打开日志目录、退出。启停进行中，总状态显示正在启动或停止。
+- 左键单击打开窗口。右键弹出菜单：打开窗口（默认项）、总状态、每个来源一行、启动或重启、停止（先确认）、打开日志目录、退出。启停进行中，总状态显示正在启动或停止。
 - 状态每 30 秒、打开菜单时和系统唤醒后读一次，启停完成后重读。从 `<存储>\app\host\` 找 CLI 和实例，从检出运行时用 `--cli`、`--store` 指定。
 - 安装时注册计划任务 `\Orisumi\<实例>\App`（登录触发、`InteractiveToken`、不提权、不失败重启），任务没在运行就启动一次，从 SSH 安装也出现在桌面会话里。宿主更新后，托盘读到的宿主版本和自己不同，就启动新装的程序再退出。
 - 不并进托管进程：采集器在 `KILL_ON_JOB_CLOSE` 的 Job Object 里，托盘退出、崩溃或更新都会连带停掉采集。
+- 窗口内容同 macOS。它是单独的进程：托盘启动 `<存储>\app\host\window\orisumi-window.exe` 并传 `--cli`、`--store`，关窗口进程就退出；同一实例再打开时，新进程让已开的窗口回到前台后退出。不放进托盘进程，是因为加载 WinUI 后常驻内存从约 17 MB 涨到 60–80 MB，而冷启动到显示内容只要约 0.2 秒（2026-11-30 实测）。窗口打开时每 5 秒读状态、每 60 秒读覆盖，最小化时不读。未处理的异常写进 `<存储>\logs\window.err.log`。
+
+窗口的构建：
+
+- 不打包，自带 Windows App SDK 运行时，只引用 `Microsoft.WindowsAppSDK.WinUI`：总包还会带上约 80 MB 的 AI 运行时。`window` 目录约 95 MB，其中 pdb 28 MB。
+- 不打包发布时 SDK 不把 `orisumi-window.pri` 和 `*.xbf` 放进发布目录，缺了它们窗口一启动就在 `Microsoft.UI.Xaml.dll` 里崩溃（`0xc000027b`）；项目的 `PublishXamlResources` 补上。
+- NativeAOT 下，WinUI 交回的资源和 presenter 要靠类型名找到 .NET 类型，没保留类型名的只是裸的 `DependencyObject`，转换时抛 `InvalidCastException`。要转换的类型登记在 `Theme.KeepTypes`。Debug 构建不走 AOT，看不出这类问题：改了窗口，要在 `deploy` 后打开装好的程序看一遍。
+- 每显示器 DPI 感知由项目的 `app.manifest` 声明（托盘在代码里设置）。没有它，系统按 96 DPI 绘制窗口再拉伸，缩放过的显示器上会发糊。
+- XAML 编译器只能在 Windows 上运行，Mac 上的 Windows compile 检查跳过窗口。
 
 改界面时可以不部署：
 

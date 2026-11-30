@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// What opens under a source in Today: its channels on the same axis, what went wrong recently,
-/// and the process facts with the log and database a click away.
+/// What opens under a source in Today: what's wrong now, its channels on the same axis, what went wrong
+/// recently, and the process facts with the log and data a click away.
 struct SourceDetail: View {
     let collector: Collector
     let status: CaptureStatus
@@ -14,6 +14,18 @@ struct SourceDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if !problems.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(problems, id: \.text) { problem in
+                        Label {
+                            Text(problem.text).textSelection(.enabled)
+                        } icon: {
+                            Image(systemName: problem.severity.symbol).foregroundStyle(problem.severity.color)
+                        }
+                    }
+                }
+            }
+
             if !lanes.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(lanes) { lane in
@@ -29,18 +41,6 @@ struct SourceDetail: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(lane.name)
                         .accessibilityValue(lane.currentProblem ?? "Available")
-                    }
-                }
-            }
-
-            if !problems.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(problems, id: \.text) { problem in
-                        Label {
-                            Text(problem.text).textSelection(.enabled)
-                        } icon: {
-                            Image(systemName: problem.severity.symbol).foregroundStyle(problem.severity.color)
-                        }
                     }
                 }
             }
@@ -74,11 +74,11 @@ struct SourceDetail: View {
                     .textSelection(.enabled)
                     .help(collector.version ?? "")
                 Spacer(minLength: 12)
-                Button("Show Log", action: openLogs)
+                Button("Open Log", action: openLogs)
                     .disabled(logs.isEmpty)
-                    .help(logs.isEmpty ? "No log files yet" : logs.map(\.lastPathComponent).joined(separator: ", "))
-                Button("Reveal Database") { NSWorkspace.shared.activateFileViewerSelecting([database]) }
-                    .disabled(!FileManager.default.fileExists(atPath: database.path))
+                    .help(logs.isEmpty ? "No log output yet" : logs.map(\.lastPathComponent).joined(separator: ", "))
+                Button("Open Data Folder") { NSWorkspace.shared.open(data) }
+                    .disabled(!FileManager.default.fileExists(atPath: data.path))
             }
             .buttonStyle(.link)
             .font(.caption)
@@ -101,15 +101,16 @@ struct SourceDetail: View {
 
     private var store: URL { URL(fileURLWithPath: status.store, isDirectory: true) }
 
-    private var database: URL {
+    private var data: URL {
         store.appendingPathComponent("observations", isDirectory: true)
             .appendingPathComponent(collector.name, isDirectory: true)
     }
 
     private var logs: [URL] {
         let directory = store.appendingPathComponent("logs", isDirectory: true)
+        // Both logs exist from the first start, so one of them is often empty; only those with output open.
         return ["err", "out"].map { directory.appendingPathComponent("\(collector.name).\($0).log") }
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
+            .filter { ((try? FileManager.default.attributesOfItem(atPath: $0.path)[.size]) as? Int ?? 0) > 0 }
     }
 
     private func openLogs() {
