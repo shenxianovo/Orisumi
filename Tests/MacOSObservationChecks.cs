@@ -98,8 +98,10 @@ try
         SELECT COUNT(*) FROM audio_output_observations o JOIN audio_process_presence_events p
         USING (run_id,run_sequence,audio_process_instance_id) WHERE p.event_kind='disappeared' AND o.is_running=0
         """) == 1, "a departed HAL client stops any previously active output");
-    Check(Number("SELECT COUNT(*) FROM audio_process_instances WHERE pid=1234 AND bundle_id='com.google.Chrome.helper' AND process_instance_id IS NULL")
-        == 2, "unmatched microphone clients are retained");
+    Check(Number("""
+        SELECT COUNT(*) FROM audio_process_instances WHERE pid=1234 AND bundle_id='com.google.Chrome.helper'
+        AND process_instance_id IS NULL AND executable_path='/Applications/Google Chrome.app/helper'
+        """) == 2, "unmatched microphone clients are retained with their executable");
     Check(Number("""
         SELECT COUNT(*) FROM audio_process_instances a JOIN process_instances p USING(process_instance_id)
         WHERE a.pid=1234 AND p.pid=1235 AND a.run_id=p.run_id AND p.bundle_id='com.google.Chrome'

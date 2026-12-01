@@ -3,7 +3,8 @@ SELECT 'foreground' AS scope, 'notification' AS mode, started_at_utc_ms, stopped
     COALESCE(stop_reason, 'unconfirmed') AS evidence, error AS detail, run_id, confirmed_until_utc_ms
 FROM capture_runs
 UNION ALL
-SELECT c.channel, CASE WHEN c.channel IN ('window_title', 'afk', 'time_zone') THEN 'snapshot' ELSE 'notification' END,
+SELECT c.channel, CASE WHEN c.channel IN ('window_title', 'afk', 'time_zone', 'microphone', 'audio_output', 'camera', 'microphone_access', 'camera_access')
+    THEN 'snapshot' ELSE 'notification' END,
     c.observed_at_utc_ms, COALESCE(next.observed_at_utc_ms,r.stopped_at_utc_ms),
     CASE WHEN c.available = 1 THEN 'available' ELSE 'unavailable' END, c.reason, c.run_id, NULL
 FROM capture_channel_events c JOIN capture_runs r USING(run_id)

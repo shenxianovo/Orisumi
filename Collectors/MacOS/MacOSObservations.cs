@@ -160,8 +160,8 @@ internal sealed class MacOSObservations
                 else if (media == "audio_process")
                 {
                     if (presence != "disappeared")
-                        command.Execute("INSERT INTO audio_process_instances VALUES($p0,$p1,$p2,$p3,$p4,$p5)",
-                            handle, run, objectId, Number("pid"), Text("bundle"), Id("application"));
+                        command.Execute("INSERT INTO audio_process_instances VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6)",
+                            handle, run, objectId, Number("pid"), Text("bundle"), Id("application"), Text("path"));
                     Insert("audio_process_presence_events", handle, presence);
                 }
                 else throw new InvalidDataException($"Unknown macOS media type: {media}");

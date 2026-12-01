@@ -57,7 +57,7 @@ enum MediaChannel: String, CaseIterable {
 }
 
 enum MediaObjectIdentity {
-    case audio(pid: pid_t?, bundleID: String?)
+    case audio(pid: pid_t?, bundleID: String?, executablePath: String?)
     case camera(uid: String?, name: String?)
 }
 
@@ -219,9 +219,10 @@ final class ObservationEvents {
             "values": Dictionary(uniqueKeysWithValues: values.map { ($0.key.rawValue, nullable($0.value)) }),
         ]
         switch identity {
-        case let .audio(pid, bundle):
+        case let .audio(pid, bundle, path):
             fields["pid"] = nullable(pid)
             fields["bundle"] = nullable(bundle)
+            fields["path"] = nullable(path)
             fields["application"] = nullable(application)
         case let .camera(uid, name):
             fields["uid"] = nullable(uid)

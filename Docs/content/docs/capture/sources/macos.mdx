@@ -46,7 +46,7 @@ Swift 助手观测、在内存里比较，把变化连同观测时间以 JSONL �
 
 | 事实或视图 | 含义 |
 | --- | --- |
-| `audio_process_instances` / `audio_process_presence_events` | CoreAudio 进程对象：PID、bundle ID、归属的应用实例／出现和消失 |
+| `audio_process_instances` / `audio_process_presence_events` | CoreAudio 进程对象：PID、bundle ID、可执行文件路径（`proc_pidpath`，读完再核对 PID 仍属这个对象）、归属的应用实例／出现和消失 |
 | `audio_input_observations` | 每个音频进程是否在用麦克风，所有进程都记 |
 | `audio_output_observations` | 是否在出声，只记能归到应用的进程 |
 | `camera_devices` / `camera_device_presence_events` / `camera_running_observations` | 摄像头身份／连接和断开／是否在用；系统不说是谁在用 |

@@ -45,6 +45,11 @@ internal static unsafe partial class Native
 
     internal struct Point { internal int X, Y; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ProcessBasicInformation { internal nint ExitStatus, Peb, Affinity, Priority, Pid, ParentPid; }
+    [LibraryImport("ntdll")] internal static partial int NtQueryInformationProcess(nint process, int infoClass,
+        out ProcessBasicInformation info, uint size, out uint returned);
+
     [LibraryImport("user32", SetLastError = true)] internal static partial int RegisterRawInputDevices(RawInputDevice* devices, uint count, uint size);
     [LibraryImport("user32", SetLastError = true)] internal static partial uint GetRawInputData(nint input, uint command, void* data, ref uint size, uint headerSize);
     [LibraryImport("user32", SetLastError = true)] internal static partial int GetCursorPos(out Point point);

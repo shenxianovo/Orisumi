@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace Orisumi.Collectors.Windows;
 
-internal sealed unsafe class DesktopLoop(DesktopSource source, WindowsObservations observations, bool windows, bool input,
+internal sealed unsafe class DesktopLoop(DesktopSource source, WindowsObservations observations, MediaSource media, bool windows, bool input,
     Action<Batch> flush)
 {
     private const uint RawInput = 0xff, RawInputData = 0x10000003, RawHeaderSize = 24; // RAWINPUTHEADER on x64
@@ -40,6 +40,7 @@ internal sealed unsafe class DesktopLoop(DesktopSource source, WindowsObservatio
             if (atom == 0) throw LastError("RegisterClass");
             hwnd = Native.CreateWindowEx(0, atom, 0, 0, 0, 0, 0, 0, 0, 0, module, 0);
             if (hwnd == 0) throw LastError("CreateWindowEx");
+            media.Attach(hwnd);
             Hook(ForegroundChanged, ForegroundChanged);
             Hook(Destroyed, Hidden);
             if (windows) Hook(NameChanged, NameChanged);
@@ -83,6 +84,7 @@ internal sealed unsafe class DesktopLoop(DesktopSource source, WindowsObservatio
         finally
         {
             ready = false;
+            media.Stop();
             if (suspend != 0) Native.PowerUnregisterSuspendResumeNotification(suspend);
             if (display != 0) Native.UnregisterPowerSettingNotification(display);
             if (sessionRegistered) Native.WTSUnRegisterSessionNotification(hwnd);
@@ -143,7 +145,7 @@ internal sealed unsafe class DesktopLoop(DesktopSource source, WindowsObservatio
         {
             try
             {
-                if (message == Close) { Native.PostQuitMessage(0); return 0; }
+                if (message == Close) { loop.ready = false; Native.PostQuitMessage(0); return 0; }
                 if (loop.Dispatch(message, wParam, lParam)) return 1;
             }
             catch (Exception error) { loop.Fail(error); return 0; }
@@ -169,6 +171,9 @@ internal sealed unsafe class DesktopLoop(DesktopSource source, WindowsObservatio
         if (!ready) return false;
         switch (message)
         {
+            case >= MediaSource.AudioChanged and <= MediaSource.AudioDisconnected:
+                media.Dispatch(message, kind, data, observations);
+                return true;
             case RawInput:
                 ReadInput(data);
                 return false; // DefWindowProc releases the raw input buffer.

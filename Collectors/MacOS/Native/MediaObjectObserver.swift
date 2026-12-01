@@ -192,10 +192,10 @@ final class MediaObjectObserver {
 
     private func identify(_ id: UInt32, object: Object) throws {
         switch object.identity {
-        case nil, .audio(nil, _): object.identity = source.identity(id)
+        case nil, .audio(nil, _, _): object.identity = source.identity(id)
         default: break
         }
-        guard object.application == nil, case let .audio(pid?, bundle) = object.identity, pid > 0,
+        guard object.application == nil, case let .audio(pid?, bundle, _) = object.identity, pid > 0,
               let application = source.matchApplication?(id, pid, bundle) else { return }
         if let instance = object.instance { try events.linkAudioProcess(instance: instance, application: application) }
         object.application = application

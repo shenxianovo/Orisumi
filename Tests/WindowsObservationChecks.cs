@@ -1,9 +1,13 @@
 #:project ../Collectors/Windows/Orisumi.Collectors.Windows.csproj
 #:property AssemblyName=WindowsObservationChecks
 #:property PublishAot=false
+#:property AllowUnsafeBlocks=true
 
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using Microsoft.Win32;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Storage;
 using Orisumi.Collectors.Windows;
@@ -13,7 +17,7 @@ var temp = Directory.CreateTempSubdirectory("orisumi-windows-check-");
 try
 {
     using var writer = new CaptureWriter(temp.FullName, WindowsForeground.Collector, (c, r) =>
-        c.Execute("INSERT INTO capture_run_configuration VALUES($p0,$p1,$p2,$p3)", r, 300000, true, true));
+        c.Execute("INSERT INTO capture_run_configuration VALUES($p0,$p1,$p2,$p3,0,0,0)", r, 300000, true, true));
     var source = new Fixture();
     var observe = new WindowsObservations(source, true, 300000, input: true);
     observe.InputRegistered(true);
@@ -184,8 +188,23 @@ try
     var first = real.MonotonicNanoseconds();
     Check(first > 0 && real.MonotonicNanoseconds() >= first, "QueryInterruptTime is monotonic");
     Check(real.TimeZone() is { Id.Length: > 0 }, "machine time zone readable");
+    var sessionPid = (uint)Environment.ProcessId;
+    var reads = new List<(string Operation, int Error)>();
+    real.ReadStatus = (_, operation, error) => reads.Add((operation, error));
+    var chain = real.ProcessChain("audio_output", sessionPid, null);
+    Check(chain[0].Pid == sessionPid && reads.Contains(($"NtQueryInformationProcess pid={sessionPid}", 0)) &&
+        reads.All(read => read.Operation.EndsWith($" pid={sessionPid}", StringComparison.Ordinal)),
+        "only the session process reports read status during attribution");
+    reads.Clear();
+    real.ProcessChain("audio_output", uint.MaxValue, null);
+    Check(reads is [{ Operation: "OpenProcess pid=4294967295", Error: not 0 }], "failure to open the session process is reported");
     writer.Stop();
-    Console.WriteLine("PASS: Windows observations, focus, taskbar, time, interruptions, process identity and batch rollback");
+    CheckMedia(Path.Combine(temp.FullName, "media"));
+    CheckMediaBoundaries(Path.Combine(temp.FullName, "media-boundaries"));
+    CheckWasapiLifetimes();
+    CheckConsentRegistry();
+    CheckConfigurationUpgrade(Path.Combine(temp.FullName, "upgrade"));
+    Console.WriteLine("PASS: Windows desktop observations, media sessions and attribution, camera and access snapshots, interruptions, schema upgrade and batch rollback");
 
     void Save() => observe.Flush().Commit(writer);
     object? Scalar(string sql) { using var c = db.CreateCommand(); c.CommandText = sql; return c.ExecuteScalar(); }
@@ -196,10 +215,558 @@ finally { temp.Delete(true); }
 
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
 
+static void CheckConfigurationUpgrade(string store)
+{
+    using (var initial = new CaptureWriter(store, WindowsForeground.Collector))
+        initial.Run((c, run) => c.Execute("""
+            INSERT INTO capture_run_configuration(run_id,afk_threshold_ms,capture_windows,capture_input) VALUES($p0,300000,1,1)
+            """, run));
+    using (var old = new SqliteConnection(new SqliteConnectionStringBuilder {
+        DataSource = new Store(store).CurrentDatabase("windows"), Pooling = false
+    }.ToString()))
+    {
+        old.Open();
+        using var command = old.CreateCommand();
+        foreach (var column in new[] { "capture_microphone", "capture_audio_output", "capture_camera" })
+            command.Execute($"ALTER TABLE capture_run_configuration DROP COLUMN {column}");
+    }
+    using var upgraded = new CaptureWriter(store, WindowsForeground.Collector);
+    Check(upgraded.Run((c, _) => (long)c.Scalar("""
+        SELECT count(*) FROM capture_run_configuration WHERE capture_input=1 AND capture_microphone IS NULL
+            AND capture_audio_output IS NULL AND capture_camera IS NULL
+        """)!) == 1, "released configuration upgrades additively with unknown flags for old runs");
+}
+
+static void CheckMedia(string store)
+{
+    var source = new Fixture { WithEditor = false, Handle = 0 };
+    var media = new MediaFixture();
+    string? cameraId = null;
+    for (int pass = 1; pass <= 2; pass++)
+    {
+        using var writer = new CaptureWriter(store, WindowsForeground.Collector);
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = new Store(store).CurrentDatabase("windows"), Pooling = false, Mode = SqliteOpenMode.ReadOnly
+        }.ToString());
+        db.Open();
+        var observe = new WindowsObservations(source, false, 300000, media: media, options: new(true, true, true));
+        media.Report = observe.ReadStatus;
+        // Process IDs in the production source are run-local handles.
+        source.Editor = source.Editor with { Id = "editor-" + pass };
+        source.Browser = source.Browser with { Id = "browser-" + pass };
+        observe.Start();
+        Save();
+        if (pass == 2)
+        {
+            Check(Result("SELECT camera_device_id FROM camera_device_presence_events WHERE run_id=2") == cameraId,
+                "a camera retains its identity across runs");
+            Check(Result("SELECT count(*) FROM capability_access_observations WHERE run_id=2 AND event_kind='snapshot'") == "2" &&
+                Result("SELECT count(*) FROM capability_access_entries") == "3", "next run snapshots existing entries again");
+            break;
+        }
+        cameraId = Result("SELECT camera_device_id FROM camera_devices");
+        Check(Result("SELECT count(*) FROM audio_sessions") == "4" &&
+            Result("SELECT count(DISTINCT endpoint_id) FROM audio_sessions WHERE pid=20") == "2",
+            "one process on two endpoints has two sessions, system sound is skipped");
+        Check(Result("""
+            SELECT count(*) FROM audio_session_presence_events p JOIN audio_output_observations o USING(run_id,run_sequence,audio_session_id)
+            WHERE p.event_kind='snapshot' AND p.observed_at_utc_ms=o.observed_at_utc_ms AND o.is_running=1
+            """) == "2", "silent active sessions share their initial observation with presence");
+        Check(Result("SELECT count(*) FROM audio_sessions WHERE process_instance_id IS NOT NULL") == "0",
+            "unobserved parent and parent younger than child cannot be attributed");
+        Check(Result("SELECT count(*) FROM capability_access_observations WHERE event_kind='snapshot' AND is_in_use=1 AND stopped_at_filetime IS NULL") == "1" &&
+            Result("SELECT count(*) FROM capability_access_observations WHERE event_kind='snapshot' AND is_in_use=0 AND stopped_at_filetime=99") == "1",
+            "ConsentStore snapshots stopped and in-use entries");
+        observe.Reconcile(true);
+        Check(observe.Flush().Facts.Count == 0, "unchanged media values do not enqueue database writes");
+        source.WithEditor = true;
+        observe.Applications(); Save();
+        Check(Result("SELECT count(*) FROM audio_sessions WHERE pid=20 AND process_instance_id='editor-1'") == "2" &&
+            Result("SELECT count(*) FROM audio_sessions WHERE pid IN (30, 40) AND process_instance_id IS NULL") == "2",
+            "later application observation links helpers of the same executable to the older parent only");
+
+        media.Output[0] = media.Output[0] with { Running = false };
+        observe.RefreshMedia("audio_output");
+        media.Output[0] = media.Output[0] with { Running = null };
+        observe.RefreshMedia("audio_output"); observe.RefreshMedia("audio_output"); Save();
+        Check(Result("SELECT count(*) FROM audio_output_observations WHERE is_running IS NULL") == "1" &&
+            Result("SELECT count(*) FROM capture_read_failures WHERE scope='audio_output' AND error LIKE '%GetState%5'") == "1",
+            "unreadable state changes to NULL with its failure");
+        var removed = media.Output[0];
+        media.Output.RemoveAt(0);
+        observe.RefreshMedia("audio_output"); Save();
+        Check(Result("""
+            SELECT count(*) FROM audio_session_presence_events p JOIN audio_output_observations o USING(run_id,run_sequence,audio_session_id)
+            WHERE p.event_kind='disappeared' AND o.is_running=0
+            """) == "1", "disappearance from unknown state writes stop and presence together");
+        media.Output.Add(removed with { Running = true });
+        observe.RefreshMedia("audio_output");
+        media.Devices.Clear(); observe.RefreshMedia("camera");
+        media.Devices.Add(new("interface", "instance", "Camera")); observe.RefreshMedia("camera");
+        media.AccessList[0] = media.AccessList[0] with { Values = new(100, 150) };
+        observe.RefreshMedia("microphone_access");
+        media.AccessList[0] = media.AccessList[0] with { Values = new(200, 0) };
+        observe.RefreshMedia("microphone_access");
+        media.AccessList[0] = media.AccessList[0] with { Values = new(0, null) };
+        observe.RefreshMedia("microphone_access");
+        media.AccessList.Add(new(new(false, "C:#another.exe"), new(300, 0)));
+        observe.RefreshMedia("microphone_access"); Save();
+        Check(Result("SELECT count(DISTINCT audio_session_id) FROM audio_sessions WHERE endpoint_id='speakers' AND session_instance_identifier='instance'") == "2",
+            "a returning WASAPI instance identifier starts a new session after disappearance");
+        Check(Result("SELECT group_concat(event_kind,',') FROM (SELECT event_kind FROM camera_device_presence_events ORDER BY run_sequence)") ==
+            "snapshot,disappeared,appeared" && Result("SELECT count(*) FROM camera_devices WHERE device_name='Camera'") == "1",
+            "camera reappears with its original identity and fills its missing name");
+        Check(Result("""
+            SELECT group_concat(v,',') FROM (
+              SELECT event_kind || '/' || coalesce(started_at_filetime,'?') || '/' || coalesce(is_in_use,'?') || '/' || coalesce(stopped_at_filetime,'?') v
+              FROM capability_access_observations JOIN capability_access_entries USING(entry_id)
+              WHERE capability='microphone' ORDER BY run_sequence)
+            """) == "snapshot/100/1/?,changed/100/0/150,changed/200/1/?,removed/?/?/?,appeared/300/1/?",
+            "stop, overwritten start, removal and new key preserve raw registry values");
+
+        observe.SessionChanged(false); observe.Reconcile(true); observe.SessionChanged(true); Save();
+        Check(Result("SELECT count(*) FROM capture_channel_events WHERE channel IN ('audio_output','microphone','camera','camera_access','microphone_access') AND available=0 AND reason='session_inactive'") == "5" &&
+            media.Stops == 1 && media.Starts == 2, "all media channels interrupt and restart together");
+        Check(Result("""
+            SELECT count(DISTINCT audio_session_id) FROM audio_session_presence_events JOIN audio_input_observations USING(run_id,run_sequence,audio_session_id)
+            WHERE event_kind='snapshot'
+            """) == "4" && Result("SELECT count(*) FROM capability_access_observations WHERE event_kind='snapshot'") == "4",
+            "fresh audio identities, initial values and full access snapshot after interruption");
+        writer.Stop();
+
+        void Save() => observe.Flush().Commit(writer);
+        string Result(string sql) { using var c = db.CreateCommand(); c.CommandText = sql; return c.ExecuteScalar()!.ToString()!; }
+    }
+    List<nint> released = [], retained = [], tickets = [];
+    var inbox = new SessionInbox(t => { tickets.Add(t); return t != 3; }, retained.Add, released.Add);
+    inbox.Post(11); inbox.Post(12); inbox.Post(13);
+    Check(inbox.Take(tickets[0]).Pointer == 11 && inbox.Take(tickets[0]).Pointer == 0, "loop takes ownership exactly once");
+    inbox.Close(); inbox.Post(14);
+    Check(inbox.Take(tickets[1]).Pointer == 0 && retained.SequenceEqual([11,12,13]) && released.SequenceEqual([13,12]),
+        "failed post and pending reference released, late callback cannot post after close");
+}
+
+static void CheckMediaBoundaries(string store)
+{
+    var source = new Fixture { WithEditor = false, Handle = 0 };
+    var media = new MediaFixture();
+    using var writer = new CaptureWriter(store, WindowsForeground.Collector);
+    media.Devices[0] = media.Devices[0] with { Interface = "intérface" };
+    media.AccessList[0] = media.AccessList[0] with { Key = new(false, "C:#média.exe") };
+    var observe = new WindowsObservations(source, false, 300000, media: media, options: new(true, true, true));
+    var errors = new List<string>();
+    observe.Start(); Save();
+    const string channels = "('microphone','microphone_access','audio_output','camera','camera_access')";
+    Expect(Count($"SELECT count(*) FROM capture_coverage WHERE scope IN {channels} AND mode='snapshot' AND evidence='available'") == 5 &&
+        Count($"SELECT count(*) FROM capture_method_events WHERE channel IN {channels}") == 0, "five snapshot channels without method events");
+
+    var appKey = media.AccessList[0];
+    media.HiddenEntry = appKey;
+    media.AccessList.Clear();
+    observe.RefreshMedia("microphone_access"); Save();
+    Expect(Count("SELECT count(*) FROM capability_access_observations WHERE event_kind='removed'") == 0, "name lookup confirms an entry skipped by enumeration");
+    media.HiddenEntry = null;
+    media.AccessList.Add(appKey with { Key = new(false, appKey.Key.Name.ToUpperInvariant()) });
+    observe.RefreshMedia("microphone_access"); Save();
+    Expect(Count("SELECT count(*) FROM capability_access_observations") == 2, "case-only entry change emits no row");
+    observe.Sleep(true);
+    media.Devices[0] = media.Devices[0] with { Interface = "INTÉRFACE" };
+    observe.Sleep(false); Save();
+    Expect(Count("SELECT count(*) FROM camera_devices") == 1 && Count("SELECT count(*) FROM capability_access_entries") == 2,
+        "durable identities survive case changes across segments");
+
+    var firstSeen = DateTime.UtcNow.AddMinutes(-3).ToFileTimeUtc();
+    var late = media.Output[0] with { Handle = "reused-pid", Pid = 50, FirstObservedFiletime = firstSeen };
+    media.Output.Add(late);
+    media.Output[0] = media.Output[0] with { EndpointName = "Renamed" };
+    media.Output[^1] = late with { EndpointName = "Renamed" };
+    observe.RefreshMedia("audio_output");
+    media.LateProcess = new("", 50, firstSeen + TimeSpan.TicksPerSecond, "C:\\Editor.exe", "", "Reused PID", false);
+    observe.RefreshMedia("audio_output"); Save();
+    Expect(Count("SELECT count(*) FROM audio_sessions WHERE pid=50 AND created_at_filetime IS NULL AND executable_path IS NULL AND process_instance_id IS NULL") == 1,
+        "late metadata for a younger process cannot fill a session identity");
+    Expect(Count("SELECT count(*) FROM audio_sessions WHERE endpoint_id='speakers' AND pid=20 AND endpoint_name='Speakers'") == 2 &&
+        Count("SELECT count(*) FROM audio_sessions WHERE pid=50 AND endpoint_name='Renamed'") == 1, "only newly observed sessions acquire a changed endpoint name");
+
+    media.Output.RemoveAll(s => s.Endpoint == "speakers" && s.Pid == 20);
+    observe.RefreshMedia("audio_output");
+    source.WithEditor = true;
+    observe.Applications(); Save();
+    Expect(Count("SELECT count(*) FROM audio_sessions WHERE endpoint_id='speakers' AND process_instance_id IS NOT NULL") == 0,
+        "ended and interrupted sessions leave pending attribution");
+    Expect(Count("SELECT count(*) FROM audio_sessions WHERE endpoint_id='hdmi' AND process_instance_id IS NOT NULL") == 1,
+        "only the current observation segment can be linked later");
+
+    // Incomplete initial access, followed by a readable key in the same segment.
+    observe.Sleep(true);
+    media.AccessIncomplete = true;
+    media.AccessList[0] = appKey with { Values = default };
+    observe.Sleep(false); Save();
+    media.AccessIncomplete = false;
+    media.AccessList[0] = appKey;
+    observe.RefreshMedia("microphone_access"); Save();
+    Expect(Count("""
+        SELECT count(*) FROM capability_access_observations o JOIN capability_access_entries e USING(entry_id)
+        WHERE e.capability='microphone' AND o.event_kind='snapshot'
+        """) == 3, "a recovered unreadable initial entry is a snapshot");
+    Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
+    void Expect(bool value, string description) { if (!value) errors.Add(description); }
+    void Save() => observe.Flush().Commit(writer);
+    long Count(string sql) => writer.Run((c, _) => (long)c.Scalar(sql)!);
+}
+
+static void CheckConsentRegistry()
+{
+    // Isolated volatile subtree. It has the ConsentStore value layout and never uses the system's ConsentStore.
+    var store = @"Software\Orisumi-RegistryCheck-" + Guid.NewGuid().ToString("N");
+    using var root = Registry.CurrentUser.CreateSubKey(store, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryOptions.Volatile);
+    using var mic = root.CreateSubKey("microphone", RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryOptions.Volatile);
+    using var app = mic.CreateSubKey("App", RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryOptions.Volatile);
+    var failures = new List<string>();
+    try
+    {
+        SetPair(100, 150);
+        bool change = true;
+        using (var reader = new ConsentSource("microphone", () => { }, (_, api, error) =>
+        {
+            // Change the key immediately after the first successful value read. Two single reads
+            // would combine the earlier start with the later stop, a pair that never existed.
+            if (change && error == 0 && (api.StartsWith("RegQueryMultipleValuesW") || api.StartsWith("RegGetValueW")))
+            {
+                change = false;
+                SetPair(200, 0);
+            }
+        }, store))
+        {
+            Expect(reader.Read().Items is [{ Values: { Start: 100, Stop: 150 } }] && !change &&
+                reader.Read().Items is [{ Values: { Start: 200, Stop: 0 } }], "atomic registry timestamp pair");
+            app.DeleteValue("LastUsedTimeStop");
+            Expect(reader.ByName(new(true, "app"), out var complete) is { Values: { Start: 200, Stop: null } } && complete,
+                "missing stop retains the established start");
+            app.DeleteValue("LastUsedTimeStart");
+            Expect(reader.ByName(new(true, "APP"), out complete) == null && complete, "missing start confirms removal");
+            SetPair(200, 0);
+
+            using var securityKey = mic.OpenSubKey("App", RegistryKeyPermissionCheck.ReadWriteSubTree,
+                RegistryRights.ReadPermissions | RegistryRights.ChangePermissions)!;
+            var security = securityKey.GetAccessControl();
+            using var user = WindowsIdentity.GetCurrent();
+            var deny = new RegistryAccessRule(user.User!, RegistryRights.QueryValues, AccessControlType.Deny);
+            security.AddAccessRule(deny);
+            securityKey.SetAccessControl(security);
+            try
+            {
+                var denied = reader.Read();
+                Expect(!denied.Complete && denied.Items is [{ Values.Start: null }], "an enumerated inaccessible key makes the list incomplete");
+            }
+            finally { security.RemoveAccessRuleSpecific(deny); securityKey.SetAccessControl(security); }
+            Expect(reader.Read() is { Complete: true, Items: [{ Values.Start: 200 }] }, "key is readable after access returns");
+        }
+        using var fired = new AutoResetEvent(false);
+        // Wake signals the test, deliberately delivering no window message.
+        using var watch = new ConsentSource("microphone", () => fired.Set(), (_, _, _) => { }, store);
+        watch.Read();
+        SetPair(300, 0);
+        Expect(fired.WaitOne(3000), "first one-shot wait fired");
+        watch.Read(); // timer reconciliation after lost post
+        SetPair(400, 0);
+        Expect(fired.WaitOne(3000), "timer re-arms a spent wait after a lost post");
+        Check(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+    finally
+    {
+        mic.DeleteSubKey("App");
+        root.DeleteSubKey("microphone");
+        Registry.CurrentUser.DeleteSubKey(store);
+    }
+    void SetPair(long start, long stop)
+    {
+        app.SetValue("LastUsedTimeStart", start, RegistryValueKind.QWord);
+        app.SetValue("LastUsedTimeStop", stop, RegistryValueKind.QWord);
+    }
+    void Expect(bool ok, string message) { if (!ok) failures.Add(message); }
+}
+
+static void CheckWasapiLifetimes()
+{
+    const int failed = unchecked((int)0x80004005), invalidated = unchecked((int)0x88890004);
+    var errors = new List<string>();
+    using var hw = new AudioHardwareFixture();
+    var speaker = hw.Endpoint("speaker", "Before");
+    var other = hw.Endpoint("hdmi", "HDMI");
+    hw.Read(); // establish the notification registrations
+    var shortSession = hw.Session(speaker, "short");
+    hw.Created(speaker, shortSession); // the window has not processed the posted reference yet
+    var active = hw.Read().Items.Single();
+    shortSession.State = 2;
+    var ended = hw.Read().Items.Single();
+    Expect(ended.Ended && ended.Handle == active.Handle && hw.Deliver().Count == 0, "delayed creation cannot replay a retired lifetime");
+    AudioHardwareFixture.Sessions(speaker).Clear();
+    var latePost = hw.Session(speaker, "late-post");
+    hw.Read();
+    hw.Created(speaker, latePost);
+    latePost.State = 2;
+    hw.Read();
+    Expect(hw.Deliver().Count == 0, "retirement releases a reference queued after the last active enumeration");
+    AudioHardwareFixture.Sessions(speaker).Clear();
+    var listed = hw.Session(speaker, "two-wrappers");
+    var notified = hw.Session(speaker, "two-wrappers", listed: false);
+    hw.Created(speaker, notified);
+    hw.Read();
+    listed.State = notified.State = 2;
+    hw.Read();
+    Expect(hw.Deliver().Count == 0, "two controls for the same observed live instance cannot replay its creation");
+    AudioHardwareFixture.Sessions(speaker).Clear();
+    var onlyCallback = hw.Session(speaker, "only-callback", listed: false);
+    onlyCallback.State = 2;
+    hw.Created(speaker, onlyCallback);
+    Expect(hw.Deliver() is [{ Ended: true, Instance: "only-callback", Pid: 20 }], "an expired callback-only session is still observed");
+
+    var oldControl = hw.Session(speaker, "shared");
+    var old = hw.Read().Items.Single();
+    oldControl.State = 2;
+    AudioHardwareFixture.Sessions(speaker).Clear();
+    speaker.Properties!.Name = "After";
+    var replacement = hw.Session(speaker, "shared");
+    // The observer still holds the old control. Only a single enumeration sees the replacement.
+    var overlap = hw.Read().Items;
+    var current = overlap.Single(s => !s.Ended);
+    Expect(overlap.Count == 2 && overlap[0] is { Ended: true } && overlap[0].Handle == old.Handle &&
+        current.Instance == old.Instance && current.Handle != old.Handle, "held Expired control replaced under an identical WASAPI identifier");
+    Expect(old.EndpointName == "Before" && current.EndpointName == "After", "new sessions read the renamed endpoint");
+    replacement.State = 2;
+    AudioHardwareFixture.Sessions(speaker).Clear();
+    var next = hw.Session(speaker, "shared");
+    hw.Created(speaker, next);
+    var creation = hw.Deliver();
+    Expect(creation.Count == 2 && creation[0].Handle == current.Handle && creation[0].Ended &&
+        creation[1].Handle != current.Handle && !creation[1].Ended, "creation callback also replaces the held expired control");
+    current = creation.Last();
+    hw.Disconnect(next);
+    var delayedDisconnect = hw.Messages.Peek();
+    // GetState can already return Active by the time the loop processes the disconnect.
+    var disconnected = hw.Deliver();
+    Expect(disconnected.Any(s => s.Handle == current.Handle && s.Ended), "disconnect ends the exact session even after reopen");
+    var reopened = hw.Read().Items.Single();
+    Expect(reopened.Handle != current.Handle, "reopened stream gets a fresh lifetime");
+    hw.Messages.Enqueue(delayedDisconnect);
+    Expect(hw.Deliver().Count == 0, "late disconnect for a retired handle leaves the replacement alone");
+
+    AudioHardwareFixture.Sessions(speaker).Clear();
+    other.Result!.Error = failed;
+    var partial = hw.Read();
+    Expect(!partial.Complete && partial.Items.Any(s => s.Handle == reopened.Handle && s.Ended),
+        "one endpoint confirms removal while another endpoint fails enumeration");
+    other.Result.Error = 0;
+    var a = hw.Session(speaker, "A");
+    hw.Session(speaker, "B");
+    a.PidError = failed;
+    hw.Status.Clear();
+    hw.Read(); hw.Read();
+    var outstanding = new HashSet<string>();
+    int reported = 0;
+    foreach (var (op, error) in hw.Status.Where(s => s.Api.Contains("GetProcessId")))
+    {
+        if (error == 0) outstanding.Remove(op);
+        else if (outstanding.Add(op)) reported++;
+    }
+    Expect(reported == 1, "B's successful PID read does not clear A's continuing failure");
+    var metadataReads = a.MetadataReads;
+    hw.Status.Clear();
+    a.Error = invalidated;
+    var invalid = hw.Read().Items;
+    Expect(invalid.Any(s => s.Instance == "A" && s.Ended) && a.MetadataReads == metadataReads &&
+        !hw.Status.Any(status => status.Error == invalidated), "invalidated GetState ends immediately and quietly");
+    Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
+    void Expect(bool ok, string message) { if (!ok) errors.Add(message); }
+}
+
+// Fake COM objects implement just the Windows SDK vtable slots used by WasapiSource.
+// Notifications go through the actual COM sinks and are delivered separately from enumeration.
+sealed unsafe class AudioHardwareFixture : IDisposable
+{
+    internal sealed class Node
+    {
+        internal nint Pointer, Sink;
+        internal int References = 1, Error, State = 1, Pid = 20, MetadataReads, PidError;
+        internal string Name = "";
+        internal Node? Result, Properties;
+        internal List<Node> Items = [];
+        internal GCHandle Self;
+    }
+    private readonly List<Node> objects = [];
+    private readonly Node enumerator, devices;
+    internal readonly Queue<(uint Message, nuint Endpoint, nint Data)> Messages = new();
+    internal readonly List<(string Api, int Error)> Status = [];
+    internal readonly WasapiSource Source;
+    internal AudioHardwareFixture()
+    {
+        devices = List();
+        enumerator = New();
+        enumerator.Result = devices;
+        Slots(enumerator)[3] = (nint)(delegate* unmanaged<nint,int,uint,nint*,int>)&EnumEndpoints;
+        Slots(enumerator)[6] = Slots(enumerator)[7] = RegisterPointer;
+        Source = new((msg, token, data) => { Messages.Enqueue((msg, token, data)); return true; },
+            (_, api, error) => Status.Add((api, error)),
+            (out nint p) => { p = Borrow(enumerator); return 0; });
+    }
+    internal Node Endpoint(string id, string name)
+    {
+        var device = New();
+        devices.Items.Add(device);
+        device.Name = id;
+        device.Properties = New();
+        device.Properties.Name = name;
+        Slots(device.Properties)[5] = (nint)(delegate* unmanaged<nint,nint,byte*,int>)&Property;
+        var manager = New();
+        device.Result = manager;
+        manager.Result = List();
+        Slots(device)[3] = (nint)(delegate* unmanaged<nint,nint,uint,nint,nint*,int>)&Activate;
+        Slots(device)[4] = (nint)(delegate* unmanaged<nint,int,nint*,int>)&Properties;
+        Slots(device)[5] = TextPointer;
+        Slots(manager)[5] = (nint)(delegate* unmanaged<nint,nint*,int>)&Result;
+        Slots(manager)[6] = Slots(manager)[7] = RegisterPointer;
+        return device;
+    }
+    internal Node Session(Node endpoint, string instance, bool listed = true)
+    {
+        var s = New();
+        s.Name = instance;
+        if (listed) Sessions(endpoint).Add(s);
+        Slots(s)[3] = (nint)(delegate* unmanaged<nint,int*,int>)&State;
+        Slots(s)[10] = Slots(s)[11] = RegisterPointer;
+        Slots(s)[12] = Slots(s)[13] = TextPointer;
+        Slots(s)[14] = (nint)(delegate* unmanaged<nint,int*,int>)&Pid;
+        Slots(s)[15] = (nint)(delegate* unmanaged<nint,int>)&NotSystem;
+        return s;
+    }
+    internal static List<Node> Sessions(Node endpoint) => endpoint.Result!.Result!.Items;
+    internal void Created(Node endpoint, Node session)
+    {
+        var sink = endpoint.Result!.Sink;
+        ((delegate* unmanaged<nint,nint,int>)(*(nint**)sink)[3])(sink, session.Pointer);
+    }
+    internal void Disconnect(Node session)
+    {
+        var sink = session.Sink;
+        ((delegate* unmanaged<nint,int,int>)(*(nint**)sink)[9])(sink, 0);
+    }
+    internal List<AudioSample> Deliver()
+    {
+        var result = new List<AudioSample>();
+        while (Messages.TryDequeue(out var msg))
+        {
+            if (msg.Message == MediaSource.AudioCreated) Source.Created(msg.Endpoint, msg.Data, (_, s) => result.Add(s));
+            else if (msg.Message == MediaSource.AudioDisconnected) Source.Disconnected(msg.Endpoint, msg.Data, (_, s) => result.Add(s));
+            else if (msg.Message == MediaSource.AudioChanged) result.AddRange(Source.Read("audio_output").Items);
+        }
+        return result;
+    }
+    internal MediaRead<AudioSample> Read() => Source.Read("audio_output");
+
+    private static nint* Slots(Node n) => *(nint**)n.Pointer;
+    private static Node From(nint p) => (Node)GCHandle.FromIntPtr(((nint*)p)[1]).Target!;
+    private static nint Borrow(Node n) { n.References++; return n.Pointer; }
+    private static nint RegisterPointer => (nint)(delegate* unmanaged<nint,nint,int>)&Register;
+    private static nint TextPointer => (nint)(delegate* unmanaged<nint,nint*,int>)&TextValue;
+    private Node New()
+    {
+        var n = new Node { Pointer = (nint)NativeMemory.AllocZeroed(2, (nuint)sizeof(nint)) };
+        n.Self = GCHandle.Alloc(n);
+        ((nint*)n.Pointer)[1] = GCHandle.ToIntPtr(n.Self);
+        *(nint**)n.Pointer = (nint*)NativeMemory.AllocZeroed(16, (nuint)sizeof(nint));
+        Slots(n)[0] = (nint)(delegate* unmanaged<nint,nint,nint*,int>)&Query;
+        Slots(n)[1] = (nint)(delegate* unmanaged<nint,uint>)&Retain;
+        Slots(n)[2] = (nint)(delegate* unmanaged<nint,uint>)&Release;
+        objects.Add(n);
+        return n;
+    }
+    private Node List()
+    {
+        var n = New();
+        Slots(n)[3] = (nint)(delegate* unmanaged<nint,int*,int>)&Count;
+        Slots(n)[4] = (nint)(delegate* unmanaged<nint,int,nint*,int>)&Item;
+        return n;
+    }
+    [UnmanagedCallersOnly] private static int Query(nint p, nint iid, nint* value) { *value = Borrow(From(p)); return 0; }
+    [UnmanagedCallersOnly] private static uint Retain(nint p) => (uint)++From(p).References;
+    [UnmanagedCallersOnly] private static uint Release(nint p) => (uint)--From(p).References;
+    [UnmanagedCallersOnly] private static int EnumEndpoints(nint p, int flow, uint active, nint* value) { *value = Borrow(From(p).Result!); return 0; }
+    [UnmanagedCallersOnly] private static int Activate(nint p, nint iid, uint ctx, nint args, nint* value) { *value = Borrow(From(p).Result!); return 0; }
+    [UnmanagedCallersOnly] private static int Properties(nint p, int mode, nint* value) { *value = Borrow(From(p).Properties!); return 0; }
+    [UnmanagedCallersOnly] private static int Property(nint p, nint key, byte* variant)
+    {
+        *(ushort*)variant = 31;
+        *(nint*)(variant + 8) = Marshal.StringToCoTaskMemUni(From(p).Name);
+        return 0;
+    }
+    [UnmanagedCallersOnly] private static int Result(nint p, nint* value)
+    {
+        if (From(p).Error != 0) return From(p).Error;
+        *value = Borrow(From(p).Result!); return 0;
+    }
+    [UnmanagedCallersOnly] private static int Count(nint p, int* count) { *count = From(p).Items.Count; return 0; }
+    [UnmanagedCallersOnly] private static int Item(nint p, int index, nint* value) { *value = Borrow(From(p).Items[index]); return 0; }
+    [UnmanagedCallersOnly] private static int TextValue(nint p, nint* value)
+    {
+        *value = Marshal.StringToCoTaskMemUni(From(p).Name); return 0;
+    }
+    [UnmanagedCallersOnly] private static int Register(nint p, nint sink) { From(p).Sink = sink; return 0; }
+    [UnmanagedCallersOnly] private static int State(nint p, int* state) { *state = From(p).State; return From(p).Error; }
+    [UnmanagedCallersOnly] private static int Pid(nint p, int* pid) { var n = From(p); n.MetadataReads++; *pid = n.Pid; return n.PidError; }
+    [UnmanagedCallersOnly] private static int NotSystem(nint p) => 1;
+    public void Dispose()
+    {
+        Source.Dispose();
+        foreach (var n in objects)
+        {
+            if (n.References != 1) throw new Exception($"unbalanced WASAPI fixture references: {n.Name} ({n.References})");
+            NativeMemory.Free(Slots(n)); NativeMemory.Free((void*)n.Pointer); n.Self.Free();
+        }
+    }
+}
+
+sealed class MediaFixture : IMediaSource
+{
+    internal int Starts, Stops;
+    internal AccessSample? HiddenEntry;
+    internal bool AccessIncomplete;
+    internal ProcessFacts? LateProcess;
+    internal Action<string,string,int>? Report;
+    internal List<AudioSample> Output = [
+        new("speakers", "Speakers", "session", "id", "instance", 20, false, true),
+        new("hdmi", "HDMI", "session", "id", "instance", 20, false, true),
+        new("speakers", null, "system", null, null, 0, true, true)];
+    internal List<CameraSample> Devices = [new("interface", "instance", null)];
+    internal List<AccessSample> AccessList = [new(new(false,"C:#app.exe"), new(100,0))];
+    public void Start() => Starts++;
+    public void Stop() => Stops++;
+    public MediaRead<AudioSample> Audio(string channel)
+    {
+        if (channel == "microphone") return new([new("mic", "Microphone", "young-parent", null, null, 30, false, false),
+            new("mic", "Microphone", "tray", null, null, 40, false, false)]);
+        Report?.Invoke(channel, "IAudioSessionControl.GetState", Output.Any(s => s.Running == null) ? 5 : 0);
+        return new(Output);
+    }
+    // 20 is a helper of the editor's own executable, 30 is older than the editor, 40 is another program the editor launched.
+    public IReadOnlyList<ProcessFacts> ProcessChain(string channel, uint pid, ProcessFacts? known) =>
+        pid == 50 ? (LateProcess == null ? [] : [LateProcess]) :
+        [new("", pid, pid == 30 ? 100 : 200, pid == 40 ? "C:\\Tray.exe" : "c:\\editor.exe", "", "Helper", false),
+         new("", 10, 123, "C:\\Editor.exe", null, null, null)];
+    public MediaRead<CameraSample> Cameras() => new(Devices);
+    public AccessSample? AccessByName(string capability, AccessKey key, out bool complete)
+    {
+        complete = !AccessIncomplete;
+        return HiddenEntry?.Key == key ? HiddenEntry : Access(capability).Items.Find(s => s.Key == key && s.Values.Start is not <= 0);
+    }
+    public MediaRead<AccessSample> Access(string capability) => capability == "microphone" ? new(AccessList, !AccessIncomplete) :
+        new([new(new(true,"package"), new(10,99))]);
+}
+
 sealed class Fixture : IDesktopSource
 {
     public ProcessFacts Editor = new("one",10,123,"C:\\Editor.exe","","Editor",null);
-    private readonly ProcessFacts browser = new("two",11,456,"C:\\Browser.exe","Pkg!Browser","Browser",false);
+    public ProcessFacts Browser = new("two",11,456,"C:\\Browser.exe","Pkg!Browser","Browser",false);
     public Action<string,string,int>? Report;
     public nint Handle = 10;
     public HashSet<nint> Live = [10, 11];
@@ -213,7 +780,7 @@ sealed class Fixture : IDesktopSource
     public bool WindowExists(nint hwnd) => Live.Contains(hwnd);
     public ProcessFacts? Owner(nint hwnd)
     {
-        if (hwnd != DiesBeforeOwner) return hwnd == 10 ? Editor : browser;
+        if (hwnd != DiesBeforeOwner) return hwnd == 10 ? Editor : Browser;
         Live.Remove(hwnd);
         return null;
     }
@@ -223,7 +790,7 @@ sealed class Fixture : IDesktopSource
         Report?.Invoke("window_title", "fixture/title", Text == null ? 5 : 0);
         return Text;
     }
-    public IReadOnlyList<AppSample> Applications() => WithEditor ? [new(Editor, Taskbar), new(browser, true)] : [new(browser, true)];
+    public IReadOnlyList<AppSample> Applications() => WithEditor ? [new(Editor, Taskbar), new(Browser, true)] : [new(Browser, true)];
     public Session Session() => new(true, false);
     public long? IdleMilliseconds() { Report?.Invoke("afk", "fixture/idle", Idle == null ? 5 : 0); return Idle; }
     public Zone? TimeZone() => Zone;

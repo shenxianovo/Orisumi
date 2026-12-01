@@ -4,5 +4,6 @@ CREATE TABLE audio_process_instances (
     audio_object_id INTEGER NOT NULL,
     pid INTEGER,
     bundle_id TEXT,
-    process_instance_id TEXT REFERENCES process_instances(process_instance_id)
+    process_instance_id TEXT REFERENCES process_instances(process_instance_id),
+    executable_path TEXT
 );

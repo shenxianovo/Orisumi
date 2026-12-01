@@ -104,7 +104,7 @@ let audio = MediaObjectSource(
         return { listChanged = nil }
     },
     watchRestart: nil,
-    identity: { _ in .audio(pid: 1234, bundleID: "com.google.Chrome.helper") },
+    identity: { _ in .audio(pid: 1234, bundleID: "com.google.Chrome.helper", executablePath: "/Applications/Google Chrome.app/helper") },
     matchApplication: { _, pid, bundle in
         AudioResponsibility.application(for: pid, bundle: bundle, responsiblePID: { _ in 1235 }) { owner, ownerBundle in
             check(owner == 1235 && ownerBundle == nil, "the helper bundle is not the Chrome bundle")

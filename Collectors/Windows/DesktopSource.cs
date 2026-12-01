@@ -186,11 +186,14 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
     {
         if (entry.IdentityRead && !entry.QueryAccess) return;
         entry.IdentityRead = true;
-        var p = entry.Facts;
-        if (p.Created.HasValue && p.Path != null && p.Aumid != null && p.Name != null && p.Elevated.HasValue) return;
+        entry.Facts = ReadIdentity(entry.Handle, entry.Facts, (op, error) => Report(entry.Facts.Pid, op, error));
+    }
+
+    private ProcessFacts ReadIdentity(nint handle, ProcessFacts p, Action<string, int> Status)
+    {
         if (p.Created == null)
         {
-            var ok = Native.GetProcessTimes(entry.Handle, out var created, out _, out _, out _) != 0;
+            var ok = Native.GetProcessTimes(handle, out var created, out _, out _, out _) != 0;
             Status("GetProcessTimes", ok ? 0 : Marshal.GetLastPInvokeError());
             if (ok) p = p with { Created = created };
         }
@@ -199,7 +202,7 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
             var size = (uint)pathBuffer.Length;
             fixed (char* text = pathBuffer)
             {
-                var ok = Native.QueryFullProcessImageName(entry.Handle, 0, text, ref size) != 0;
+                var ok = Native.QueryFullProcessImageName(handle, 0, text, ref size) != 0;
                 Status("QueryFullProcessImageName", ok ? 0 : Marshal.GetLastPInvokeError());
                 if (ok) p = p with { Path = new string(text, 0, (int)size) };
             }
@@ -207,13 +210,13 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
         if (p.Aumid == null)
         {
             uint size = 0;
-            var error = Native.GetApplicationUserModelId(entry.Handle, ref size, null);
+            var error = Native.GetApplicationUserModelId(handle, ref size, null);
             if (error == 122)
             {
                 var buffer = new char[size];
                 fixed (char* text = buffer)
                 {
-                    error = Native.GetApplicationUserModelId(entry.Handle, ref size, text);
+                    error = Native.GetApplicationUserModelId(handle, ref size, text);
                     if (error == 0) p = p with { Aumid = new string(text) };
                 }
             }
@@ -236,7 +239,7 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
         }
         if (p.Elevated == null)
         {
-            if (Native.OpenProcessToken(entry.Handle, 8, out var token) != 0)
+            if (Native.OpenProcessToken(handle, 8, out var token) != 0)
             {
                 try
                 {
@@ -249,9 +252,61 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
             }
             else Status("OpenProcessToken", Marshal.GetLastPInvokeError());
         }
-        entry.Facts = p;
+        return p;
+    }
 
-        void Status(string op, int error) => Report(p.Pid, op, error);
+    private string? ImagePath(nint handle)
+    {
+        var size = (uint)pathBuffer.Length;
+        fixed (char* text = pathBuffer)
+            return Native.QueryFullProcessImageName(handle, 0, text, ref size) != 0 ? new string(text, 0, (int)size) : null;
+    }
+
+    internal IReadOnlyList<ProcessFacts> ProcessChain(string channel, uint sessionPid, ProcessFacts? known)
+    {
+        var chain = new List<ProcessFacts>();
+        var seen = new HashSet<uint>();
+        var pid = sessionPid;
+        while (pid != 0 && seen.Add(pid))
+        {
+            var handle = Native.OpenProcess(0x1000, 0, pid);
+            Status("OpenProcess", handle == 0 ? Marshal.GetLastPInvokeError() : 0);
+            if (handle == 0) break;
+            try
+            {
+                var ok = Native.GetProcessTimes(handle, out var birth, out _, out _, out _) != 0;
+                Status("GetProcessTimes", ok ? 0 : Marshal.GetLastPInvokeError());
+                if (!ok && pid != sessionPid) break;
+                var facts = new ProcessFacts("", pid, ok ? birth : null, null, null, null, null);
+                if (tracked.TryGetValue(pid, out var app) && Native.WaitForSingleObject(app.Handle, 0) == 258)
+                    facts = app.Facts with { Created = facts.Created ?? app.Facts.Created };
+                if (pid == sessionPid)
+                {
+                    if (known?.Created is long previous && (!ok || previous != birth)) break;
+                    if (known != null) facts = known with { Id = facts.Id, Created = known.Created ?? facts.Created };
+                    facts = ReadIdentity(handle, facts, Status);
+                }
+                else
+                {
+                    // Only a parent running the same executable can own the session; see WindowsObservations.SameImage.
+                    facts = facts with { Path = facts.Path ?? ImagePath(handle) };
+                    if (!string.Equals(facts.Path, chain[0].Path, StringComparison.OrdinalIgnoreCase) || facts.Path == null) break;
+                }
+                chain.Add(facts);
+                if (facts.Id.Length != 0 || (chain.Count > 1 && !(facts.Created < chain[^2].Created))) break;
+                var status = Native.NtQueryInformationProcess(handle, 0, out var basic, (uint)sizeof(Native.ProcessBasicInformation), out _);
+                Status("NtQueryInformationProcess", status);
+                if (status != 0) break;
+                pid = (uint)basic.ParentPid;
+            }
+            finally { Native.CloseHandle(handle); }
+        }
+        return chain;
+
+        void Status(string operation, int error)
+        {
+            if (pid == sessionPid) ReadStatus(channel, $"{operation} pid={pid}", error);
+        }
     }
 
     public Session Session()

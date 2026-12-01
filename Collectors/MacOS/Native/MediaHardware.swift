@@ -91,17 +91,28 @@ enum MediaHardware {
         func selector(_ channel: MediaChannel) -> UInt32 {
             channel == .microphone ? kAudioProcessPropertyIsRunningInput : kAudioProcessPropertyIsRunningOutput
         }
-        func matchApplication(_ id: UInt32, _ pid: pid_t, _ bundle: String?) -> String? {
-            // The live PID must still map back to this HAL process object.
+        // The live PID must still map back to this HAL process object, or the PID was reused.
+        func owns(_ id: UInt32, _ pid: pid_t) -> Bool {
             var qualifier = pid
             var address = audioAddress(kAudioHardwarePropertyTranslatePIDToProcessObject)
             var object = AudioObjectID(kAudioObjectUnknown)
             var size = UInt32(MemoryLayout.size(ofValue: object))
             let status = AudioObjectGetPropertyData(system, &address, UInt32(MemoryLayout.size(ofValue: qualifier)),
                                                     &qualifier, &size, &object)
-            guard status == noErr, object == id else { return nil }
+            return status == noErr && object == id
+        }
+        func matchApplication(_ id: UInt32, _ pid: pid_t, _ bundle: String?) -> String? {
+            guard owns(id, pid) else { return nil }
             return AudioResponsibility.application(for: pid, bundle: bundle, responsiblePID: AudioResponsibility.responsiblePID,
                                                    observedInstance: applications.observedInstance(pid:bundleID:))
+        }
+        // Read before the ownership check, so a PID reused in between is caught.
+        func executablePath(_ id: UInt32, _ pid: pid_t) -> String? {
+            guard pid > 0 else { return nil }
+            var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+            let path = String(cString: buffer)
+            return owns(id, pid) ? path : nil
         }
         return MediaObjectSource(
             list: { hardware.objects(system, kAudioHardwarePropertyProcessObjectList) },
@@ -110,7 +121,7 @@ enum MediaHardware {
             identity: { id in
                 let pid = try? hardware.integer(id, kAudioProcessPropertyPID).map { pid_t(bitPattern: $0) }.get()
                 let bundle = hardware.string(id, kAudioProcessPropertyBundleID)
-                return .audio(pid: pid, bundleID: bundle)
+                return .audio(pid: pid, bundleID: bundle, executablePath: pid.flatMap { executablePath(id, $0) })
             },
             matchApplication: matchApplication,
             read: { id, channel in hardware.integer(id, selector(channel)).map { $0 != 0 } },

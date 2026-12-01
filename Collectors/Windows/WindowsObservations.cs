@@ -31,15 +31,16 @@ internal sealed record Batch(long Through, List<WriteFact> Facts)
 }
 
 // All comparisons and sequence allocation belong to the window thread. Batches own immutable observations.
-internal sealed class WindowsObservations(IDesktopSource source, bool windows, long threshold, bool input = false)
+internal sealed partial class WindowsObservations(IDesktopSource source, bool windows, long threshold, bool input = false,
+    IMediaSource? media = null, MediaOptions options = default)
 {
     private List<WriteFact> pending = [];
     private long sequence;
     private readonly Dictionary<string, object?> last = [];
     private readonly Dictionary<string, ProcessFacts> identities = [];
     private readonly Dictionary<string, bool?> running = [];
-    private readonly Dictionary<string, bool> availability = [];
-    private readonly Dictionary<(uint? Pid, string Operation), int> failures = [];
+    private readonly Dictionary<string, (bool Available, string Reason)> availability = [];
+    private readonly Dictionary<(string Scope, uint? Pid, string Operation), int> failures = [];
     private nint focused;
     private string? focusId;
     private bool sleeping;
@@ -99,6 +100,7 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
         Observing = active;
         if (!active)
         {
+            InterruptMedia(sleeping ? "system_sleep" : "session_inactive");
             ReleaseKeys();
             foreach (var channel in (windows
                 ? new[] { "applications", "windows", "window_title", "afk", "time_zone", "clock" }
@@ -129,6 +131,8 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
         Idle();
         TimeZone();
         Clock(initial: true);
+        media?.Start();
+        RefreshMedia(includeAccess: true);
     }
 
     internal void Lock(bool? locked) => State("screen_lock", "screen_lock_events", locked);
@@ -164,6 +168,7 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
             if (identities.Remove(id, out var retired) && !current.Any(app => app.Process.Pid == retired.Pid))
                 ForgetProcessFailures(retired.Pid);
         }
+        LinkApplications();
     }
 
     internal void Foreground(nint hwnd)
@@ -175,6 +180,7 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
         {
             Identity(process);
             if (!running.ContainsKey(process.Id)) Applications();
+            LinkApplications();
         }
         var initial = !last.ContainsKey("foreground");
         var seq = ++sequence;
@@ -237,6 +243,7 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
         Foreground(source.Foreground());
         if (checkTitle) Title(focused);
         Idle();
+        RefreshMedia(includeAccess: checkTitle);
     }
 
     internal void Idle()
@@ -330,6 +337,7 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
             ON CONFLICT(process_instance_id) DO UPDATE SET created_at_filetime=excluded.created_at_filetime,
                 executable_path=excluded.executable_path, aumid=excluded.aumid, app_name=excluded.app_name, is_elevated=excluded.is_elevated
             """, p.Id, run, (long)p.Pid, p.Created, p.Path, p.Aumid, p.Name, p.Elevated));
+        RememberApplication(p);
     }
 
     internal void ReadStatus(string scope, string operation, int error) => ReadStatus(scope, operation, null, error);
@@ -343,11 +351,12 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
 
     private void ReadStatus(string scope, string operation, uint? pid, int error)
     {
-        var key = (pid, operation);
+        var key = (scope, pid, operation);
         if (error == 0) { failures.Remove(key); return; }
         if (failures.TryGetValue(key, out var previous) && previous == error) return;
         failures[key] = error;
-        var detail = pid is null ? $"{operation}: win32={error}" : $"{operation} pid={pid}: win32={error}";
+        var code = error < 0 ? $"status=0x{(uint)error:X8}" : operation == "CM_Register_Notification" ? $"CONFIGRET={error}" : $"win32={error}";
+        var detail = pid is null ? $"{operation}: {code}" : $"{operation} pid={pid}: {code}";
         var at = Now;
         pending.Add((command, run) => command.Execute("""
             INSERT INTO capture_read_failures(run_id,observed_at_utc_ms,error,scope) VALUES($p0,$p1,$p2,$p3)
@@ -356,9 +365,10 @@ internal sealed class WindowsObservations(IDesktopSource source, bool windows, l
 
     private bool Channel(string channel, bool available, string? reason = null)
     {
-        if (availability.TryGetValue(channel, out var old) && available == old) return false;
-        availability[channel] = available;
-        Event("capture_channel_events", channel, available, reason ?? (available ? "sample_received" : "read_failed"));
+        reason ??= available ? "sample_received" : "read_failed";
+        if (availability.TryGetValue(channel, out var old) && old == (available, reason)) return false;
+        availability[channel] = (available, reason);
+        Event("capture_channel_events", channel, available, reason);
         return true;
     }
 
