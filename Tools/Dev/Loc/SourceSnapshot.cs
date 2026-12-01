@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace Orisumi.Dev.Loc;
@@ -8,8 +9,12 @@ internal enum SourceRole { Production, Test, Tooling, Build, Documentation, Gene
 
 internal sealed record SourceFileMetric(string Path, string Language, SourceRole Role, int Lines, string? Module);
 
-internal sealed record SourceSnapshot(IReadOnlyList<SourceFileMetric> Files)
+internal sealed partial record SourceSnapshot(IReadOnlyList<SourceFileMetric> Files)
 {
+    // The package's own name, the first `name:` in Package(name: ...).
+    [GeneratedRegex(@"\bname:\s*""([^""]+)""")]
+    private static partial Regex PackageName();
+
     public IReadOnlyList<string> UnclassifiedPaths => [.. Files
         .Where(file => file.Role == SourceRole.Unclassified)
         .Select(file => file.Path)
@@ -22,7 +27,7 @@ internal sealed record SourceSnapshot(IReadOnlyList<SourceFileMetric> Files)
             .Where(path => !File.GetAttributes(Path.Combine(root, path)).HasFlag(FileAttributes.ReparsePoint))
             .ToArray();
         var projects = paths.Where(path => path.EndsWith(".csproj", StringComparison.Ordinal)
-                || Path.GetFileName(path) == "package.json")
+                || Path.GetFileName(path) is "package.json" or "Package.swift")
             .Select(path => Project.Read(root, path))
             .OrderByDescending(project => project.Directory.Length)
             .ToArray();
@@ -52,8 +57,7 @@ internal sealed record SourceSnapshot(IReadOnlyList<SourceFileMetric> Files)
         : language == "Markdown" ? SourceRole.Documentation
         : SourceLanguages.IsBuild(path, language) ? SourceRole.Build
         : owner is { IsTest: true } || SourceLanguages.IsTest(path) ? SourceRole.Test
-        : path.StartsWith("scripts/", StringComparison.Ordinal)
-            || path.StartsWith("tools/", StringComparison.Ordinal)
+        : path.StartsWith("tools/", StringComparison.Ordinal)
             || path.StartsWith("Tools/", StringComparison.Ordinal) ? SourceRole.Tooling
         : owner is null ? SourceRole.Unclassified : SourceRole.Production;
 
@@ -65,6 +69,11 @@ internal sealed record SourceSnapshot(IReadOnlyList<SourceFileMetric> Files)
         public static Project Read(string root, string path)
         {
             var full = Path.Combine(root, path);
+            if (Path.GetFileName(path) == "Package.swift")
+            {
+                var name = PackageName().Match(File.ReadAllText(full)) is { Success: true } match ? match.Groups[1].Value : null;
+                return new(name ?? new DirectoryInfo(Path.GetDirectoryName(full)!).Name, path, SourceLanguages.IsTest(path), []);
+            }
             if (Path.GetFileName(path) == "package.json")
             {
                 using var document = JsonDocument.Parse(File.ReadAllText(full));

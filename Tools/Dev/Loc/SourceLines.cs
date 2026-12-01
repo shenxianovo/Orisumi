@@ -16,11 +16,8 @@ internal static class SourceLanguages
             [".mts"] = "TypeScript",
             [".cts"] = "TypeScript",
             [".swift"] = "Swift",
-            [".sh"] = "Shell",
-            [".ps1"] = "PowerShell",
-            [".py"] = "Python",
-            [".yaml"] = "YAML",
-            [".yml"] = "YAML",
+            [".sql"] = "SQL",
+            [".xaml"] = "XAML",
             [".csproj"] = "MSBuild",
             [".props"] = "MSBuild",
             [".targets"] = "MSBuild",
@@ -30,26 +27,15 @@ internal static class SourceLanguages
             [".json"] = "JSON",
         };
 
-    private static readonly string[] BuildLanguages = ["MSBuild", "XML", "Dockerfile", "YAML", "JSON"];
+    private static readonly string[] BuildLanguages = ["MSBuild", "XML", "JSON"];
 
-    public static string? Of(string path)
-    {
-        var name = Path.GetFileName(path);
-        return name == "Dockerfile" ? "Dockerfile" : Extensions.GetValueOrDefault(Path.GetExtension(name));
-    }
+    public static string? Of(string path) => Extensions.GetValueOrDefault(Path.GetExtension(path));
 
     public static bool IsBuild(string path, string language) =>
         BuildLanguages.Contains(language, StringComparer.Ordinal)
-        || Path.GetFileName(path).Contains(".config.", StringComparison.Ordinal);
+        || Path.GetFileName(path) is var name && (name == "Package.swift" || name.Contains(".config.", StringComparison.Ordinal));
 
-    public static bool IsGenerated(string path)
-    {
-        var name = Path.GetFileName(path);
-        return name.EndsWith(".Designer.cs", StringComparison.OrdinalIgnoreCase)
-            || name.EndsWith("ModelSnapshot.cs", StringComparison.OrdinalIgnoreCase)
-            || name is "next-env.d.ts" or "pnpm-lock.yaml"
-            || name.EndsWith("-lock.json", StringComparison.OrdinalIgnoreCase);
-    }
+    public static bool IsGenerated(string path) => Path.GetFileName(path).EndsWith("-lock.json", StringComparison.OrdinalIgnoreCase);
 
     public static bool IsTest(string path)
     {
@@ -72,14 +58,10 @@ internal static class SourceLineCounter
         new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
             ["C#"] = ["//"],
-            ["Dockerfile"] = ["#"],
             ["JavaScript"] = ["//"],
-            ["PowerShell"] = ["#"],
-            ["Python"] = ["#"],
-            ["Shell"] = ["#"],
+            ["SQL"] = ["--"],
             ["Swift"] = ["//"],
             ["TypeScript"] = ["//"],
-            ["YAML"] = ["#"],
         };
 
     private static readonly IReadOnlyDictionary<string, (string Start, string End)[]> BlockComments =
@@ -92,7 +74,8 @@ internal static class SourceLineCounter
             ["TypeScript"] = [("/*", "*/")],
             ["Markdown"] = [("<!--", "-->")],
             ["MSBuild"] = [("<!--", "-->")],
-            ["PowerShell"] = [("<#", "#>")],
+            ["SQL"] = [("/*", "*/")],
+            ["XAML"] = [("<!--", "-->")],
             ["XML"] = [("<!--", "-->")],
         };
 
@@ -159,8 +142,7 @@ internal static class SourceLineCounter
             position++;
             return true;
         }
-        if (language is "C#" or "Swift" or "Python" &&
-            (rest.StartsWith("\"\"\"") || language == "Python" && rest.StartsWith("'''")))
+        if (language is "C#" or "Swift" && rest.StartsWith("\"\"\""))
         {
             var width = 3;
             if (language == "C#")

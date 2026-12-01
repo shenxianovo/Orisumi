@@ -35,7 +35,12 @@ try
     Write("Tests/Unit/Unit.csproj", "<Project><ItemGroup><ProjectReference Include=\"../../Host/Cli/Orisumi.Cli.csproj\" /></ItemGroup></Project>");
     Write("Tests/Unit/Check.cs", "check();\n");
     Write("Tests/loose.cs", "check();\n");
-    Write("scripts/start.py", "# comment\nrun()\n");
+    Write("Tools/start.mjs", "// comment\nrun();\n");
+    Write("Host/Cli/Schema/table.sql", "-- comment\n/* block */\nCREATE TABLE t(a TEXT);\n");
+    Write("Host/Cli/App.xaml", "<!-- comment -->\n<Application />\n");
+    Write("Host/App/Package.swift", "// swift-tools-version:6.0\nlet package = Package(name: \"OrisumiApp\", targets: [])\n");
+    Write("Host/App/Sources/App/main.swift", "// comment\nprint(1)\n");
+    Write("Host/App/Tests/AppTests/main.swift", "check()\n");
     Write("notes.md", "# Notes\n\ntext\n");
     Write("loose [file].ts", "const stray = 1;\n");
     Write("ignored/hidden.cs", "hidden();\n");
@@ -47,10 +52,12 @@ try
     using (var json = JsonDocument.Parse(first))
     {
         var report = json.RootElement;
-        Check(report.GetProperty("code").GetProperty("implementation").GetInt32() == 5, "implementation totals");
-        Check(report.GetProperty("code").GetProperty("tests").GetInt32() == 3, "test totals");
+        Check(report.GetProperty("code").GetProperty("implementation").GetInt32() == 8, "implementation totals");
+        Check(report.GetProperty("code").GetProperty("tests").GetInt32() == 4, "test totals");
         var modules = report.GetProperty("modules").EnumerateArray().ToDictionary(row => row.GetProperty("name").GetString()!);
-        Check(modules["Orisumi.Cli"].GetProperty("implementation").GetInt32() == 2 && modules["Orisumi.Dev"].GetProperty("implementation").GetInt32() == 1, "tracked changes and Dev classification");
+        Check(modules["Orisumi.Cli"].GetProperty("implementation").GetInt32() == 4 && modules["Orisumi.Dev"].GetProperty("implementation").GetInt32() == 1, "tracked changes, SQL, XAML and Dev classification");
+        Check(modules["OrisumiApp"].GetProperty("implementation").GetInt32() == 1 && modules["OrisumiApp"].GetProperty("tests").GetInt32() == 1,
+            "a Swift package owns its sources and tests, and its manifest is build configuration");
         Check(modules["Orisumi.Cli"].GetProperty("tests").GetInt32() == 1, "test project reference");
         Check(modules["extension"].GetProperty("tests").GetInt32() == 1, "nearest nested project owns its tests");
         Check(modules["Cross-module"].GetProperty("tests").GetInt32() == 1, "standalone tests");
@@ -73,7 +80,7 @@ try
     Write("Host/Cli/strings.swift", "let text = \"\"\"\n// string content\n/* string content */\n\"\"\"\n");
     Write("Host/Cli/Extension/strings.ts", "const text = `\n// string content\n/* string content */\n`;\n");
     using (var json = JsonDocument.Parse(await Run("dotnet", nested, [cli, "dev", "loc", "--json"])))
-        Check(json.RootElement.GetProperty("code").GetProperty("implementation").GetInt32() == 17, "comment markers inside multiline strings must count as code");
+        Check(json.RootElement.GetProperty("code").GetProperty("implementation").GetInt32() == 20, "comment markers inside multiline strings must count as code");
     Console.WriteLine("PASS: C#, Swift and TypeScript multiline strings");
 
     var empty = Path.Combine(root, "empty");
