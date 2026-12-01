@@ -3,7 +3,6 @@ using System.CommandLine.Invocation;
 using System.ComponentModel;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
-using Orisumi.Capture.Storage;
 using Orisumi.Core;
 
 namespace Orisumi.Capture.Hosting;
@@ -20,15 +19,14 @@ public static class CollectorCommand
     {
         var describe = new Command("describe", "输出采集器版本与启动参数。");
         describe.SetAction(_ => new ProgramDescription(collector.Source, collector.Version, arguments).Write(Console.Out));
-        var schema = new Command("schema", "输出新建观测库的表与列。");
-        schema.SetAction(_ => SqliteSchema.Write(collector.Assembly, Console.Out));
-        var root = new RootCommand(description) { store, describe, schema };
+        var root = new RootCommand(description) { store, describe };
         root.HelpName = "orisumi-" + collector.Source;
         return root;
     }
 
     public static async Task<int> Run(RootCommand root, string[] arguments)
     {
+        RedirectedOutput.UseUtf8();
         try
         {
             var parsed = root.Parse(arguments);

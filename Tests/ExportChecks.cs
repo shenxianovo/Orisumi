@@ -100,6 +100,13 @@ try
         SourceHashes().SequenceEqual(before), "refused exports left the source tree unchanged");
     Console.WriteLine("PASS: destination equal to, inside or symlinked into the source store is refused before writing");
 
+    var emptyStore = Instance.Create(Path.Combine(temp.FullName, "empty store"), "test_export").Store;
+    var emptyExport = Path.Combine(temp.FullName, "empty export");
+    using (var output = new StringWriter())
+        Check(StoreExport.Write(emptyStore.Root, emptyExport, output) == 0 && Instance.IsStore(emptyExport),
+            "exporting a store with no databases still makes a store");
+    Console.WriteLine("PASS: an empty export is a store");
+
     var empty = Guid.NewGuid().ToString("N");
     using (File.Create(Database(store, "claude", empty))) { }
     var missingRow = Guid.NewGuid().ToString("N");

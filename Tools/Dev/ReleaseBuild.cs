@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Orisumi.Core;
 
 namespace Orisumi.Dev;
@@ -16,12 +15,7 @@ internal static class ReleaseBuild
             new Dictionary<string, ReleaseComponent>(StringComparer.Ordinal));
         var identities = new Dictionary<string, string>(StringComparer.Ordinal);
         var projectReferences = new Dictionary<string, string[]>(StringComparer.Ordinal);
-        foreach (var (component, project) in selected)
-        {
-            var root = component == "host" ? "Host" : Path.GetDirectoryName(project)!;
-            var roots = component == "host" ? Repository.HostProjects(rid) : [project];
-            identities.Add(component, await ComponentIdentity.Read(checkout, root, roots, rid, dotnet, token, projectReferences));
-        }
+        foreach (var (component, project) in selected) identities.Add(component, await Identity(component, project));
         verifyInputs?.Invoke(identities);
         foreach (var (component, project) in selected)
         {
@@ -31,17 +25,18 @@ internal static class ReleaseBuild
             var informationalVersion = $"{version ?? "dev"}+{identity}";
             await Publish(checkout, directory, component, project, instance, informationalVersion,
                 rid, dotnet, host, token);
-            if (component != "host")
-            {
-                var executable = Path.Combine(directory, ProgramDescription.ExecutableName(component, rid));
-                var schema = await Repository.Query(executable, checkout, token, ["schema"]);
-                manifest.Schema.Add(component, JsonSerializer.Deserialize(schema, ReleaseJson.Default.SchemaTableArray)
-                    ?? throw new InvalidDataException($"{component}: 缺少数据库结构。"));
-            }
             manifest.Components.Add(component, new(identity, informationalVersion, ReleaseManifest.HashFiles(directory)));
         }
+        // A file saved during the build would put the earlier identity on what was built from the newer content.
+        foreach (var (component, project) in selected)
+            if (await Identity(component, project) != identities[component])
+                throw new InvalidDataException($"{component}: 构建期间源码有改动，请重新运行。");
         if (manifest.Components.Count > 0) manifest.Write(Path.Combine(destination, ReleaseManifest.FileName));
         return manifest;
+
+        Task<string> Identity(string component, string project) => component == "host"
+            ? ComponentIdentity.Read(checkout, "Host", Repository.HostProjects(rid), rid, dotnet, token, projectReferences)
+            : ComponentIdentity.Read(checkout, Path.GetDirectoryName(project)!, [project], rid, dotnet, token, projectReferences);
     }
 
     private static (string Component, string Project)[] Select(string checkout, string[] components, string rid)

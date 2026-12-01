@@ -11,26 +11,19 @@ public static partial class SqliteSchema
 {
     private const string Prefix = "Schema.";
 
-    internal static void Write(Assembly source, TextWriter output)
+    internal static IReadOnlyList<string> Differences(IEnumerable<(string Name, string Sql)> previous,
+        IEnumerable<(string Name, string Sql)> current)
     {
-        using var connection = CreateExpected(source);
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT t.name, c.name, c.type, c."notnull", c.dflt_value, c.pk
-            FROM sqlite_schema AS t, pragma_table_info(t.name) AS c
-            WHERE t.type = 'table' AND t.name NOT GLOB 'sqlite_*'
-            ORDER BY t.name, c.cid
-            """;
-        using var reader = command.ExecuteReader();
-        var tables = new Dictionary<string, List<SchemaColumn>>(StringComparer.Ordinal);
-        while (reader.Read())
-        {
-            var table = reader.GetString(0);
-            if (!tables.TryGetValue(table, out var columns)) tables.Add(table, columns = []);
-            columns.Add(ReadColumn(reader, 1));
-        }
-        output.WriteLine(JsonSerializer.Serialize(tables.Select(table => new SchemaTable(table.Key, table.Value.ToArray())).ToArray(),
-            ReleaseJson.Default.SchemaTableArray));
+        using var oldDatabase = CreateExpected(previous);
+        using var newDatabase = CreateExpected(current);
+        using var actual = oldDatabase.CreateCommand();
+        using var expected = newDatabase.CreateCommand();
+        var differences = Differences(actual, expected, reportRemovedTables: true).Differences;
+        if (differences.Count > 0) return differences;
+        // Comparing passes some columns SQLite cannot add, such as UNIQUE ones; run the upgrade a collector would run.
+        try { Upgrade(actual, expected, store: null); }
+        catch (IOException error) { return error.Message.Split('\n').Skip(1).ToArray(); }
+        return [];
     }
 
     public static void EnsureCreated(SqliteConnection connection, Assembly source, string databaseId, string platform, string? hardwareUuid,
@@ -43,7 +36,7 @@ public static partial class SqliteSchema
         command.CommandText = "SELECT COUNT(*) FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'";
         if ((long)command.ExecuteScalar()! == 0)
         {
-            CreateObjects(command, source);
+            CreateObjects(command, Resources(source));
             command.CommandText = DatabaseIdentity;
             command.Parameters.AddWithValue("$id", databaseId);
             command.Parameters.AddWithValue("$platform", platform);
@@ -53,54 +46,80 @@ public static partial class SqliteSchema
         }
         else
         {
-            using var expected = CreateExpected(source);
+            using var expected = CreateExpected(Resources(source));
             using var definition = expected.CreateCommand();
             Upgrade(command, definition, store);
         }
         transaction.Commit();
     }
 
-    private static SqliteConnection CreateExpected(Assembly source)
+    private static SqliteConnection CreateExpected(IEnumerable<(string Name, string Sql)> resources)
     {
         var connection = new SqliteConnection("Data Source=:memory:;Foreign Keys=True;Pooling=False");
         try
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            CreateObjects(command, source);
+            CreateObjects(command, resources);
             return connection;
         }
         catch { connection.Dispose(); throw; }
     }
 
-    private static void CreateObjects(SqliteCommand command, Assembly source)
+    private static IEnumerable<(string Name, string Sql)> Resources(Assembly source)
+    {
+        foreach (var assembly in new[] { typeof(SqliteSchema).Assembly, source })
+            foreach (var name in assembly.GetManifestResourceNames().Where(name =>
+                         name.StartsWith(Prefix, StringComparison.Ordinal) && name.EndsWith(".sql", StringComparison.Ordinal)))
+            {
+                using var stream = assembly.GetManifestResourceStream(name)
+                    ?? throw new InvalidOperationException($"Missing schema resource: {name}");
+                using var reader = new StreamReader(stream);
+                var sql = reader.ReadToEnd();
+                yield return (name, assembly == typeof(SqliteSchema).Assembly ? ForPlatform(sql, Platforms.Current) : sql);
+            }
+    }
+
+    internal static string ForPlatform(string sql, string platform) => sql.Replace("'{platform}'", $"'{platform}'", StringComparison.Ordinal);
+
+    private static void CreateObjects(SqliteCommand command, IEnumerable<(string Name, string Sql)> resources)
     {
         // Both sets are ordered together by file name within each group, as if they were one directory.
-        var resources = new[] { typeof(SqliteSchema).Assembly, source }
-            .SelectMany(assembly => assembly.GetManifestResourceNames().Select(name => (Assembly: assembly, Name: name))).ToArray();
+        var ordered = resources.OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
         foreach (var group in new[] { "Tables", "Indexes", "Views" })
-            foreach (var (assembly, resource) in resources.Where(item => item.Name.StartsWith(Prefix + group + ".", StringComparison.Ordinal)
-                         && item.Name.EndsWith(".sql", StringComparison.Ordinal)).OrderBy(item => item.Name, StringComparer.Ordinal))
+            foreach (var (name, sql) in ordered.Where(item => item.Name.StartsWith(Prefix + group + ".", StringComparison.Ordinal)))
             {
-                try { command.Execute(Read(assembly, resource)); }
+                try { command.Execute(sql.ReplaceLineEndings("\n")); }
                 catch (SqliteException error)
                 {
-                    throw new IOException($"Could not initialize {command.Connection!.DataSource}: {resource}: {error.Message}", error);
+                    throw new IOException($"Could not initialize {command.Connection!.DataSource}: {name}: {error.Message}", error);
                 }
             }
     }
 
-    private static void Upgrade(SqliteCommand actual, SqliteCommand expected, string? store)
+    private static (List<string> Differences, List<string> CreateTables, List<(string Name, string Sql)> AddColumns)
+        Differences(SqliteCommand actual, SqliteCommand expected, bool reportRemovedTables)
     {
         var tables = Objects(actual, "table");
         var createTables = new List<string>();
         var addColumns = new List<(string Name, string Sql)>();
         var differences = new List<string>();
-        foreach (var (name, sql) in Objects(expected, "table"))
+        var expectedTables = Objects(expected, "table");
+        // A release owns all tables in its schema. A live database can also contain local tables.
+        if (reportRemovedTables)
+            foreach (var name in tables.Keys.Except(expectedTables.Keys, StringComparer.Ordinal))
+                differences.Add($"{name}: table removed");
+        foreach (var (name, sql) in expectedTables)
         {
             if (!tables.TryGetValue(name, out var existing)) createTables.Add(sql);
             else if (existing != sql) CompareTable(actual, expected, name, existing, sql, addColumns, differences);
         }
+        return (differences, createTables, addColumns);
+    }
+
+    private static void Upgrade(SqliteCommand actual, SqliteCommand expected, string? store)
+    {
+        var (differences, createTables, addColumns) = Differences(actual, expected, reportRemovedTables: false);
         if (differences.Count != 0) throw Incompatible(actual, store, differences);
 
         var indexes = Objects(actual, "index");
@@ -147,6 +166,10 @@ public static partial class SqliteSchema
         var expectedNames = expectedColumns.Select(column => column.Name).ToHashSet(StringComparer.Ordinal);
         foreach (var column in actualColumns)
             if (!expectedNames.Contains(column.Name)) differences.Add($"{table}.{column.Name}: column removed");
+        // ADD COLUMN appends, and collectors insert by position, so a new database must have the same column order.
+        if (actualColumns.All(column => expectedNames.Contains(column.Name)) &&
+            !expectedColumns.Take(actualColumns.Length).Select(column => column.Name).SequenceEqual(actualColumns.Select(column => column.Name)))
+            differences.Add($"{table}: existing columns must keep their order, and new columns must come last");
 
         for (var i = 0; i < expectedColumns.Length; i++)
         {
@@ -208,6 +231,8 @@ public static partial class SqliteSchema
 
     private sealed record TablePart(string Sql, string Normalized);
 
+    private sealed record SchemaColumn(string Name, string Type, long NotNull, string? Default, long Pk);
+
     private static SchemaColumn[] Columns(SqliteCommand command, string table)
     {
         command.CommandText = """SELECT name,type,"notnull",dflt_value,pk FROM pragma_table_xinfo($table, 'main') ORDER BY cid""";
@@ -215,12 +240,11 @@ public static partial class SqliteSchema
         command.Parameters.AddWithValue("$table", table);
         using var reader = command.ExecuteReader();
         var columns = new List<SchemaColumn>();
-        while (reader.Read()) columns.Add(ReadColumn(reader, 0));
+        while (reader.Read())
+            columns.Add(new(reader.GetString(0), reader.GetString(1), reader.GetInt64(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetInt64(4)));
         return columns.ToArray();
     }
-
-    private static SchemaColumn ReadColumn(SqliteDataReader reader, int start) => new(reader.GetString(start), reader.GetString(start + 1),
-        reader.GetInt64(start + 2), reader.IsDBNull(start + 3) ? null : reader.GetString(start + 3), reader.GetInt64(start + 4));
 
     private static Dictionary<string, string> Objects(SqliteCommand command, string type)
     {
@@ -257,13 +281,4 @@ public static partial class SqliteSchema
     // The new database records its file ID and host with its structure.
     public const string DatabaseIdentity =
         "INSERT INTO database_identity (singleton,database_id,created_at_utc_ms,platform,hardware_uuid,machine_guid) VALUES (1, $id, CAST(unixepoch('subsec') * 1000 AS INTEGER), $platform, $hardware_uuid, $machine_guid)";
-
-    private static string Read(Assembly assembly, string resource)
-    {
-        using var stream = assembly.GetManifestResourceStream(resource)
-            ?? throw new InvalidOperationException($"Missing schema resource: {resource}");
-        using var reader = new StreamReader(stream);
-        var sql = reader.ReadToEnd().ReplaceLineEndings("\n");
-        return assembly == typeof(SqliteSchema).Assembly ? sql.Replace("'{platform}'", $"'{Platforms.Current}'", StringComparison.Ordinal) : sql;
-    }
 }

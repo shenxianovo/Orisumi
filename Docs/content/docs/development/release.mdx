@@ -31,6 +31,7 @@ flowchart TD
 
 - LaunchAgent 是采集器 `dev.orisumi.<名字>.capture.<来源>` 和 GUI `dev.orisumi.<名字>.app`。测试用的其他名字，端口取 47900 加名字的 FNV-1a 哈希模 100，不建命令链接。
 - 程序没给 `--store` 时，从自己所在目录往上找 `instance.json`，找不到就报错。不回落到生产目录，也不读环境变量：LaunchAgent 拉起的进程不继承环境变量。
+- 给了 `--store`，它却既没有 `instance.json` 也没有 `observations/`，就报错：拼错的路径否则会读成一段没有活动的数据。
 
 ## 平台
 
@@ -49,10 +50,10 @@ flowchart TD
 组件是宿主（`Orisumi.app`，含 CLI 和 GUI）和 `Collectors/` 下的每个目录，不用登记。组件的标识是它输入文件的 git tree 哈希：
 
 - 输入包括组件目录（宿主是 `Host/`）、按目标 RID 从组件的根项目（宿主是 CLI，Windows 上加托管进程）求得的递归项目引用目录，以及路径上的各级 `Directory.Build.props` 和 `Directory.Build.targets`。计算时排除 `Tests/`、`test/` 和另一平台的实现目录。只有宿主组件引用 `Shared/Desktop`，因此单改 launchd 托管代码只会改变宿主标识。
-- 用临时 index 对输入 `git add -A` 再 `git write-tree` 得出：包括未提交和未跟踪的文件，不碰暂存区，不建提交。同样的内容提交后标识不变，开发时验证的就是之后发布的那份。工具链不计入。
+- 用临时 index 对输入 `git add -A` 再 `git write-tree` 得出：包括未提交和未跟踪的文件，不碰暂存区，不建提交。同样的内容提交后标识不变，开发时验证的就是之后发布的那份。构建完再算一次，构建期间源码有改动就报错，不安装。工具链不计入。
 - 程序版本是 `dev+<标识>` 或 `<发布版本>+<标识>`，即 `describe` 和运行记录里的 `collector_version`。组件没变就不重装，版本可以停在更早的发布。
 
-构建产出发布目录：`manifest.json`（版本、实例、平台、来源提交与分支和工作树是否干净、各组件的标识与版本与文件 SHA-256、各来源的库结构），`host/Orisumi.app` 和 `collectors/<来源>/`。要求零警告，并用 `describe` 核对版本；浏览器另含 `extension/`，macOS 采集器另含 Swift 助手。
+构建产出发布目录：`manifest.json`（版本、实例、平台、来源提交与分支和工作树是否干净、各组件的标识与版本与文件 SHA-256），`host/Orisumi.app` 和 `collectors/<来源>/`。要求零警告，并用 `describe` 核对版本；浏览器另含 `extension/`，macOS 采集器另含 Swift 助手。
 
 ## 开发部署
 
@@ -89,7 +90,7 @@ orisumi-dev release [版本]
 orisumi update [版本] [--from <目录>]
 ```
 
-只用于生产。从 GitHub Release（不给版本取含本平台包的最新正式发布）或 `--from` 指定的本地目录读清单；各组件标识都和已装的相同就结束。否则下载包、核对 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），用 `VACUUM INTO` 把生产库拍到 `backups/<旧版本>/`（v5 之前为 `pre-v5`，保留最近两份），再按[安装](#安装与启停)只替换和重启变了的组件。结构只增不改，所以装回旧版本也安全。不自动更新。
+只用于生产。从 GitHub Release（不给版本取含本平台包的最新正式发布）或 `--from` 指定的本地目录读清单；各组件标识都和已装的相同就结束。否则下载包、核对 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），用 `VACUUM INTO` 把生产库拍到 `backups/<旧版本>/`（第一次安装没有旧版本，不备份；保留最近两份），再按[安装](#安装与启停)只替换和重启变了的组件。结构只增不改，所以装回旧版本也安全。不自动更新。
 
 没给 `--store`、而程序所在目录往上找不到 `instance.json` 时，`update` 在默认生产目录建 `prod` 实例，所以新机器直接运行解包出的宿主即可：
 
@@ -101,15 +102,6 @@ pkg\host\orisumi.exe update $v --from .
 ```
 
 装好后运行 `orisumi capture start`。
-
-v5 之前装的生产没有 `update`，第一次用新版宿主更新：
-
-```sh
-curl -LO https://github.com/shenxianovo/Orisumi/releases/download/v5.0.0/orisumi-5.0.0-osx-arm64.tar.gz
-curl -LO https://github.com/shenxianovo/Orisumi/releases/download/v5.0.0/orisumi-5.0.0-osx-arm64.json
-mkdir v5 && tar -xf orisumi-5.0.0-osx-arm64.tar.gz -C v5
-v5/host/Orisumi.app/Contents/MacOS/orisumi --store ~/Library/Application\ Support/Orisumi update 5.0.0 --from .
-```
 
 ## 安装与启停
 
@@ -125,7 +117,7 @@ v5/host/Orisumi.app/Contents/MacOS/orisumi --store ~/Library/Application\ Suppor
 
 `capture start` 用各采集器 `describe` 给出的参数，把它们装成 LaunchAgent 并启动；已在运行的先停掉。`capture` 命令只管采集器，不动 GUI。所有 LaunchAgent 都标明属于实例的 bundle ID，系统设置的「登录项」里列在对应 app 下。它们在登录时启动，退出后 10 秒重启。`capture stop` 停掉并删除它们，每次运行以 `completed` 结束。日志在 `logs/<来源>.{out,err}.log`。
 
-`capture status [--json]` 显示实例版本（发布版本，或开发的分支、提交和是否干净）和各组件版本，并给每个采集器一个健康状态：`stopped`（装了但没加载）、`attention`（有问题代码：`not_installed`、`not_running`、`run_failed`，或运行中却超过 5 分钟没确认的 `stale`）或 `ok`。读取失败只计数，不影响健康：AX 超时这类短暂失败每小时都有。`--json` 另含最近 5 次运行和最近 10 条读取失败。
+`capture status [--json]` 显示实例版本（发布版本，或开发的分支、提交和是否干净）和各组件版本，并给每个采集器一个健康状态：`stopped`（装了但没加载）、`attention`（有问题代码：`not_installed`、`not_running`、`run_failed`、上次异常退出后重启却还没开始运行的 `restarting`，或运行中却超过 5 分钟没确认的 `stale`）或 `ok`。读取失败只计数，不影响健康：AX 超时这类短暂失败每小时都有。`--json` 另含最近 5 次运行和最近 10 条读取失败。
 
 ## Windows 托管
 

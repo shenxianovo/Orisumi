@@ -83,7 +83,6 @@ try
             .Contains("confirmed_until_utc_ms"), source + " capture_coverage includes run confirmation");
         foreach (var view in TextRows(expected, "SELECT name FROM sqlite_schema WHERE type='view'"))
             Execute(expected, $"SELECT * FROM \"{view}\" LIMIT 0");
-        await SchemaShape(program.Path, expected);
         if (name == "browser") SchemaUpgrade(temporary.FullName, assembly, expected);
 
         var ensureCreated = (SqliteConnection connection, string id, string platform, string? hardware) =>
@@ -183,6 +182,10 @@ static void SchemaUpgrade(string temporary, Assembly assembly, SqliteConnection 
         ("    browser TEXT NOT NULL,\n", "", ["browser_runs.browser: new NOT NULL column has no default"]),
         (" REFERENCES capture_runs(run_id)", "", ["browser_runs.run_id: column definition changed"]),
         ("browser TEXT NOT NULL", "browser INTEGER DEFAULT 1", ["browser_runs.browser: type changed", "browser_runs.browser: notnull changed", "browser_runs.browser: default changed"]),
+        ("extension_version TEXT", "extension_version TEXT, CHECK(length(browser) > 0)", ["browser_runs: table constraints changed"]),
+        // The same columns in another order.
+        ("    profile_id TEXT NOT NULL,\n    browser_session TEXT NOT NULL,\n", "    browser_session TEXT NOT NULL,\n    profile_id TEXT NOT NULL,\n",
+            ["browser_runs: existing columns must keep their order, and new columns must come last"]),
     ];
     for (var i = 0; i < refusals.Length; i++)
     {
@@ -212,6 +215,15 @@ static void SchemaUpgrade(string temporary, Assembly assembly, SqliteConnection 
     }
     Console.WriteLine("PASS: incompatible table changes report each difference and leave the database unchanged");
 
+    // The release check runs the same comparison and then the upgrade, which refuses columns SQLite cannot add.
+    (string, string)[] released = [("Schema.Tables.t.sql", "CREATE TABLE t(a TEXT);")];
+    IReadOnlyList<string> Release(string sql) => SqliteSchema.Differences(released, [("Schema.Tables.t.sql", sql)]);
+    Check(Release("CREATE TABLE t(a TEXT, b TEXT); CREATE TABLE u(c TEXT);").Count == 0, "release accepts appended columns and tables");
+    Check(Release("CREATE TABLE t(a TEXT, b TEXT UNIQUE);") is [var unique] && unique.Contains("UNIQUE", StringComparison.Ordinal),
+        "release refuses a column ALTER TABLE cannot add: " + string.Join("; ", Release("CREATE TABLE t(a TEXT, b TEXT UNIQUE);")));
+    Check(Release("CREATE TABLE u(c TEXT);").SequenceEqual(["t: table removed"]), "release reports a removed table");
+    Console.WriteLine("PASS: the release check also runs the upgrade");
+
     void PrepareOld(SqliteConnection old, Func<string, string> tableSql)
     {
         foreach (var sql in expectedObjects)
@@ -237,33 +249,6 @@ static async Task DescriptionShape(string executable, params string[] fields)
     using var json = JsonDocument.Parse(output.ToString());
     Check(json.RootElement.EnumerateObject().Select(field => field.Name).Order(StringComparer.Ordinal).SequenceEqual(fields),
         executable + " describe JSON fields");
-}
-
-static async Task SchemaShape(string executable, SqliteConnection expected)
-{
-    using var output = new StringWriter();
-    Check(await RunProcess.Run(RunProcess.Dotnet, [executable, "schema"], output, default) == 0, "schema exits successfully");
-    using var json = JsonDocument.Parse(output.ToString());
-    var tables = json.RootElement.EnumerateArray().ToArray();
-    var names = TextRows(expected, "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name");
-    Check(tables.Select(table => table.GetProperty("name").GetString()).SequenceEqual(names),
-        "schema lists only tables in name order");
-    foreach (var table in tables)
-    {
-        using var query = expected.CreateCommand();
-        query.CommandText = """SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info($name) ORDER BY cid""";
-        query.Parameters.AddWithValue("$name", table.GetProperty("name").GetString()!);
-        using var reader = query.ExecuteReader();
-        foreach (var column in table.GetProperty("columns").EnumerateArray())
-        {
-            Check(reader.Read() && column.GetProperty("name").GetString() == reader.GetString(0) &&
-                column.GetProperty("type").GetString() == reader.GetString(1) &&
-                column.GetProperty("notnull").GetInt64() == reader.GetInt64(2) &&
-                column.GetProperty("default").GetString() == (reader.IsDBNull(3) ? null : reader.GetString(3)) &&
-                column.GetProperty("pk").GetInt64() == reader.GetInt64(4), "schema reproduces pragma_table_info in cid order");
-        }
-        Check(!reader.Read(), "schema includes every column");
-    }
 }
 
 static async Task InvalidDescription(string json)

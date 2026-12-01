@@ -68,9 +68,7 @@ internal static class ReleaseCommand
                 var download = Directory.CreateDirectory(Path.Combine(temporary.FullName, "previous")).FullName;
                 await Gh("release", "download", $"v{previousVersion}", "--pattern", name, "--dir", download);
                 previous = ReleaseManifest.Read(Path.Combine(download, name));
-                if (previous.Schema is null || previous.Components.Keys.Any(component => component != "host" && !previous.Schema.ContainsKey(component)))
-                    throw new InvalidDataException($"发布 v{previousVersion} 的清单缺少采集器的数据库结构。");
-                var violations = SchemaCompatibility.Violations(previous, release);
+                var violations = await SchemaCompatibility.Violations(checkout, previous, release, token);
                 if (violations.Count > 0)
                     throw new InvalidDataException("数据库结构有不兼容的改动：\n" + string.Join('\n', violations));
                 break;

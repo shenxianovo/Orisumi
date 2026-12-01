@@ -22,6 +22,8 @@ switch (name, args)
         if (component == "cli") component = "host";
         File.AppendAllText(Path.Combine(directory, "publishes"), target + "\n");
         if (component == "codex" && File.Exists(Path.Combine(directory, "fail-publish"))) return 17;
+        if (component == "codex" && File.Exists(Path.Combine(directory, "edit-during-publish")))
+            File.AppendAllText(Path.Combine(Path.GetDirectoryName(project)!, "edited-during-publish.txt"), "saved while building\n");
         Directory.CreateDirectory(target);
         var executable = component == "host" ? "orisumi" : "orisumi-" + component;
         File.Copy(Environment.ProcessPath!, Path.Combine(target, executable + (rid == "win-x64" ? ".exe" : "")));
@@ -32,7 +34,6 @@ switch (name, args)
         {
             name = component, version, arguments = component == "host" ? null : new[] { "capture" },
         }));
-        if (component != "host") File.Copy(Path.Combine(directory, $"schema-{component}.json"), Path.Combine(target, "schema.json"));
         return 0;
     case ("npm", ["ci"]) when File.Exists("manifest.json"):
         return 0;
@@ -68,8 +69,7 @@ switch (name, args)
         File.WriteAllText(Path.Combine(release, "notes"), notes);
         return 0;
     case (_, ["describe"]):
-    case (_, ["schema"]):
-        Console.Write(File.ReadAllText(Path.Combine(directory, args[0] + ".json")));
+        Console.Write(File.ReadAllText(Path.Combine(directory, "describe.json")));
         return 0;
     default:
         Console.Error.WriteLine($"Unexpected fixture invocation: {name} {string.Join(' ', args)}");

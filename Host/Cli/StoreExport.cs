@@ -14,6 +14,8 @@ internal static partial class StoreExport
         // Compared after resolving symlinks, so a link into the store cannot overwrite the databases being read.
         if (DirectoryPaths.Contains(DirectoryPaths.Resolve(sourceStore.Root), DirectoryPaths.Resolve(destinationStore.Root)))
             throw new ArgumentException("导出目标必须位于存储目录之外。");
+        // Even with nothing to export, the destination is then a store that day and coverage accept.
+        Directory.CreateDirectory(destinationStore.ObservationsRoot);
 
         var databases = sourceStore.Sources().Order(StringComparer.Ordinal)
             .SelectMany(source => sourceStore.Databases(source).Select(path => (source, path)))

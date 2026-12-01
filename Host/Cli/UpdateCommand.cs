@@ -64,11 +64,15 @@ internal static class UpdateCommand
             using var guard = Store.WaitLock(store.AppLock);
             var installed = ReleaseManifest.ReadInstalled(store);
             if (IsCurrent(release, installed)) return;
-            var previous = installed?.Version ?? "pre-v5";
-            if (installed?.Version is { } installedVersion) ReleaseVersion.Require(installedVersion);
-            Backup(store, previous, platform, token);
+            // A first install has no earlier version to go back to.
+            var previous = installed?.Version;
+            if (previous is not null)
+            {
+                ReleaseVersion.Require(previous);
+                Backup(store, previous, platform, token);
+            }
             await InstallCommand.RunLocked(instance, extracted, jobs, platform, output, token);
-            output.WriteLine($"Updated {previous} -> {version}.");
+            output.WriteLine(previous is null ? $"Installed {version}." : $"Updated {previous} -> {version}.");
         }
         catch (HttpRequestException error)
         {
@@ -164,7 +168,7 @@ internal static class UpdateCommand
             platform.ActivateDirectory(staging.Root, destination);
 
             foreach (var old in new DirectoryInfo(store.Backups).EnumerateDirectories()
-                .Where(directory => directory.LinkTarget is null && (directory.Name == "pre-v5" || ReleaseVersion.Parse(directory.Name) is not null))
+                .Where(directory => directory.LinkTarget is null && ReleaseVersion.Parse(directory.Name) is not null)
                 .OrderByDescending(directory => directory.FullName == destination)
                 .ThenByDescending(directory => directory.LastWriteTimeUtc).ThenByDescending(directory => directory.Name, StringComparer.Ordinal).Skip(2))
                 old.Delete(recursive: true);

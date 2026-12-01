@@ -1,48 +1,52 @@
+using Orisumi.Capture.Storage;
 using Orisumi.Core;
 
 namespace Orisumi.Dev;
 
 internal static class SchemaCompatibility
 {
-    internal static List<string> Violations(ReleaseManifest previous, ReleaseManifest release)
+    internal static async Task<List<string>> Violations(string checkout, ReleaseManifest previous, ReleaseManifest release, CancellationToken token)
     {
+        const string shared = "Shared/Capture/Schema";
+        var platform = Platforms.Name(release.Platform);
+        var projects = Repository.CollectorProjects(checkout, release.Platform).ToDictionary(item => item.Component, item => item.Project);
+        var oldShared = await Read(previous.Source.Commit, shared);
+        var newShared = await Read(release.Source.Commit, shared);
         var violations = new List<string>();
-        foreach (var (source, tables) in previous.Schema.OrderBy(item => item.Key, StringComparer.Ordinal))
+        foreach (var source in previous.Components.Keys.Where(name => name != "host").Order(StringComparer.Ordinal))
         {
-            if (!release.Schema.TryGetValue(source, out var current))
+            if (!release.Components.ContainsKey(source))
             {
                 violations.Add($"{source}: source removed");
                 continue;
             }
-            var currentTables = current.ToDictionary(table => table.Name, StringComparer.Ordinal);
-            foreach (var table in tables)
+            var directory = Path.GetDirectoryName(projects[source])!.Replace('\\', '/') + "/Schema";
+            var oldSchema = await Read(previous.Source.Commit, directory);
+            var newSchema = await Read(release.Source.Commit, directory);
+            // A renamed directory would otherwise compare against nothing.
+            if (oldSchema.Count == 0)
             {
-                var name = $"{source}.{table.Name}";
-                if (!currentTables.TryGetValue(table.Name, out var next))
-                {
-                    violations.Add($"{name}: table removed");
-                    continue;
-                }
-                var currentColumns = next.Columns.ToDictionary(column => column.Name, StringComparer.Ordinal);
-                var previousColumns = table.Columns.Select(column => column.Name).ToHashSet(StringComparer.Ordinal);
-                foreach (var column in table.Columns)
-                {
-                    var path = $"{name}.{column.Name}";
-                    if (!currentColumns.TryGetValue(column.Name, out var newColumn))
-                    {
-                        violations.Add($"{path}: column removed");
-                        continue;
-                    }
-                    if (column.Type != newColumn.Type) violations.Add($"{path}: type changed");
-                    if (column.NotNull != newColumn.NotNull) violations.Add($"{path}: notnull changed");
-                    if (column.Default != newColumn.Default) violations.Add($"{path}: default changed");
-                    if (column.Pk != newColumn.Pk) violations.Add($"{path}: pk changed");
-                }
-                foreach (var column in next.Columns)
-                    if (!previousColumns.Contains(column.Name) && column.NotNull != 0 && column.Default is null)
-                        violations.Add($"{name}.{column.Name}: new NOT NULL column has no default");
+                violations.Add($"{source}: no schema in {directory} at {previous.Source.Commit[..7]}");
+                continue;
             }
+            foreach (var difference in SqliteSchema.Differences(oldShared.Concat(oldSchema), newShared.Concat(newSchema)))
+                violations.Add($"{source}: {difference}");
         }
         return violations;
+
+        async Task<List<(string Name, string Sql)>> Read(string commit, string directory)
+        {
+            var paths = await Repository.Query("git", checkout, token,
+                ["ls-tree", "-r", "-z", "--name-only", "--end-of-options", commit, "--", directory + "/"]);
+            var resources = new List<(string Name, string Sql)>();
+            foreach (var path in paths.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (path[(directory.Length + 1)..].Split('/') is not [var group, var file] || !file.EndsWith(".sql", StringComparison.Ordinal))
+                    continue;
+                var sql = await Repository.Query("git", checkout, token, ["show", "--end-of-options", $"{commit}:{path}"]);
+                resources.Add(($"Schema.{group}.{file}", directory == shared ? SqliteSchema.ForPlatform(sql, platform) : sql));
+            }
+            return resources;
+        }
     }
 }

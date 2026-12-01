@@ -28,7 +28,6 @@ internal static class InstallCommand
         platform.CleanRetired();
         var installed = ReleaseManifest.ReadInstalled(store);
         var components = new Dictionary<string, ReleaseComponent>(installed?.Components ?? [], StringComparer.Ordinal);
-        var schema = new Dictionary<string, SchemaTable[]>(installed?.Schema ?? [], StringComparer.Ordinal);
         var changes = new List<(string Name, string Staged, string Destination)>();
         var descriptions = new Dictionary<string, ProgramDescription>(StringComparer.Ordinal);
         var results = new List<string>();
@@ -52,7 +51,6 @@ internal static class InstallCommand
                     changes.Add((name, candidate, ReleaseManifest.ComponentDirectory(store.App, name)));
                     components[name] = component;
                 }
-                if (release.Schema.TryGetValue(name, out var tables)) schema[name] = tables;
                 component.VerifyFiles(candidate);
                 if (name == "host") await platform.VerifyHost(candidate, requireReleaseCertificate: false, token);
                 var status = !changed ? "unchanged" : previous is null ? "new" : "installed";
@@ -74,7 +72,6 @@ internal static class InstallCommand
             (release with
             {
                 Components = components,
-                Schema = schema,
                 InstalledAtUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             }).Write(manifest);
             var changedCollectors = changes.Where(change => change.Name != "host").Select(change => change.Name).ToArray();

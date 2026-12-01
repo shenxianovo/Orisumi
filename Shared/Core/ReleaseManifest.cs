@@ -13,8 +13,6 @@ internal sealed record ReleaseManifest(
 {
     internal const string FileName = "manifest.json";
 
-    public Dictionary<string, SchemaTable[]> Schema { get; init; } = new(StringComparer.Ordinal);
-
     [JsonPropertyName("installed_at_utc_ms")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? InstalledAtUtcMs { get; init; }
@@ -48,7 +46,7 @@ internal sealed record ReleaseManifest(
         if (Instance != instance.Name) throw new InvalidDataException($"发布实例为 {Instance}，目标实例为 {instance.Name}。");
         if (Version is { Length: 0 } || Source is null || !IsTreeId(Source.Commit) ||
             Source.Checkout is null || !Path.IsPathFullyQualified(Source.Checkout) ||
-            Source.Branch is { Length: 0 } || Components is not { Count: > 0 } || Schema is null)
+            Source.Branch is { Length: 0 } || Components is not { Count: > 0 })
             throw new InvalidDataException("发布清单缺少有效的版本、来源或组件。");
         foreach (var (name, component) in Components)
             if (!Orisumi.Core.Instance.IsName(name) || !Platforms.Runs(name, rid) ||
@@ -84,17 +82,6 @@ internal sealed record ReleaseManifest(
     }
 }
 
-internal sealed record SchemaTable(
-    [property: JsonRequired] string Name,
-    [property: JsonRequired] SchemaColumn[] Columns);
-
-internal sealed record SchemaColumn(
-    [property: JsonRequired] string Name,
-    [property: JsonRequired] string Type,
-    [property: JsonRequired, JsonPropertyName("notnull")] long NotNull,
-    [property: JsonRequired] string? Default,
-    [property: JsonRequired] long Pk);
-
 internal sealed record ReleasePackage(
     [property: JsonRequired] string Name,
     [property: JsonRequired] string Sha256);
@@ -123,5 +110,4 @@ internal sealed record ReleaseComponent(
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web, WriteIndented = true)]
 [JsonSerializable(typeof(ReleaseManifest))]
-[JsonSerializable(typeof(SchemaTable[]))]
 internal sealed partial class ReleaseJson : JsonSerializerContext;
