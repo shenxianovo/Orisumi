@@ -24,7 +24,7 @@ description: 前台应用、窗口、输入、离开、屏幕与会话、音频�
 | `mouse_button_events` | 按钮按下或松开：按钮（0 左、1 右、2 中、3 X1、4 X2）、读到时的光标位置，单位是虚拟屏幕的物理像素 |
 | `afk_events` | active、idle 的初值和变化 |
 
-输入用 Raw Input（`RIDEV_INPUTSINK`，前台是别的窗口时也收得到），只记键码和按钮，不记输入的文字。提权窗口在前台时收不到输入（标题和进程照常读得到），这段时间没有按键不代表没打字。离开读 `GetLastInputInfo`（整个会话的最后输入，每秒一次），离开状态下一有输入立即重读。`GetLastInputInfo` 和 WinEvent 的时间按 `GetTickCount64` 对齐：.NET 11 的 `Environment.TickCount64` 在 Windows 上不含睡眠时间。
+输入用 Raw Input（`RIDEV_INPUTSINK`，前台是别的窗口时也收得到），只记键码和按钮，不记输入的文字。提权窗口在前台时收不到输入（标题和进程照常读得到），这段时间没有按键不代表没打字。按住的键没收到松开，而系统按键状态（`GetAsyncKeyState`）连续两次每秒核对都说已松开，就结束这次按键，`released_at_utc_ms` 记 `NULL`。别的程序用低级键盘钩子吞掉的松开（如远程桌面客户端），系统状态也认为键还按着，这种按键会一直延续到下次看到该键松开。离开读 `GetLastInputInfo`（整个会话的最后输入，每秒一次），离开状态下一有输入立即重读。`GetLastInputInfo` 和 WinEvent 的时间按 `GetTickCount64` 对齐：.NET 11 的 `Environment.TickCount64` 在 Windows 上不含睡眠时间。
 
 ## 屏幕、会话和时间
 

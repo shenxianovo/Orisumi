@@ -293,6 +293,31 @@ try
     }
     Console.WriteLine("PASS: recreated source directory restores database notifications");
 
+    // Without state_5.sqlite every round reads current state on the writer's own connection.
+    var stateless = Path.Combine(root, "stateless-source");
+    var statelessStore = Path.Combine(root, "stateless-store");
+    var statelessSessions = Directory.CreateDirectory(Path.Combine(stateless, "sessions")).FullName;
+    File.Copy(rollout, Path.Combine(statelessSessions, filename));
+    Environment.SetEnvironmentVariable("CODEX_HOME", stateless);
+    using (var stop = new CancellationTokenSource())
+    {
+        var watch = Task.Run(() => CodexCollector.Watch(statelessStore, stop.Token));
+        try
+        {
+            await Until(() => new Store(statelessStore).CurrentDatabase("codex") is not null);
+            using var statelessDb = Open(new Store(statelessStore).CurrentDatabase("codex")!);
+            await Until(() => Scalar(statelessDb, "SELECT COUNT(*) FROM rollouts") == 1);
+            File.Copy(rollout, Path.Combine(statelessSessions, "rollout-second-" + filename["rollout-".Length..]));
+            await Until(() => Scalar(statelessDb, "SELECT COUNT(*) FROM rollouts") == 2);
+            // A third round's rollouts commit only after the second round has read current state.
+            File.Copy(rollout, Path.Combine(statelessSessions, "rollout-third-" + filename["rollout-".Length..]));
+            await Until(() => Scalar(statelessDb, "SELECT COUNT(*) FROM rollouts") == 3);
+            Check(Scalar(statelessDb, "SELECT COUNT(*) FROM capture_read_failures") == 0, "a second round without state_5 reads current state again");
+        }
+        finally { stop.Cancel(); await watch.WaitAsync(TimeSpan.FromSeconds(5)); }
+    }
+    Console.WriteLine("PASS: rounds without state_5 repeat without leftovers");
+
 }
 finally
 {

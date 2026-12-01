@@ -11,11 +11,12 @@ WITH changes AS (
 )
 SELECT i.run_id, i.run_sequence, i.process_instance_id, p.pid, p.app_name, p.aumid, p.executable_path,
     i.observed_at_utc_ms AS started_at_utc_ms,
-    (SELECT MIN(boundary) FROM (
+    -- An unfinished run's open interval ends at what it confirmed; an observed end stays even if the clock went back.
+    COALESCE((SELECT MIN(boundary) FROM (
         SELECT i.next_at AS boundary
-        UNION ALL SELECT COALESCE(r.stopped_at_utc_ms, r.confirmed_until_utc_ms)
+        UNION ALL SELECT r.stopped_at_utc_ms
         UNION ALL SELECT observed_at_utc_ms FROM capture_channel_events c WHERE c.run_id = i.run_id
             AND c.channel = 'applications' AND c.available = 0 AND c.run_sequence > i.run_sequence
-    )) AS stopped_at_utc_ms
+    )), r.confirmed_until_utc_ms) AS stopped_at_utc_ms
 FROM intervals i JOIN process_instances p USING(process_instance_id) JOIN capture_runs r ON r.run_id=i.run_id
 WHERE i.has_taskbar_window = 1;

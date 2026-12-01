@@ -202,7 +202,7 @@ final class MediaObjectObserver {
     }
 
     private func reportReadFailure(_ id: UInt32, channel: MediaChannel, error: MediaPropertyReadFailure, at time: Date) throws {
-        try events.appendReadFailure("\(channel.rawValue): could not read object \(id) \(error.detail)", at: time)
+        try events.appendReadFailure(channel.rawValue, "could not read object \(id) \(error.detail)", at: time)
     }
 
     private func sample(_ id: UInt32, object: Object, channel: MediaChannel, force: Bool = false) throws {

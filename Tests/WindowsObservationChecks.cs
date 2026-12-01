@@ -95,6 +95,27 @@ try
     Check(Number("SELECT COUNT(*) FROM time_zone_events") == 4 && Number("SELECT COUNT(*) FROM clock_events") == 2, "time zone snapshots and clock adjustment");
     Check(Number("SELECT COUNT(*) FROM capture_read_failures WHERE error LIKE '%win32=5%'") == 2, "failed title and idle reads carry the native code");
     Check(Number("SELECT COUNT(*) FROM taskbar_app_intervals WHERE process_instance_id='one'") == 3, "taskbar presence changes independently");
+    // As if the clock went back: intervals that ended on an observed change keep that end; only open ones take the confirmation.
+    using (var rewind = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = db.DataSource, Pooling = false }.ToString()))
+    {
+        rewind.Open();
+        using var transaction = rewind.BeginTransaction();
+        object? Query(string sql)
+        {
+            using var c = rewind.CreateCommand();
+            c.Transaction = transaction;
+            c.CommandText = sql;
+            return c.ExecuteScalar();
+        }
+        string[] Ends() => (Query("SELECT group_concat(run_sequence || ':' || stopped_at_utc_ms) FROM (SELECT * FROM taskbar_app_intervals ORDER BY run_sequence)") as string)!.Split(',');
+        var observed = Ends();
+        Query("UPDATE capture_runs SET confirmed_until_utc_ms=0");
+        var after = Ends();
+        Check(after.Length == observed.Length && after.Zip(observed).All(pair => pair.First == pair.Second || pair.First.EndsWith(":0", StringComparison.Ordinal)) &&
+            after.Any(end => !end.EndsWith(":0", StringComparison.Ordinal)) && after.Any(end => end.EndsWith(":0", StringComparison.Ordinal)),
+            $"an observed end outranks an earlier confirmation; only open intervals take it: {string.Join(",", observed)} -> {string.Join(",", after)}");
+        transaction.Rollback();
+    }
 
     observe.Key(0x11, 0x1d, false, true);   // Ctrl down
     observe.Key(0x43, 0x2e, false, true);   // C down
@@ -120,6 +141,30 @@ try
         "mouse buttons with known and unknown cursor positions");
     Check(Text("SELECT group_concat(state,',') FROM (SELECT state FROM afk_events ORDER BY run_sequence DESC LIMIT 2)") == "active,idle",
         "input while idle returns to active immediately");
+
+    // Left Ctrl's release never reaches Raw Input, as under an elevated foreground window; the system key state shows
+    // it up while right Ctrl stays held.
+    observe.Key(0x11, 0x1d, true, true);
+    observe.Key(0x11, 0x1d, false, true);
+    source.Up.Add(0xa2);
+    observe.Reconcile(false);
+    observe.Key(0x42, 0x30, false, true);   // B, pressed between the two checks: Ctrl still counts as held
+    observe.Reconcile(false);
+    observe.Key(0x42, 0x30, false, false);
+    observe.Key(0x44, 0x20, false, true);   // D, after Ctrl ended
+    observe.Key(0x44, 0x20, false, false);
+    observe.Key(0x11, 0x1d, false, true);   // a later Ctrl press is its own row
+    observe.Reconcile(false);
+    observe.Key(0x11, 0x1d, false, false);  // released before the second check
+    observe.Key(0x11, 0x1d, true, false);
+    source.Up.Clear();
+    Save();
+    Check(Number("SELECT COUNT(*) FROM keyboard_presses WHERE vk_code=0x11 AND is_extended=0 AND released_at_utc_ms IS NULL") == 1 &&
+        Number("SELECT COUNT(*) FROM keyboard_presses WHERE vk_code=0x11 AND is_extended=0 AND released_at_utc_ms IS NOT NULL") == 2 &&
+        Number("SELECT modifiers_at_press FROM keyboard_presses WHERE vk_code=0x42") == 2 &&
+        Number("SELECT COUNT(*) FROM keyboard_presses WHERE vk_code=0x11 AND is_extended=1 AND released_at_utc_ms IS NULL") == 0 &&
+        Number("SELECT modifiers_at_press FROM keyboard_presses WHERE vk_code=0x44") == 2,
+        "a held key the system reports up on two checks ends without a release; one check or a seen release does not end it");
 
     observe.Sleep(true); observe.Sleep(true);
     observe.SessionChanged(false);
@@ -793,6 +838,8 @@ sealed class Fixture : IDesktopSource
     public IReadOnlyList<AppSample> Applications() => WithEditor ? [new(Editor, Taskbar), new(Browser, true)] : [new(Browser, true)];
     public Session Session() => new(true, false);
     public long? IdleMilliseconds() { Report?.Invoke("afk", "fixture/idle", Idle == null ? 5 : 0); return Idle; }
+    public HashSet<int> Up = [];
+    public bool KeyDown(int vk) => !Up.Contains(vk);
     public Zone? TimeZone() => Zone;
     public long MonotonicNanoseconds() => 10000;
 }

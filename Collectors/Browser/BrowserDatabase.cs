@@ -95,9 +95,9 @@ internal sealed class BrowserDatabase : IDisposable
             {
                 if (entry.Kind == "read_failed")
                 {
-                    command.Execute("INSERT INTO capture_read_failures(run_id,observed_at_utc_ms,error) VALUES($p0,$p1,$p2)",
-                        run, entry.ObservedAtUtcMs, entry.Scope + ": " + (entry.Data.ValueKind == JsonValueKind.String
-                            ? entry.Data.GetString() : throw new InvalidDataException("invalid browser read failure")));
+                    command.Execute("INSERT INTO capture_read_failures(run_id,observed_at_utc_ms,error,scope) VALUES($p0,$p1,$p2,$p3)",
+                        run, entry.ObservedAtUtcMs, entry.Data.ValueKind == JsonValueKind.String
+                            ? entry.Data.GetString() : throw new InvalidDataException("invalid browser read failure"), entry.Scope);
                 }
                 else
                 {
@@ -115,7 +115,7 @@ internal sealed class BrowserDatabase : IDisposable
                 command.Execute("UPDATE capture_runs SET confirmed_until_utc_ms=$p0 WHERE run_id=$p1", now, run);
             return new Reply(Sequence: entry.Sequence, History: entry is { Scope: "history", Kind: "range" }
                 ? HistoryDatabase.Next(command, profile, now) : null);
-        }, confirm: false);
+        }, confirm: false, failureScope: entry.Scope);
 
         return reply;
     }

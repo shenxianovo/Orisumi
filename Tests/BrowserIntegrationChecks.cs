@@ -199,6 +199,11 @@ static async Task RejectedDelivery()
         var json = await port.Exchange(new { type = "delivery", sequence = 4, scope = "tabs", browserSession = 123 });
         Equal(true, json["rejected"]?.GetValue<bool>(), "invalid envelope field type is permanently rejected");
         Equal(4L, json["sequence"]?.GetValue<long>(), "JSON deserialization failure acknowledges the exact sequence");
+        await port.Deliver(5, "downloads", "read_failed", JsonValue.Create("fixture search failed"));
+        Equal("downloads:fixture search failed", Value(db, "SELECT scope || ':' || error FROM capture_read_failures ORDER BY event_id DESC LIMIT 1"),
+            "an extension read failure keeps its scope apart from the error");
+        Equal(1L, Value(db, "SELECT COUNT(*) FROM capture_coverage WHERE scope='downloads' AND evidence='read_failed'"),
+            "the read failure shows on its scope's coverage");
     }
     Console.WriteLine("PASS: permanent delivery rejection is durable, duplicate-safe and unblocks later deliveries; busy is retryable");
 }
@@ -411,7 +416,7 @@ static async Task History()
     Equal(0L, Value(db, "SELECT COUNT(*) FROM history_pages"), "failed range rolls back its page title");
     Equal(previous, Value(db, "SELECT backfill_before_utc_ms FROM _history_cursors"), "failed visits do not advance the cursor");
     Equal(0L, Value(db, "SELECT COUNT(*) FROM _browser_deliveries"), "failed range is not acknowledged");
-    Equal(1L, Value(db, "SELECT COUNT(*) FROM capture_read_failures"), "failed round records one read failure");
+    Equal(1L, Value(db, "SELECT COUNT(*) FROM capture_read_failures WHERE scope='history'"), "failed round records one read failure in its scope");
     Equal(null, Value(db, "SELECT stopped_at_utc_ms FROM capture_runs"), "failed round keeps the run open");
 
     Execute(db, "DROP TRIGGER fail_second_visit");

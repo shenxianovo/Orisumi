@@ -330,6 +330,8 @@ internal sealed unsafe class DesktopSource : IDesktopSource, IDisposable
         finally { Native.WTSFreeMemory(data); }
     }
 
+    public bool KeyDown(int vk) => Native.GetAsyncKeyState(vk) < 0;
+
     public long? IdleMilliseconds()
     {
         var info = new Native.LastInput { Size = (uint)sizeof(Native.LastInput) };

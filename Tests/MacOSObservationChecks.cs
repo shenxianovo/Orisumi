@@ -28,7 +28,7 @@ try
 
         func captureForeground(in events: ObservationEvents, seconds: Int?, captureWindows: Bool,
                                afkThresholdMS: Int64, captureInput: Bool, mediaChannels: Set<MediaChannel>) throws {
-            try events.appendReadFailure(String(repeating: "x", count: 512 * 1024), at: Date())
+            try events.appendReadFailure("windows", String(repeating: "x", count: 512 * 1024), at: Date())
             try events.flush()
             throw ObservationPipe.Failure.backpressure
         }
@@ -89,7 +89,7 @@ try
     Check(Values("SELECT COALESCE(is_running,'unknown') FROM audio_output_observations ORDER BY run_sequence")
         == "0,1,unknown,0,1,0", "output starts after attribution and goes unknown when the confirming list cannot be read");
     Check(Values("""
-        SELECT error FROM capture_read_failures WHERE error LIKE '%could not read object%' ORDER BY event_id
+        SELECT scope || ': ' || error FROM capture_read_failures WHERE error LIKE '%could not read object%' ORDER BY event_id
         """) == "microphone: could not read object 42 selector=piri status=!obj,audio_output: could not read object 42 selector=piro status=-50",
         "only unconfirmed disappearances log property failures, with selectors and native statuses");
     Check(Values("SELECT event_kind FROM audio_process_presence_events ORDER BY run_sequence")
@@ -130,11 +130,20 @@ try
         WHERE available=1 AND channel IN ('microphone','audio_output') ORDER BY run_sequence
         """) == "microphone,audio_output,audio_output,microphone", "input listener failure does not block output");
     Check(Number("SELECT COUNT(*) FROM pragma_foreign_key_check") == 0, "macOS facts reference valid identities");
+    // As if both runs had crashed: their open intervals end at what each confirmed.
+    Execute(connection, "BEGIN; UPDATE capture_runs SET stopped_at_utc_ms=NULL, stop_reason=NULL, error=NULL");
+    Check(Number("SELECT COUNT(*) FROM regular_app_intervals") > 0 &&
+        Number("SELECT COUNT(*) FROM regular_app_intervals WHERE stopped_at_utc_ms IS NULL") == 0, "an unfinished run's intervals end at its confirmation");
+    // As if the clock went back: confirmations earlier than the observed ends do not shorten them.
+    Execute(connection, "UPDATE capture_runs SET confirmed_until_utc_ms=0");
+    Check(Values("SELECT started_at_utc_ms || '-' || stopped_at_utc_ms FROM regular_app_intervals WHERE pid=123456787 ORDER BY run_sequence")
+        == "1000000-1001000,1002000-1003000,1004000-1005000,1006000-1007000", "an observed end outranks an earlier confirmation");
+    Execute(connection, "ROLLBACK");
     Console.WriteLine("PASS: macOS identities, activation policies, audio and camera changes, and coverage gaps");
 
     Check(Number("SELECT confirmed_until_utc_ms FROM capture_runs WHERE stop_reason='failed'") == 1009000,
         "a partial batch leaves progress at the last committed Swift observation time");
-    Check(Number("SELECT COUNT(*) FROM capture_read_failures WHERE observed_at_utc_ms=1002000 AND error='windows: read_failed'") == 1
+    Check(Number("SELECT COUNT(*) FROM capture_read_failures WHERE observed_at_utc_ms=1002000 AND scope='windows' AND error='read_failed'") == 1
         && Number("SELECT COUNT(*) FROM capture_read_failures WHERE error LIKE '%incomplete JSONL batch'") == 1,
         "source reads and an incomplete transport round leave failure evidence");
 
@@ -199,7 +208,7 @@ try
         Check(NumberOn(db, """
             SELECT COUNT(*) FROM focused_window_events w JOIN capture_read_failures f USING(run_id,observed_at_utc_ms)
             WHERE w.event_kind='read_failed' AND w.has_window IS NULL AND w.focus_id IS NULL
-              AND f.error='windows: read_failed ax=-25205 pid=900002'
+              AND f.scope='windows' AND f.error='read_failed ax=-25205 pid=900002'
             """) == 1, "the unknown focus and its diagnostic share an observation time");
         Check(NumberOn(db, "SELECT COUNT(*) FROM window_focus_instances") == 4
             && NumberOn(db, "SELECT COUNT(*) FROM pragma_foreign_key_check") == 0,

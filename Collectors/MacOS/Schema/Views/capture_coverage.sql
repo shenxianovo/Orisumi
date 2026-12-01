@@ -19,5 +19,6 @@ LEFT JOIN capture_method_events next ON next.run_id=m.run_id AND next.run_sequen
     WHERE n.run_id=m.run_id AND n.channel=m.channel AND n.run_sequence>m.run_sequence
     ORDER BY n.run_sequence LIMIT 1)
 UNION ALL
-SELECT 'foreground','notification',observed_at_utc_ms,observed_at_utc_ms,'read_failed',error,run_id,NULL
+-- Failures from before the scope column carry it in the error text instead.
+SELECT COALESCE(scope,'foreground'),'notification',observed_at_utc_ms,observed_at_utc_ms,'read_failed',error,run_id,NULL
 FROM capture_read_failures;

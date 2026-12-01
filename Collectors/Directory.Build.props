@@ -6,8 +6,6 @@
     <AssemblyName>orisumi-$(MSBuildProjectName.Replace('Orisumi.Collectors.', '').ToLowerInvariant())</AssemblyName>
     <IsAotCompatible>true</IsAotCompatible>
     <PublishAot Condition="'$(_IsPublishing)' == 'true'">true</PublishAot>
-    <PackAsTool>true</PackAsTool>
-    <ToolCommandName>$(AssemblyName)</ToolCommandName>
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

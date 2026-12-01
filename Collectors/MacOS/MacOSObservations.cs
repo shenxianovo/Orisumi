@@ -45,8 +45,8 @@ internal sealed class MacOSObservations
                     Id("instance"), run, Number("pid"), Text("bundle"), Text("name"), Number("launched"));
                 return;
             case "read_failure":
-                command.Execute("INSERT INTO capture_read_failures(run_id,observed_at_utc_ms,error) VALUES($p0,$p1,$p2)",
-                    run, at, Text("error"));
+                command.Execute("INSERT INTO capture_read_failures(run_id,observed_at_utc_ms,error,scope) VALUES($p0,$p1,$p2,$p3)",
+                    run, at, Text("error"), Text("scope"));
                 return;
             case "audio_link":
                 command.Execute("""

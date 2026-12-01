@@ -53,6 +53,7 @@ internal static unsafe partial class Native
     [LibraryImport("user32", SetLastError = true)] internal static partial int RegisterRawInputDevices(RawInputDevice* devices, uint count, uint size);
     [LibraryImport("user32", SetLastError = true)] internal static partial uint GetRawInputData(nint input, uint command, void* data, ref uint size, uint headerSize);
     [LibraryImport("user32", SetLastError = true)] internal static partial int GetCursorPos(out Point point);
+    [LibraryImport("user32")] internal static partial short GetAsyncKeyState(int vk);
     [LibraryImport("user32", SetLastError = true)] internal static partial int SetProcessDpiAwarenessContext(nint context);
 
     [LibraryImport("kernel32", EntryPoint = "GetModuleHandleW")] internal static partial nint GetModuleHandle(nint name);

@@ -150,7 +150,7 @@ check(failedFocus.count == 1 && failedFocus.first?["kind"] as? String == "read_f
 let browserWindow = windows[900002]!
 browserWindow.changed()
 check(rows("window") == previousFocusRows + 1, "repeated failure leaves focus unknown")
-check(matching("read_failure") { $0["error"] as? String == "windows: read_failed ax=-25205 pid=900002" }.count == 1,
+check(matching("read_failure") { $0["scope"] as? String == "windows" && $0["error"] as? String == "read_failed ax=-25205 pid=900002" }.count == 1,
       "the focus read failure identifies the AX error and target PID")
 browserWindow.focusError = nil
 browserWindow.changed()

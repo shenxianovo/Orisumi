@@ -14,7 +14,8 @@ SELECT e.scope,e.mode,e.started_at_utc_ms,e.stopped_at_utc_ms,e.evidence,e.detai
        b.browser,b.profile_id,e.run_id,NULL
 FROM capture_channel_events e JOIN browser_runs b USING(run_id)
 UNION ALL
-SELECT 'browser','notification',f.observed_at_utc_ms,f.observed_at_utc_ms,'read_failed',f.error,
+-- Failures from before the scope column carry it in the error text instead.
+SELECT COALESCE(f.scope,'browser'),'notification',f.observed_at_utc_ms,f.observed_at_utc_ms,'read_failed',f.error,
        b.browser,b.profile_id,f.run_id,NULL
 FROM capture_read_failures f JOIN browser_runs b USING(run_id)
 UNION ALL

@@ -167,15 +167,15 @@ final class ObservationEvents {
                        at time: Date = Date()) throws {
         if reason == "read_failed", channels[channel]?.reason != reason {
             let detail = readFailureDetail.map { " \($0)" } ?? ""
-            try appendReadFailure("\(channel): \(reason)\(detail)", at: time)
+            try appendReadFailure(channel, "\(reason)\(detail)", at: time)
         }
         defer { channels[channel] = (available, reason) }
         guard channels[channel]?.available != available else { return }
         try emit("channel", at: time, ["channel": channel, "available": available, "reason": reason])
     }
 
-    func appendReadFailure(_ error: String, at time: Date) throws {
-        try emit("read_failure", at: time, ["error": error])
+    func appendReadFailure(_ scope: String, _ error: String, at time: Date) throws {
+        try emit("read_failure", at: time, ["scope": scope, "error": error])
     }
 
     func appendMethod(_ channel: String, mode: String, at time: Date = Date()) throws {

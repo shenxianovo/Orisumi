@@ -16,6 +16,7 @@ internal interface IDesktopSource
     IReadOnlyList<AppSample> Applications();
     Session Session();
     long? IdleMilliseconds();
+    bool KeyDown(int vk);
     Zone? TimeZone();
     long MonotonicNanoseconds();
 }
@@ -48,6 +49,7 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
     private bool inputRegistered;
     private readonly record struct Press(long Sequence, long At, int Modifiers);
     private readonly Dictionary<(ushort Vk, ushort Scan, bool Extended), Press> keysDown = [];
+    private readonly HashSet<(ushort Vk, ushort Scan, bool Extended)> seenUp = [];
     internal bool Observing { get; private set; }
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -243,7 +245,36 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         Foreground(source.Foreground());
         if (checkTitle) Title(focused);
         Idle();
+        CheckHeldKeys();
         RefreshMedia(includeAccess: checkTitle);
+    }
+
+    // Raw Input misses a release while an elevated window has the foreground (UIPI). The system key state still sees
+    // it, so a held key it reports up on two checks in a row ends with an unknown release time. Two checks keep a
+    // release whose WM_INPUT is still queued from ending early. A release swallowed by another process's low-level
+    // hook stays down in the system state too and is not caught.
+    private void CheckHeldKeys()
+    {
+        // Raw Input reports Shift, Ctrl and Alt without a side; the scan code and E0 prefix give it.
+        static int Sided((ushort Vk, ushort Scan, bool Extended) key) => key switch
+        {
+            (0x10, 0x36, _) => 0xa1,
+            (0x10, _, _) => 0xa0,
+            (0x11, _, var right) => right ? 0xa3 : 0xa2,
+            (0x12, _, var right) => right ? 0xa5 : 0xa4,
+            _ => key.Vk,
+        };
+
+        foreach (var (key, press) in keysDown.OrderBy(pair => pair.Value.Sequence).ToArray())
+        {
+            if (source.KeyDown(Sided(key))) seenUp.Remove(key);
+            else if (!seenUp.Add(key))
+            {
+                keysDown.Remove(key);
+                seenUp.Remove(key);
+                WritePress(key, press, null);
+            }
+        }
     }
 
     internal void Idle()
@@ -264,6 +295,7 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         // 255 marks the fake keys Raw Input adds around E1 sequences such as Pause.
         if (!Observing || !input || vk is 0 or 255) return;
         var key = (vk, scan, extended);
+        seenUp.Remove(key);
         if (pressed)
         {
             if (!keysDown.ContainsKey(key))
@@ -291,6 +323,7 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
     {
         foreach (var (key, press) in keysDown.OrderBy(pair => pair.Value.Sequence)) WritePress(key, press, null);
         keysDown.Clear();
+        seenUp.Clear();
     }
 
     private void WritePress((ushort Vk, ushort Scan, bool Extended) key, Press press, long? released) =>

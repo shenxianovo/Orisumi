@@ -13,12 +13,10 @@ struct InputObservation {
 }
 
 enum InputCaptureError: LocalizedError {
-    case tapUnavailable
     case bufferFull
 
     var errorDescription: String? {
         switch self {
-        case .tapUnavailable: "could not listen to keyboard and mouse events in this macOS session"
         case .bufferFull: "the input event buffer filled before it could be written"
         }
     }

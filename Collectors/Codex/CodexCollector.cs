@@ -31,7 +31,7 @@ public static partial class CodexCollector
             {
                 CaptureCurrent(command, runId, hasState);
                 return 0;
-            }, hasState ? [("source_state", state)] : [], confirm: false, failureScope: "current_state");
+            }, hasState ? [("source_state", state)] : null, confirm: false, failureScope: "current_state");
         }
         catch (IOException) { } // The round records its own failure; rollout facts are already committed.
         return $"Codex: {events} rollout events, {usage} usage events, {bytesRead} rollout bytes read in {new Store(store).CurrentDatabase(Source)}";
@@ -40,6 +40,8 @@ public static partial class CodexCollector
     private static void CaptureCurrent(SqliteCommand command, long runId, bool hasState)
     {
         var started = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        // Without the source state this runs on the writer's own connection, which keeps temporary views between rounds.
+        command.Execute("DROP VIEW IF EXISTS temp.thread_snapshot");
         command.Execute(hasState ? """
             CREATE TEMP VIEW thread_snapshot AS
             SELECT t.thread_id,CASE WHEN s.id IS NOT NULL THEN COALESCE(s.name,'') END AS name,s.archived,s.is_pinned

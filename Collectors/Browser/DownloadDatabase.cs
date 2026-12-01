@@ -10,7 +10,7 @@ internal static class DownloadDatabase
     private sealed record Response(string? Url, long? Bytes, string? Mime);
     private sealed record Status(string? State, long? End);
     private sealed record PathValue(string? Path);
-    private sealed record Download(long Key = 0, bool? Listed = null, string? Url = null, long? Start = null,
+    private sealed record Download(bool? Listed = null, string? Url = null, long? Start = null,
         Response? Response = null, Status? Status = null, PathValue? Path = null);
 
     internal static void Capture(Observation observation)
@@ -22,7 +22,7 @@ internal static class DownloadDatabase
         if (!snapshot && (id is null || id < 0)) throw new InvalidDataException("missing download ID");
 
         command.CommandText = """
-            SELECT d.download_id,d.download_key,d.url,d.started_at_utc_ms,
+            SELECT d.download_id,d.url,d.started_at_utc_ms,
               (SELECT kind NOT IN ('erased','snapshot_missing') FROM download_observations o WHERE o.download_key=d.download_key
                AND kind<>'changed' ORDER BY observation_id DESC LIMIT 1) AS listed,
               p.observation_id,p.final_url,p.total_bytes,p.mime_type,
@@ -50,9 +50,9 @@ internal static class DownloadDatabase
             {
                 string? Text(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
                 long? Number(int i) => reader.IsDBNull(i) ? null : reader.GetInt64(i);
-                before.Add(reader.GetInt32(0), new Download(reader.GetInt64(1), Number(4) is long listed ? listed == 1 : null,
-                    Text(2), Number(3), Number(5) is null ? null : new Response(Text(6), Number(7), Text(8)),
-                    Number(9) is null ? null : new Status(Text(10), Number(11)), Number(12) is null ? null : new PathValue(Text(13))));
+                before.Add(reader.GetInt32(0), new Download(Number(3) is long listed ? listed == 1 : null,
+                    Text(1), Number(2), Number(4) is null ? null : new Response(Text(5), Number(6), Text(7)),
+                    Number(8) is null ? null : new Status(Text(9), Number(10)), Number(11) is null ? null : new PathValue(Text(12))));
             }
 
         Download Observe(int downloadId, JsonElement item, bool full)
