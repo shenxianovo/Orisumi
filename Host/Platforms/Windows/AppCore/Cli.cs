@@ -70,16 +70,6 @@ internal sealed class CliException(string message) : Exception(message);
 
 internal sealed class Cli(AppConfiguration configuration)
 {
-    // Started without a window, the CLI gets a console of its own whose code page is the OEM one (936 on a
-    // Chinese system), and .NET writes its output in that code page.
-    private static readonly Encoding Output = CreateOutputEncoding();
-
-    private static Encoding CreateOutputEncoding()
-    {
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        return Encoding.GetEncoding((int)Native.GetOEMCP());
-    }
-
     internal async Task<CaptureStatus> Status() => Presentation.Parse(await Run("status", "--json"));
 
     /// This machine's evidence in [from, to), as the window's timeline draws it.
@@ -99,8 +89,8 @@ internal sealed class Cli(AppConfiguration configuration)
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            StandardOutputEncoding = Output,
-            StandardErrorEncoding = Output,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
         };
         if (configuration.Store is { } store) { start.ArgumentList.Add("--store"); start.ArgumentList.Add(store); }
         start.ArgumentList.Add("capture");

@@ -187,7 +187,7 @@
           "confirmed_until_utc_ms": null
         },
         {
-          "scope": "foreground",
+          "scope": "windows",
           "mode": "notification",
           "started_at_utc_ms": 1795185600000,
           "stopped_at_utc_ms": 1795185600000,

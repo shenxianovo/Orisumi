@@ -80,17 +80,13 @@ struct ExitCode: Decodable {
     }
 }
 
-struct Run: Decodable, Identifiable {
+struct Run: Decodable {
     let runId: Int64
     let startedAtUtcMs: Int64
-    let collectorVersion: String?
     let confirmedUntilUtcMs: Int64?
     let stoppedAtUtcMs: Int64?
     let stopReason: String?
     let error: String?
-    let database: String?
-
-    var id: String { "\(database ?? "")/\(runId)" }
     var started: Date { date(milliseconds: startedAtUtcMs) }
     var stopped: Date? { stoppedAtUtcMs.map(date(milliseconds:)) }
     var confirmed: Date? { confirmedUntilUtcMs.map(date(milliseconds:)) }
@@ -98,10 +94,8 @@ struct Run: Decodable, Identifiable {
 
 struct ReadFailure: Decodable {
     let observedAtUtcMs: Int64
-    let runId: Int64
     let scope: String?
     let error: String
-    let database: String?
 
     var observed: Date { date(milliseconds: observedAtUtcMs) }
 }

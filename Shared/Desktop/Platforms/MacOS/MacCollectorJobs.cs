@@ -7,8 +7,8 @@ namespace Orisumi.Desktop;
 
 internal sealed class MacCollectorJobs(Instance instance, SystemLocations locations) : ICollectorJobs
 {
-    private sealed record Snapshot(string Name, byte[]? Plist, bool Loaded, string Detail, int? ProcessId, JsonValue? Exit)
-        : SavedJob(Name, Plist is not null, Loaded, Detail, ProcessId, Exit);
+    private sealed record Snapshot(string Name, byte[]? Plist, bool Loaded, string Detail, int? ProcessId, JsonValue? Exit, long? Started)
+        : SavedJob(Name, Plist is not null, Loaded, Detail, ProcessId, Exit, Started);
 
     public async Task<IReadOnlyDictionary<string, SavedJob>> Inspect(IEnumerable<string> sources, CancellationToken token)
     {
@@ -24,18 +24,32 @@ internal sealed class MacCollectorJobs(Instance instance, SystemLocations locati
             var service = Launchd.Service(instance.CaptureAgentLabel(name));
             var details = await Launchd.Print(locations, service, token);
             if (details is null)
-                return new Snapshot(name, registration, false, "not_loaded", null, null);
+                return new Snapshot(name, registration, false, "not_loaded", null, null, null);
             var state = Launchd.Field(details, "state") ?? throw new InvalidDataException($"launchctl print {service}: missing state");
-            var exit = state == "running" ? null : Launchd.Field(details, "last exit code");
+            // launchd keeps the previous exit while a restarted process runs. A process ended by a signal has
+            // `last terminating signal = Killed: 9` instead of an exit code.
+            var exit = Launchd.Field(details, "last exit code") is { } lastExit and not "(never exited)" ? lastExit
+                : Launchd.Field(details, "last terminating signal");
             JsonValue? exitCode = exit switch
             {
-                null or "(never exited)" => null,
+                null => null,
                 _ when long.TryParse(exit, CultureInfo.InvariantCulture, out var code) => JsonValue.Create(code),
                 _ => JsonValue.Create(exit),
             };
-            return new Snapshot(name, registration, true, state, state == "running" ? Launchd.Pid(details) : null, exitCode);
+            var pid = state == "running" ? Launchd.Pid(details) : null;
+            return new Snapshot(name, registration, true, state, pid, exitCode, pid is int id ? StartedAt(id) : null);
         }));
         return jobs.ToDictionary(job => job.Source, job => (SavedJob)job, StringComparer.Ordinal);
+    }
+
+    private static long? StartedAt(int pid)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return new DateTimeOffset(process.StartTime).ToUnixTimeMilliseconds();
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }
     }
 
     public async Task<string> Set(string source, JobSpec? desired, CancellationToken token)

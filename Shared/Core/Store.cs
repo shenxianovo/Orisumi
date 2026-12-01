@@ -53,7 +53,7 @@ public sealed partial class Store(string root)
         using var guard = WaitLock(LockFile(source));
         var host = HostIdentity.Read();
         if (ReadPointer(source) is { } pointer && File.Exists(Database(source, pointer.DatabaseId)) &&
-            host.MatchesDatabase(pointer.Platform ?? "macos", pointer.HardwareUuid, pointer.MachineGuid))
+            host.MatchesDatabase(pointer.Platform, pointer.HardwareUuid, pointer.MachineGuid))
             return (Database(source, pointer.DatabaseId), pointer.DatabaseId, host.Platform, pointer.HardwareUuid, pointer.MachineGuid);
 
         var databaseId = Guid.NewGuid().ToString("N");
@@ -74,15 +74,18 @@ public sealed partial class Store(string root)
 
     private string PointerFile(string source) => Path.Combine(State, "current", source + ".json");
 
+    // A pointer from another platform, as in a copied store, is not this host's. A damaged one is an error rather than a
+    // reason to start another database.
     private Pointer? ReadPointer(string source)
     {
-        try
-        {
-            var pointer = JsonSerializer.Deserialize(File.ReadAllText(PointerFile(source)), PointerJson.Default.Pointer);
-            return pointer is { DatabaseId: { Length: 32 } id } && Guid.TryParseExact(id, "N", out _) &&
-                (pointer.Platform ?? "macos") == Platforms.Current ? pointer : null;
-        }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or JsonException) { return null; }
+        var path = PointerFile(source);
+        Pointer? pointer;
+        try { pointer = JsonSerializer.Deserialize(File.ReadAllText(path), PointerJson.Default.Pointer); }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        catch (JsonException error) { throw new InvalidDataException($"无效的数据库指针：{path}：{error.Message}", error); }
+        if (pointer is not { DatabaseId: { Length: 32 } id } || !Guid.TryParseExact(id, "N", out _))
+            throw new InvalidDataException($"无效的数据库指针：{path}");
+        return pointer.Platform == Platforms.Current ? pointer : null;
     }
 
     // Concurrent writers wait for short store operations such as selecting the current database.
@@ -96,7 +99,8 @@ public sealed partial class Store(string root)
         }
     }
 
-    private sealed record Pointer(string DatabaseId, string? HardwareUuid, string? Platform, string? MachineGuid);
+    private sealed record Pointer([property: JsonRequired] string DatabaseId, string? HardwareUuid, [property: JsonRequired] string Platform,
+        string? MachineGuid);
 
     [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
     [JsonSerializable(typeof(Pointer))]

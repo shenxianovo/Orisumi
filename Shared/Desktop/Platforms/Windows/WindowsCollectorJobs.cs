@@ -15,7 +15,7 @@ internal sealed class WindowsCollectorJobs(Instance instance, IWindowsScheduledT
 
     private sealed record Snapshot(string Name, byte[]? Desired, JobStatus? Status, string? TaskXml, bool HostAlive)
         : SavedJob(Name, Desired is not null, Status is not null, Status?.State ?? "not_loaded",
-            Status?.Pid, Status?.LastExitCode is int code ? JsonValue.Create(code) : null);
+            Status?.Pid, Status?.LastExitCode is int code ? JsonValue.Create(code) : null, Status?.Pid is null ? null : Status.StartedAtUtcMs);
 
     public Task<IReadOnlyDictionary<string, SavedJob>> Inspect(IEnumerable<string> sources, CancellationToken token) =>
         Inspect(sources, token, forRestore: true);

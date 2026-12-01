@@ -211,20 +211,43 @@ try
     await CheckOverall("ok", 1);
     Console.WriteLine("PASS: empty, stopped, mixed and healthy stores, including completed runs and fresh starts");
 
+    // Run 2 started a minute ago. A process restarted after a failed exit is fine once it has started a run.
+    StatusJobs.Collecting = new SavedJob("collecting", false, true, "running", 4321, JsonValue.Create(1), now - 5_000);
+    await CheckOverall("attention", 1, ["restarting"]);
+    StatusJobs.Collecting = StatusJobs.Collecting with { LastExitCode = JsonValue.Create("terminated by signal") };
+    await CheckOverall("attention", 1, ["restarting"]);
+    StatusJobs.Collecting = StatusJobs.Collecting with { StartedAtUtcMs = now - 120_000 };
+    await CheckOverall("ok", 1, []);
+    StatusJobs.Collecting = StatusJobs.Collecting with { LastExitCode = JsonValue.Create(0), StartedAtUtcMs = now - 5_000 };
+    await CheckOverall("ok", 1, []);
+    StatusJobs.Collecting = StatusJobs.Collecting with { LastExitCode = JsonValue.Create(1), StartedAtUtcMs = null };
+    await CheckOverall("ok", 1, []);
+    StatusJobs.Collecting = null;
+    Console.WriteLine("PASS: a process restarted after a failed exit needs attention until it starts a run");
+
     var checkout = Path.GetDirectoryName(baseDirectory)!;
     File.WriteAllText(Path.Combine(checkout, "Orisumi.slnx"), "<Solution />");
     await Expect<DirectoryNotFoundException>("instance.json", ["capture", "status"]);
     Check(!Directory.Exists(Path.Combine(checkout, "app")), "implicit status does not initialize a checkout store");
     Console.WriteLine("PASS: status stays read-only");
 
+    var mistyped = Path.Combine(temp.FullName, "mistyped");
+    foreach (var arguments in new[] { new[] { "day" }, ["capture", "coverage", "--from", "2026-01-01T00:00:00Z", "--to", "2026-01-02T00:00:00Z"],
+        ["export", Path.Combine(temp.FullName, "export")] })
+        Check(await Invoke([.. arguments, "--store", mistyped]) != 0 && !Directory.Exists(mistyped), $"{arguments[0]} refuses a store that does not exist");
+    Check(await Invoke("day", "--store", overallStore.Root) == 0, "an existing store is accepted");
+    Console.WriteLine("PASS: an explicit store must exist");
+
     JsonElement Agent(int index) => collectors[index].GetProperty("agent");
 
-    async Task CheckOverall(string health, int count)
+    async Task CheckOverall(string health, int count, string[]? problems = null)
     {
         Check(await Invoke("capture", "status", "--json", "--store", overallStore.Root) == 0, "overall status succeeds");
         using var result = JsonDocument.Parse(output.ToString());
-        Check(result.RootElement.GetProperty("health").GetString() == health &&
-            result.RootElement.GetProperty("collectors").GetArrayLength() == count, $"overall health is {health} with {count} collectors");
+        var collectors = result.RootElement.GetProperty("collectors").EnumerateArray().ToArray();
+        Check(result.RootElement.GetProperty("health").GetString() == health && collectors.Length == count &&
+            (problems is null || collectors.SelectMany(collector => collector.GetProperty("problems").EnumerateArray().Select(item => item.GetString()))
+                .SequenceEqual(problems)), $"overall health is {health} with {count} collectors and problems [{string.Join(", ", problems ?? [])}]");
     }
 
     SqliteConnection OpenDatabase(string source, string name, Store? destination = null)
@@ -292,12 +315,14 @@ static void Check(bool condition, string message)
 
 sealed class StatusJobs(bool mixed) : ICollectorJobs
 {
+    internal static SavedJob? Collecting;
+
     public Task<IReadOnlyDictionary<string, SavedJob>> Inspect(IEnumerable<string> sources, CancellationToken token)
     {
         string[] registered = mixed ? ["idle", "queued", "signaled"] : [];
         return Task.FromResult<IReadOnlyDictionary<string, SavedJob>>(sources.Union(registered).ToDictionary(name => name, name => name switch
         {
-            "collecting" => new SavedJob(name, false, true, "running", 4321, null),
+            "collecting" => Collecting ?? new SavedJob(name, false, true, "running", 4321, null),
             "idle" => new SavedJob(name, true, true, "waiting", null, JsonValue.Create(17)),
             "queued" => new SavedJob(name, true, true, "spawn scheduled", null, null),
             "signaled" => new SavedJob(name, true, true, "waiting", null, JsonValue.Create("terminated by signal")),

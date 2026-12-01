@@ -37,7 +37,7 @@ description: 存储目录的位置与结构，以及每个来源写哪个库。
 
 - 文件名就是库 ID（`database_identity.database_id`），建库时生成，之后不变。
 - 一个库只有一个写入方：创建它的主机上的采集器。其他设备只保存只读副本，所以同步只是复制文件。
-- `state/current/<来源>.json` 记库 ID、建库平台、硬件 UUID 和 Windows 的 `MachineGuid`。旧指针缺少平台时按 macOS 读取。指针或文件缺失、平台不同、主机标识不匹配时，写入方新建库并更新指针，旧库留作只读副本。
+- `state/current/<来源>.json` 记库 ID、建库平台、硬件 UUID 和 Windows 的 `MachineGuid`。指针或文件缺失、平台不同、主机标识不匹配时，写入方新建库并更新指针，旧库留作只读副本；指针无法解析或缺少库 ID、平台时报错，不新建库。
 - 同平台时，优先用本机有效的硬件 UUID 匹配建库记录。Windows 的 SMBIOS UUID 缺失、全 0 或全 F 时，改用本机 `MachineGuid` 匹配。若本机没有可用标识，就沿用当前库。
 - 新库在锁内建成空文件，同一来源的并发写入方（如多个 Chrome 配置各自的连接）使用同一个库。
 - 只读命令不建库。`capture coverage` 和 `export` 读每个来源的所有库，来源按 `observations/` 下的目录认，本机没装对应采集器的（如从其他设备拷来的库）也读；`capture status` 只读本机建的库；`macos timeline` 只读本机当前的 macOS 库。

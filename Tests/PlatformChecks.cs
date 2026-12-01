@@ -39,9 +39,18 @@ try
     Check(store.WritableDatabase("codex").DatabaseId == id && store.CurrentDatabase("codex") == path, "the current database is reused");
 
     var pointer = Path.Combine(store.State, "current", "codex.json");
-    File.WriteAllText(pointer, JsonSerializer.Serialize(new { databaseId = id, hardwareUuid }));
-    Check((store.CurrentDatabase("codex") == path) == OperatingSystem.IsMacOS(), "a legacy pointer belongs to macOS");
-    if (OperatingSystem.IsMacOS()) Check(store.WritableDatabase("codex").DatabaseId == id, "a legacy macOS pointer reopens its database");
+    var valid = File.ReadAllText(pointer);
+    foreach (var damaged in new[] { JsonSerializer.Serialize(new { databaseId = id, hardwareUuid }), "{", JsonSerializer.Serialize(new { databaseId = "x", platform }) })
+    {
+        File.WriteAllText(pointer, damaged);
+        foreach (var read in new Action[] { () => store.CurrentDatabase("codex"), () => store.WritableDatabase("codex") })
+        {
+            try { read(); throw new Exception("accepted a damaged pointer: " + damaged); }
+            catch (InvalidDataException) { }
+        }
+        Check(store.Databases("codex").Count == 1, "a damaged pointer starts no database: " + damaged);
+    }
+    File.WriteAllText(pointer, valid);
 
     var other = OperatingSystem.IsMacOS() ? "windows" : "macos";
     File.WriteAllText(pointer, JsonSerializer.Serialize(new { databaseId = id, platform = other, hardwareUuid, machineGuid }));

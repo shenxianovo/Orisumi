@@ -4,7 +4,9 @@ namespace Orisumi.Desktop;
 
 internal sealed record JobSpec(string[] Command, string WorkingDirectory, string StandardOutput, string StandardError, string? Version = null);
 
-internal record SavedJob(string Source, bool Registered, bool Supervised, string State, int? Pid, JsonValue? LastExitCode);
+// LastExitCode is the previous process's exit, kept while a restarted one runs; StartedAtUtcMs is when the running one started.
+internal record SavedJob(string Source, bool Registered, bool Supervised, string State, int? Pid, JsonValue? LastExitCode,
+    long? StartedAtUtcMs = null);
 
 // Inspect includes the requested sources, installed collectors and registrations belonging to this instance.
 internal interface ICollectorJobs

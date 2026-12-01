@@ -83,7 +83,7 @@ internal static class Presentation
 
     internal static Severity SeverityOf(Collector collector)
     {
-        if (collector.Problems.Any(problem => problem is "run_failed" or "not_running")) return Severity.Failure;
+        if (collector.Problems.Any(problem => problem is "run_failed" or "not_running" or "restarting")) return Severity.Failure;
         if (collector.Problems.Count == 0) return Severity.Ok;
         return collector.Problems.All(problem => problem == "not_loaded") ? Severity.Stopped : Severity.Warning;
     }
@@ -134,6 +134,7 @@ internal static class Presentation
                 "not_loaded" => "Stopped",
                 "not_installed" => "Not installed",
                 "not_running" => "Not running",
+                "restarting" => "Restarting",
                 "run_failed" => "Last run failed",
                 "stale" => Unconfirmed(collector, nowUtcMs),
                 _ => Humanized(problem),
@@ -151,6 +152,7 @@ internal static class Presentation
             "not_loaded" => "Stopped",
             "not_installed" => "Not installed · data only",
             "not_running" => ExitText(collector.Agent?.LastExitCode) is { } exit ? $"Not running · {exit}" : "Not running",
+            "restarting" => ExitText(collector.Agent?.LastExitCode) is { } exit ? $"Restarting, no run yet · {exit}" : "Restarting, no run yet",
             "run_failed" => collector.Run?.Error?.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() is { } error
                 ? $"Last run failed: {error}" : "Last run failed",
             "stale" => Unconfirmed(collector, nowUtcMs),

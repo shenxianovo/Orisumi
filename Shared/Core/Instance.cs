@@ -63,6 +63,10 @@ public sealed partial class Instance
         return null;
     }
 
+    // An instance, or observations without one, such as an export.
+    internal static bool IsStore(string root) =>
+        File.Exists(Path.Combine(root, FileName)) || Directory.Exists(new Store(root).ObservationsRoot);
+
     public static string DefaultRoot() => Resolve(AppContext.BaseDirectory).Store.Root;
 
     public static Instance Resolve(string baseDirectory) => Find(baseDirectory) ??

@@ -3,8 +3,11 @@ using System.CommandLine;
 using System.ComponentModel;
 using System.Text.Json;
 using Orisumi.Cli;
+using Orisumi.Core;
 using Microsoft.Data.Sqlite;
 using Spectre.Console;
+
+RedirectedOutput.UseUtf8();
 
 try
 {

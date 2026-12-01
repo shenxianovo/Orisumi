@@ -23,6 +23,12 @@ internal static partial class Commands
             Description = "采集存储目录，默认使用程序所属的实例。",
             Recursive = true,
         };
+        // A mistyped store would otherwise read as one with no activity.
+        store.Validators.Add(result =>
+        {
+            if (result.GetValueOrDefault<string?>() is { } path && !Instance.IsStore(path))
+                result.AddError($"--store 不是 Orisumi 存储（没有 instance.json 或 observations/）：{path}");
+        });
         var root = new RootCommand("Orisumi · 采集与查询") { store };
         root.HelpName = "orisumi";
 

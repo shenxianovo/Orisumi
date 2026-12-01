@@ -15,7 +15,8 @@ try
     var instance = Instance.Create(Path.Combine(temp.FullName, "store '中文"), "test_status");
     var locations = new SystemLocations(Path.Combine(temp.FullName, "agents"), Path.Combine(temp.FullName, "commands"),
         Path.Combine(temp.FullName, "launchctl"));
-    WriteExecutable(locations.Launchctl, """
+    // The running job reports this test's own process, so its start time can be read.
+    WriteExecutable(locations.Launchctl, $"""
         #!/bin/sh
         set -eu
         [ "$1" = print ] && [ "$#" = 2 ] || exit 2
@@ -24,10 +25,10 @@ try
           *) exit 2 ;;
         esac
         case "$2" in
-          *.collecting) printf '\tstate = running\n\tpid = 4321\n\tlast exit code = 4\n' ;;
+          *.collecting) printf '\tstate = running\n\tpid = {Environment.ProcessId}\n\tlast exit code = 4\n' ;;
           *.idle) printf '\tstate = waiting\n\tlast exit code = 17\n' ;;
           *.queued) printf '\tstate = spawn scheduled\n\tlast exit code = (never exited)\n' ;;
-          *.signaled) printf '\tstate = waiting\n\tlast exit code = terminated by signal\n' ;;
+          *.signaled) printf '\tstate = waiting\n\tlast terminating signal = Killed: 9\n' ;;
           *.broken) printf 'print failed\n' >&2; exit 5 ;;
           *) exit 113 ;;
         esac
@@ -41,11 +42,14 @@ try
     var jobs = new MacCollectorJobs(instance, locations);
     var found = await jobs.Inspect(["collecting", "unloaded"], default);
     Check(found.Keys.Order().SequenceEqual(["collecting", "idle", "queued", "signaled", "unloaded"]), "only instance capture plists count");
-    Check(found["collecting"] is { Registered: false, Supervised: true, State: "running", Pid: 4321, LastExitCode: null } &&
+    using var self = System.Diagnostics.Process.GetCurrentProcess();
+    Check(found["collecting"] is { Registered: false, Supervised: true, State: "running" } &&
+        found["collecting"].Pid == Environment.ProcessId && found["collecting"].LastExitCode!.GetValue<long>() == 4 &&
+        found["collecting"].StartedAtUtcMs == new DateTimeOffset(self.StartTime).ToUnixTimeMilliseconds() &&
         found["idle"] is { Registered: true, State: "waiting" } && found["idle"].LastExitCode!.GetValue<long>() == 17 &&
         found["queued"] is { State: "spawn scheduled", LastExitCode: null } &&
-        found["signaled"].LastExitCode!.GetValue<string>() == "terminated by signal" &&
-        found["unloaded"] is { Registered: false, Supervised: false, State: "not_loaded" }, "launchctl states and exit codes");
+        found["signaled"].LastExitCode!.GetValue<string>() == "Killed: 9" &&
+        found["unloaded"] is { Registered: false, Supervised: false, State: "not_loaded" }, "launchctl states, exit codes kept while running, and the running process's start time");
     Check(before.SequenceEqual(Entries(locations.Agents)), "inspect leaves the agents directory intact");
     File.WriteAllText(Path.Combine(locations.Agents, instance.CaptureAgentLabel("broken") + ".plist"), "");
     try { await jobs.Inspect([], default); }

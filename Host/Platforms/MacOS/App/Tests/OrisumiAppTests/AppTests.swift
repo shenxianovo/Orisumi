@@ -122,6 +122,7 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(macOS.map(\.kind), [.on, .on, .warning])
         XCTAssertEqual(macOS[1].end, now)
         XCTAssertEqual(macOS[2].start, macOS[2].end)
+        XCTAssertTrue(macOS[2].help.contains("\nWindows\n"), "a read failure names its channel: \(macOS[2].help)")
 
         let lanes = coverage.channelLanes(for: "macos", day: day, now: now)
         XCTAssertEqual(lanes.map(\.name), ["Windows", "Keyboard & mouse", "Microphone"])

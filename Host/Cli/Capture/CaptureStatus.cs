@@ -35,7 +35,7 @@ internal static partial class CaptureStatus
             var (runs, failures, recentFailures) = ReadHistory(store.Databases(name), host, now - 3_600_000);
             var run = runs.FirstOrDefault() is { } latest ? latest with { Database = null } : null;
             var version = versions.GetValueOrDefault(name);
-            var (health, problems) = Assess(version, job, run, now);
+            var (health, problems) = Assess(name, version, job, run, now);
             collectors.Add(new(name, version, agent, run, failures, health, problems, runs, recentFailures));
         }
 
@@ -52,13 +52,18 @@ internal static partial class CaptureStatus
     }
 
     // Read failures are evidence, not health: short AX timeouts happen every hour (see capture/index.mdx).
-    private static (string Health, List<string> Problems) Assess(string? version, SavedJob job, RunStatus? run, long now)
+    private static (string Health, List<string> Problems) Assess(string name, string? version, SavedJob job, RunStatus? run, long now)
     {
         var problems = new List<string>();
         var stopped = version is not null && !job.Supervised;
         if (version is null) problems.Add("not_installed");
         if (stopped) problems.Add("not_loaded");
         if (job.Supervised && job.State != "running") problems.Add("not_running");
+        // A process restarted after a failed exit that has not started a run yet, as when it fails at every start. The
+        // browser starts a run only when Chrome connects, so a healthy one can have none.
+        if (name != "browser" && job is { State: "running", StartedAtUtcMs: long started } && Failed(job.LastExitCode) &&
+            !(run?.StartedAtUtcMs >= started))
+            problems.Add("restarting");
         if (run?.StopReason == "failed") problems.Add("run_failed");
         if (run is { StoppedAtUtcMs: null } &&
             Math.Max(run.ConfirmedUntilUtcMs ?? run.StartedAtUtcMs, run.StartedAtUtcMs) < now - 300_000)
@@ -66,6 +71,9 @@ internal static partial class CaptureStatus
 
         return (stopped ? Stopped : problems.Count > 0 ? Attention : Ok, problems);
     }
+
+    // Exit codes are numbers, or text such as the signal "Killed: 9".
+    private static bool Failed(JsonValue? exit) => exit is not null && exit.ToJsonString() != "0";
 
     private static (RunStatus[] Runs, long Failures, ReadFailure[] RecentFailures) ReadHistory(IReadOnlyList<string> paths, HostIdentity host, long after)
     {

@@ -91,7 +91,7 @@ struct SourceDetail: View {
     private var problems: [(text: String, severity: Severity)] {
         let own = zip(collector.problems, collector.problemSentences(now: now)).compactMap { problem, sentence -> (String, Severity)? in
             guard problem != "run_failed", problem != "not_loaded" else { return nil }
-            return (sentence, problem == "not_running" ? .failure : .warning)
+            return (sentence, problem == "not_running" || problem == "restarting" ? .failure : .warning)
         }
         let channels = collector.severity == .ok ? lanes.compactMap(\.currentProblem) : []
         return own + channels.map { ($0, .warning) }

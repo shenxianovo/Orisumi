@@ -99,8 +99,10 @@ internal static class WindowsSupervisor
             attempt = Stopwatch.GetTimestamp();
             try
             {
+                // Taken before the process can run, so a run it starts is never earlier than this.
+                var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 process = group.Start(spec);
-                started = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                started = now;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
             {

@@ -512,7 +512,7 @@ internal sealed partial class MainWindow : Window
         // known to be down while the source runs.
         var problems = collector.Problems.Zip(Presentation.ProblemSentences(collector, now))
             .Where(pair => pair.First is not ("run_failed" or "not_loaded"))
-            .Select(pair => (Text: pair.Second, Severity: pair.First == "not_running" ? Severity.Failure : Severity.Warning))
+            .Select(pair => (Text: pair.Second, Severity: pair.First is "not_running" or "restarting" ? Severity.Failure : Severity.Warning))
             .Concat(severity == Severity.Ok ? lanes.Select(lane => lane.CurrentProblem).OfType<string>().Select(text => (Text: text, Severity: Severity.Warning)) : [])
             .ToList();
         if (problems.Count > 0)

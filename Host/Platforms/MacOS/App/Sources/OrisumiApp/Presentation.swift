@@ -87,7 +87,7 @@ extension Collector {
     }
 
     var severity: Severity {
-        if problems.contains(where: { $0 == "run_failed" || $0 == "not_running" }) { return .failure }
+        if problems.contains(where: { $0 == "run_failed" || $0 == "not_running" || $0 == "restarting" }) { return .failure }
         if problems.isEmpty { return .ok }
         return problems.allSatisfy { $0 == "not_loaded" } ? .stopped : .warning
     }
@@ -99,6 +99,7 @@ extension Collector {
             case "not_loaded": return "Stopped"
             case "not_installed": return "Not installed"
             case "not_running": return "Not running"
+            case "restarting": return "Restarting"
             case "run_failed": return "Last run failed"
             case "stale":
                 guard let run else { return "No recent confirmation" }
@@ -120,6 +121,7 @@ extension Collector {
             case "not_loaded": "Stopped"
             case "not_installed": "Not installed · data only"
             case "not_running": ["Not running", agent?.lastExitCode.map(exitText)].compactMap { $0 }.joined(separator: " · ")
+            case "restarting": ["Restarting, no run yet", agent?.lastExitCode.map(exitText)].compactMap { $0 }.joined(separator: " · ")
             case "run_failed":
                 if let error = run?.error?.split(whereSeparator: \.isNewline).first { "Last run failed: \(error)" }
                 else { "Last run failed" }
@@ -209,7 +211,7 @@ extension Run {
     var isOpen: Bool { stopped == nil }
 }
 
-/// launchd reports a number or a phrase such as "terminated by signal".
+/// launchd reports a number, or a signal such as "Killed: 9".
 func exitText(_ code: ExitCode) -> String {
     Int(code.value) == nil ? code.value : "exited with code \(code.value)"
 }

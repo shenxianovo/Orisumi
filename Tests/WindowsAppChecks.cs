@@ -119,7 +119,8 @@ Check(on.Count == 2 && on[0].Start == dayStart && on[0].End == Clock(360) && on[
     $"runs that touch within a minute join and clip to the day: {string.Join(", ", on)}");
 Check(on[1].Start == Clock(600) && on[1].End == noon && on[1].Help.Contains("– now", StringComparison.Ordinal), "a recently confirmed run reaches now");
 Check(lane.Single(mark => mark.Kind == MarkKind.Failure) is { Start: var failed } && failed == Clock(360), "a failed run ends with a failure tick");
-Check(lane.Single(mark => mark.Kind == MarkKind.Warning).Start == Clock(400), "a read failure is a warning tick");
+Check(lane.Single(mark => mark.Kind == MarkKind.Warning) is { Start: var warned, Help: var warning } && warned == Clock(400) &&
+    warning.EndsWith("\nForeground\ndenied", StringComparison.Ordinal), "a read failure is a warning tick naming its channel");
 Check(!lane.Any(mark => mark.Start == Clock(0) && mark.End == Clock(700)), "another device's copy isn't drawn");
 var codexLane = Timeline.SourceLane(coverage, "codex", dayStart, dayEnd, noon);
 Check(codexLane.Single() is { Start: var codexStart, End: var codexEnd } && codexStart == Clock(100) && codexEnd == Clock(200),

@@ -96,7 +96,7 @@ internal static class Timeline
             marks.Add(new(span.End, span.End, MarkKind.Failure, Lines($"Run failed at {Presentation.ClockText(span.End)}", span.Row.Detail)));
         foreach (var row in Rows(coverage, source).Where(row => row.Kind == "read_failed" && row.StartedAtUtcMs >= dayStart && row.StartedAtUtcMs < dayEnd))
             marks.Add(new(row.StartedAtUtcMs, row.StartedAtUtcMs, MarkKind.Warning,
-                Lines($"Read failed at {Presentation.ClockText(row.StartedAtUtcMs)}", row.Detail)));
+                Lines($"Read failed at {Presentation.ClockText(row.StartedAtUtcMs)}", row.ChannelName, row.Detail)));
         return marks;
     }
 
@@ -203,5 +203,5 @@ internal static class Timeline
         })];
     }
 
-    private static string Lines(string first, string? second) => second is null ? first : $"{first}\n{second}";
+    private static string Lines(params string?[] lines) => string.Join('\n', lines.OfType<string>());
 }

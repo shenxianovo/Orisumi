@@ -29,7 +29,7 @@ struct Coverage: Decodable {
         }
         for row in rows(of: source) where row.evidence == "read_failed" && day.contains(row.started) {
             marks.append(Mark(start: row.started, end: row.started, kind: .warning,
-                              help: ["Read failed at \(clockText(row.started))", row.detail].compactMap { $0 }.joined(separator: "\n")))
+                              help: ["Read failed at \(clockText(row.started))", row.channelName, row.detail].compactMap { $0 }.joined(separator: "\n")))
         }
         return marks
     }
@@ -109,7 +109,6 @@ struct SourceEvidence: Decodable {
 
 struct Evidence: Decodable {
     let scope: String
-    let mode: String
     let startedAtUtcMs: Int64
     let stoppedAtUtcMs: Int64?
     let evidence: String
@@ -141,15 +140,13 @@ struct Evidence: Decodable {
     }
 }
 
-struct RunSpan: Identifiable {
+struct RunSpan {
     let source: String
     let database: String?
     let runID: Int64
     let start: Date
     let end: Date
     let row: Evidence
-
-    var id: String { "\(source)/\(database ?? "")/\(runID)" }
 }
 
 /// A span or an instant on a timeline lane.

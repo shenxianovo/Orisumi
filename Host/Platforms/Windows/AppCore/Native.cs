@@ -164,8 +164,6 @@ internal static unsafe partial class Native
     // kernel32
     [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16)]
     internal static partial nint GetModuleHandleW(string? name);
-    [LibraryImport("kernel32")]
-    internal static partial uint GetOEMCP();
 
     // GDI+ flat API: decodes and scales the PNG; everything else is plain pixel work.
     [LibraryImport("gdiplus")]

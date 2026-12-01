@@ -48,7 +48,7 @@ internal sealed class Tray : IDisposable
     private string Title => Presentation.Title(instance);
     private static bool Tagged(string? instance) => instance is not (null or "" or "prod");
 
-    internal unsafe int Run()
+    internal unsafe void Run()
     {
         current = this;
         window = CreateWindow();
@@ -57,7 +57,6 @@ internal sealed class Tray : IDisposable
         Refresh();
         Native.MSG message;
         while (Native.GetMessageW(&message, 0, 0, 0) > 0) Native.DispatchMessageW(&message);
-        return 0;
     }
 
     private static unsafe nint CreateWindow()
@@ -156,8 +155,9 @@ internal sealed class Tray : IDisposable
         {
             CaptureStatus? result = null;
             string? error = null;
+            // Any failure, expected or not, shows as the status error; a stuck refresh would hide every later change.
             try { result = await cli.Status(); }
-            catch (Exception failure) when (failure is CliException or System.Text.Json.JsonException) { error = failure.Message; }
+            catch (Exception failure) { error = failure.Message; }
             Post(() =>
             {
                 refreshing = false;
@@ -202,7 +202,7 @@ internal sealed class Tray : IDisposable
         {
             string? error = null;
             try { await cli.Capture(action); }
-            catch (CliException failure) { error = failure.Message; }
+            catch (Exception failure) { error = failure.Message; }
             Post(() =>
             {
                 running = null;
