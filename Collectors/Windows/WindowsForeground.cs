@@ -14,8 +14,8 @@ internal static class WindowsForeground
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         if (seconds is { } duration) stop.CancelAfter(TimeSpan.FromSeconds(duration));
         using var writer = new CaptureWriter(store, Collector, (command, run) => command.Execute(
-            "INSERT INTO capture_run_configuration VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6)", run, threshold * 1000L, windows, input,
-            options.Microphone, options.AudioOutput, options.Camera));
+            "INSERT INTO capture_run_configuration VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7)", run, threshold * 1000L, windows, input,
+            options.Microphone, options.AudioOutput, options.Camera, Environment.IsPrivilegedProcess));
         var batches = Channel.CreateUnbounded<Batch>(new() { SingleReader = true, SingleWriter = true });
         var thread = new Thread(() =>
         {

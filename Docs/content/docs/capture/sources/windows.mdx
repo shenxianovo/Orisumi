@@ -22,9 +22,10 @@ description: 前台应用、窗口、输入、离开、屏幕与会话、音频�
 | --- | --- |
 | `keyboard_presses` | 一次按键：`vk_code`、`scan_code`、`is_extended`（E0、E1 前缀，区分左右 Ctrl 这类键）、按下和松开时间、按下时的修饰键（1 Shift、2 Ctrl、4 Alt、8 Win）；自动重复不另计，没看到松开时结束为空 |
 | `mouse_button_events` | 按钮按下或松开：按钮（0 左、1 右、2 中、3 X1、4 X2）、读到时的光标位置，单位是虚拟屏幕的物理像素 |
+| `mouse_button_presses` | 视图，一次按下一行：按下时间和位置，以及同一按钮在同一运行里下一条事件是松开、中间输入通道没断时的松开时间和位置，否则松开为空。没有按下的松开不出现 |
 | `afk_events` | active、idle 的初值和变化 |
 
-输入用 Raw Input（`RIDEV_INPUTSINK`，前台是别的窗口时也收得到），只记键码和按钮，不记输入的文字。提权窗口在前台时收不到输入（标题和进程照常读得到），这段时间没有按键不代表没打字。按住的键没收到松开，而系统按键状态（`GetAsyncKeyState`）连续两次每秒核对都说已松开，就结束这次按键，`released_at_utc_ms` 记 `NULL`。别的程序用低级键盘钩子吞掉的松开（如远程桌面客户端），系统状态也认为键还按着，这种按键会一直延续到下次看到该键松开。离开读 `GetLastInputInfo`（整个会话的最后输入，每秒一次），离开状态下一有输入立即重读。`GetLastInputInfo` 和 WinEvent 的时间按 `GetTickCount64` 对齐：.NET 11 的 `Environment.TickCount64` 在 Windows 上不含睡眠时间。
+输入用 Raw Input（`RIDEV_INPUTSINK`，前台是别的窗口时也收得到），只记键码和按钮，不记输入的文字。采集器提权运行（见 [Windows 托管](../../development/release.mdx#windows-托管)），提权窗口在前台时也收得到输入。不提权的运行（`capture_run_configuration.is_elevated` 为 0 或为空）在提权窗口前台的时段没有按键，不代表没打字。按住的键没收到松开，而系统按键状态（`GetAsyncKeyState`）连续两次每秒核对都说已松开，就结束这次按键，`released_at_utc_ms` 记 `NULL`。别的程序用低级键盘钩子吞掉的松开（如远程桌面客户端），系统状态也认为键还按着，这种按键会一直延续到下次看到该键松开。离开读 `GetLastInputInfo`（整个会话的最后输入，每秒一次），离开状态下一有输入立即重读。`GetLastInputInfo` 和 WinEvent 的时间按 `GetTickCount64` 对齐：.NET 11 的 `Environment.TickCount64` 在 Windows 上不含睡眠时间。
 
 ## 屏幕、会话和时间
 
@@ -37,7 +38,7 @@ description: 前台应用、窗口、输入、离开、屏幕与会话、音频�
 | `time_zone_events` | `WM_SETTINGCHANGE`、`WM_TIMECHANGE`；`id_kind` 标明是 IANA ID 还是转换不了的 Windows ID |
 | `clock_events` | 墙钟和 `QueryInterruptTime`（含睡眠）同时读的初值，以及 `WM_TIMECHANGE` 后的变化 |
 
-中断和恢复同 macOS：系统睡眠和会话切出中断应用、窗口、输入、离开、时区、时钟和音视频通道，恢复后各自重新记初值，还按着的键以没看到松开记下；锁屏和显示器休眠不中断其他通道。`capture_run_configuration` 记离开阈值和窗口、输入、麦克风、出声、摄像头开关；这三个开关加入前的运行为 NULL。
+中断和恢复同 macOS：系统睡眠和会话切出中断应用、窗口、输入、离开、时区、时钟和音视频通道，恢复后各自重新记初值，还按着的键以没看到松开记下；锁屏和显示器休眠不中断其他通道。`capture_run_configuration` 记离开阈值，窗口、输入、麦克风、出声、摄像头开关，以及采集器是否提权；后加的列在加入前的运行为 NULL（那时都不提权）。
 
 ## 音频和摄像头
 

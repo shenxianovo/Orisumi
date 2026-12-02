@@ -17,4 +17,4 @@ description: Claude Code 会话日志里的提问、回答、工具调用和用�
 | `response_token_usage_observations` / `response_token_usage` | 一个响应跨多行时的用量／每个响应最后的用量，汇总用后者 |
 | `source_records` | 每个入库行的文件、行号和哈希，用于回到来源核对和重放去重 |
 
-不采：thinking 正文、成功的工具结果正文、附件、文件历史、API 请求、队列操作。
+不采：thinking 正文、成功的工具结果正文、附件、文件历史、API 请求、队列操作。一行有多个内容块时只记第一块，所以跟在文字后面的图片不存。

@@ -10,6 +10,12 @@ using Microsoft.Data.Sqlite;
 using Orisumi.Desktop;
 using Orisumi.Core;
 
+if (args is ["ignore-stop"])
+{
+    Console.WriteLine("ignoring stop");
+    await Task.Delay(Timeout.InfiniteTimeSpan);
+    return 0;
+}
 if (args is ["fixture", var marker])
 {
     return await RunProcess.WithCancellation(async token =>
@@ -81,6 +87,30 @@ try
     Set("fixture", null);
     await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
     Check(host.ExitCode == 0 && !files.Alive() && files.Status().Count == 0, "empty desired set exits cleanly");
+    var supervisorOut = Path.Combine(store.Logs, "supervisor.out.log");
+    var supervisorErr = Path.Combine(store.Logs, "supervisor.err.log");
+    var history = Log(supervisorOut);
+    Check(history.Contains($"claude started pid={initial.Pid}") && history.Contains($"claude exited pid={initial.Pid} code=") &&
+        history.Contains("claude restarting") && history.Contains($"claude started pid={restarted.Pid}") &&
+        history.Contains($"fixture exited pid={first.Pid} code=0") && history.Contains("fixture restarting: configuration changed") &&
+        history.Contains("exiting: no desired jobs"), "supervisor lifecycle and child logs");
+
+    host.Dispose();
+    Set("fixture", Spec("fixture", [RunProcess.Dotnet, Assembly.GetExecutingAssembly().Location, "ignore-stop"]));
+    host = Start();
+    var stubborn = await Running("fixture");
+    await Until(() => Log(fixture.StandardOutput).Contains("ignoring stop"), "unresponsive child started");
+    Set("fixture", null);
+    await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(40));
+    history = Log(supervisorOut);
+    Check(history.Contains($"fixture force-killing pid={stubborn.Pid}") && history.Contains($"fixture exited pid={stubborn.Pid} code="),
+        "forced stop records the kill and exit code");
+    host.Dispose();
+    JobFiles.Write(files.Desired("fixture"), "{"u8.ToArray());
+    host = Start();
+    await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    Check(host.ExitCode != 0 && Log(supervisorErr).Contains("JsonException"), "invalid job logs the exception before exit");
+    Set("fixture", null);
     await CheckExtractThroughSymlink();
     await CheckCaptureTask();
     await CheckStopEventCallbackMayDispose();
@@ -178,17 +208,21 @@ async Task CheckCaptureTask()
     await jobs.StopAll(default);
     await jobs.Set("fixture", fixture, default);
     await jobs.StopAll(default);
-    Check(task.Edits.SequenceEqual(["Register", "Start", "Delete", "Register", "Start", "Delete"]),
-        "register again after deleting the last task");
+    Check(task.Edits.SequenceEqual(["Register", "Start", "Start"]),
+        "the task stays registered after the last collector stops, so a limited token can start capture again");
 
+    // A task from before collectors ran elevated is registered again; a limited token is refused before anything changes.
+    task.Xml = WindowsTaskDefinition.Capture("S-1-5-21-100", "supervisor.exe", store.Root).ToString().Replace("HighestAvailable", "LeastPrivilege");
     task.FailCreate = true;
-    try { await jobs.Set("fixture", fixture, default); throw new Exception("Expected denied registration"); }
-    catch (UnauthorizedAccessException error) when (error.HResult == denied) { }
-    Check(File.Exists(files.Desired("fixture")), "registration failure leaves the desired file for cleanup");
     task.Edits.Clear();
+    try { await jobs.Set("fixture", fixture, default); throw new Exception("Expected denied registration"); }
+    catch (UnauthorizedAccessException error) when (error.HResult == denied && error.Message.Contains("管理员", StringComparison.Ordinal)) { }
+    Check(!File.Exists(files.Desired("fixture")) && task.Edits.SequenceEqual(["Register"]), "denied registration changes no desired state");
+    task.FailCreate = false;
+    await jobs.Set("fixture", fixture, default);
     await jobs.StopAll(default);
-    Check(!File.Exists(files.Desired("fixture")) && task.Edits.SequenceEqual(["Delete"]),
-        "failure cleanup removes desired state and any empty task folder");
+    Check(task.Edits.SequenceEqual(["Register", "Register", "Start"]) && WindowsTaskDefinition.RunsElevated(task.Xml!),
+        "an administrator registers the outdated task again");
 }
 
 JobSpec Spec(string name, string[] command) => new(command, store.Root, Path.Combine(store.Logs, name + ".out.log"),
@@ -245,23 +279,23 @@ sealed class FixtureCaptureTask(Action start) : IWindowsScheduledTask
     public string Name => "fixture";
     public bool FailCreate { get; set; }
     public List<string> Edits { get; } = [];
-    private string? xml;
+    public string? Xml { get; set; }
 
-    public ScheduledTaskState? Query(CancellationToken token) => xml is null ? null : new(xml, false);
+    public ScheduledTaskState? Query(CancellationToken token) => Xml is null ? null : new(Xml, false);
     public void Register(string? definition, CancellationToken token)
     {
         Edits.Add("Register");
         if (FailCreate) throw new UnauthorizedAccessException();
-        xml = definition ?? "<Task/>";
+        Xml = definition ?? WindowsTaskDefinition.Capture("S-1-5-21-100", "supervisor.exe", "store").ToString();
     }
     public void Start(CancellationToken token)
     {
-        if (xml is null) throw new InvalidOperationException();
+        if (Xml is null) throw new InvalidOperationException();
         Edits.Add("Start");
         start();
     }
     public void End(CancellationToken token) => throw new InvalidOperationException();
-    public void Delete(CancellationToken token) { Edits.Add("Delete"); xml = null; }
+    public void Delete(CancellationToken token) { Edits.Add("Delete"); Xml = null; }
 }
 
 static class SessionWindows

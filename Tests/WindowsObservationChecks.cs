@@ -17,7 +17,7 @@ var temp = Directory.CreateTempSubdirectory("orisumi-windows-check-");
 try
 {
     using var writer = new CaptureWriter(temp.FullName, WindowsForeground.Collector, (c, r) =>
-        c.Execute("INSERT INTO capture_run_configuration VALUES($p0,$p1,$p2,$p3,0,0,0)", r, 300000, true, true));
+        c.Execute("INSERT INTO capture_run_configuration VALUES($p0,$p1,$p2,$p3,0,0,0,$p4)", r, 300000, true, true, Environment.IsPrivilegedProcess));
     var source = new Fixture();
     var observe = new WindowsObservations(source, true, 300000, input: true);
     observe.InputRegistered(true);
@@ -139,6 +139,27 @@ try
     Check(Number("SELECT COUNT(*) FROM mouse_button_events WHERE event_kind='button_down' AND button=0 AND x_pixels=10 AND y_pixels=20") == 1 &&
         Number("SELECT COUNT(*) FROM mouse_button_events WHERE event_kind='button_up' AND button=4 AND x_pixels IS NULL") == 1,
         "mouse buttons with known and unknown cursor positions");
+    using (var edit = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = db.DataSource, Pooling = false }.ToString()))
+    {
+        edit.Open();
+        // Pressed and released; released after the input channel dropped; released never seen; a release without a press.
+        Execute(edit, """
+            BEGIN;
+            CREATE TEMP TABLE m(s, t, k, x, y, b);
+            INSERT INTO m VALUES (1,1000,'button_down',1,2,0),(2,1100,'button_up',3,4,0),(3,1200,'button_down',5,6,1),
+            (5,1300,'button_up',7,8,1),(6,1400,'button_down',9,9,2),(7,1500,'button_down',9,9,2),(8,1600,'button_up',9,9,3);
+            INSERT INTO mouse_button_events(run_id, run_sequence, observed_at_utc_ms, event_kind, x_pixels, y_pixels, button)
+            SELECT (SELECT MAX(run_id) FROM capture_runs), 1000000 + s, t, k, x, y, b FROM m;
+            INSERT INTO capture_channel_events(run_id, run_sequence, observed_at_utc_ms, channel, available, reason)
+            SELECT MAX(run_id), 1000004, 1250, 'input', 0, 'fixture' FROM capture_runs;
+            """);
+        Check(Values(edit, """
+            SELECT button || ':' || pressed_at_utc_ms || ':' || pressed_x_pixels || ':' || COALESCE(released_at_utc_ms, '-') || ':' || COALESCE(released_x_pixels, '-')
+            FROM mouse_button_presses WHERE run_sequence > 1000000 ORDER BY run_sequence
+            """) == "0:1000:1:1100:3,1:1200:5:-:-,2:1400:9:-:-,2:1500:9:-:-",
+            "mouse presses pair a release only when nothing was missed in between");
+        Execute(edit, "ROLLBACK");
+    }
     Check(Text("SELECT group_concat(state,',') FROM (SELECT state FROM afk_events ORDER BY run_sequence DESC LIMIT 2)") == "active,idle",
         "input while idle returns to active immediately");
 
@@ -255,6 +276,16 @@ try
     object? Scalar(string sql) { using var c = db.CreateCommand(); c.CommandText = sql; return c.ExecuteScalar(); }
     long Number(string sql) => (long)Scalar(sql)!;
     string Text(string sql) => (string)Scalar(sql)!;
+    void Execute(SqliteConnection on, string sql) { using var c = on.CreateCommand(); c.CommandText = sql; c.ExecuteNonQuery(); }
+    string Values(SqliteConnection on, string sql)
+    {
+        using var c = on.CreateCommand();
+        c.CommandText = sql;
+        using var reader = c.ExecuteReader();
+        var values = new List<string>();
+        while (reader.Read()) values.Add(reader.GetString(0));
+        return string.Join(",", values);
+    }
 }
 finally { temp.Delete(true); }
 
@@ -272,13 +303,13 @@ static void CheckConfigurationUpgrade(string store)
     {
         old.Open();
         using var command = old.CreateCommand();
-        foreach (var column in new[] { "capture_microphone", "capture_audio_output", "capture_camera" })
+        foreach (var column in new[] { "capture_microphone", "capture_audio_output", "capture_camera", "is_elevated" })
             command.Execute($"ALTER TABLE capture_run_configuration DROP COLUMN {column}");
     }
     using var upgraded = new CaptureWriter(store, WindowsForeground.Collector);
     Check(upgraded.Run((c, _) => (long)c.Scalar("""
         SELECT count(*) FROM capture_run_configuration WHERE capture_input=1 AND capture_microphone IS NULL
-            AND capture_audio_output IS NULL AND capture_camera IS NULL
+            AND capture_audio_output IS NULL AND capture_camera IS NULL AND is_elevated IS NULL
         """)!) == 1, "released configuration upgrades additively with unknown flags for old runs");
 }
 

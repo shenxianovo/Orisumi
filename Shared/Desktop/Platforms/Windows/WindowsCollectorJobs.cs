@@ -63,11 +63,19 @@ internal sealed class WindowsCollectorJobs(Instance instance, IWindowsScheduledT
 
     private async Task Apply(string source, byte[]? bytes, string? errorPath, Snapshot? restore, CancellationToken token)
     {
-        JobFiles.Write(files.Desired(source), bytes);
+        // The task stays registered once capture has started, so starting again from a limited token needs no administrator.
         var registered = task.Query(token);
+        if (restore is null && bytes is not null && (registered is null || !WindowsTaskDefinition.RunsElevated(registered.Xml)))
+        {
+            try { task.Register(null, token); }
+            catch (Exception error) when (error.HResult == unchecked((int)0x80070005))
+            {
+                throw new UnauthorizedAccessException($"{task.Name}: 采集器以最高权限运行，注册任务需要管理员。请在管理员终端里运行一次这条命令。", error);
+            }
+        }
+        JobFiles.Write(files.Desired(source), bytes);
         var any = files.Names().Any();
-        var register = restore is null ? any : restore.TaskXml is not null;
-        if (register && registered is null) task.Register(restore?.TaskXml, token);
+        if (restore is { TaskXml: { } previousXml } && registered is null) task.Register(previousXml, token);
         var start = restore is null ? bytes is not null : restore.Supervised;
         if (start && !files.Alive())
         {
@@ -95,7 +103,8 @@ internal sealed class WindowsCollectorJobs(Instance instance, IWindowsScheduledT
             }
             await Task.Delay(100, token);
         }
-        if (!register) task.Delete(token);
+        // Rolling back an installation that registered the task leaves no task behind.
+        if (restore is { TaskXml: null } && task.Query(token) is not null) task.Delete(token);
     }
 
     private static string LogTail(string path)

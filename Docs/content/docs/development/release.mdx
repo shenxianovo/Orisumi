@@ -126,7 +126,7 @@ Windows 没有 launchd。每个实例一个计划任务和一个常驻托管进�
 ```mermaid
 flowchart LR
   CLI["orisumi capture …"] -- "写 state/jobs/来源.json" --> J[("期望")]
-  CLI -. "托管进程未运行时 Run" .-> TS["计划任务 \\Orisumi\\实例\\Capture<br/>登录触发 · InteractiveToken · LeastPrivilege"]
+  CLI -. "托管进程未运行时 Run" .-> TS["计划任务 \\Orisumi\\实例\\Capture<br/>登录触发 · InteractiveToken · HighestAvailable"]
   TS --> SUP["orisumi-supervisor（WinExe）"]
   J --> SUP
   SUP -- "status.json" --> CLI
@@ -136,11 +136,13 @@ flowchart LR
 | 方面 | 做法 |
 | --- | --- |
 | 期望与实际 | CLI 只写 `state/jobs/<来源>.json`（命令、日志路径、采集器版本）；托管进程按文件收敛，文件通知只触发，另每 2 秒核对，结果写进 `state/jobs/status.json`。托管进程持有 `state/locks/supervisor.lock`，CLI 用它判断托管进程是否存活 |
-| 启动 | 登录时由计划任务启动。CLI 也只经计划任务启动托管进程，所以从 SSH 部署时它也在桌面会话、不提权。任务失败重启 `PT1M` |
+| 启动 | 登录时由计划任务启动。CLI 也只经计划任务启动托管进程，所以从 SSH 部署时它也在桌面会话。任务失败重启 `PT1M` |
+| 权限 | 托管进程和采集器提权运行：不提权时，提权窗口（如带反作弊的游戏）在前台，Windows 不把输入送给 Raw Input。注册这样的任务要管理员，不提权的 CLI、托盘和窗口照样能启动和结束它，所以任务注册后一直保留；第一次启动采集、或任务注册于提权之前时，要在管理员终端（或 SSH）里运行一次，否则命令在改动任何状态前报错。提权进程建的文件属于 Administrators 组，继承目录权限，不提权的进程照常读写 |
 | 子进程 | 放进 `KILL_ON_JOB_CLOSE` 的 Job Object，托管进程退出时随之结束；内容变化就先停后启；退出后距上次启动不少于 10 秒再启 |
 | 停止 | 后台进程收不到 SIGTERM：每个进程监听 `Local\Orisumi.Stop.<pid>`，托管进程置位后等 30 秒，超时强杀。`Local\` 按会话隔离，只能在同一会话里置位 |
 | 注销与关机 | 加载了 user32 的进程收不到 `CTRL_SHUTDOWN_EVENT`，只收到 `WM_ENDSESSION`，处理完返回后随时会被结束。所以托管进程和每个采集器都有一个隐藏窗口：收到 `WM_ENDSESSION` 后停止，采集器写完运行的结束、托管进程等所有子进程退出后才返回，最多等 30 秒 |
-| 结束 | 期望全部删除后托管进程退出，CLI 删除任务和空的 `\Orisumi\<实例>` 文件夹 |
+| 结束 | 期望全部删除后托管进程退出，任务保留；安装失败回滚到没有任务的状态时才删除任务 |
+| 日志 | 托管进程追加写 `logs\supervisor.out.log`（启动、退出原因，子进程的启动、退出码、重启和强杀）和 `supervisor.err.log`（启动失败、未处理的异常），只在有变化时写 |
 | 任务操作 | 用 Task Scheduler COM，按 HRESULT 判断，不解析 `schtasks` 的输出：它按界面语言输出（桌面会话是中文，SSH 是英文）。任务和文件夹给当前用户完全控制，不提权也能删 |
 
 安装与 macOS 的差别：Windows 没有原子交换目录，运行中的程序所在目录可以改名，程序文件删不掉。换入组件时旧目录移到 `app\.retired\`，下次安装删掉已没有程序在运行的；宿主更新后托管进程继续运行旧程序，直到它下次重启。解包用系统的 `tar.exe`，不校验签名；它拒绝经过符号链接解包，所以目标路径先解析掉链接。
@@ -159,7 +161,7 @@ flowchart LR
 
 ## GUI
 
-菜单栏图标是吉祥物：彩色表示都在采集，带黄点表示有来源需要注意，变灰表示已停止或读不到状态；开发 app 旁边多一个 DEV 标签。窗口里有今天各来源在本机的运行时段（其他设备的副本不画）、来源汇总，以及每个来源的通道状态、最近运行和读取失败。窗口还读通道：来源在运行而它的某个通道断开时，窗口把这个来源算作需要注意，圆点、标题和默认展开都照此显示；菜单栏和托盘只按 CLI 报的健康状态显示。用户展开或折叠过的行保持原样，直到这个来源再次需要注意。读不到覆盖时只有时间线显示错误。GUI 不含采集逻辑、不读库：状态来自 `capture status --json`，时段和通道来自 `capture coverage`，启停调用 `capture start` / `capture stop`。它从自己所在的 app 找到旁边的 `orisumi` 和所属实例。退出 GUI 不影响采集。
+菜单栏图标是吉祥物：彩色表示都在采集，带黄点表示有来源需要注意，变灰表示已停止或读不到状态；开发 app 旁边多一个 DEV 标签。窗口里有今天各来源在本机的运行时段（其他设备的副本不画）、来源汇总，以及每个来源的通道状态、最近运行和读取失败。窗口还读通道：来源在运行而它的某个通道断开时，窗口把这个来源算作需要注意，圆点、标题和默认展开都照此显示；菜单栏和托盘只按 CLI 报的健康状态显示。用户展开或折叠过的行保持原样，直到这个来源再次需要注意。读不到覆盖时只有时间线显示错误。时间线按本地日历画：日界和 6、12、18 点的刻度取当天的实际时刻（夏令时那天不是 24 小时），过了午夜立即换到新的一天；没有结束也没有确认的运行，只有状态说它正在运行时才画到现在。GUI 不含采集逻辑、不读库：状态来自 `capture status --json`，时段和通道来自 `capture coverage`，启停调用 `capture start` / `capture stop`。它从自己所在的 app 找到旁边的 `orisumi` 和所属实例。退出 GUI 不影响采集。
 
 Windows 上是托盘程序 `orisumi-app.exe`（`Host/Platforms/Windows/App`）和窗口程序 `orisumi-window.exe`（`Host/Platforms/Windows/Window`，WinUI 3），规则和文案同上。两者共用 `Host/Platforms/Windows/AppCore`：找 CLI 和实例、调用 CLI、解读状态和覆盖、吉祥物图标。
 

@@ -74,7 +74,9 @@ void TaskDefinition()
         Check(ns.NamespaceName == "http://schemas.microsoft.com/windows/2004/02/mit/task" &&
             Value("Triggers", "LogonTrigger", "UserId") == user && Value("Principals", "Principal", "UserId") == user &&
             Value("Principals", "Principal", "LogonType") == "InteractiveToken" &&
-            Value("Principals", "Principal", "RunLevel") == "LeastPrivilege", "interactive, least-privilege logon for the specified user");
+            Value("Principals", "Principal", "RunLevel") == (capture ? "HighestAvailable" : "LeastPrivilege") &&
+            WindowsTaskDefinition.RunsElevated(xml.ToString()) == capture,
+            "interactive logon for the specified user; only capture runs elevated");
         Check(Value("Settings", "MultipleInstancesPolicy") == "IgnoreNew" && Value("Settings", "ExecutionTimeLimit") == "PT0S" &&
             Value("Settings", "DisallowStartIfOnBatteries") == "false" && Value("Settings", "StopIfGoingOnBatteries") == "false",
             "unlimited runtime on AC and battery");

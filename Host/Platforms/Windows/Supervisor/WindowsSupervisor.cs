@@ -8,9 +8,8 @@ namespace Orisumi.Supervisor;
 
 internal static class WindowsSupervisor
 {
-    internal static int Run(string root)
+    internal static void Run(Store store, SupervisorLog log)
     {
-        var store = Instance.Open(root).Store;
         var files = new JobFiles(store);
         using var guard = files.Lock();
         Directory.CreateDirectory(files.DirectoryPath);
@@ -39,7 +38,13 @@ internal static class WindowsSupervisor
                     !bytes.AsSpan().SequenceEqual(job.Value.Configuration)).ToArray();
                 Task.WhenAll(retiring.Select(job => job.Value.Stop())).GetAwaiter().GetResult();
                 foreach (var job in retiring) jobs.Remove(job.Key);
-                if (desired.Count == 0) return 0;
+                if (desired.Count == 0)
+                {
+                    log.Info("exiting: no desired jobs");
+                    return;
+                }
+                foreach (var job in retiring.Where(job => desired.ContainsKey(job.Key)))
+                    log.Info($"{job.Key} restarting: configuration changed");
                 foreach (var (name, bytes) in desired)
                 {
                     if (ending.WaitOne(0)) break;
@@ -47,13 +52,14 @@ internal static class WindowsSupervisor
                     {
                         var spec = JsonSerializer.Deserialize(bytes, JobJson.Default.JobSpec)
                             ?? throw new InvalidDataException($"无效的任务：{name}");
-                        jobs.Add(name, child = new(spec, bytes));
+                        jobs.Add(name, child = new(name, spec, bytes, log));
                     }
                     child.Reconcile(group);
                 }
                 Publish();
             } while (WaitHandle.WaitAny([ending, changed], TimeSpan.FromSeconds(2)) != 0);
-            return 0;
+            // The OS can terminate us as soon as the session window returns.
+            log.Info("exiting: session ending");
         }
         finally
         {
@@ -77,7 +83,7 @@ internal static class WindowsSupervisor
         }
     }
 
-    private sealed class Child(JobSpec spec, byte[] configuration)
+    private sealed class Child(string name, JobSpec spec, byte[] configuration, SupervisorLog log)
     {
         private Process? process;
         private int? lastExit;
@@ -91,11 +97,12 @@ internal static class WindowsSupervisor
         {
             if (process is { HasExited: true })
             {
-                lastExit = process.ExitCode;
+                RecordExit(process);
                 process.Dispose();
                 process = null;
             }
             if (process is not null || attempt != 0 && Stopwatch.GetElapsedTime(attempt) < TimeSpan.FromSeconds(10)) return;
+            if (attempt != 0) log.Info($"{name} restarting");
             attempt = Stopwatch.GetTimestamp();
             try
             {
@@ -103,9 +110,11 @@ internal static class WindowsSupervisor
                 var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 process = group.Start(spec);
                 started = now;
+                log.Info($"{name} started pid={process.Id}");
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
             {
+                log.Error($"{name} start failed: {error}");
                 Directory.CreateDirectory(Path.GetDirectoryName(spec.StandardError)!);
                 File.AppendAllText(spec.StandardError, $"{error.Message}{Environment.NewLine}");
             }
@@ -118,10 +127,21 @@ internal static class WindowsSupervisor
             {
                 var exited = process.WaitForExitAsync();
                 await RunProcess.StopChild(process, exited);
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
+                if (!process.HasExited)
+                {
+                    log.Info($"{name} force-killing pid={process.Id}: stop timeout");
+                    process.Kill(entireProcessTree: true);
+                }
                 await exited;
+                RecordExit(process);
             }
             process = null;
+        }
+
+        private void RecordExit(Process child)
+        {
+            lastExit = child.ExitCode;
+            log.Info($"{name} exited pid={child.Id} code={lastExit}");
         }
     }
 }

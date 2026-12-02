@@ -167,6 +167,23 @@ try
               AND k.key_code=42 AND k.modifiers_at_press=131072 AND k.released_at_utc_ms IS NULL
               AND m.x_points=-42.25 AND m.y_points=314.5
             """) == 1, "input values and observation order survive a delayed key completion");
+        // Pressed and released; released after the input channel dropped; released never seen; a release without a press.
+        Execute(db, """
+            BEGIN;
+            CREATE TEMP TABLE m(s, t, k, x, y, b);
+            INSERT INTO m VALUES (1,1000,'button_down',1,2,0),(2,1100,'button_up',3,4,0),(3,1200,'button_down',5,6,1),
+                (5,1300,'button_up',7,8,1),(6,1400,'button_down',9,9,2),(7,1500,'button_down',9,9,2),(8,1600,'button_up',9,9,3);
+            INSERT INTO mouse_button_events(run_id, run_sequence, observed_at_utc_ms, event_kind, x_points, y_points, button)
+                SELECT (SELECT MAX(run_id) FROM capture_runs), 1000000 + s, t, k, x, y, b FROM m;
+            INSERT INTO capture_channel_events(run_id, run_sequence, observed_at_utc_ms, channel, available, reason)
+                SELECT MAX(run_id), 1000004, 1250, 'input', 0, 'fixture' FROM capture_runs;
+            """);
+        Check(ValuesOn(db, """
+            SELECT button || ':' || pressed_at_utc_ms || ':' || pressed_x_points || ':' || COALESCE(released_at_utc_ms, '-') || ':' || COALESCE(released_x_points, '-')
+            FROM mouse_button_presses WHERE run_sequence > 1000000 ORDER BY run_sequence
+            """) == "0:1000:1.0:1100:3.0,1:1200:5.0:-:-,2:1400:9.0:-:-,2:1500:9.0:-:-",
+            "mouse presses pair a release only when nothing was missed in between");
+        Execute(db, "ROLLBACK; DROP TABLE IF EXISTS temp.m;");
         Execute(db, """
             CREATE TRIGGER reject_title BEFORE INSERT ON window_title_observations
             BEGIN SELECT RAISE(ABORT,'title marker rejected'); END;
