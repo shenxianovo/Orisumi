@@ -25,7 +25,7 @@ description: 前台应用、窗口、输入、离开、屏幕与会话、音频�
 | `mouse_button_presses` | 视图，一次按下一行：按下时间和位置，以及同一按钮在同一运行里下一条事件是松开、中间输入通道没断时的松开时间和位置，否则松开为空。没有按下的松开不出现 |
 | `afk_events` | active、idle 的初值和变化 |
 
-输入用 Raw Input（`RIDEV_INPUTSINK`，前台是别的窗口时也收得到），只记键码和按钮，不记输入的文字。采集器提权运行（见 [Windows 托管](../../development/release.mdx#windows-托管)），提权窗口在前台时也收得到输入。不提权的运行（`capture_run_configuration.is_elevated` 为 0 或为空）在提权窗口前台的时段没有按键，不代表没打字。按住的键没收到松开，而系统按键状态（`GetAsyncKeyState`）连续两次每秒核对都说已松开，就结束这次按键，`released_at_utc_ms` 记 `NULL`。别的程序用低级键盘钩子吞掉的松开（如远程桌面客户端），系统状态也认为键还按着，这种按键会一直延续到下次看到该键松开。离开读 `GetLastInputInfo`（整个会话的最后输入，每秒一次），离开状态下一有输入立即重读。`GetLastInputInfo` 和 WinEvent 的时间按 `GetTickCount64` 对齐：.NET 11 的 `Environment.TickCount64` 在 Windows 上不含睡眠时间。
+输入用 Raw Input（`RIDEV_INPUTSINK`，前台是别的窗口时也收得到），只记键码和按钮，不记输入的文字。采集器提权运行（见 [Windows 托管](../../development/release.mdx#windows-托管)），提权窗口在前台时也收得到输入：带反作弊的 VALORANT 在前台时照常记到按键和点击，采集也没被打断（2026-12-02）。不提权的运行（`capture_run_configuration.is_elevated` 为 0 或为空）在提权窗口前台的时段没有按键，不代表没打字。按住的键没收到松开，而系统按键状态（`GetAsyncKeyState`）连续两次每秒核对都说已松开，就结束这次按键，`released_at_utc_ms` 记 `NULL`。别的程序用低级键盘钩子吞掉的松开（如远程桌面客户端），系统状态也认为键还按着，这种按键会一直延续到下次看到该键松开。离开读 `GetLastInputInfo`（整个会话的最后输入，每秒一次），离开状态下一有输入立即重读。`GetLastInputInfo` 和 WinEvent 的时间按 `GetTickCount64` 对齐：.NET 11 的 `Environment.TickCount64` 在 Windows 上不含睡眠时间。
 
 ## 屏幕、会话和时间
 
