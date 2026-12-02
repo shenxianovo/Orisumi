@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using Orisumi.Core;
@@ -8,6 +10,7 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
 {
     internal const string SupervisorExecutable = "orisumi-supervisor.exe";
     internal const string AppExecutable = "orisumi-app.exe";
+    internal const string WindowExecutable = "orisumi-window.exe";
 
     private string Retired => Path.Combine(instance.Store.App, ".retired");
     public string HostExecutable(string directory) => Store.HostExecutableIn(directory);
@@ -52,6 +55,7 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
             return () => Directory.Move(destination, staged);
         }
         Directory.CreateDirectory(Retired);
+        EndWindows(destination);
         var previous = Path.Combine(Retired, Guid.NewGuid().ToString("N"));
         Directory.Move(destination, previous);
         try { Directory.Move(staged, destination); }
@@ -62,6 +66,25 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
             Directory.Move(destination, Path.Combine(Retired, Guid.NewGuid().ToString("N")));
             Directory.Move(previous, destination);
         };
+    }
+
+    // An open window keeps files under host\window open, and Windows then refuses to move the host directory. The
+    // window only shows state, so ending it loses nothing; the person reopens it from the tray.
+    private static void EndWindows(string directory)
+    {
+        var resolved = DirectoryPaths.Resolve(directory); // Paths can reach the same directory through a link, as AppData does on windows-pc.
+        foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(WindowExecutable)))
+        {
+            using (process)
+            {
+                string? path;
+                try { path = process.MainModule?.FileName; }
+                catch (Exception error) when (error is Win32Exception or InvalidOperationException) { continue; } // Gone or not ours.
+                if (path is null || !DirectoryPaths.Contains(resolved, DirectoryPaths.Resolve(Path.GetDirectoryName(path)!))) continue;
+                process.Kill();
+                process.WaitForExit();
+            }
+        }
     }
 
     public Task<ILoginRegistration> PrepareLogin(CancellationToken token) =>

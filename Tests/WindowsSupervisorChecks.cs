@@ -10,6 +10,14 @@ using Microsoft.Data.Sqlite;
 using Orisumi.Desktop;
 using Orisumi.Core;
 
+if (args is ["hold", var held])
+{
+    // Stands in for the window: WinUI keeps files under host\window open, which blocks moving the host directory.
+    using var file = File.Open(held, FileMode.OpenOrCreate, FileAccess.Read, FileShare.Read);
+    Console.WriteLine("holding");
+    await Task.Delay(Timeout.InfiniteTimeSpan);
+    return 0;
+}
 if (args is ["ignore-stop"])
 {
     Console.WriteLine("ignoring stop");
@@ -112,6 +120,7 @@ try
     Check(host.ExitCode != 0 && Log(supervisorErr).Contains("JsonException"), "invalid job logs the exception before exit");
     Set("fixture", null);
     await CheckExtractThroughSymlink();
+    await CheckActivateWithOpenWindow();
     await CheckCaptureTask();
     await CheckStopEventCallbackMayDispose();
     await CheckSessionEndRecordsStop();
@@ -141,6 +150,45 @@ async Task CheckExtractThroughSymlink()
     var destination = Directory.CreateDirectory(Path.Combine(link, "release")).FullName;
     await new WindowsInstallation(instance).ExtractPackage(archive, destination, default);
     Check(File.ReadAllText(Path.Combine(real, "release", "manifest.json")) == "{}", "extracts a package through a directory symlink");
+}
+
+// Replacing the host ends this instance's open window first; a window of another instance keeps running.
+async Task CheckActivateWithOpenWindow()
+{
+    var built = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!;
+    Process Window(string host)
+    {
+        var directory = Path.Combine(host, "window");
+        foreach (var file in Directory.EnumerateFiles(built, "*", SearchOption.AllDirectories))
+        {
+            var target = Path.Combine(directory, Path.GetRelativePath(built, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target);
+        }
+        var executable = Path.Combine(directory, WindowsInstallation.WindowExecutable);
+        File.Move(Path.Combine(directory, "WindowsSupervisorChecks.exe"), executable);
+        var process = Process.Start(new ProcessStartInfo(executable, ["hold", Path.Combine(directory, "held")])
+            { UseShellExecute = false, RedirectStandardOutput = true })!;
+        Check(process.StandardOutput.ReadLine() == "holding", "window stand-in holds a file");
+        return process;
+    }
+    var mine = Instance.Create(Path.Combine(temp.FullName, "activate"), "test_" + Guid.NewGuid().ToString("N"));
+    var host = Path.Combine(mine.Store.App, "host");
+    var other = temp.CreateSubdirectory("other-instance-host").FullName;
+    using var open = Window(host);
+    using var unrelated = Window(other);
+    try
+    {
+        var staged = Directory.CreateDirectory(Path.Combine(mine.Store.App, "staged")).FullName;
+        File.WriteAllText(Path.Combine(staged, "marker"), "new");
+        new WindowsInstallation(mine).ActivateDirectory(staged, host);
+        Check(File.ReadAllText(Path.Combine(host, "marker")) == "new" && open.HasExited && !unrelated.HasExited,
+            "replacing the host ends only this instance's window");
+    }
+    finally
+    {
+        foreach (var process in new[] { open, unrelated }) if (!process.HasExited) { process.Kill(); process.WaitForExit(); }
+    }
 }
 
 // A cancellation continuation can run on the stop-event callback and reach CaptureLifetime.Dispose there,
