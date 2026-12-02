@@ -49,7 +49,7 @@ struct AppWindow: View {
                         Text("Deploy Orisumi with `orisumi-dev deploy`, then start capture.")
                     }
                 } else {
-                    Overview(status: status, coverage: model.coverage, coverageError: model.coverageError, expanded: Binding(
+                    Overview(status: status, coverage: model.coverage, coverageError: model.coverageError, now: model.timelineNow, expanded: Binding(
                         get: { Set(status.collectors.filter { overrides[$0.id] ?? attention.contains($0.id) }.map(\.id)) },
                         set: { open in
                             for collector in status.collectors
@@ -116,9 +116,9 @@ struct AppWindow: View {
     /// Sources that need a look, counting a channel that is down while its source runs.
     private var attention: Set<String> {
         guard let status = model.status else { return [] }
-        let day = Calendar.current.dateInterval(of: .day, for: status.generatedAt)!
+        let day = Calendar.current.dateInterval(of: .day, for: model.timelineNow)!
         return Set(status.collectors.filter { collector in
-            collector.severity(lanes: model.coverage?.channelLanes(for: collector.name, day: day, now: status.generatedAt) ?? []) > .stopped
+            collector.severity(lanes: model.coverage?.channelLanes(for: collector.name, day: day, now: model.timelineNow, collector: collector) ?? []) > .stopped
         }.map(\.id))
     }
 

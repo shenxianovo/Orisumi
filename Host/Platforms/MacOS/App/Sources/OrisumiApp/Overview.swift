@@ -7,6 +7,7 @@ struct Overview: View {
     let status: CaptureStatus
     let coverage: Coverage?
     let coverageError: String?
+    let now: Date
     @Binding var expanded: Set<String>
     let busy: Bool
     let retryCoverage: () -> Void
@@ -14,12 +15,11 @@ struct Overview: View {
 
     static let labelWidth: CGFloat = 190
 
-    private var now: Date { status.generatedAt }
     private var day: DateInterval { Calendar.current.dateInterval(of: .day, for: now)! }
 
     var body: some View {
         let lanes = Dictionary(uniqueKeysWithValues: status.collectors.map {
-            ($0.name, coverage?.channelLanes(for: $0.name, day: day, now: now) ?? [])
+            ($0.name, coverage?.channelLanes(for: $0.name, day: day, now: now, collector: $0) ?? [])
         })
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
@@ -104,17 +104,17 @@ struct Overview: View {
             ForEach(Array(status.collectors.enumerated()), id: \.element.id) { index, collector in
                 if index > 0 { Divider().padding(.leading, 30) }
                 let lanes = channelLanes[collector.name] ?? []
-                SourceRow(collector: collector, status: status, day: day, severity: collector.severity(lanes: lanes),
+                SourceRow(collector: collector, day: day, severity: collector.severity(lanes: lanes),
                           coverageFailed: coverageError != nil,
-                          marks: coverage?.lane(for: collector.name, day: day, now: now),
+                          marks: coverage?.lane(for: collector.name, day: day, now: now, collector: collector),
                           downChannels: lanes.filter { $0.currentProblem != nil }.count,
-                          expanded: expanded.contains(collector.id)) {
+                          expanded: expanded.contains(collector.id), now: now) {
                     withAnimation(.snappy(duration: 0.2)) {
                         if expanded.contains(collector.id) { expanded.remove(collector.id) } else { expanded.insert(collector.id) }
                     }
                 }
                 if expanded.contains(collector.id) {
-                    SourceDetail(collector: collector, status: status, day: day, lanes: lanes)
+                    SourceDetail(collector: collector, status: status, day: day, lanes: lanes, now: now)
                         .padding(.bottom, 14)
                         .transition(.opacity)
                 }
@@ -151,7 +151,6 @@ struct Overview: View {
 /// A row in Today: the source's state on the left, its runs on the shared axis on the right.
 private struct SourceRow: View {
     let collector: Collector
-    let status: CaptureStatus
     let day: DateInterval
     /// Counting a channel that is down.
     let severity: Severity
@@ -159,9 +158,8 @@ private struct SourceRow: View {
     let marks: [Mark]?
     let downChannels: Int
     let expanded: Bool
+    let now: Date
     let toggle: () -> Void
-
-    private var now: Date { status.generatedAt }
 
     var body: some View {
         HStack(spacing: 12) {

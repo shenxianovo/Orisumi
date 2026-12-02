@@ -6,12 +6,23 @@ struct Coverage: Decodable {
     /// Copies from other devices sit in the same store, but the window shows this Mac's capture.
     private var thisHost: [SourceEvidence] { sources.filter(\.thisHost) }
 
-    func runs(in interval: Range<Date>) -> [RunSpan] {
+    func runs(in interval: Range<Date>, collector: Collector? = nil) -> [RunSpan] {
         thisHost.flatMap { source in
             source.evidence.compactMap { row in
                 guard row.isRun(for: source.source), let runID = row.runId else { return nil }
+                let now = interval.upperBound
+                let end: Date
+                if let stopped = row.stopped {
+                    end = min(now, stopped)
+                } else if let confirmed = row.confirmed {
+                    end = now.timeIntervalSince(confirmed) < 300 ? now : confirmed
+                } else if collector?.name == source.source, let run = collector?.runningRun,
+                          run.database == source.database, run.runId == runID, run.startedAtUtcMs == row.startedAtUtcMs {
+                    end = now
+                } else {
+                    return nil
+                }
                 let start = max(interval.lowerBound, row.started)
-                let end = min(interval.upperBound, row.stopped ?? row.confirmed ?? interval.upperBound)
                 guard start < end else { return nil }
                 return RunSpan(source: source.source, database: source.database, runID: runID,
                                start: start, end: end, row: row)
@@ -20,9 +31,9 @@ struct Coverage: Decodable {
     }
 
     /// The source's own lane: when it ran, where a run failed, and when a read failed.
-    func lane(for source: String, day: DateInterval, now: Date) -> [Mark] {
-        let spans = runs(in: day.start..<now).filter { $0.source == source }
-        var marks = merged(spans.map { Mark(start: $0.start, end: openEnd($0, now: now), kind: .on, help: "") }, now: now)
+    func lane(for source: String, day: DateInterval, now: Date, collector: Collector? = nil) -> [Mark] {
+        let spans = runs(in: day.start..<now, collector: collector).filter { $0.source == source }
+        var marks = merged(spans.map { Mark(start: $0.start, end: $0.end, kind: .on, help: "") }, now: now)
         for span in spans where span.row.evidence == "failed" {
             marks.append(Mark(start: span.end, end: span.end, kind: .failure,
                               help: ["Run failed at \(clockText(span.end))", span.row.detail].compactMap { $0 }.joined(separator: "\n")))
@@ -35,19 +46,22 @@ struct Coverage: Decodable {
     }
 
     /// One lane per channel that reports availability, such as macOS window titles or a browser profile's tabs.
-    func channelLanes(for source: String, day: DateInterval, now: Date) -> [Lane] {
+    func channelLanes(for source: String, day: DateInterval, now: Date, collector: Collector? = nil) -> [Lane] {
         // An open row lasts as long as its run; a run that is still confirmed lasts until now.
-        let runEnds = Dictionary(runs(in: day.start..<now).filter { $0.source == source }.map { ($0.runID, openEnd($0, now: now)) },
-                                 uniquingKeysWith: max)
-        let rows = rows(of: source).filter { Self.availability.contains($0.evidence) || Self.gaps.contains($0.evidence) }
+        let spans = runs(in: day.start..<now, collector: collector).filter { $0.source == source }
+        let runEnds = Dictionary(uniqueKeysWithValues: spans.map { (RunKey(database: $0.database, id: $0.runID), $0.end) })
+        let rows = thisHost.filter { $0.source == source }.flatMap { database in
+            database.evidence.filter { Self.availability.contains($0.evidence) || Self.gaps.contains($0.evidence) }
+                .map { row in (row: row, runEnd: row.runId.flatMap { runEnds[RunKey(database: database.database, id: $0)] }) }
+        }
         // While the session is locked or the machine sleeps there is nothing to read, and with no focused window there is
         // no title: a plain gap, not a warning. macOS says session_paused; Windows says which of these it is.
         let expected = { (row: Evidence) in row.evidence == "unavailable" && row.detail.map(Self.expectedGaps.contains) == true }
-        return Dictionary(grouping: rows, by: \.channelID).compactMap { id, rows -> Lane? in
-            let marks = rows.compactMap { row -> Mark? in
+        return Dictionary(grouping: rows, by: { $0.row.channelID }).compactMap { id, rows -> Lane? in
+            let marks = rows.compactMap { row, runEnd -> Mark? in
                 guard !expected(row) else { return nil }
                 let start = max(day.start, row.started)
-                let end = min(now, row.stopped ?? row.runId.flatMap { runEnds[$0] } ?? row.started)
+                let end = min(now, row.stopped ?? runEnd ?? row.started)
                 guard end >= start, start < now else { return nil }
                 let on = row.evidence == "available"
                 let what = on ? "Available" : row.evidence == "unavailable" ? "Unavailable" : humanized(row.evidence)
@@ -55,12 +69,14 @@ struct Coverage: Decodable {
                 return Mark(start: start, end: end, kind: on ? .on : .warning,
                             help: [span, [what, row.detail.map(humanized)].compactMap { $0 }.joined(separator: " · ")].joined(separator: "\n"))
             }
-            guard !marks.isEmpty, let first = rows.first else { return nil }
-            let latest = rows.max { $0.started < $1.started }!
-            let current = latest.stopped == nil && latest.evidence != "available" && !expected(latest)
-                ? [latest.channelName, latest.detail.map(humanized)].compactMap { $0 }.joined(separator: ": ")
-                    + " since \(timeText(latest.started, now: now))"
-                : nil
+            guard !marks.isEmpty, let first = rows.first?.row else { return nil }
+            // Coverage has already closed superseded states by run_sequence. Closed events are history.
+            let current = rows.filter { $0.runEnd == now && $0.row.stopped == nil && $0.row.started < now }
+                .map(\.row).max { $0.started < $1.started }.flatMap { row -> String? in
+                    guard row.evidence != "available", !expected(row) else { return nil }
+                    return [row.channelName, row.detail.map(humanized)].compactMap { $0 }.joined(separator: ": ")
+                        + " since \(timeText(row.started, now: now))"
+                }
             return Lane(id: id, scope: first.scope, name: first.channelName, marks: merged(marks, now: now), currentProblem: current)
         }
         .sorted { ($0.order, $0.name) < ($1.order, $1.name) }
@@ -74,10 +90,9 @@ struct Coverage: Decodable {
         thisHost.filter { $0.source == source }.flatMap(\.evidence)
     }
 
-    /// Coverage is read once a minute; a run confirmed within the stale limit is drawn up to now.
-    private func openEnd(_ span: RunSpan, now: Date) -> Date {
-        guard span.row.stopped == nil, now.timeIntervalSince(span.end) < 300 else { return span.end }
-        return now
+    private struct RunKey: Hashable {
+        let database: String?
+        let id: Int64
     }
 
     /// Joins available spans that touch, so restarts and run boundaries don't break the bar, and

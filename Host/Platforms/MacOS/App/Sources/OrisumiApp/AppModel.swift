@@ -8,6 +8,9 @@ final class AppModel {
     let cliPath: String?
     private(set) var status: CaptureStatus?
     private(set) var coverage: Coverage?
+    private(set) var coverageDay: Date?
+    var timelineNow: Date { max(status?.generatedAt ?? .distantPast, coverageDay ?? .distantPast) }
+
     private(set) var windowOpen = false
     private(set) var busy = false
     private(set) var statusError: String?
@@ -66,8 +69,11 @@ final class AppModel {
             coverageTimer = Task { [weak self] in
                 let clock = ContinuousClock()
                 while !Task.isCancelled {
-                    let next = clock.now + .seconds(60)
-                    if let self, !self.busy { await self.refreshCoverage() }
+                    let now = Date.now
+                    let next = clock.now + .seconds(TimelineClock.nextCoverage(after: now).timeIntervalSince(now))
+                    if let self, !self.busy || self.coverageDay != Calendar.current.startOfDay(for: now) {
+                        Task { await self.refreshCoverage() }
+                    }
                     try? await clock.sleep(until: next)
                 }
             }
@@ -122,14 +128,23 @@ final class AppModel {
 
     private func refreshCoverage() async {
         guard let cli else { return }
-        if let coverageCall { return await coverageCall.value }
+        let now = Date.now
+        let day = Calendar.current.startOfDay(for: now)
+        if coverageDay != day {
+            coverageDay = day
+            coverage = nil
+            coverageError = nil
+        } else if let coverageCall { return await coverageCall.value }
         let call = Task {
-            defer { coverageCall = nil }
-            let now = Date.now
+            defer { if coverageDay == day { coverageCall = nil } }
             do {
-                coverage = try await cli.coverage(from: Calendar.current.startOfDay(for: now), to: now)
+                // The CLI requires a nonempty range even on the first millisecond of the day.
+                let result = try await cli.coverage(from: day, to: max(now, day.addingTimeInterval(0.001)))
+                guard coverageDay == day else { return }
+                coverage = result
                 coverageError = nil
             } catch {
+                guard coverageDay == day else { return }
                 coverage = nil
                 coverageError = error.localizedDescription
             }

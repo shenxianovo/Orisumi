@@ -9,7 +9,7 @@ struct SourceDetail: View {
     let day: DateInterval
     let lanes: [Lane]
 
-    private var now: Date { status.generatedAt }
+    let now: Date
     private let indent: CGFloat = 30
 
     var body: some View {

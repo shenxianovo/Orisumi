@@ -1,4 +1,5 @@
-#:project ../Host/Platforms/Windows/App/Orisumi.App.Windows.csproj
+#!/usr/bin/env dotnet
+#:include ../Host/Platforms/Windows/AppCore/*.cs
 #:property AssemblyName=WindowsAppChecks
 #:property PublishAot=false
 #:property AllowUnsafeBlocks=true
@@ -6,15 +7,18 @@
 using Orisumi.App;
 
 // Where the tray finds the CLI and the instance.
-var installed = AppConfiguration.Parse([], @"C:\Users\me\AppData\Local\Orisumi-dev\app\host\orisumi-app.exe");
-Check(installed == new AppConfiguration(@"C:\Users\me\AppData\Local\Orisumi-dev\app\host\orisumi.exe",
-    @"C:\Users\me\AppData\Local\Orisumi-dev", true), "installed tray reads the CLI and store around it");
-Check(installed.Executable == @"C:\Users\me\AppData\Local\Orisumi-dev\app\host\orisumi-app.exe", "relaunch uses the installed path");
-var checkout = AppConfiguration.Parse(["--cli", @"C:\h\orisumi.exe", "--store", @"C:\s"], @"E:\Code\Orisumi\bin\orisumi-app.exe");
-Check(checkout == new AppConfiguration(@"C:\h\orisumi.exe", @"C:\s", false), "options pick the host and store");
-Check(!AppConfiguration.Parse(["--store", @"C:\s"], @"C:\s\app\host\orisumi-app.exe").Installed, "options mean not installed");
-foreach (var arguments in new string[][] { [], ["--cli"], ["--cli", "a", "--cli", "b"], ["--other", "x"] })
-    Check(Throws(() => AppConfiguration.Parse(arguments, @"E:\Code\Orisumi\bin\orisumi-app.exe")), $"rejects [{string.Join(' ', arguments)}] from a checkout");
+if (OperatingSystem.IsWindows())
+{
+    var installed = AppConfiguration.Parse([], @"C:\Users\me\AppData\Local\Orisumi-dev\app\host\orisumi-app.exe");
+    Check(installed == new AppConfiguration(@"C:\Users\me\AppData\Local\Orisumi-dev\app\host\orisumi.exe",
+        @"C:\Users\me\AppData\Local\Orisumi-dev", true), "installed tray reads the CLI and store around it");
+    Check(installed.Executable == @"C:\Users\me\AppData\Local\Orisumi-dev\app\host\orisumi-app.exe", "relaunch uses the installed path");
+    var checkout = AppConfiguration.Parse(["--cli", @"C:\h\orisumi.exe", "--store", @"C:\s"], @"E:\Code\Orisumi\bin\orisumi-app.exe");
+    Check(checkout == new AppConfiguration(@"C:\h\orisumi.exe", @"C:\s", false), "options pick the host and store");
+    Check(!AppConfiguration.Parse(["--store", @"C:\s"], @"C:\s\app\host\orisumi-app.exe").Installed, "options mean not installed");
+    foreach (var arguments in new string[][] { [], ["--cli"], ["--cli", "a", "--cli", "b"], ["--other", "x"] })
+        Check(Throws(() => AppConfiguration.Parse(arguments, @"E:\Code\Orisumi\bin\orisumi-app.exe")), $"rejects [{string.Join(' ', arguments)}] from a checkout");
+}
 
 // Words, matching the macOS app.
 Check(Presentation.Title("prod") == "Orisumi" && Presentation.Title("dev") == "Orisumi Dev" && Presentation.Title("lab") == "Orisumi (lab)", "titles");
@@ -140,6 +144,57 @@ Check(Timeline.Headline(mixed, collector => collector.Name == "windows" ? channe
     "a source that failed and one with a channel down are both counted");
 var tabs = Timeline.ChannelLanes(coverage, "browser", dayStart, noon).Single();
 Check(tabs.Name == "Tabs · Profile 98e194ef", "a browser profile is named by its id");
+
+// The portable part also runs on macOS, against the same code that WinUI calls.
+var failures = new List<string>();
+void Expect(bool holds, string message) { if (!holds) failures.Add(message); }
+SourceEvidence Source(string database, params EvidenceRow[] rows) =>
+    new() { Source = "browser", ThisHost = true, Database = database, Evidence = [.. rows] };
+EvidenceRow Event(string scope, string kind, long at, long? end = null, long? confirmed = null) =>
+    new() { Scope = scope, Kind = kind, RunId = 1, StartedAtUtcMs = at, StoppedAtUtcMs = end, ConfirmedUntilUtcMs = confirmed };
+List<Lane> EdgeLanes(params SourceEvidence[] sources) =>
+    Timeline.ChannelLanes(new() { Sources = [.. sources] }, sources[0].Source, 0, 1000000);
+var open = Event("browser", "unconfirmed", 1, confirmed: 999999);
+var available = Event("input", "available", 20, 20);
+var down = Event("input", "unavailable", 20);
+foreach (var pair in new[] { new[] { available, down }, new[] { down, available } })
+    Expect(EdgeLanes(new SourceEvidence { Source = "windows", Database = "a", ThisHost = true,
+        Evidence = [Event("foreground", "unconfirmed", 1, confirmed: 999999), .. pair] }).Single().CurrentProblem is not null, "same-millisecond disconnect");
+var timeout = Event("tabs", "snapshot_timeout", 20);
+Expect(EdgeLanes(Source("a", open, timeout, Event("tabs", "delivery_rejected", 30, 30))).Single().CurrentProblem is not null,
+    "open timeout followed by closed event");
+var killed = new CoverageReport { Sources = [Source("a", Event("browser", "unconfirmed", 1))] };
+Expect(Timeline.SourceLane(killed, "browser", 0, 86400000, 1000000).Count == 0, "killed before first confirmation");
+Collector BeforeConfirmation(string state, string database, params string[] problems)
+{
+    var run = new Run { Database = database, RunId = 1, StartedAtUtcMs = 1 };
+    return new Collector { Name = "browser", Agent = new Agent { State = state }, RecentRuns = [run], Run = run, Problems = [.. problems] };
+}
+Expect(Timeline.SourceLane(killed, "browser", 0, 86400000, 1000000, BeforeConfirmation("running", "a")).Single().End == 1000000,
+    "the status run can reach now before its first confirmation");
+foreach (var inactive in new[] { BeforeConfirmation("waiting", "a"), BeforeConfirmation("running", "b"), BeforeConfirmation("running", "a", "restarting") })
+    Expect(Timeline.SourceLane(killed, "browser", 0, 86400000, 1000000, inactive).Count == 0, "only the active database and run");
+Expect(EdgeLanes(Source("a", Event("browser", "unconfirmed", 1, confirmed: 500), timeout),
+    Source("b", Event("browser", "completed", 1, 800))).Single().Marks.Single().End == 500, "run end belongs to database");
+var eastern = TimeZoneInfo.FindSystemTimeZoneById(OperatingSystem.IsWindows() ? "Eastern Standard Time" : "America/New_York");
+foreach (var (date, hours, untilSix) in new[] { ("2026-03-08T12:00:00Z", 23, 5), ("2026-11-01T12:00:00Z", 25, 7) })
+{
+    var (start, end) = Timeline.Day(DateTimeOffset.Parse(date).ToUnixTimeMilliseconds(), eastern);
+    Expect(end - start == hours * 3600000, "DST day length");
+    foreach (var hour in new[] { 6, 12, 18 })
+        Expect(Math.Abs(Timeline.TickFraction(hour, start, end, eastern) - (untilSix + hour - 6.0) / hours) < 0.000001,
+            $"{date} {hour}:00 tick");
+    Expect(Timeline.CoverageInterval(end - 250, eastern) == TimeSpan.FromMilliseconds(250), "coverage poll at midnight");
+    Expect(Timeline.CoverageInterval(end, eastern) == TimeSpan.FromMinutes(1), "normal polling resumes");
+}
+// Havana repeats midnight on the fall transition. The day includes both occurrences.
+var havana = TimeZoneInfo.FindSystemTimeZoneById(OperatingSystem.IsWindows() ? "Cuba Standard Time" : "America/Havana");
+var firstMidnight = DateTimeOffset.Parse("2020-11-01T04:00:00Z").ToUnixTimeMilliseconds();
+var repeatedDay = Timeline.Day(firstMidnight + 30 * Minute, havana);
+Expect(repeatedDay.Start == firstMidnight && repeatedDay.End - repeatedDay.Start == 25 * 3600000, "first occurrence of repeated midnight");
+Expect(Timeline.TickFraction(0, repeatedDay.Start, repeatedDay.End, havana) == 0, "midnight tick at start");
+if (failures.Count > 0) throw new Exception(string.Join("\n", failures));
+if (!OperatingSystem.IsWindows()) { Console.WriteLine("Window timeline checks passed."); return; }
 
 // The icon: colour, faded gray, the attention dot and the instance tag.
 var mascot = Path.GetFullPath("Host/Platforms/Windows/App/Icon/AppIcon.png");

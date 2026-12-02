@@ -79,43 +79,65 @@ internal static class Timeline
         JsonSerializer.Deserialize(json, CoverageJson.Default.CoverageReport) ?? throw new JsonException("Empty coverage.");
 
     /// Local midnight before and after the moment, in UTC milliseconds; a day with a clock change isn't 24 hours.
-    internal static (long Start, long End) Day(long nowUtcMs)
+    internal static (long Start, long End) Day(long nowUtcMs, TimeZoneInfo? zone = null)
     {
-        var date = Presentation.Local(nowUtcMs).Date;
-        return (Midnight(date), Midnight(date.AddDays(1)));
-
-        static long Midnight(DateTime date) => new DateTimeOffset(date, TimeZoneInfo.Local.GetUtcOffset(date)).ToUnixTimeMilliseconds();
+        zone ??= TimeZoneInfo.Local;
+        var date = TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(nowUtcMs), zone).Date;
+        return (FirstOccurrence(date, zone), FirstOccurrence(date.AddDays(1), zone));
     }
 
-    /// The source's own lane: when it ran, where a run failed, and when a read failed.
-    internal static List<Mark> SourceLane(CoverageReport coverage, string source, long dayStart, long dayEnd, long now)
+    internal static double TickFraction(int hour, long start, long end, TimeZoneInfo? zone = null)
     {
-        var spans = Runs(coverage, source, dayStart, now).ToList();
-        var marks = Merged(spans.Select(span => new Mark(span.Start, OpenEnd(span, now), MarkKind.On, "")), now);
+        zone ??= TimeZoneInfo.Local;
+        var date = TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(start), zone).Date;
+        var tick = FirstOccurrence(date.AddHours(hour), zone);
+        return (tick - start) / (double)(end - start);
+    }
+
+    private static long FirstOccurrence(DateTime local, TimeZoneInfo zone)
+    {
+        // On a repeated midnight the larger offset is the earlier instant.
+        var offset = zone.IsAmbiguousTime(local) ? zone.GetAmbiguousTimeOffsets(local).Max() : zone.GetUtcOffset(local);
+        return new DateTimeOffset(local, offset).ToUnixTimeMilliseconds();
+    }
+
+    internal static TimeSpan CoverageInterval(long now, TimeZoneInfo? zone = null) =>
+        TimeSpan.FromMilliseconds(Math.Min(60_000, Day(now, zone).End - now));
+
+    /// The source's own lane: when it ran, where a run failed, and when a read failed.
+    internal static List<Mark> SourceLane(CoverageReport coverage, string source, long dayStart, long dayEnd, long now, Collector? collector = null)
+    {
+        var spans = Runs(coverage, source, dayStart, now, collector).ToList();
+        var marks = Merged(spans.Select(span => new Mark(span.Start, span.End, MarkKind.On, "")), now);
         foreach (var span in spans.Where(span => span.Row.Kind == "failed"))
             marks.Add(new(span.End, span.End, MarkKind.Failure, Lines($"Run failed at {Presentation.ClockText(span.End)}", span.Row.Detail)));
-        foreach (var row in Rows(coverage, source).Where(row => row.Kind == "read_failed" && row.StartedAtUtcMs >= dayStart && row.StartedAtUtcMs < dayEnd))
+        foreach (var row in Rows(coverage, source).Select(item => item.Row).Where(row => row.Kind == "read_failed" && row.StartedAtUtcMs >= dayStart && row.StartedAtUtcMs < dayEnd))
             marks.Add(new(row.StartedAtUtcMs, row.StartedAtUtcMs, MarkKind.Warning,
                 Lines($"Read failed at {Presentation.ClockText(row.StartedAtUtcMs)}", row.ChannelName, row.Detail)));
         return marks;
     }
 
     /// One lane per channel that reports availability, such as window titles or a browser profile's tabs.
-    internal static List<Lane> ChannelLanes(CoverageReport coverage, string source, long dayStart, long now)
+    internal static List<Lane> ChannelLanes(CoverageReport coverage, string source, long dayStart, long now, Collector? collector = null)
     {
         // An open row lasts as long as its run; a run that is still confirmed lasts until now.
-        var runEnds = Runs(coverage, source, dayStart, now).GroupBy(span => span.RunId)
-            .ToDictionary(group => group.Key, group => group.Max(span => OpenEnd(span, now)));
-        var rows = Rows(coverage, source).Where(row => Availability.Contains(row.Kind) || Gaps.Contains(row.Kind));
+        var runEnds = Runs(coverage, source, dayStart, now, collector)
+            .ToDictionary(span => (span.Database, span.Row.RunId), span => span.End);
+        var rows = Rows(coverage, source).Where(item => Availability.Contains(item.Row.Kind) || Gaps.Contains(item.Row.Kind));
         var lanes = new List<Lane>();
-        foreach (var group in rows.GroupBy(row => row.ChannelId))
+        foreach (var group in rows.GroupBy(item => item.Row.ChannelId))
         {
             var marks = new List<Mark>();
-            foreach (var row in group)
+            EvidenceRow? currentRow = null;
+            foreach (var (database, row) in group)
             {
+                var hasRun = runEnds.TryGetValue((database, row.RunId), out var runEnd);
+                // The view closes superseded states by run_sequence, including ties in wall time.
+                if (hasRun && runEnd == now && row.StoppedAtUtcMs is null && row.StartedAtUtcMs < now &&
+                    (currentRow is null || currentRow.StartedAtUtcMs < row.StartedAtUtcMs)) currentRow = row;
                 if (Expected(row)) continue;
                 var start = Math.Max(dayStart, row.StartedAtUtcMs);
-                var end = Math.Min(now, row.StoppedAtUtcMs ?? (row.RunId is { } run && runEnds.TryGetValue(run, out var runEnd) ? runEnd : row.StartedAtUtcMs));
+                var end = Math.Min(now, row.StoppedAtUtcMs ?? (hasRun ? runEnd : row.StartedAtUtcMs));
                 if (end < start || start >= now) continue;
                 var on = row.Kind == "available";
                 var what = on ? "Available" : row.Kind == "unavailable" ? "Unavailable" : Presentation.Humanized(row.Kind);
@@ -126,9 +148,8 @@ internal static class Timeline
                     Lines(span, row.Detail is { } detail ? $"{what} · {Presentation.Humanized(detail)}" : what)));
             }
             if (marks.Count == 0) continue;
-            var first = group.First();
-            var latest = group.MaxBy(row => row.StartedAtUtcMs)!;
-            var current = latest.StoppedAtUtcMs is null && latest.Kind != "available" && !Expected(latest)
+            var first = group.First().Row;
+            var current = currentRow is { Kind: not "available" } latest && !Expected(latest)
                 ? (latest.Detail is { } reason ? $"{latest.ChannelName}: {Presentation.Humanized(reason)}" : latest.ChannelName) +
                     $" since {Presentation.TimeText(latest.StartedAtUtcMs, now)}"
                 : null;
@@ -165,26 +186,29 @@ internal static class Timeline
 
     private static bool Expected(EvidenceRow row) => row.Kind == "unavailable" && row.Detail is { } detail && ExpectedGaps.Contains(detail);
 
-    private sealed record RunSpan(long RunId, long Start, long End, EvidenceRow Row);
+    private sealed record RunSpan(string? Database, long Start, long End, EvidenceRow Row);
 
     // Copies from other devices sit in the same store, but the window shows this machine's capture.
-    private static IEnumerable<EvidenceRow> Rows(CoverageReport coverage, string source) =>
-        coverage.Sources.Where(evidence => evidence.ThisHost && evidence.Source == source).SelectMany(evidence => evidence.Evidence);
+    private static IEnumerable<(string? Database, EvidenceRow Row)> Rows(CoverageReport coverage, string source) =>
+        coverage.Sources.Where(evidence => evidence.ThisHost && evidence.Source == source).SelectMany(db => db.Evidence.Select(row => (db.Database, row)));
 
-    private static IEnumerable<RunSpan> Runs(CoverageReport coverage, string source, long from, long to)
+    private static IEnumerable<RunSpan> Runs(CoverageReport coverage, string source, long from, long to, Collector? collector)
     {
-        foreach (var row in Rows(coverage, source))
+        var running = collector?.Name == source ? collector.RunningRun : null;
+        foreach (var (database, row) in Rows(coverage, source))
         {
             if (row.RunId is not { } run || row.Kind is not ("unconfirmed" or "completed" or "failed") ||
                 RunScopes.TryGetValue(source, out var scope) && scope != row.Scope) continue;
             var start = Math.Max(from, row.StartedAtUtcMs);
-            var end = Math.Min(to, row.StoppedAtUtcMs ?? row.ConfirmedUntilUtcMs ?? to);
-            if (start < end) yield return new(run, start, end, row);
+            long end;
+            if (row.StoppedAtUtcMs is { } stopped) end = Math.Min(stopped, to);
+            else if (row.ConfirmedUntilUtcMs is { } confirmed) end = to - confirmed < StaleMs ? to : confirmed;
+            else if (running is not null && running.Database == database && running.RunId == run &&
+                running.StartedAtUtcMs == row.StartedAtUtcMs) end = to;
+            else continue;
+            if (start < end) yield return new(database, start, end, row);
         }
     }
-
-    private static long OpenEnd(RunSpan span, long now) =>
-        span.Row.StoppedAtUtcMs is null && now - span.End < StaleMs ? now : span.End;
 
     /// Joins available spans that touch and describes each joined span by its own start and end.
     private static List<Mark> Merged(IEnumerable<Mark> marks, long now)

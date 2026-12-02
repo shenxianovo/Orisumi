@@ -30,6 +30,10 @@ internal sealed class Collector
     public List<string> Problems { get; init; } = [];
     public Agent? Agent { get; init; }
     public Run? Run { get; init; }
+    // recent_runs[0] is the CLI's latest run with its database identity.
+    internal Run? RunningRun => Agent?.State == "running" && !Problems.Contains("restarting") &&
+        RecentRuns.FirstOrDefault() is { StoppedAtUtcMs: null } run ? run : null;
+
     public List<Run> RecentRuns { get; init; } = [];
     public List<ReadFailure> RecentReadFailures { get; init; } = [];
 }
@@ -44,6 +48,7 @@ internal sealed class Agent
 
 internal sealed class Run
 {
+    public string? Database { get; init; }
     public long RunId { get; init; }
     public long StartedAtUtcMs { get; init; }
     public long? ConfirmedUntilUtcMs { get; init; }

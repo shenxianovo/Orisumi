@@ -44,7 +44,7 @@ internal sealed partial class Track : Canvas
         var middle = Height / 2;
 
         for (var quarter = 1; quarter < 4; quarter++)
-            Add(new Rectangle { Width = 1, Height = Height, Fill = Theme.Brush("DividerStrokeColorDefaultBrush") }, quarter / 4.0 * width, 0);
+            Add(new Rectangle { Width = 1, Height = Height, Fill = Theme.Brush("DividerStrokeColorDefaultBrush") }, Timeline.TickFraction(quarter * 6, start, end) * width, 0);
         Add(Capsule(Math.Max(0, X(now)), bar, Theme.Brush("ControlStrongFillColorDisabledBrush"), 0.35), 0, middle - bar / 2);
 
         foreach (var mark in marks.OrderBy(mark => mark.Kind))
@@ -80,8 +80,11 @@ internal sealed partial class Track : Canvas
 /// The hours under the lanes: midnight at the edge, the others centred on their quarter line.
 internal sealed partial class HourAxis : Canvas
 {
-    internal HourAxis()
+    private readonly long start, end;
+
+    internal HourAxis(long start, long end)
     {
+        (this.start, this.end) = (start, end);
         Height = 16;
         SizeChanged += (_, _) => Draw();
     }
@@ -93,7 +96,7 @@ internal sealed partial class HourAxis : Canvas
         {
             var label = new TextBlock { Text = $"{hour:00}:00", FontSize = 11, Foreground = Theme.Brush("TextFillColorSecondaryBrush") };
             label.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
-            SetLeft(label, hour / 24.0 * ActualWidth - (hour == 0 ? 0 : label.DesiredSize.Width / 2));
+            SetLeft(label, Timeline.TickFraction(hour, start, end) * ActualWidth - (hour == 0 ? 0 : label.DesiredSize.Width / 2));
             Children.Add(label);
         }
     }

@@ -38,6 +38,7 @@ internal sealed partial class MainWindow : Window
     private CoverageReport? coverage;
     /// When the coverage was read: the lanes end there and move on with the next reading.
     private long coverageNow;
+    private long? coverageDay;
     private string? statusError, coverageError;
     private Task? statusCall, coverageCall;
     private bool busy, minimized, dialogOpen, menuOpen;
@@ -94,8 +95,12 @@ internal sealed partial class MainWindow : Window
             root.KeyboardAccelerators.Add(accelerator);
         }
         timers = new DispatcherQueueTimerSet(DispatcherQueue,
-            (TimeSpan.FromSeconds(5), () => { if (!busy && !minimized) _ = RefreshStatus(); }),
-            (TimeSpan.FromSeconds(60), () => { if (!busy && !minimized) _ = RefreshCoverage(); }));
+            (() => TimeSpan.FromSeconds(5), () => { if (!busy && !minimized) _ = RefreshStatus(); }),
+            (() => Timeline.CoverageInterval(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), () =>
+            {
+                if (!minimized && (!busy || coverageDay != Timeline.Day(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()).Start))
+                    _ = RefreshCoverage();
+            }));
         Closed += (_, _) => { timers.Stop(); icons.Dispose(); };
         Render(force: true);
         _ = RefreshStatus();
@@ -138,6 +143,7 @@ internal sealed partial class MainWindow : Window
         try
         {
             status = await cli.Status();
+            lanes.Clear();
             statusError = null;
             Attend();
         }
@@ -152,18 +158,30 @@ internal sealed partial class MainWindow : Window
 
     private Task RefreshCoverage()
     {
-        if (coverageCall is { } running) return running;
-        var call = ReadCoverage();
-        if (!call.IsCompleted) coverageCall = call;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var day = Timeline.Day(now).Start;
+        if (coverageDay != day)
+        {
+            coverageDay = day;
+            coverageNow = now;
+            coverage = null;
+            coverageError = null;
+            lanes.Clear();
+            Render();
+        }
+        else if (coverageCall is { } running) return running;
+        var call = ReadCoverage(day, now);
+        coverageCall = call.IsCompleted ? null : call;
         return call;
     }
 
-    private async Task ReadCoverage()
+    private async Task ReadCoverage(long day, long now)
     {
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         try
         {
-            coverage = await cli.Coverage(Timeline.Day(now).Start, now);
+            var result = await cli.Coverage(day, Math.Max(day + 1, now));
+            if (day != coverageDay) return;
+            coverage = result;
             coverageNow = now;
             coverageError = null;
             lanes.Clear();
@@ -171,11 +189,12 @@ internal sealed partial class MainWindow : Window
         }
         catch (Exception error) when (error is CliException or JsonException)
         {
+            if (day != coverageDay) return;
             coverage = null;
             coverageError = error.Message;
             lanes.Clear();
         }
-        finally { coverageCall = null; }
+        finally { if (day == coverageDay) coverageCall = null; }
         Render();
     }
 
@@ -191,7 +210,7 @@ internal sealed partial class MainWindow : Window
         if (statusCall is { } reading) await reading;
         if (coverageCall is { } drawing) await drawing;
         // Busy until both readings after the command are in: an older one would offer Start again.
-        await Task.WhenAll(ReadStatus(), ReadCoverage());
+        await Task.WhenAll(ReadStatus(), RefreshCoverage());
         busy = false;
         Render();
         if (failure is not null) await Ask("Capture command failed", failure, null, "OK");
@@ -240,7 +259,7 @@ internal sealed partial class MainWindow : Window
     private string Signature()
     {
         var text = new StringBuilder().Append(busy).Append('|').Append(statusError).Append('|').Append(coverageError).Append('|')
-            .Append(coverage is null ? "-" : Timeline.Day(coverageNow).Start).Append('|');
+            .Append(coverageDay).Append('|').Append(coverage is not null).Append('|');
         if (status is null) return text.ToString();
         var now = status.GeneratedAtUtcMs;
         text.Append(Timeline.Headline(status, Lanes)).Append('|').Append(Explanation(status)).Append('|').Append(Footer(status));
@@ -387,7 +406,7 @@ internal sealed partial class MainWindow : Window
     private Border Today(CaptureStatus status)
     {
         var now = status.GeneratedAtUtcMs;
-        var (dayStart, dayEnd) = Timeline.Day(coverage is null ? now : coverageNow);
+        var (dayStart, dayEnd) = Timeline.Day(coverageDay.HasValue ? coverageNow : now);
         var rows = new StackPanel();
         if (coverageError is { } error)
         {
@@ -410,7 +429,7 @@ internal sealed partial class MainWindow : Window
         var axis = new Grid { ColumnSpacing = 12, Margin = new(0, 4, 0, 0) };
         axis.ColumnDefinitions.Add(new() { Width = new GridLength(LabelWidth) });
         axis.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        Place(axis, new HourAxis(), 1);
+        Place(axis, new HourAxis(dayStart, dayEnd), 1);
         rows.Children.Add(axis);
         return new Border
         {
@@ -423,7 +442,7 @@ internal sealed partial class MainWindow : Window
     {
         if (coverage is null) return [];
         if (!lanes.TryGetValue(collector.Name, out var result))
-            lanes[collector.Name] = result = Timeline.ChannelLanes(coverage, collector.Name, Timeline.Day(coverageNow).Start, coverageNow);
+            lanes[collector.Name] = result = Timeline.ChannelLanes(coverage, collector.Name, Timeline.Day(coverageNow).Start, coverageNow, collector);
         return result;
     }
 
@@ -480,8 +499,8 @@ internal sealed partial class MainWindow : Window
         else if (coverage is not null)
         {
             var name = collector.Name;
-            var track = new Track(dayStart, dayEnd, coverageNow, Timeline.SourceLane(coverage, name, dayStart, dayEnd, coverageNow), 10, Theme.Accent);
-            updates.Add(() => { if (coverage is { } report) track.Update(coverageNow, Timeline.SourceLane(report, name, dayStart, dayEnd, coverageNow)); });
+            var track = new Track(dayStart, dayEnd, coverageNow, Timeline.SourceLane(coverage, name, dayStart, dayEnd, coverageNow, collector), 10, Theme.Accent);
+            updates.Add(() => { if (coverage is { } report) track.Update(coverageNow, Timeline.SourceLane(report, name, dayStart, dayEnd, coverageNow, status?.Collectors.Find(item => item.Name == name))); });
             Place(grid, track, 1);
         }
 
@@ -696,13 +715,13 @@ internal sealed class DispatcherQueueTimerSet
 {
     private readonly List<Microsoft.UI.Dispatching.DispatcherQueueTimer> timers = [];
 
-    internal DispatcherQueueTimerSet(Microsoft.UI.Dispatching.DispatcherQueue queue, params (TimeSpan Interval, Action Tick)[] ticks)
+    internal DispatcherQueueTimerSet(Microsoft.UI.Dispatching.DispatcherQueue queue, params (Func<TimeSpan> Interval, Action Tick)[] ticks)
     {
         foreach (var (interval, tick) in ticks)
         {
             var timer = queue.CreateTimer();
-            timer.Interval = interval;
-            timer.Tick += (_, _) => tick();
+            timer.Interval = interval();
+            timer.Tick += (_, _) => { timer.Interval = interval(); tick(); };
             timer.Start();
             timers.Add(timer);
         }

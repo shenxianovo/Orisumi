@@ -1,5 +1,19 @@
 import SwiftUI
 
+enum TimelineClock {
+    static func tick(_ hour: Int, in day: DateInterval, calendar: Calendar = .current) -> Date {
+        calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day.start)!
+    }
+
+    static func fraction(_ hour: Int, in day: DateInterval, calendar: Calendar = .current) -> Double {
+        tick(hour, in: day, calendar: calendar).timeIntervalSince(day.start) / day.duration
+    }
+
+    static func nextCoverage(after now: Date, calendar: Calendar = .current) -> Date {
+        min(now.addingTimeInterval(60), calendar.dateInterval(of: .day, for: now)!.end)
+    }
+}
+
 /// Midnight-to-midnight lane: what ran in the solid tint, gaps in orange, failures as red ticks.
 /// The part of the day that hasn't happened yet stays empty.
 struct Track: View {
@@ -18,7 +32,7 @@ struct Track: View {
                 ForEach(1..<4, id: \.self) { quarter in
                     Rectangle().fill(.quinary)
                         .frame(width: 1, height: geometry.size.height)
-                        .offset(x: CGFloat(quarter) / 4 * width)
+                        .offset(x: TimelineClock.fraction(quarter * 6, in: day) * width)
                 }
                 Capsule().fill(.quinary)
                     .frame(width: max(0, x(now)), height: height)
@@ -72,8 +86,8 @@ struct HourAxis: View {
         GeometryReader { geometry in
             ZStack(alignment: .topLeading) {
                 ForEach([0, 6, 12, 18], id: \.self) { hour in
-                    let date = day.start.addingTimeInterval(Double(hour) * 3600)
-                    let x = CGFloat(hour) / 24 * geometry.size.width
+                    let date = TimelineClock.tick(hour, in: day)
+                    let x = TimelineClock.fraction(hour, in: day) * geometry.size.width
                     Text(date.formatted(.dateTime.hour().locale(appLocale)))
                         .font(.caption2)
                         .foregroundStyle(.secondary)

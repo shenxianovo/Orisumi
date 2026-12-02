@@ -38,6 +38,7 @@ internal static class DevPlatform
         FileCheck("MacOSCaptureStatus"),
         FileCheck("MacOSInstance"),
         FileCheck("MacOSObservation"),
+        FileCheck("WindowsApp"),
         ("macOS app", [("swift", ["test", "--package-path", MacHostBuilder.AppPackage])]),
     ];
 }
