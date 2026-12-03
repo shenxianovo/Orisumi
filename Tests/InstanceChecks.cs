@@ -27,6 +27,7 @@ try
     program = await FixtureProgram.Build(Under("fixture tool"));
     Resolution();
     GitHubVersions();
+    Changelog();
     TaskDefinition();
     await AppLogin();
     var source = await Identity();
@@ -110,6 +111,52 @@ void GitHubVersions()
     Expect<InvalidDataException>(() => UpdateCommand.SelectGitHubVersion(releases, null, "other"));
     Expect<InvalidDataException>(() => UpdateCommand.SelectGitHubVersion(releases[0], explicitVersion, "win-x64"),
         "v5.15.0 没有 win-x64 的发布包");
+}
+
+void Changelog()
+{
+    var parsed = ReleaseChangelog.Parse("""
+        # Changelog
+
+        ## [Unreleased]
+
+        - 未发布草稿
+
+        ## [5.7.0] - 2026-12-03
+
+        新增能力。
+
+        ```markdown
+        ## 代码块内的标题不算版本节
+        ```
+
+        - 细节一项
+
+        ## [5.6.1] - 2026-12-02
+
+        - 修复一项
+
+        [5.7.0]: https://example.com/releases/tag/v5.7.0
+        [5.6.1]: https://example.com/releases/tag/v5.6.1
+        """);
+    Check(parsed.Count == 2 && parsed[0].Version == new Version(5, 7, 0) && parsed[0].Date == "2026-12-03" &&
+        parsed[0].Notes.Contains("## 代码块内的标题不算版本节") &&
+        parsed[1].Version == new Version(5, 6, 1) && parsed[1].Notes == "- 修复一项",
+        "changelog parser skips [Unreleased], preserves fenced headings, and strips trailing link refs");
+    Check(ReleaseChangelog.Resolve(parsed, null).Version == new Version(5, 7, 0) &&
+        ReleaseChangelog.Resolve(parsed, "v5.6.1").Version == new Version(5, 6, 1),
+        "changelog resolution picks top entry or normalized explicit version");
+
+    Expect<InvalidDataException>(() => ReleaseChangelog.Parse("# Changelog\n\n## [v5.7.0]\n\n- oops"), "标题格式无效");
+    Expect<InvalidDataException>(() => ReleaseChangelog.Parse("# Changelog\n\n## [5.7.0]\n\n- a\n\n## [5.7.0]\n\n- b"), "重复的版本");
+    Expect<InvalidDataException>(() => ReleaseChangelog.Parse("# Changelog\n\n## [5.7.0]\n\n## [5.6.0]\n\n- a"), "变更说明为空");
+    Expect<InvalidDataException>(() => ReleaseChangelog.Parse("# Changelog\n\n## [5.6.0]\n\n- a\n\n## [Unreleased]\n"), "必须位于已发布版本之前");
+    Expect<InvalidDataException>(() => ReleaseChangelog.Resolve([], null), "没有可发布的版本节");
+    Expect<InvalidDataException>(() => ReleaseChangelog.Resolve(parsed, "5.9.0"), "没有版本 5.9.0");
+
+    var repoEntries = ReleaseChangelog.Read(checkout);
+    Check(repoEntries.Count > 0 && repoEntries[0].Version >= new Version(5, 6, 1),
+        "repository CHANGELOG.md parses cleanly");
 }
 
 async Task AppLogin()
@@ -532,12 +579,28 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Check(File.Exists(Path.Combine(source, ".git", "FETCH_HEAD")), "release fetched the local origin");
     await Git("push", "origin", "main");
     File.WriteAllText(Path.Combine(remote, "head"), (await Git("rev-parse", "HEAD")).Trim());
+    await Refused(null, "缺少 CHANGELOG.md");
+    await SetChangelog("""
+        # Changelog
+
+        ## [Unreleased]
+
+        - 草稿条目
+
+        ## [5.0.0] - 2026-11-21
+
+        - 首个受控正式发布。
+        """);
     await Git("tag", "v4.99.99");
     await Git("tag", "v5.9.7", "HEAD^");
-    await Refused("5.9.7", "与 HEAD 不同");
+    await Refused("5.9.7", "没有版本 5.9.7");
+    await Git("tag", "v5.0.0", "HEAD^");
+    await Refused(null, "顶部版本 v5.0.0", "添加新版本节");
+    await Refused("5.0.0", "与 HEAD 不同");
     await ExpectAsync<ArgumentException>(() => Run("5.2"), "无效的发布版本");
     Check(Events().Length == 0, "early refusals use no gh operation");
     await Git("tag", "-d", "v5.9.7");
+    await Git("tag", "-d", "v5.0.0");
 
     var components = new Dictionary<string, ReleaseComponent>(installed.Components)
     {
@@ -561,12 +624,29 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     var first = ReadAssets("v5.0.0");
     Check(first.Version == "5.0.0" && first.Instance == "prod" && first.HasSameComponents(installed),
         "release builds prod with the chosen version and components");
-    var firstNotes = File.ReadAllLines(Path.Combine(remote, "v5.0.0", "notes"));
-    Check(firstNotes[0] == $"## {Platforms.CurrentRid}" && firstNotes.Skip(2).Count() == first.Components.Count &&
-        firstNotes.Skip(2).All(line => line.Contains(": changed (5.0.0+")), "first release has one section with every component changed");
+    var firstNotes = File.ReadAllText(Path.Combine(remote, "v5.0.0", "notes"));
+    Check(firstNotes.StartsWith($"- 首个受控正式发布。\n\n## {Platforms.CurrentRid}\n\n"),
+        "first release starts with CHANGELOG.md notes followed by the platform section");
+    var firstComponentLines = firstNotes.Split($"## {Platforms.CurrentRid}\n\n")[1].Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    Check(firstComponentLines.Length == first.Components.Count &&
+        firstComponentLines.All(line => line.Contains(": changed (5.0.0+")),
+        "first release lists every component as changed");
 
     // Start a separate release history whose first two tags were published only on the other platform.
     Directory.Delete(Path.Combine(remote, "v5.0.0"), recursive: true);
+    await SetChangelog("""
+        # Changelog
+
+        ## [Unreleased]
+
+        ## [5.1.0] - 2026-11-22
+
+        - 第二版说明。
+
+        ## [5.0.0] - 2026-11-21
+
+        - 首个受控正式发布。
+        """);
     var otherRid = Platforms.CurrentRid == "win-x64" ? "osx-arm64" : "win-x64";
     await OtherPlatform("5.0.0", "HEAD^");
     await OtherPlatform("5.1.0", "HEAD");
@@ -585,6 +665,27 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     await Refused("5.1.0", "已有", Platforms.CurrentRid);
     await Refused(null, "已有", Platforms.CurrentRid);
 
+    await SetChangelog("""
+        # Changelog
+
+        ## [Unreleased]
+
+        ## [5.10.0] - 2026-12-03
+
+        - 增量结构升级。
+
+        ## [5.2.0] - 2026-11-29
+
+        - 补发第二平台。
+
+        ## [5.1.0] - 2026-11-22
+
+        - 第二版说明。
+
+        ## [5.0.0] - 2026-11-21
+
+        - 首个受控正式发布。
+        """);
     await PriorRelease("5.9.7", "fixture-check", first.Components);
     await OtherPlatform("5.9.8", "HEAD^");
     await Git("tag", "v6.0.0");
@@ -612,20 +713,46 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     });
     await Run(null);
     var next = ReadAssets("v5.10.0");
-    Check(next.Version == "5.10.0", "automatic version increments the second number and resets the third");
+    Check(next.Version == "5.10.0", "release picks the top released version from CHANGELOG.md");
     var notes = File.ReadAllText(Path.Combine(remote, "v5.10.0", "notes"));
+    Check(notes.StartsWith($"- 增量结构升级。\n\n## {Platforms.CurrentRid}\n\n"), "release notes include the CHANGELOG.md entry");
     foreach (var name in new[] { "browser", "host" })
         Check(notes.Contains($"{name}: unchanged ({next.Components[name].Version})"), "unchanged release note has component version");
     Check(notes.Contains($"codex: changed ({next.Components["codex"].Version})"), "changed release note has component version");
+    await SetChangelog("""
+        # Changelog
+
+        ## [Unreleased]
+
+        ## [5.13.0] - 2026-12-04
+
+        - 待检查无结构快照。
+
+        ## [5.12.3] - 2026-12-03
+
+        - 显式带 v 前缀发布。
+        """);
     await Run("v5.12.3");
-    Check(ReadAssets("v5.12.3").Version == "5.12.3", "explicit prefixed version is normalized");
+    Check(ReadAssets("v5.12.3").Version == "5.12.3" &&
+        File.ReadAllText(Path.Combine(remote, "v5.12.3", "notes")).StartsWith("- 显式带 v 前缀发布。\n\n"),
+        "explicit prefixed version is normalized and uses its CHANGELOG.md section");
     await PriorRelease("5.12.4", "fixture-unschemaed", first.Components);
     await Refused(null, "browser: no schema in Collectors/Browser/Schema at", "codex: no schema in Collectors/Codex/Schema at");
-    Console.WriteLine("PASS: release version selection, all refusals, additive schema rules, package hashes and notes via local origin and fake gh");
+    Console.WriteLine("PASS: changelog-driven release selection, all refusals, additive schema rules, package hashes and notes via local origin and fake gh");
 
     Task Run(string? version) => ReleaseCommand.Run(source, version, dev.Store.Root, Platforms.CurrentRid, dotnet, output, default, host);
     Task<string> Git(params string[] arguments) => Repository.Query("git", source, default, arguments);
     string[] Events() => File.Exists(Path.Combine(remote, "events")) ? File.ReadAllLines(Path.Combine(remote, "events")) : [];
+
+    async Task SetChangelog(string markdown)
+    {
+        File.WriteAllText(Path.Combine(source, ReleaseChangelog.FileName), markdown.Replace("\r\n", "\n") + "\n");
+        await Git("add", ReleaseChangelog.FileName);
+        await Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+            "commit", "-m", "docs: update changelog");
+        await Git("push", "origin", "main");
+        File.WriteAllText(Path.Combine(remote, "head"), (await Git("rev-parse", "HEAD")).Trim());
+    }
 
     async Task PriorRelease(string version, string snapshot, Dictionary<string, ReleaseComponent> components)
     {

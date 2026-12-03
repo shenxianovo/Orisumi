@@ -32,19 +32,17 @@ internal static class ReleaseCommand
         if ((await Git("for-each-ref", "--format=%(refname) %(objectname)", main)).Trim() != $"{main} {source.Commit}")
             throw new InvalidDataException("HEAD 必须等于 origin/main。请先推送提交，再发布。");
 
-        var tags = (await Git("tag", "--list")).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var versions = tags.Where(tag => tag.StartsWith("v5.", StringComparison.Ordinal))
-            .Select(ReleaseVersion.Parse).OfType<Version>().OrderDescending().ToArray();
-        var version = requested is null ? versions.FirstOrDefault() ?? new Version(5, 0, 0) : ReleaseVersion.Require(requested);
+        var entry = ReleaseChangelog.Resolve(ReleaseChangelog.Read(checkout), requested);
+        var version = entry.Version;
         var tag = $"v{version}";
+        var tags = (await Git("tag", "--list")).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var versions = tags.Where(t => t.StartsWith("v5.", StringComparison.Ordinal))
+            .Select(ReleaseVersion.Parse).OfType<Version>().OrderDescending().ToArray();
         var append = tags.Contains(tag, StringComparer.Ordinal);
         if (append && (await Git("rev-parse", $"refs/tags/{tag}^{{commit}}")).Trim() != source.Commit)
-        {
-            if (requested is not null) throw new InvalidDataException($"标签 {tag} 指向的提交与 HEAD 不同。");
-            version = new Version(5, checked(version.Minor + 1), 0);
-            tag = $"v{version}";
-            append = false;
-        }
+            throw new InvalidDataException(requested is null
+                ? $"{ReleaseChangelog.FileName} 顶部版本 {tag} 已指向更早的提交。请先在 {ReleaseChangelog.FileName} 中添加新版本节。"
+                : $"标签 {tag} 指向的提交与 HEAD 不同。");
         if (append && await HasManifest(version))
             throw new InvalidDataException($"发布 {tag} 已有 {rid} 的发布包。");
 
@@ -80,18 +78,21 @@ internal static class ReleaseCommand
             await Repository.Query("tar", checkout, token, ["-czf", package, "-C", directory, "."]);
             (release with { Package = new(Path.GetFileName(package), ReleaseManifest.HashFile(package)) }).Write(manifest);
 
-            var notes = $"## {rid}\n\n" + string.Join('\n', release.Components.OrderBy(item => item.Key, StringComparer.Ordinal)
+            var platformNotes = $"## {rid}\n\n" + string.Join('\n', release.Components.OrderBy(item => item.Key, StringComparer.Ordinal)
                 .Select(item => $"- {item.Key}: {(previous?.Components.GetValueOrDefault(item.Key)?.Identity == item.Value.Identity
                     ? "unchanged" : "changed")} ({item.Value.Version})"));
             if (append)
             {
                 var body = (await Gh("release", "view", tag, "--json", "body", "--jq", ".body")).TrimEnd('\r', '\n');
-                if (body.Length > 0) notes = body + "\n\n" + notes;
+                var notes = body.Length > 0 ? body + "\n\n" + platformNotes : entry.Notes + "\n\n" + platformNotes;
                 output.Write(await Gh("release", "upload", tag, package, manifest));
                 output.Write(await Gh("release", "edit", tag, "--notes", notes));
             }
             else
+            {
+                var notes = entry.Notes + "\n\n" + platformNotes;
                 output.Write(await Gh("release", "create", tag, "--target", source.Commit, "--title", tag, "--notes", notes, package, manifest));
+            }
         }
         finally { temporary.Delete(recursive: true); }
 
