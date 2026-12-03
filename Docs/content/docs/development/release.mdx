@@ -120,7 +120,7 @@ pkg\host\orisumi.exe update $v --from .
 
 `capture start` 用各采集器 `describe` 给出的参数，把它们装成 LaunchAgent 并启动；已在运行的先停掉。`capture` 命令只管采集器，不动 GUI。所有 LaunchAgent 都标明属于实例的 bundle ID，系统设置的「登录项」里列在对应 app 下。它们在登录时启动，退出后 10 秒重启。`capture stop` 停掉并删除它们，每次运行以 `completed` 结束。日志在 `logs/<来源>.{out,err}.log`。
 
-`capture status [--json]` 显示实例版本（发布版本，或开发的分支、提交和是否干净）和各组件版本，并给每个采集器一个健康状态：`stopped`（装了但没加载）、`attention`（有问题代码：`not_installed`、`not_running`、`run_failed`、上次异常退出后重启却还没开始运行的 `restarting`，或运行中却超过 5 分钟没确认的 `stale`）或 `ok`。读取失败只计数，不影响健康：AX 超时这类短暂失败每小时都有。`--json` 另含最近 5 次运行和最近 10 条读取失败。
+`capture status [--json]` 显示实例版本（发布版本，或开发的分支、提交和是否干净）和各组件版本，列出装了的采集器和本机写过库的来源（同步来的其他设备的来源不列），并给每个一个健康状态：`stopped`（装了但没加载）、`attention`（有问题代码：`not_installed`、`not_running`、`run_failed`、上次异常退出后重启却还没开始运行的 `restarting`，或运行中却超过 5 分钟没确认的 `stale`）或 `ok`。读取失败只计数，不影响健康：AX 超时这类短暂失败每小时都有。`--json` 另含最近 5 次运行和最近 10 条读取失败。
 
 ## Windows 托管
 

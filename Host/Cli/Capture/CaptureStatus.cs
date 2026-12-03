@@ -26,9 +26,11 @@ internal static partial class CaptureStatus
                 program => program.Description.Name, program => program.Description.Version, StringComparer.Ordinal)
             : manifest.Components.Where(item => item.Key != "host" && Platforms.Runs(item.Key, Platforms.CurrentRid)).ToDictionary(
                 item => item.Key, item => item.Value.Version, StringComparer.Ordinal);
-        var snapshot = await jobs.Status(versions.Keys.Concat(store.Sources()), token);
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var host = HostIdentity.Read();
+        // Sync brings other devices' sources; only those this host wrote are collectors here.
+        var written = store.Sources().Where(name => store.Databases(name).Any(path => WrittenHere(path, host)));
+        var snapshot = await jobs.Status(versions.Keys.Concat(written), token);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var collectors = new List<CollectorStatus>();
         foreach (var (name, job) in snapshot.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
@@ -50,6 +52,22 @@ internal static partial class CaptureStatus
             output.WriteLine(JsonSerializer.Serialize(status, StatusJson.Default.Status));
         else
             WriteText(status, output);
+    }
+
+    private static bool WrittenHere(string path, HostIdentity host)
+    {
+        using var database = OpenReadOnly(path);
+        return DatabaseHost.Read(database).IsThisHost(host);
+    }
+
+    private static SqliteConnection OpenReadOnly(string path)
+    {
+        var database = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 3,
+        }.ToString());
+        database.Open();
+        return database;
     }
 
     // Read failures are evidence, not health: short AX timeouts happen every hour (see capture/index.mdx).
@@ -83,11 +101,7 @@ internal static partial class CaptureStatus
         long failures = 0;
         foreach (var path in paths)
         {
-            using var database = new SqliteConnection(new SqliteConnectionStringBuilder
-            {
-                DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 3,
-            }.ToString());
-            database.Open();
+            using var database = OpenReadOnly(path);
             // Status is about the collectors here; copies from other devices would pass for their runs.
             if (!DatabaseHost.Read(database).IsThisHost(host)) continue;
             var name = Path.GetFileNameWithoutExtension(path);

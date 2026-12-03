@@ -32,7 +32,13 @@ try
         name, "0.2.0+fixture", ["capture"]);
     foreach (var name in new[] { "collecting", "unloaded" })
         Install(store, name);
-    Directory.CreateDirectory(store.Observations("source_only"));
+    // A source whose collector is gone still has this host's history; one known only from another device's
+    // copies, or a directory a failed sync left empty, is not a collector here.
+    using (var legacy = OpenDatabase("source_only", "legacy"))
+        Execute(legacy, "CREATE TABLE legacy (value INTEGER)");
+    using (var replica = OpenDatabase("replica_only", "replica"))
+        Execute(replica, $"{RunTables}\n{Identity("other-hardware")}");
+    Directory.CreateDirectory(store.Observations("empty_only"));
 
     var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     var started = now - 600_000;
