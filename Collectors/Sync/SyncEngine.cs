@@ -1,0 +1,127 @@
+using System.Net.Sockets;
+using Orisumi.Capture.Hosting;
+using Orisumi.Capture.Storage;
+using Orisumi.Core;
+
+namespace Orisumi.Collectors.Sync;
+
+internal sealed class SyncEngine(Instance instance)
+{
+    internal static readonly Collector Collector = new("sync", typeof(SyncEngine).Assembly);
+    private readonly HostIdentity host = HostIdentity.Read();
+    private static long Micros() => (DateTime.UtcNow.Ticks - DateTime.UnixEpoch.Ticks) / 10;
+
+    internal Task<Session> Connect(string endpoint, long rate, CancellationToken stop) =>
+        Task.Run(() => Run(endpoint, null, rate, stop));
+
+    internal Task<Session> Respond(TcpClient socket, long rate, CancellationToken stop) =>
+        Task.Run(() => Run(socket.Client.RemoteEndPoint!.ToString()!, socket, rate, stop));
+
+    private Session Run(string endpoint, TcpClient? inbound, long rate, CancellationToken stop)
+    {
+        var initiator = inbound is null;
+        var result = new Session(initiator ? "initiator" : "responder", endpoint);
+        var client = inbound ?? new TcpClient();
+        FileStream? guard = null;
+        using var cancel = stop.Register(client.Dispose);
+        Wire? wire = null;
+        try
+        {
+            client.ReceiveTimeout = client.SendTimeout = 60_000;
+            client.NoDelay = true;
+            if (!initiator) wire = new(client, result);
+            var path = instance.Store.LockFile("sync.session");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            guard = TryLock(path);
+            if (guard is null)
+            {
+                result.Outcome = "busy";
+                wire?.Send(Tag.Error, new Fault("busy", "Session lock is held"), SyncJson.Default.Fault);
+                return result;
+            }
+            if (initiator)
+            {
+                var address = SyncConfig.Address(endpoint, instance.SyncPort);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                client.ConnectAsync(address.Host, address.Port, timeout.Token).AsTask().GetAwaiter().GetResult();
+                wire = new(client, result);
+            }
+            Exchange(wire!, result, initiator, rate, stop);
+        }
+        catch (PeerError error)
+        {
+            result.Outcome = error.Outcome switch { "busy" => "busy", "refused" => "refused", _ => "failed" };
+            if (result.Outcome != "busy") result.Error = error.Message;
+        }
+        catch (Exception error)
+        {
+            result.Outcome = error is Refusal ? "refused" : "failed";
+            result.Error = error.Message;
+            try { wire?.Send(Tag.Error, new Fault(result.Outcome, error.Message), SyncJson.Default.Fault); }
+            catch (Exception sendError) when (sendError is IOException or SocketException or ObjectDisposedException) { }
+        }
+        finally
+        {
+            try { client.Dispose(); }
+            finally { guard?.Dispose(); }
+            result.EndedAtUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        }
+        return result;
+    }
+
+    private static FileStream? TryLock(string path)
+    {
+        try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException error) when ((error.HResult & 0xffff) is 11 or 32 or 33 or 35) { return null; }
+    }
+
+    private void Exchange(Wire wire, Session result, bool initiator, long rate, CancellationToken stop)
+    {
+        var json = SyncJson.Default;
+        var database = Path.GetFileNameWithoutExtension(instance.Store.CurrentDatabase("sync"));
+        var key = new DatabaseHost(host.Platform, host.HardwareUuid, host.MachineGuid)
+            .DeviceKey(database);
+        var hello = new Hello(1, instance.Name, key, Collector.Version);
+        // The responder speaks first so a busy reply can close without unread client data.
+        if (!initiator) wire.Send(Tag.Hello, hello, json.Hello);
+        result.Peer = wire.Receive(Tag.Hello, json.Hello);
+        if (initiator) wire.Send(Tag.Hello, hello, json.Hello);
+        if (result.Peer.Protocol != 1 || result.Peer.Instance != instance.Name)
+            throw new Refusal("Protocol or instance mismatch");
+
+        for (var i = 0; i < 5; i++)
+        {
+            if (initiator)
+            {
+                var t1 = Micros();
+                wire.Send(Tag.Clock, new Clock(t1), json.Clock);
+                var reply = wire.Receive(Tag.Clock, json.Clock);
+                var t4 = Micros();
+                if (reply.T1 != t1) throw new InvalidDataException("Unexpected clock reply");
+                result.Samples.Add(new(t1, reply.T2, reply.T3, t4));
+            }
+            else
+            {
+                var request = wire.Receive(Tag.Clock, json.Clock);
+                var t2 = Micros();
+                wire.Send(Tag.Clock, new Clock(request.T1, t2, Micros()), json.Clock);
+            }
+        }
+        var transfer = new PageTransfer(instance, host, wire, result, rate, stop);
+        if (initiator)
+        {
+            transfer.Fetch("pull");
+            transfer.Offer("push");
+            wire.Signal(Tag.End);
+            wire.Expect(Tag.End);
+        }
+        else
+        {
+            transfer.Offer("pull");
+            transfer.Fetch("push");
+            wire.Expect(Tag.End);
+            wire.Signal(Tag.End);
+        }
+    }
+}

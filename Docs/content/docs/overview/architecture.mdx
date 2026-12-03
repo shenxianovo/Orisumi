@@ -45,6 +45,7 @@ flowchart LR
 | `orisumi-browser capture` | 一条扩展连接，每个 Chrome 配置一条 | 通知加定时快照；历史回放 |
 | `orisumi-macos foreground` 与 Swift 助手 | 进程生命期 | 通知加读现值 |
 | `orisumi-windows foreground` | 进程生命期 | 通知加读现值 |
+| `orisumi-sync capture` | 进程生命期 | 和其他设备交换观测库，见[同步](./devices.mdx#同步) |
 
 `capture start` 在 macOS 上把四个采集器装成 LaunchAgent，在 Windows 上交给实例的托管进程，`orisumi <来源> …` 把命令转给对应程序。GUI 也通过 CLI 查询和启停采集。见[安装与启停](../development/release.mdx#安装与启停)和 [GUI](../development/release.mdx#gui)。
 

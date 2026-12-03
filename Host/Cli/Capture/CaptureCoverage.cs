@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Storage;
 using Orisumi.Core;
 
 namespace Orisumi.Cli.Capture;

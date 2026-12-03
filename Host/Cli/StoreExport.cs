@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using Orisumi.Core;
+using Orisumi.Capture.Storage;
+using static Orisumi.Capture.Storage.DatabaseSnapshot;
 
 namespace Orisumi.Cli;
 
@@ -32,7 +34,7 @@ internal static partial class StoreExport
         try
         {
             using var connection = Open(path, SqliteOpenMode.ReadOnly);
-            var identity = ReadIdentity(connection);
+            var identity = DatabaseHost.Read(connection).DatabaseId;
             if (identity is null) return new(source, database, "skipped", null, "缺少 database_identity 表或记录。");
             CheckIdentity(identity, database);
 
@@ -68,14 +70,12 @@ internal static partial class StoreExport
         try
         {
             DeletePartial(partial);
-            if (new FileInfo(final).LinkTarget is not null)
-                throw new IOException("目标库是符号链接。");
-            CheckDestinationJournals(final);
+            CheckDestination(final);
             if (File.Exists(final))
             {
                 // Only an earlier snapshot of the same database is replaced.
-                using var previous = Open(final, SqliteOpenMode.ReadOnly);
-                if (database is not null) CheckIdentity(ReadIdentity(previous), database);
+                using var previous = OpenStandalone(final);
+                if (database is not null) CheckIdentity(DatabaseHost.Read(previous).DatabaseId, database);
             }
 
             using (var command = source.CreateCommand())
@@ -92,7 +92,7 @@ internal static partial class StoreExport
                 if (command.ExecuteScalar() is not "delete") throw new InvalidDataException("快照无法切换到 DELETE 日志模式。");
                 command.CommandText = "PRAGMA integrity_check";
                 if (command.ExecuteScalar() is not "ok") throw new InvalidDataException("快照未通过 SQLite 完整性检查。");
-                if (database is not null) CheckIdentity(ReadIdentity(copy), database);
+                if (database is not null) CheckIdentity(DatabaseHost.Read(copy).DatabaseId, database);
             }
 
             var bytes = new FileInfo(partial).Length;
@@ -104,52 +104,6 @@ internal static partial class StoreExport
             DeletePartial(partial);
             throw;
         }
-    }
-
-    private static void CheckDestinationJournals(string path)
-    {
-        if (File.Exists(path + "-journal") || File.Exists(path + "-wal") || File.Exists(path + "-shm"))
-            throw new IOException("目标库仍有 SQLite 日志文件。");
-    }
-
-    private static void DeletePartial(string path)
-    {
-        File.Delete(path);
-        File.Delete(path + "-journal");
-        File.Delete(path + "-wal");
-        File.Delete(path + "-shm");
-    }
-
-    private static SqliteConnection Open(string path, SqliteOpenMode mode)
-    {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = path, Mode = mode, Pooling = false, DefaultTimeout = 3,
-        }.ToString());
-        try
-        {
-            connection.Open();
-            return connection;
-        }
-        catch
-        {
-            connection.Dispose();
-            throw;
-        }
-    }
-
-    private static string? ReadIdentity(SqliteConnection connection)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='database_identity'";
-        if (command.ExecuteScalar() is null) return null;
-        command.CommandText = "SELECT database_id FROM database_identity";
-        return command.ExecuteScalar() switch
-        {
-            null => null,
-            string database => database,
-            _ => throw new InvalidDataException("database_identity.database_id 不是文本。"),
-        };
     }
 
     private static void CheckIdentity(string? identity, string database)

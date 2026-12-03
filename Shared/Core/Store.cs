@@ -10,6 +10,7 @@ public sealed partial class Store(string root)
 {
     public string Root { get; } = Path.GetFullPath(root);
     public string State => Path.Combine(Root, "state");
+    public string SyncConfig => Path.Combine(Root, "sync.json");
     public string Logs => Path.Combine(Root, "logs");
 
     public string App => Path.Combine(Root, "app");
@@ -68,24 +69,35 @@ public sealed partial class Store(string root)
         return (path, databaseId, host.Platform, host.HardwareUuid, host.MachineGuid);
     }
 
-    private static partial void CreateDatabaseFile(string path);
+    // An empty database file with the access every database in a store has: 0600 on macOS, the store ACL on Windows.
+    public static partial void CreateDatabaseFile(string path);
 
-    private string Database(string source, string databaseId) => Path.Combine(Observations(source), databaseId + ".sqlite");
+    public string Database(string source, string databaseId) => Path.Combine(Observations(source), databaseId + ".sqlite");
 
-    private string PointerFile(string source) => Path.Combine(State, "current", source + ".json");
+    private string CurrentDirectory => Path.Combine(State, "current");
+    private string PointerFile(string source) => Path.Combine(CurrentDirectory, source + ".json");
+
+    public bool IsPointedTo(string databaseId) => Directory.Exists(CurrentDirectory) &&
+        Directory.EnumerateFiles(CurrentDirectory, "*.json").Any(path =>
+            string.Equals(ReadPointerFile(path)?.DatabaseId, databaseId, StringComparison.OrdinalIgnoreCase));
 
     // A pointer from another platform, as in a copied store, is not this host's. A damaged one is an error rather than a
     // reason to start another database.
     private Pointer? ReadPointer(string source)
     {
-        var path = PointerFile(source);
+        var pointer = ReadPointerFile(PointerFile(source));
+        return pointer?.Platform == Platforms.Current ? pointer : null;
+    }
+
+    private static Pointer? ReadPointerFile(string path)
+    {
         Pointer? pointer;
         try { pointer = JsonSerializer.Deserialize(File.ReadAllText(path), PointerJson.Default.Pointer); }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
         catch (JsonException error) { throw new InvalidDataException($"无效的数据库指针：{path}：{error.Message}", error); }
         if (pointer is not { DatabaseId: { Length: 32 } id } || !Guid.TryParseExact(id, "N", out _))
             throw new InvalidDataException($"无效的数据库指针：{path}");
-        return pointer.Platform == Platforms.Current ? pointer : null;
+        return pointer;
     }
 
     // Concurrent writers wait for short store operations such as selecting the current database.

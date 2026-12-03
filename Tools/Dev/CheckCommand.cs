@@ -42,6 +42,7 @@ internal static class CheckCommand
                 FileCheck("CaptureCoverage"),
                 FileCheck("Day"),
                 FileCheck("Export"),
+                FileCheck("Sync"),
                 FileCheck("ClaudeIncremental"),
                 FileCheck("CodexIncremental"),
                 FileCheck("Instance"),

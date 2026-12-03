@@ -12,6 +12,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../../Shared/Capture/Orisumi.Capture.csproj" />
     <ProjectReference Include="../../Shared/Desktop/Orisumi.Desktop.csproj" />
   </ItemGroup>
 

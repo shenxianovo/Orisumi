@@ -45,6 +45,7 @@ dotnet run --project Tools/Dev -- dev setup
 | `macos foreground [秒数] --windows --input --microphone --audio-output --camera` | 采集 macOS，每个选项开一个通道；不给秒数就一直运行，Ctrl+C 正常停止 |
 | `macos timeline --from … --to …` | 活动时间线；时间要带 UTC 偏移或 `Z` |
 | `browser capture` | 常驻接收扩展的 WebSocket 连接；由 `capture start` 装成 LaunchAgent |
+| `sync capture` / `sync now [--peer …]` | 常驻同步／立即同步一轮，见[同步](../overview/devices.mdx#同步) |
 | `<来源> describe` | 版本和常驻采集的参数 |
 
 开发命令：
@@ -80,6 +81,7 @@ orisumi-dev check
 | BrowserIntegration、扩展测试 | 扩展的转发、入队、重连、隐身过滤、版本握手与只重载一次；接收端的 Origin 校验、并发配置、心跳、快照核对、关闭握手、超时、历史事务 |
 | Day | 时间段的运行结束和通道中断、夏令时、今天截到现在、presence 优先级、attention 与标题规则、Chrome 标签、设备分组、缺表、子会话折叠 |
 | CaptureCoverage、Export | 覆盖查询的区间；导出时未检查点的 WAL、重复导出、目标位置、库 ID 不符、半成品 |
+| Sync | 经 127.0.0.1 的两个临时存储：新建、只在 WAL 里的增量、不变、只取并集、本机库和指针、旧进度、身份不符、非法名字、目标日志文件、传输中断、实例不符、`busy`、时钟采样；常驻循环的确认、重读配置、按计划发起、`now` 的 JSON 和退出码；限速（含逐页） |
 | Instance | 实例与组件标识（两个平台各自排除对方的实现）、选择性重启、部署、转发、重置、发布、更新与备份；用内存托管实现在第二个组件登记后注入失败，核对两个组件的文件、登记和原清单；发布用临时裸仓库充当 `origin`，只替身 `gh` |
 | SourceLauncher、Loc | 在临时仓库里测开发入口的构建、参数、退出码、二进制输入输出、信号，以及行数统计 |
 

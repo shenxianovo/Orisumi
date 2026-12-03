@@ -26,6 +26,7 @@ var expectedArguments = new Dictionary<string, string[]>
 {
     ["browser"] = ["capture"],
     ["claude"] = ["capture"],
+    ["sync"] = ["capture"],
     ["codex"] = ["capture"],
     ["macos"] = ["foreground", "--windows", "--input", "--microphone", "--audio-output", "--camera"],
     ["windows"] = ["foreground", "--windows", "--input", "--microphone", "--audio-output", "--camera"],

@@ -1,0 +1,18 @@
+---
+title: 同步
+description: 设备间同步的会话、时钟采样和传输记录。
+---
+
+采集器 `orisumi-sync` 把库复制到其他设备，做法和配置见[多设备 › 同步](../../overview/devices.mdx#同步)。它自己的库记每次会话，用来查同步是否在进行、传了什么，以及两台设备的时钟偏差。
+
+| 表 | 含义 |
+| --- | --- |
+| `sync_sessions` | 每次会话一行：角色（`initiator` 发起、`responder` 响应）、对端地址、对端设备键、实例和版本、起止时间、结果（`completed`、`failed`、`refused`、`busy`）、错误、收发字节数。握手前失败时对端字段为空 |
+| `sync_clock_samples` | 发起方每次会话 5 行四时间戳（Unix UTC 微秒）：本端发出、对端收到、对端发出、本端收到。偏差在读的时候算，见[时钟偏差](../../overview/devices.mdx#时钟偏差) |
+| `sync_transfers` | 本端作为接收方处理的每个库，以及本端发出时失败的库：方向（`pull`、`push`）、来源、库 ID、结果（`created`、`replaced`、`refused`、`failed`）和原因、库大小、页数、页数据字节、进度 |
+
+没变而跳过的库和对端发回的本机库不记。配置读不出时记一条 `scope` 为 `config` 的读取失败，继续用上一份有效配置。
+
+`capture_coverage` 只有运行和读取失败，`scope` 为 `sync`（读取失败按各自的 `scope`）。没有会话的时段不说明对端没有新数据。
+
+`orisumi sync now` 的会话不写这个库：常驻进程持有单写入锁。

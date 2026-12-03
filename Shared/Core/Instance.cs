@@ -15,11 +15,14 @@ public sealed partial class Instance
 
     public Store Store { get; }
     public string Name { get; }
-    public int BrowserPort => Name switch
+    public int BrowserPort => Port(47810, 47900);
+    public int SyncPort => Port(47820, 48000);
+
+    private int Port(int production, int named) => Name switch
     {
-        "prod" => 47810,
-        "dev" => 47811,
-        _ => 47900 + (int)(Name.Aggregate(2166136261u,
+        "prod" => production,
+        "dev" => production + 1,
+        _ => named + (int)(Name.Aggregate(2166136261u,
             (hash, character) => unchecked((hash ^ character) * 16777619u)) % 100),
     };
 

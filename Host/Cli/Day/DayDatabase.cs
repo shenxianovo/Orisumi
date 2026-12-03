@@ -1,5 +1,5 @@
 using Microsoft.Data.Sqlite;
-using Orisumi.Cli.Capture;
+using Orisumi.Capture.Storage;
 
 namespace Orisumi.Cli.Day;
 
