@@ -2,8 +2,7 @@ using Orisumi.Desktop;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
-using Microsoft.Data.Sqlite;
-using Orisumi.Capture.Storage;
+using Orisumi.Capture.Segments;
 using Orisumi.Core;
 
 namespace Orisumi.Cli.Capture;
@@ -28,14 +27,15 @@ internal static partial class CaptureStatus
                 item => item.Key, item => item.Value.Version, StringComparer.Ordinal);
         var host = HostIdentity.Read();
         // Sync brings other devices' sources; only those this host wrote are collectors here.
-        var written = store.Sources().Where(name => store.Databases(name).Any(path => WrittenHere(path, host)));
-        var snapshot = await jobs.Status(versions.Keys.Concat(written), token);
+        var streams = store.FactSources().SelectMany(name => FactStream.Read(store, name)
+            .Where(s => s.Host.IsThisHost(host)).Select(stream => (name, stream))).ToLookup(p => p.name, p => p.stream);
+        var snapshot = await jobs.Status(versions.Keys.Concat(streams.Select(group => group.Key)), token);
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var collectors = new List<CollectorStatus>();
         foreach (var (name, job) in snapshot.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             var agent = new AgentStatus(job.State, job.Pid, job.LastExitCode);
-            var (runs, failures, recentFailures) = ReadHistory(store.Databases(name), host, now - 3_600_000);
+            var (runs, failures, recentFailures) = ReadHistory(streams[name], now - 3_600_000, now);
             var run = runs.FirstOrDefault() is { } latest ? latest with { Database = null } : null;
             var version = versions.GetValueOrDefault(name);
             var (health, problems) = Assess(name, version, job, run, now);
@@ -52,22 +52,6 @@ internal static partial class CaptureStatus
             output.WriteLine(JsonSerializer.Serialize(status, StatusJson.Default.Status));
         else
             WriteText(status, output);
-    }
-
-    private static bool WrittenHere(string path, HostIdentity host)
-    {
-        using var database = OpenReadOnly(path);
-        return DatabaseHost.Read(database).IsThisHost(host);
-    }
-
-    private static SqliteConnection OpenReadOnly(string path)
-    {
-        var database = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 3,
-        }.ToString());
-        database.Open();
-        return database;
     }
 
     // Read failures are evidence, not health: short AX timeouts happen every hour (see capture/index.mdx).
@@ -94,52 +78,34 @@ internal static partial class CaptureStatus
     // Exit codes are numbers, or text such as the signal "Killed: 9".
     private static bool Failed(JsonValue? exit) => exit is not null && exit.ToJsonString() != "0";
 
-    private static (RunStatus[] Runs, long Failures, ReadFailure[] RecentFailures) ReadHistory(IReadOnlyList<string> paths, HostIdentity host, long after)
+    private static (RunStatus[] Runs, long Failures, ReadFailure[] RecentFailures) ReadHistory(IEnumerable<FactStream> streams, long after, long now)
     {
         var runs = new List<RunStatus>();
-        var recentFailures = new List<ReadFailure>();
+        var recent = new List<(long Seq, ReadFailure Failure)>();
         long failures = 0;
-        foreach (var path in paths)
+        foreach (var stream in streams)
         {
-            using var database = OpenReadOnly(path);
-            // Status is about the collectors here; copies from other devices would pass for their runs.
-            if (!DatabaseHost.Read(database).IsThisHost(host)) continue;
-            var name = Path.GetFileNameWithoutExtension(path);
-            using var command = database.CreateCommand();
-            command.CommandText = "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='capture_runs'";
-            if (command.ExecuteScalar() is 0L) continue;
-            command.CommandText = """
-                SELECT run_id, started_at_utc_ms, collector_version, confirmed_until_utc_ms,
-                       stopped_at_utc_ms, stop_reason, error FROM capture_runs
-                ORDER BY started_at_utc_ms DESC, run_id DESC LIMIT $run_limit
-                """;
-            command.Parameters.AddWithValue("$run_limit", RecentRunLimit);
-            using (var reader = command.ExecuteReader())
-                while (reader.Read())
-                    runs.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2),
-                        reader.IsDBNull(3) ? null : reader.GetInt64(3), reader.IsDBNull(4) ? null : reader.GetInt64(4),
-                        reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetString(6), name));
-
-            command.CommandText = """
-                SELECT observed_at_utc_ms, run_id, scope, error,
-                       (SELECT COUNT(*) FROM capture_read_failures WHERE observed_at_utc_ms >= $after)
-                FROM capture_read_failures
-                ORDER BY observed_at_utc_ms DESC, event_id DESC LIMIT $failure_limit
-                """;
-            command.Parameters.AddWithValue("$after", after);
-            command.Parameters.AddWithValue("$failure_limit", RecentFailureLimit);
-            using var failureReader = command.ExecuteReader();
-            if (!failureReader.Read()) continue;
-            failures += failureReader.GetInt64(4);
-            do
+            runs.AddRange(stream.Runs().Values.Select(r => new RunStatus(r.Id, r.Start, r.Version, r.Confirmed,
+                r.Stop, r.Reason, r.Error, stream.Id)));
+            foreach (var path in stream.Paths)
             {
-                recentFailures.Add(new(failureReader.GetInt64(0), failureReader.GetInt64(1),
-                    failureReader.IsDBNull(2) ? null : failureReader.GetString(2), failureReader.GetString(3), name));
-            } while (failureReader.Read());
+                // Count and list failures from the same SQLite snapshot.
+                var first = true;
+                foreach (var r in SegmentRows.Read([path], $"""
+                    SELECT seq,start_at,run,scope,detail,
+                        (SELECT count(*) FROM _coverage WHERE evidence='read_failed' AND start_at >= $from AND start_at <= $to)
+                    FROM _coverage WHERE evidence='read_failed' ORDER BY start_at DESC,seq DESC LIMIT {RecentFailureLimit}
+                    """, after, now))
+                {
+                    if (first) failures += r.GetInt64(5);
+                    first = false;
+                    recent.Add((r.GetInt64(0), new(r.GetInt64(1), r.GetInt64(2), r.Text(3), r.Text(4) ?? "", stream.Id)));
+                }
+            }
         }
-        // Stable sorting keeps ties in database path order, then in descending local ID order within a database.
-        return (runs.OrderByDescending(run => run.StartedAtUtcMs).Take(RecentRunLimit).ToArray(), failures,
-            recentFailures.OrderByDescending(failure => failure.ObservedAtUtcMs).Take(RecentFailureLimit).ToArray());
+        return (runs.OrderByDescending(r => r.StartedAtUtcMs).ThenBy(r => r.Database, StringComparer.Ordinal).ThenByDescending(r => r.RunId).Take(RecentRunLimit).ToArray(), failures,
+            recent.OrderByDescending(r => r.Failure.ObservedAtUtcMs).ThenByDescending(r => r.Seq)
+                .Take(RecentFailureLimit).Select(r => r.Failure).ToArray());
     }
 
     private static void WriteText(Status status, TextWriter output)

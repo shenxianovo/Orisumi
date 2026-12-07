@@ -13,6 +13,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Schemas;
+using Orisumi.Capture.Segments;
 using Orisumi.Cli;
 using Orisumi.Cli.Capture;
 using Orisumi.Dev;
@@ -838,20 +840,18 @@ async Task Update()
     var dev = Instance.Create(Under("update dev"), "dev");
     var store = prod.Store;
     var assets = Directory.CreateDirectory(Under("update assets")).FullName;
-    const string databaseId = "00000000000000000000000000000001";
-    const string legacyId = "00000000000000000000000000000002";
-    var observation = Path.Combine(store.Observations("codex"), databaseId + ".sqlite");
-    var legacy = Path.Combine(store.Observations("previous"), legacyId + ".sqlite");
-    Directory.CreateDirectory(Path.GetDirectoryName(observation)!);
-    Directory.CreateDirectory(Path.GetDirectoryName(legacy)!);
-    using (var connection = Open(legacy))
-        Sql(connection, "CREATE TABLE facts(value TEXT); INSERT INTO facts VALUES ('legacy')");
+    string databaseId, secondId, observation, otherStream;
+    using (var codex = new SegmentStreamWriter(store.Root, CodexSchema.Schema, "fixture"))
+        (databaseId, observation) = (codex.StreamId, codex.CurrentPath);
+    using (var claude = new SegmentStreamWriter(store.Root, ClaudeSchema.Schema, "fixture"))
+        (secondId, otherStream) = (claude.StreamId, claude.CurrentPath);
+    using (var connection = Open(otherStream))
+        Sql(connection, """INSERT INTO _progress VALUES ('first','123')""");
     using var writer = Open(observation);
-    Sql(writer, $"CREATE TABLE database_identity(database_id TEXT); INSERT INTO database_identity VALUES ('{databaseId}'); CREATE TABLE facts(value TEXT)");
     Check(Sql(writer, "PRAGMA journal_mode=WAL") is "wal", "fixture must use WAL");
     Sql(writer, "PRAGMA wal_autocheckpoint=0");
     var baseline = DatabaseHash(observation);
-    Sql(writer, "INSERT INTO facts VALUES ('first')");
+    Sql(writer, "INSERT INTO _progress VALUES ('first','123')");
     Check(DatabaseHash(observation) == baseline, "fixture row is in WAL");
 
     await Assets("5.0.1", 'a', 'b');
@@ -886,16 +886,16 @@ async Task Update()
         cliOutput.ToString().Contains("up to date") && File.ReadAllText(store.Manifest) == before && jobs.Changes.Count == 0,
         "update --from exits before opening the archive when component identities already match");
 
-    Sql(writer, "INSERT INTO facts VALUES ('second')");
+    Sql(writer, "INSERT INTO _progress VALUES ('second','123')");
     await Apply("5.2.0");
     Check(Snapshot("5.0.1", "codex", databaseId) == "first,second" &&
         ReleaseManifest.Read(store.Manifest).Components["host"].Version.StartsWith("5.0.1+") &&
         jobs.Changes.SequenceEqual(["set codex"]),
         "updating a collector snapshots current observations, including WAL contents, and restarts only the changed collector");
-    Check(Snapshot("5.0.1", "previous", legacyId) == "legacy", "backups include older databases without an identity");
+    Check(Snapshot("5.0.1", "claude", secondId) == "first", "backup includes the second source");
     Check(Directory.GetDirectories(store.Backups).Length == 1, "the backup is retained");
 
-    Sql(writer, "INSERT INTO facts VALUES ('third')");
+    Sql(writer, "INSERT INTO _progress VALUES ('third','123')");
     await Apply(null);
     Check(output.ToString().Contains("Updated 5.2.0 -> 5.10.0") &&
         Snapshot("5.2.0", "codex", databaseId) == "first,second,third" &&
@@ -907,12 +907,12 @@ async Task Update()
         ReleaseManifest.Read(store.Manifest).Version == "5.0.1" &&
         Directory.GetDirectories(store.Backups).Select(Path.GetFileName).Order().SequenceEqual(["5.10.0", "5.2.0"]),
         "an explicit downgrade updates normally and prunes all but the two most recent snapshots");
-    Check(Snapshot("5.10.0", "previous", legacyId) == "legacy", "a copied database is still present in the newest backup");
-    File.Delete(legacy);
+    Check(Snapshot("5.10.0", "claude", secondId) == "first", "a copied database is still present in the newest backup");
+    File.Delete(otherStream);
     using var exported = new StringWriter();
     Check(StoreExport.Write(store.Root, Under("export after update"), exported) == 0, "export after update");
     using var json = JsonDocument.Parse(exported.ToString());
-    Check(json.RootElement.GetProperty("databases").EnumerateArray().Single().GetProperty("database").GetString() == databaseId,
+    Check(json.RootElement.GetProperty("segments").EnumerateArray().Single().GetProperty("stream_id").GetString() == databaseId,
         "export only reads observations, excluding all backup databases");
     Console.WriteLine("PASS: local updates, up-to-date shortcut, hash refusals, backups, pruning, downgrade and export");
 
@@ -961,11 +961,11 @@ async Task Update()
 
     string? Snapshot(string version, string source, string id)
     {
-        var path = Path.Combine(store.Backups, version, "observations", source, id + ".sqlite");
+        var path = new Store(Path.Combine(store.Backups, version)).LatestSegments("facts", source, id).Single().Path;
         Check(File.Exists(path), $"missing backup {path}");
         using var connection = Open(path);
         Check(Sql(connection, "PRAGMA journal_mode") is "delete", "a backup is a standalone database");
-        return Sql(connection, "SELECT group_concat(value, ',') FROM (SELECT value FROM facts ORDER BY rowid)") as string;
+        return Sql(connection, "SELECT group_concat(scope, ',') FROM (SELECT scope FROM _progress ORDER BY rowid)") as string;
     }
 
     static SqliteConnection Open(string path)

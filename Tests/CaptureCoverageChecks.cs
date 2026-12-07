@@ -1,93 +1,113 @@
 #:project ../Host/Cli/Orisumi.Cli.csproj
 #:property AssemblyName=CaptureCoverageChecks
 #:property PublishAot=false
-#:property JsonSerializerIsReflectionEnabledByDefault=true
 
-using System.Diagnostics;
+using System.CommandLine;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Schemas;
+using Orisumi.Capture.Segments;
 using Orisumi.Cli;
+using Orisumi.Cli.Capture;
 using Orisumi.Core;
 
 var temp = Directory.CreateTempSubdirectory("orisumi-coverage-");
 try
 {
     var store = new Store(temp.FullName);
-    const string copied = "other-device-only";
-    // An earlier database of the same source keeps its own evidence.
-    Coverage("claude", "0123456789abcdef0123456789abcdef", """
-        ('project_logs','replay',0,1000,'imported','before'),
-        ('project_logs','replay',1000,2000,'imported','overlap'),
-        ('project_logs','replay',2000,2000,'read_failed','point'),
-        ('project_logs','replay',500,NULL,'unconfirmed','unclosed'),
-        ('project_logs','replay',3000,4000,'imported','after')
-        """);
-    Coverage("claude", "fedcba9876543210fedcba9876543210", "('project_logs','replay',2500,2600,'imported','later database')");
-    Coverage(copied, "abcdefabcdefabcdefabcdefabcdefab", "('copied','replay',1000,2000,'imported','copied from another device')",
-        "other-hardware");
-    Coverage(copied, "abcdefabcdefabcdefabcdefabcdef00", "('copied','replay',1000,2000,'imported','written here')",
-        HostIdentity.Read().HardwareUuid ?? "unknown");
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-    var coverage = await Process.RunAndCaptureTextAsync(RunProcess.Dotnet, ["Host/Cli/bin/Debug/net11.0/orisumi.dll",
-        "--store", store.Root, "capture", "coverage", "--from", "1970-01-01T00:00:01Z", "--to", "1970-01-01T00:00:03Z"], timeout.Token);
-    Check(coverage.ExitStatus is { ExitCode: 0, Canceled: false }, coverage.StandardError);
-    using var report = JsonDocument.Parse(coverage.StandardOutput);
-    var sources = report.RootElement.GetProperty("sources").EnumerateArray().ToArray();
-    Check(sources.Where(source => source.GetProperty("status").GetString() == "no_database")
-        .Select(source => source.GetProperty("source").GetString()).SequenceEqual(new[] { "browser", "codex", "sync", Platforms.Current }.Order()),
-        "each installed collector missing a database has an explicit row");
-    var copiedRows = new[] { "abcdefabcdefabcdefabcdefabcdefab", "abcdefabcdefabcdefabcdefabcdef00" }
-        .Select(id => sources.Single(source => source.GetProperty("database").GetString() == id)).ToArray();
-    Check(copiedRows[0].GetProperty("status").GetString() == "queried" &&
-        copiedRows[0].GetProperty("evidence")[0].GetProperty("detail").GetString() == "copied from another device",
-        "a copied source without a collector is queried");
-    Check(copiedRows[0].GetProperty("platform").GetString() == Platforms.Current &&
-        copiedRows[0].GetProperty("hardware_uuid").GetString() == "other-hardware" && !copiedRows[0].GetProperty("this_host").GetBoolean() &&
-        copiedRows[1].GetProperty("this_host").GetBoolean(), "each database names the host it was created on and whether that is this one");
-    Check(sources.Where(source => source.GetProperty("source").GetString() != copied).All(source =>
-        source.GetProperty("this_host").GetBoolean() && source.GetProperty("platform").ValueKind == JsonValueKind.Null),
-        "missing databases and databases without an identity count as this host's");
-    var queried = sources.Where(source => source.GetProperty("source").GetString() == "claude").ToArray();
-    Check(queried.Select(source => source.GetProperty("database").GetString())
-        .SequenceEqual(["0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"]), "every database of a source is queried and named");
-    Check(queried[1].GetProperty("evidence").GetArrayLength() == 1, "a later database reports its own evidence");
-    var rows = queried[0].GetProperty("evidence").EnumerateArray().ToArray();
-    Check(rows.Length == 3, "half-open ranges retain overlap and point events but exclude both outer boundaries");
-    Check(rows.Single(row => row.GetProperty("evidence").GetString() == "unconfirmed").GetProperty("stopped_at_utc_ms").ValueKind == JsonValueKind.Null,
-        "an unknown end is not filled with the query endpoint");
-    Check(Directory.GetDirectories(Path.Combine(temp.FullName, "observations")).Length == 2 && !Directory.Exists(store.State),
-        "query never creates missing source databases");
-    Console.WriteLine("PASS: coverage bounds, missing sources, copied source without a collector, database hosts, several databases and unconfirmed intervals");
-
-    Coverage("browser", "11111111111111111111111111111111", "('tabs','snapshot',1000,2000,'read','foreign')", "other-hardware");
-    using var local = new StringWriter();
-    Orisumi.Cli.Capture.CaptureCoverage.Write(store.Root, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1),
-        ["browser"], local, thisHost: true);
-    using var filtered = JsonDocument.Parse(local.ToString());
-    var browser = filtered.RootElement.GetProperty("sources").EnumerateArray()
-        .Where(source => source.GetProperty("source").GetString() == "browser").ToArray();
-    Check(browser.Length == 1 && browser[0].GetProperty("status").GetString() == "no_database" &&
-        browser[0].GetProperty("database").ValueKind == JsonValueKind.Null, "remote-only browser needs a local no_database row");
-
-    void Coverage(string source, string databaseId, string rows, string? hardwareUuid = null)
+    var from = DateTimeOffset.Parse("2026-02-01T00:00:00Z");
+    var boundary = from.ToUnixTimeMilliseconds();
+    var now = boundary - 50;
+    using var browser = new SegmentStreamWriter(store.Root, BrowserSchema.Schema, "fixture",
+        configJson: """{"browser":"chrome","profile_id":"profile"}""", clockUtcMs: () => now);
+    browser.Run(r =>
     {
-        var directory = Directory.CreateDirectory(store.Observations(source));
-        using var db = new SqliteConnection($"Data Source={Path.Combine(directory.FullName, databaseId + ".sqlite")};Pooling=False");
+        r.WriteChannel(now, "tabs", 1, "notify");
+        r.WriteCoverage("tabs", "snapshot", now, boundary, "snapshot_timeout", "before");
+        return r.WriteCoverage("tabs", "snapshot", now, boundary + 5, "reconciliation_changed", "overlap");
+    });
+    now = boundary + 10;
+    browser.Run(r =>
+    {
+        r.WriteChannel(now, "tabs", 0, reason: "lost");
+        r.WriteCoverage("history", "read", boundary, boundary, "read_failed", "point");
+        return r.WriteCoverage("history", "read", boundary + 20, boundary + 20, "read_failed", "after");
+    });
+    Check(store.LatestSegments("facts", "browser", browser.StreamId).Count == 2, "fixture rolled over");
+    string foreign;
+    using (var replica = new SegmentStreamWriter(store.Root, AntigravitySchema.Schema, "remote", clockUtcMs: () => now))
+        foreign = replica.CurrentPath;
+    using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = foreign, Pooling = false }.ToString()))
+    {
         db.Open();
-        using var command = db.CreateCommand();
-        command.CommandText = $"""
-            CREATE TABLE observations(scope TEXT,mode TEXT,started_at_utc_ms INTEGER,stopped_at_utc_ms INTEGER,evidence TEXT,detail TEXT);
-            CREATE VIEW capture_coverage AS SELECT * FROM observations;
-            INSERT INTO observations VALUES {rows};
-            {(hardwareUuid is null ? "" : $"""
-                CREATE TABLE database_identity (singleton INTEGER PRIMARY KEY, database_id TEXT, created_at_utc_ms INTEGER,
-                    platform TEXT, hardware_uuid TEXT);
-                INSERT INTO database_identity VALUES (1, '{databaseId}', 0, '{Platforms.Current}', '{hardwareUuid}');
-                """)}
-            """;
-        command.ExecuteNonQuery();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = $"UPDATE _segment SET platform='{(Platforms.Current == "macos" ? "windows" : "macos")}', hardware_uuid='remote'";
+        cmd.ExecuteNonQuery();
+    }
+
+    using var output = new StringWriter();
+    CaptureCoverage.Write(store.Root, from, from.AddMilliseconds(20), ["browser", "sync"], output);
+    var sources = Sources();
+    Check(sources.Select(s => Text(s, "source")).SequenceEqual(["antigravity", "browser", "sync"]), "source union");
+    Check(Text(sources[0], "hardware_uuid") == "remote" && !sources[0].GetProperty("this_host").GetBoolean(), "remote stream identity");
+    Check(Text(sources[0].GetProperty("evidence")[0], "scope") == "antigravity", "Antigravity run scope");
+    Check(Text(sources[2], "status") == "no_database" && Text(sources[2], "database") == null, "missing installed stream");
+    Check(Text(sources[1], "status") == "queried" && Text(sources[1], "database") == browser.StreamId, "stream ID");
+    var rows = sources[1].GetProperty("evidence").EnumerateArray().ToArray();
+    Check(rows.Select(r => Text(r, "evidence")).SequenceEqual(["unconfirmed", "available", "reconciliation_changed", "read_failed", "unavailable"]),
+        "one run, stitched transitions, overlap and boundary point sorted by time/scope/evidence");
+    Check(rows.All(r => Text(r, "profile_id") == "profile" && Text(r, "browser") == "chrome" && r.GetProperty("run_id").GetInt64() == browser.RunId &&
+        r.GetProperty("confirmed_until_utc_ms").GetInt64() == now), "run metadata on every evidence row");
+    Check(Text(rows[1], "mode") == "notify" && rows[1].GetProperty("stopped_at_utc_ms").GetInt64() == now &&
+        Text(rows[4], "detail") == "lost" && Text(rows[4], "mode") == "notify" &&
+        rows[4].GetProperty("stopped_at_utc_ms").ValueKind == JsonValueKind.Null, "channel transitions inherit mode and end at next change or open run");
+    browser.Stop();
+    var cli = Commands.Create(null, output, temp.FullName);
+    output.GetStringBuilder().Clear();
+    Check(await cli.Parse(["capture", "coverage", "--store", store.Root, "--from", from.ToString("O"),
+        "--to", from.AddMilliseconds(20).ToString("O"), "--this-host"]).InvokeAsync() == 0, "local CLI query");
+    sources = Sources();
+    Check(sources.All(s => s.GetProperty("this_host").GetBoolean()) &&
+        sources.Any(s => Text(s, "source") == "antigravity" && Text(s, "status") == "no_database"), "remote-only source under --this-host");
+    rows = sources.Single(s => Text(s, "source") == "browser").GetProperty("evidence").EnumerateArray().ToArray();
+    Check(rows.Where(r => Text(r, "evidence") is "completed" or "unavailable").All(r =>
+        r.GetProperty("stopped_at_utc_ms").GetInt64() == now), "final channel ends at run stop");
+
+    // Mode-only channel rows emit method_selected and propagate mode to later availability rows;
+    // clock rollbacks never emit inverted [start > stop] intervals.
+    var desktopNow = boundary;
+    using (var desktop = new SegmentStreamWriter(store.Root, DesktopSchema.For(Platforms.Current), "fixture", clockUtcMs: () => desktopNow))
+    {
+        desktop.Run(r =>
+        {
+            r.WriteChannel(boundary, "window_title", mode: "ax");
+            r.WriteChannel(boundary + 5, "window_title", available: 1);
+            r.WriteChannel(boundary + 15, "afk", available: 1, mode: "poll");
+            // Clock rollback: next transition is earlier than previous.
+            return r.WriteChannel(boundary + 2, "afk", available: 0, reason: "rollback");
+        });
+        desktopNow = boundary + 18;
+        desktop.Stop();
+    }
+    output.GetStringBuilder().Clear();
+    CaptureCoverage.Write(store.Root, from, from.AddMilliseconds(20), [], output, thisHost: true);
+    var desktopRows = Sources().Single(s => Text(s, "source") == Platforms.Current).GetProperty("evidence").EnumerateArray().ToArray();
+    Check(desktopRows.Any(r => Text(r, "scope") == "window_title" && Text(r, "evidence") == "method_selected" && Text(r, "mode") == "ax"),
+        "mode-only channel row emits method_selected");
+    Check(desktopRows.Any(r => Text(r, "scope") == "window_title" && Text(r, "evidence") == "available" && Text(r, "mode") == "ax"),
+        "availability row inherits mode from earlier mode-only row");
+    Check(desktopRows.All(r => r.GetProperty("stopped_at_utc_ms").ValueKind == JsonValueKind.Null ||
+        r.GetProperty("stopped_at_utc_ms").GetInt64() >= r.GetProperty("started_at_utc_ms").GetInt64()),
+        "clock rollback never emits inverted coverage interval");
+    Console.WriteLine("PASS: v6 coverage contract, bounds, rollover, host filter, mode propagation and rollback clamping");
+
+    JsonElement[] Sources()
+    {
+        using var doc = JsonDocument.Parse(output.ToString());
+        return doc.RootElement.GetProperty("sources").EnumerateArray().Select(r => r.Clone()).ToArray();
     }
 }
-finally { temp.Delete(true); }
+finally { DirectoryPaths.DeleteTreeWithSegments(temp); }
 
+static string? Text(JsonElement row, string key) => row.GetProperty(key).GetString();
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }

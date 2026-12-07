@@ -102,7 +102,7 @@ struct SourceDetail: View {
     private var store: URL { URL(fileURLWithPath: status.store, isDirectory: true) }
 
     private var data: URL {
-        store.appendingPathComponent("observations", isDirectory: true)
+        store.appendingPathComponent("facts", isDirectory: true)
             .appendingPathComponent(collector.name, isDirectory: true)
     }
 

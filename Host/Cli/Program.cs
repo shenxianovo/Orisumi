@@ -8,6 +8,8 @@ using Microsoft.Data.Sqlite;
 using Spectre.Console;
 
 RedirectedOutput.UseUtf8();
+if (Console.IsInputRedirected)
+    Console.SetIn(new StreamReader(Console.OpenStandardInput(), System.Text.Encoding.UTF8));
 
 try
 {

@@ -123,22 +123,6 @@ try
     Valid(old); Valid(hot);
     Check(!File.Exists(hot + "-wal") && !File.Exists(hot + "-shm"), "checking checkpointed unsealed WAL creates no sidecars");
     Check(store.FactSources().SequenceEqual(["browser"]) && store.FactStreams("browser").Count() == 1, "read-only discovery");
-    {
-        // Even a real instance with instance.json + facts/ must be rejected by v5 export instead of empty exit 0.
-        var v6Inst = Path.Combine(temp.FullName, "v6-instance");
-        Directory.CreateDirectory(v6Inst);
-        File.WriteAllText(Path.Combine(v6Inst, "instance.json"), "{\"name\":\"test_v6\"}\n");
-        var v6FactDir = Path.Combine(v6Inst, "facts", "browser", Path.GetFileName(Path.GetDirectoryName(hot)!));
-        Directory.CreateDirectory(v6FactDir);
-        File.Copy(hot, Path.Combine(v6FactDir, Path.GetFileName(hot)));
-        using var exportOut = new StringWriter();
-        var exportDst = Path.Combine(temp.FullName, "export-v6");
-        var exportCode = args.Length == 1
-            ? await RunProcess.Run(args[0], ["export", "--store", v6Inst, exportDst], exportOut, CancellationToken.None, preserveExitCode: true)
-            : await RunProcess.Run(RunProcess.Dotnet, ["Host/Cli/bin/Debug/net11.0/orisumi.dll", "export", "--store", v6Inst, exportDst],
-                exportOut, CancellationToken.None, preserveExitCode: true);
-        Check(exportCode != 0 && !Directory.Exists(exportDst), $"v5 export must reject v6 instance with instance.json: {exportCode} {exportOut}");
-    }
     await Cli(hot, false, 0);
     Check(!File.Exists(hot + "-wal") && !File.Exists(hot + "-shm"), "CLI check creates no sidecars on checkpointed unsealed WAL");
     var missing = Path.Combine(temp.FullName, "missing.sqlite");

@@ -13,6 +13,18 @@ internal static class DirectoryPaths
         return Resolve(target.FullName);
     }
 
+    // Windows refuses to unlink read-only sealed segments when pruning or replacing a backup.
+    internal static void DeleteTreeWithSegments(DirectoryInfo directory)
+    {
+        if (OperatingSystem.IsWindows() && directory.LinkTarget == null)
+        {
+            var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+            foreach (var file in directory.EnumerateFiles("*.sqlite", options))
+                if (file.IsReadOnly) file.IsReadOnly = false;
+        }
+        directory.Delete(recursive: true);
+    }
+
     internal static bool Contains(string parent, string path)
     {
         var relative = Path.GetRelativePath(parent, path);

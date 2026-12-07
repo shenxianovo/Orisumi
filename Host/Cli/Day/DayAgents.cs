@@ -1,4 +1,9 @@
-using System.Text.Json.Nodes;
+using System.Globalization;
+using System.Text.Json;
+using Orisumi.Capture.Schemas;
+using Orisumi.Capture.Segments;
+using Orisumi.Capture.Storage;
+using Orisumi.Core;
 
 namespace Orisumi.Cli.Day;
 
@@ -15,33 +20,109 @@ internal sealed class DayAgents
     }
 
     private readonly Dictionary<(string Source, string Id), Session> sessions = [];
+    private readonly HashSet<(string Session, string Uuid)> claudePrompts = [];
+    private readonly HashSet<(string Thread, string Key)> codexPrompts = [];
+    private readonly HashSet<(string Conversation, long Step)> inputSteps = [];
 
-    internal void ReadClaude(DayDatabase database)
+    internal void ReadEvents(string source, IReadOnlyList<string> paths, DayRange day)
     {
-        const string table = "transcript_events";
-        if (!database.Has(table, "session_id", "created_at_utc_ms")) return;
-        var cwd = database.Column(table, "cwd");
-        var branch = database.Column(table, "git_branch");
-        var prompt = database.Has(table, "row_type", "prompt_source") ? "row_type='user' AND prompt_source IS NOT NULL" : "0";
-        var sequence = database.Has(table, "observation_id") ? ", observation_id" : "";
-        ReadEvents(database, "claude", $"""
-            SELECT session_id, created_at_utc_ms AS at, ({prompt}), {cwd}, {branch}
-            FROM transcript_events WHERE at >= $from AND at < $to ORDER BY at{sequence}
-            """);
+        if (source == "antigravity")
+        {
+            ReadAntigravitySteps(paths, day);
+            return;
+        }
+        var sql = source switch
+        {
+            "claude" => """
+                SELECT session,created_at,(row_type='user' AND prompt_source IS NOT NULL),cwd,git_branch,uuid,NULL,NULL
+                FROM event WHERE created_at >= $from AND created_at < $to ORDER BY created_at,seq
+                """,
+            "codex" => """
+                SELECT thread,coalesce(completed_at,recorded_at,started_at) AS activity,item_type='UserMessage',NULL,NULL,item_id,src,turn_id
+                FROM item WHERE activity >= $from AND activity < $to ORDER BY activity,seq
+                """,
+            _ => throw new ArgumentOutOfRangeException(nameof(source))
+        };
+        foreach (var r in SegmentRows.Read(paths, sql, day.From, day.To))
+        {
+            var id = r.GetString(0);
+            var at = r.GetInt64(1);
+            var prompt = r.Number(2) == 1;
+            if (prompt)
+            {
+                if (source == "claude")
+                {
+                    if (r.Text(5) is { Length: > 0 } uuid) prompt = claudePrompts.Add((id, uuid));
+                }
+                else
+                {
+                    var key = r.Text(5) is { Length: > 0 } itemId ? "item:" + itemId
+                        : r.Text(6) is { Length: > 0 } src ? "src:" + src
+                        : $"ts:{r.Text(7)}:{at}";
+                    prompt = codexPrompts.Add((id, key));
+                }
+            }
+            var session = Get(source, id);
+            session.Start = Math.Min(session.Start, at);
+            session.End = Math.Max(session.End, at);
+            if (prompt) session.Prompts++;
+            if (source != "claude") continue;
+            if (r.Text(3) is { } cwd && at >= session.CwdAt) (session.Cwd, session.CwdAt) = (cwd, at);
+            if (r.Text(4) is { } branch && at >= session.BranchAt) (session.Branch, session.BranchAt) = (branch, at);
+        }
     }
 
-    internal void ReadCodex(DayDatabase database)
+    // Reconstruct Antigravity steps across segments so a later sparse revision omitting created_at
+    // keeps its original prompt timestamp and never double-counts prompts across days or months.
+    private void ReadAntigravitySteps(IReadOnlyList<string> paths, DayRange day)
     {
-        const string table = "rollout_events";
-        if (!database.Has(table, "thread_id")) return;
-        var completed = database.Column(table, "completed_at_utc_ms");
-        var recorded = database.Column(table, "recorded_at_utc_ms");
-        var started = database.Column(table, "started_at_utc_ms");
-        var item = database.Column(table, "item_type");
-        ReadEvents(database, "codex", $"""
-            SELECT thread_id, COALESCE({completed},{recorded},{started}) AS at, {item}='UserMessage', NULL, NULL
-            FROM rollout_events WHERE at >= $from AND at < $to
-            """);
+        var steps = new Dictionary<string, (string Conversation, long Index, string? StepType, long? CreatedAt)>(StringComparer.Ordinal);
+        foreach (var path in paths)
+        {
+            using (var db = SegmentDb.Open(path))
+            using (var cmd = db.CreateCommand())
+            {
+                if (cmd.Scalar("""
+                    SELECT 1 FROM _segment WHERE
+                      (event_time_min IS NULL OR event_time_min < $p0) OR (observed_time_min IS NULL OR observed_time_min < $p0)
+                    """, day.To) is null)
+                    continue;
+            }
+            foreach (var r in SegmentRows.Read([path], """
+                SELECT key,conversation,step_index,step_type,created_at,at,op FROM step WHERE op != 'gone' ORDER BY seq
+                """))
+            {
+                var key = r.GetString(0);
+                var op = r.GetString(6);
+                var slash = key.LastIndexOf('/');
+                steps.TryGetValue(key, out var prev);
+                var conv = r.Text(1) ?? prev.Conversation ?? (slash > 0 ? key[..slash] : key);
+                var stepIndex = r.Number(2) ?? (prev.Conversation != null ? prev.Index
+                    : slash > 0 && long.TryParse(key.AsSpan(slash + 1), CultureInfo.InvariantCulture, out var parsed) ? parsed : 0);
+                var stepType = r.Text(3) ?? prev.StepType;
+                var rowCreated = r.Number(4);
+                var createdAt = rowCreated ?? prev.CreatedAt;
+                var observedAt = r.GetInt64(5);
+                steps[key] = (conv, stepIndex, stepType, createdAt);
+
+                if (op == "carry") continue;
+                var activityAt = rowCreated ?? observedAt;
+                if (activityAt >= day.From && activityAt < day.To)
+                {
+                    var session = Get("antigravity", conv);
+                    session.Start = Math.Min(session.Start, activityAt);
+                    session.End = Math.Max(session.End, activityAt);
+                }
+                var promptAt = createdAt ?? observedAt;
+                if (stepType == "USER_INPUT" && promptAt >= day.From && promptAt < day.To && inputSteps.Add((conv, stepIndex)))
+                {
+                    var session = Get("antigravity", conv);
+                    session.Start = Math.Min(session.Start, promptAt);
+                    session.End = Math.Max(session.End, promptAt);
+                    session.Prompts++;
+                }
+            }
+        }
     }
 
     internal IEnumerable<DaySession> Fold()
@@ -77,63 +158,112 @@ internal sealed class DayAgents
         }
     }
 
-    internal void ReadMetadata(string source, IEnumerable<DayDatabase> databases)
+    internal void ReadMetadata(string source, IEnumerable<string[]> groups)
     {
-        // Parents may have no event today, or live in another database from the same device.
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        var ids = sessions.Keys.Where(key => key.Source == source).Select(key => key.Id).ToArray();
-        do
+        if (!sessions.Keys.Any(k => k.Source == source)) return;
+        var (schema, kind) = source switch
         {
-            var filter = new JsonArray(ids.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray()).ToJsonString();
-            foreach (var database in databases)
+            "claude" => (ClaudeSchema.Schema, "session"),
+            "codex" => (CodexSchema.Schema, "thread"),
+            _ => (AntigravitySchema.Schema, "conversation")
+        };
+        var spec = schema.Kinds.Single(k => k.Name == kind);
+        var states = groups.SelectMany(paths =>
+        {
+            var live = new Dictionary<string, SegmentState>(StringComparer.Ordinal);
+            var retained = new Dictionary<string, SegmentState>(StringComparer.Ordinal);
+            long? prevSegNo = null;
+            foreach (var path in paths)
             {
-                if (source == "claude")
-                    ReadMetadata(database, source, "sessions", "session_id", "parent_session_id", "current_sessions", ["custom_title", "ai_title"], filter);
-                else
-                    ReadMetadata(database, source, "threads", "thread_id", "parent_thread_id", "current_threads", ["name"], filter);
+                var segNo = SegmentFileName.Parse(Path.GetFileName(path))?.SegmentNo;
+                if (prevSegNo != null && segNo != null && segNo != prevSegNo + 1) live.Clear();
+                prevSegNo = segNo;
+                using var db = SegmentDb.Open(path);
+                ReplayRetainingHistory(db, spec, live, retained);
             }
-            visited.UnionWith(ids);
-            ids = ids.Select(id => sessions.GetValueOrDefault((source, id))?.Parent).OfType<string>()
-                .Where(parent => parent.Length > 0 && !visited.Contains(parent)).Distinct(StringComparer.Ordinal).ToArray();
-        } while (ids.Length > 0);
-    }
-
-    private void ReadMetadata(DayDatabase database, string source, string table, string id, string parent,
-        string view, string[] titleColumns, string filter)
-    {
-        if (!database.Has(table, id)) return;
-        var parentColumn = database.Column(table, parent, "s.");
-        var cwd = source == "codex" ? database.Column(table, "cwd", "s.") : "NULL";
-        var branch = source == "codex" ? database.Column(table, "git_branch", "s.") : "NULL";
-        var hasView = database.Has(view, id);
-        var columns = titleColumns.Select(column => hasView ? database.Column(view, column, "t.") : "NULL").ToArray();
-        var title = source == "claude" ? $"COALESCE({columns[0]},{columns[1]})" : $"NULLIF({columns[0]},'')";
-        var join = hasView ? $"LEFT JOIN {view} t USING({id})" : "";
-        foreach (var row in database.Read($"""
-            SELECT s.{id}, {parentColumn}, {title}, {cwd}, {branch} FROM {table} s {join}
-            WHERE s.{id} IN (SELECT value FROM json_each($ids))
-            """, row => (Id: row.GetString(0), Parent: DayDatabase.Text(row, 1), Title: DayDatabase.Text(row, 2),
-                Cwd: DayDatabase.Text(row, 3), Branch: DayDatabase.Text(row, 4)), ids: filter))
+            return retained;
+        }).ToLookup(p => p.Key, p => p.Value);
+        var pending = new Queue<string>(sessions.Keys.Where(k => k.Source == source).Select(k => k.Id));
+        var visited = new HashSet<string>();
+        while (pending.TryDequeue(out var id))
         {
-            var session = Get(source, row.Id);
-            session.Parent = row.Parent ?? session.Parent;
-            session.Title = row.Title ?? session.Title;
-            session.Cwd = row.Cwd ?? session.Cwd;
-            session.Branch = row.Branch ?? session.Branch;
+            if (!visited.Add(id)) continue;
+            var session = Get(source, id);
+            session.Parent = Field("parent_" + kind);
+            if (session.Parent is { Length: > 0 } parent) pending.Enqueue(parent);
+            switch (source)
+            {
+                case "claude": session.Title = NonEmpty(Field("custom_title")) ?? NonEmpty(Field("ai_title")); break;
+                case "codex":
+                    session.Title = NonEmpty(Field("name"));
+                    session.Cwd = Field("cwd");
+                    session.Branch = Field("git_branch");
+                    break;
+                case "antigravity":
+                    session.Title = NonEmpty(Field("title"));
+                    session.Cwd = Workspace(Field("workspace_uris"));
+                    break;
+            }
+
+            string? Field(string name) => states[id].Where(s => s.Provenance.ContainsKey(name))
+                .MaxBy(s => (s.Provenance[name].At, s.Provenance[name].Seq))?.Values.GetValueOrDefault(name) as string;
         }
     }
 
-    private void ReadEvents(DayDatabase database, string source, string sql)
+    // Retain the last known metadata even after op='gone' (e.g. a deleted Antigravity conversation summary),
+    // so historical days still resolve parent lineage, title and workspace.
+    private static void ReplayRetainingHistory(Microsoft.Data.Sqlite.SqliteConnection db, KindSpec spec,
+        Dictionary<string, SegmentState> live, Dictionary<string, SegmentState> retained)
     {
-        foreach (var row in database.Read(sql, row => (Id: row.GetString(0), At: row.GetInt64(1),
-            Prompt: DayDatabase.Number(row, 2) == 1, Cwd: DayDatabase.Text(row, 3), Branch: DayDatabase.Text(row, 4)), bounded: true))
+        var table = SegmentDb.Identifier(spec.Name);
+        var fields = spec.Fields;
+        var select = string.Join(',', fields.Select(f => SegmentDb.Identifier(f.Name)));
+        var cleared = spec.HasCleared ? ",cleared" : "";
+        var prior = live.Keys.ToHashSet(StringComparer.Ordinal);
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = $"SELECT seq,run,at,key,op,unknown{cleared}{(fields.Count > 0 ? "," + select : "")} FROM {table} ORDER BY seq";
+        using var r = cmd.ExecuteReader();
+        var offset = spec.HasCleared ? 7 : 6;
+        while (r.Read())
         {
-            var session = Get(source, row.Id);
-            session.Start = Math.Min(session.Start, row.At);
-            session.End = Math.Max(session.End, row.At);
-            if (row.Prompt) session.Prompts++;
-            if (row.Cwd is not null && row.At >= session.CwdAt) (session.Cwd, session.CwdAt) = (row.Cwd, row.At);
-            if (row.Branch is not null && row.At >= session.BranchAt) (session.Branch, session.BranchAt) = (row.Branch, row.At);
+            var seq = r.GetInt64(0);
+            var run = r.GetInt64(1);
+            var at = r.GetInt64(2);
+            var key = r.GetString(3);
+            var op = r.GetString(4);
+            if (op == "carry" && prior.Contains(key)) continue;
+            if (op == "gone")
+            {
+                live.Remove(key);
+                continue;
+            }
+            var unknown = SegmentDb.Names(r.Text(5));
+            var clearedNames = spec.HasCleared ? SegmentDb.Names(r.Text(6)) : [];
+            var values = new Dictionary<string, object?>();
+            for (var i = 0; i < fields.Count; i++)
+                if (!r.IsDBNull(offset + i)) values[fields[i].Name] = r.GetValue(offset + i);
+            var next = StatePatch.Apply(live.GetValueOrDefault(key), run, at, seq, values, unknown, clearedNames);
+            live[key] = next;
+            retained[key] = next;
+        }
+    }
+
+    private static string? NonEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
+
+    private static string? Workspace(string? json)
+    {
+        if (string.IsNullOrEmpty(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var array = doc.RootElement;
+            if (array.ValueKind != JsonValueKind.Array || array.GetArrayLength() == 0 || array[0].ValueKind != JsonValueKind.String) return null;
+            var first = array[0].GetString();
+            return Uri.TryCreate(first, UriKind.Absolute, out var uri) && uri.IsFile ? uri.LocalPath : first;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

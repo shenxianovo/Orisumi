@@ -614,7 +614,7 @@ internal sealed partial class MainWindow : Window
         List<string> Logs() => [.. new[] { "err", "out" }.Select(kind => Path.Combine(store, "logs", $"{collector.Name}.{kind}.log"))
             .Where(log => new FileInfo(log) is { Exists: true, Length: > 0 })];
         var openLog = Link("Open Log", $"log:{collector.Name}", false, () => { foreach (var log in Logs()) Open(log); });
-        var data = Path.Combine(store, "observations", collector.Name);
+        var data = Path.Combine(store, "facts", collector.Name);
         var openData = Link("Open Data Folder", $"data:{collector.Name}", false, () => Open(data));
         void Files()
         {

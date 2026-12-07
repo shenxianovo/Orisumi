@@ -360,17 +360,17 @@ public sealed class SegmentStreamWriter : IDisposable
                 }
                 switchedDelete = true;
                 if (!mandatory) cmd.Execute("PRAGMA busy_timeout=3000");
+                try { cmd.Execute("VACUUM"); }
+                catch (SqliteException e) when (e.SqliteErrorCode is 5 or 6)
+                {
+                    // Skip optional compaction when busy; committing sealed_at last avoids concurrent readers seeing sealed_at mid-VACUUM.
+                }
                 old.Transaction(write =>
                 {
                     UpdateSequenceBounds(write);
                     write.Execute("UPDATE _segment SET sealed_at=$p0", now);
                 });
                 committedSeal = true;
-                try { cmd.Execute("VACUUM"); }
-                catch (SqliteException e) when (e.SqliteErrorCode is 5 or 6)
-                {
-                    // Segment is already valid standalone DELETE mode with sealed_at committed; skip optional compaction.
-                }
             }
             Store.SetReadOnly(path, true);
             return true;

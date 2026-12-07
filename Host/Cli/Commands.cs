@@ -27,7 +27,7 @@ internal static partial class Commands
         store.Validators.Add(result =>
         {
             if (result.GetValueOrDefault<string?>() is { } path && !Instance.IsStore(path))
-                result.AddError($"--store 不是 Orisumi 存储（没有 instance.json 或 observations/）：{path}");
+                result.AddError($"--store 不是 Orisumi 存储（没有 instance.json 或 v6 数据目录）：{path}");
         });
         var root = new RootCommand("Orisumi · 采集与查询") { store };
         root.HelpName = "orisumi";
@@ -36,8 +36,10 @@ internal static partial class Commands
         root.Add(CheckCommand.Create(output));
         root.Add(Day.DayCommand.Create(store, output));
 
-        var destination = new Argument<string>("destination") { Description = "观测库快照的目标目录。" };
-        var export = new Command("export", "导出所有观测库的 SQLite 快照。") { destination };
+        root.Add(RulesCommand.Create(store, output));
+
+        var destination = new Argument<string>("destination") { Description = "分段快照的目标目录。" };
+        var export = new Command("export", "导出所有权威数据流的 SQLite 分段快照。") { destination };
         export.SetAction(result => StoreExport.Write(result.GetValue(store) ?? Instance.DefaultRoot(), result.GetRequiredValue(destination), output));
         root.Add(export);
 

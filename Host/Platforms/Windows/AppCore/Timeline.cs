@@ -70,7 +70,7 @@ internal static class Timeline
     // channel rows.
     private static readonly Dictionary<string, string> RunScopes = new()
     {
-        ["macos"] = "foreground", ["windows"] = "foreground", ["browser"] = "browser", ["claude"] = "project_logs", ["codex"] = "import",
+        ["macos"] = "foreground", ["windows"] = "foreground", ["browser"] = "browser", ["claude"] = "project_logs", ["codex"] = "import", ["antigravity"] = "antigravity",
     };
     private static readonly HashSet<string> Availability = ["available", "unavailable", "snapshot_timeout"];
     private static readonly HashSet<string> Gaps = ["delivery_rejected", "reconciliation_changed"];

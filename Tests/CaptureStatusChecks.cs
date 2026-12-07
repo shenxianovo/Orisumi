@@ -13,13 +13,8 @@ using Microsoft.Data.Sqlite;
 using Orisumi.Cli;
 using Orisumi.Desktop;
 using Orisumi.Core;
+using Orisumi.Capture.Segments;
 
-const string RunTables = """
-    CREATE TABLE capture_runs (run_id INTEGER PRIMARY KEY, started_at_utc_ms INTEGER, collector_version TEXT,
-        confirmed_until_utc_ms INTEGER, stopped_at_utc_ms INTEGER, stop_reason TEXT, error TEXT);
-    CREATE TABLE capture_read_failures (event_id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES capture_runs(run_id),
-        observed_at_utc_ms INTEGER NOT NULL, error TEXT NOT NULL, scope TEXT);
-    """;
 var temp = Directory.CreateTempSubdirectory("orisumi-capture-status-");
 try
 {
@@ -34,11 +29,10 @@ try
         Install(store, name);
     // A source whose collector is gone still has this host's history; one known only from another device's
     // copies, or a directory a failed sync left empty, is not a collector here.
-    using (var legacy = OpenDatabase("source_only", "legacy"))
-        Execute(legacy, "CREATE TABLE legacy (value INTEGER)");
+    using (OpenDatabase("source_only", "empty")) { }
     using (var replica = OpenDatabase("replica_only", "replica"))
-        Execute(replica, $"{RunTables}\n{Identity("other-hardware")}");
-    Directory.CreateDirectory(store.Observations("empty_only"));
+        Execute(replica, Remote());
+    Directory.CreateDirectory(Path.Combine(store.FactsRoot, "empty_only"));
 
     var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     var started = now - 600_000;
@@ -46,56 +40,51 @@ try
     using (var older = OpenDatabase("archived", "older"))
         Execute(older, $"""
             PRAGMA journal_mode=WAL;
-            {RunTables}
-            INSERT INTO capture_runs VALUES (8, {started}, NULL, NULL, NULL, NULL, NULL),
+            INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (8, {started}, NULL, NULL, NULL, NULL, NULL),
                 (7, {started - 3}, NULL, NULL, NULL, NULL, NULL), (6, {started - 5}, NULL, NULL, NULL, NULL, NULL),
                 (5, {started - 7}, NULL, NULL, NULL, NULL, NULL), (4, {started - 9}, NULL, NULL, NULL, NULL, NULL),
                 (3, {started - 11}, NULL, NULL, NULL, NULL, NULL);
-            INSERT INTO capture_read_failures VALUES
-                (6, 8, {now - 1000}, 'older recent', 'fixture scope'), (5, 8, {now - 3_660_001}, 'older 1', NULL),
-                (4, 8, {now - 3_660_003}, 'older 2', NULL), (3, 8, {now - 3_660_005}, 'older 3', NULL),
-                (2, 8, {now - 3_660_007}, 'older 4', NULL), (1, 8, {now - 3_660_009}, 'older oldest', NULL);
+            INSERT INTO _coverage(seq,run,start_at,detail,scope,mode,evidence) VALUES
+                (6, 8, {now - 1000}, 'older recent', 'fixture scope', 'read', 'read_failed'), (5, 8, {now - 3_660_001}, 'older 1', 'read', 'read', 'read_failed'),
+                (4, 8, {now - 3_660_003}, 'older 2', 'read', 'read', 'read_failed'), (3, 8, {now - 3_660_005}, 'older 3', 'read', 'read', 'read_failed'),
+                (2, 8, {now - 3_660_007}, 'older 4', 'read', 'read', 'read_failed'), (1, 8, {now - 3_660_009}, 'older oldest', 'read', 'read', 'read_failed');
             """);
-    using (var latest = OpenDatabase("archived", "latest"))
+    using (var latest = OpenDatabase("archived", "latest", segment: 2))
         Execute(latest, $"""
-            {RunTables}
-            INSERT INTO capture_runs VALUES (1, {started}, NULL, NULL, NULL, NULL, NULL),
+            INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, NULL, NULL, NULL),
                 (2, {started}, '0.1.0+recorded', {confirmed}, {now - 1000}, 'failed', 'fixture error'),
                 (3, {started - 2}, NULL, NULL, NULL, NULL, NULL), (4, {started - 4}, NULL, NULL, NULL, NULL, NULL),
                 (5, {started - 6}, NULL, NULL, NULL, NULL, NULL), (6, {started - 8}, NULL, NULL, NULL, NULL, NULL);
-            INSERT INTO capture_read_failures VALUES
-                (6, 2, {now - 1000}, 'latest recent', NULL), (5, 2, {now - 3_660_000}, 'latest 1', NULL),
-                (4, 2, {now - 3_660_000}, 'latest 2', NULL), (3, 2, {now - 3_660_004}, 'latest 3', NULL),
-                (2, 2, {now - 3_660_006}, 'latest 4', NULL), (1, 2, {now - 3_660_008}, 'latest 5', NULL);
+            INSERT INTO _coverage(seq,run,start_at,detail,scope,mode,evidence) VALUES
+                (6, 2, {now - 1000}, 'latest recent', 'read', 'read', 'read_failed'), (5, 2, {now - 3_660_000}, 'latest 1', 'read', 'read', 'read_failed'),
+                (4, 2, {now - 3_660_000}, 'latest 2', 'read', 'read', 'read_failed'), (3, 2, {now - 3_660_004}, 'latest 3', 'read', 'read', 'read_failed'),
+                (2, 2, {now - 3_660_006}, 'latest 4', 'read', 'read', 'read_failed'), (1, 2, {now - 3_660_008}, 'latest 5', 'read', 'read', 'read_failed');
             """);
-    using (var unrelated = OpenDatabase("archived", "unrelated"))
-        Execute(unrelated, $"CREATE TABLE capture_read_failures (observed_at_utc_ms INTEGER); INSERT INTO capture_read_failures VALUES ({now});");
+    // The archived stream's earlier segment contains an unfinished copy of the same run.
+    using (var previous = OpenDatabase("archived", "latest", segment: 1))
+        Execute(previous, $"INSERT INTO _runs(run,started_at,collector_version) VALUES(2,{started},'0.1.0+recorded')");
     using (var stale = OpenDatabase("signaled", "stale"))
         Execute(stale, $"""
-            {RunTables}
-            INSERT INTO capture_runs VALUES (1, {started}, NULL, NULL, NULL, NULL, NULL);
-            INSERT INTO capture_read_failures VALUES (1, 1, {now - 1000}, 'stale read', NULL);
+            INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, NULL, NULL, NULL);
+            INSERT INTO _coverage(seq,run,start_at,detail,scope,mode,evidence) VALUES (1, 1, {now - 1000}, 'stale read', 'read', 'read', 'read_failed');
             """);
     using (var failed = OpenDatabase("unloaded", "failed"))
         Execute(failed, $"""
-            {RunTables}
-            INSERT INTO capture_runs VALUES (1, {started}, NULL, NULL, {now - 1000}, 'failed', 'failed before unloading');
+            INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, {now - 1000}, 'failed', 'failed before unloading');
             """);
     // A copy from another Mac with a newer failed run must not stand in for the collector here.
     using (var copied = OpenDatabase("collecting", "copied"))
         Execute(copied, $"""
-            {RunTables}
-            {Identity("other-hardware")}
-            INSERT INTO capture_runs VALUES (1, {now - 2000}, NULL, NULL, {now - 1000}, 'failed', 'copied failure');
-            INSERT INTO capture_read_failures VALUES (1, 1, {now - 1000}, 'copied read', NULL);
+            {Remote()};
+            INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {now - 2000}, NULL, NULL, {now - 1000}, 'failed', 'copied failure');
+            INSERT INTO _coverage(seq,run,start_at,detail,scope,mode,evidence) VALUES (1, 1, {now - 1000}, 'copied read', 'read', 'read', 'read_failed');
             """);
     using var live = OpenDatabase("collecting", "live");
     Execute(live, $"""
         PRAGMA journal_mode=WAL;
         PRAGMA wal_autocheckpoint=0;
-        {RunTables}
-        {Identity(HostIdentity.Read().HardwareUuid)}
-        INSERT INTO capture_runs VALUES (1, {started}, '0.2.0+fixture', {confirmed}, NULL, NULL, NULL);
+        INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, '0.2.0+fixture', {confirmed}, NULL, NULL, NULL);
+        INSERT INTO _coverage(seq,run,start_at,detail,scope,mode,evidence) VALUES (1, 1, {now + 3_600_000}, 'future rollback', 'read', 'read', 'read_failed');
         """);
 
     using var output = new StringWriter();
@@ -103,7 +92,7 @@ try
         current => new StatusJobs(current.Name == "test_status"),
         _ => throw new Exception("Status requested installation services")), output, baseDirectory);
     var queries = Commands.Create(null, output, baseDirectory);
-    Check(queries.Subcommands.Select(c => c.Name).Order().SequenceEqual(["capture", "check", "day", "describe", "export"]) &&
+    Check(queries.Subcommands.Select(c => c.Name).Order().SequenceEqual(["capture", "check", "day", "describe", "export", "rules"]) &&
         queries.Subcommands.Single(c => c.Name == "capture").Subcommands.Select(c => c.Name).SequenceEqual(["coverage"]),
         "a desktop without supervision exposes the available query commands");
     var before = Entries(store.Root);
@@ -165,7 +154,7 @@ try
     CheckProperties(run, runProperties);
     var recentRuns = collectors[0].GetProperty("recent_runs").EnumerateArray().ToArray();
     Check(recentRuns.Select(item => (item.GetProperty("database").GetString(), item.GetProperty("run_id").GetInt64()))
-        .SequenceEqual([("latest", 2L), ("latest", 1L), ("older", 8L), ("latest", 3L), ("older", 7L)]),
+        .SequenceEqual([(Id("latest"), 2L), (Id("latest"), 1L), (Id("older"), 8L), (Id("latest"), 3L), (Id("older"), 7L)]),
         "five newest runs merge both databases with database order then descending local IDs on ties");
     CheckProperties(recentRuns[0], [.. runProperties, "database"]);
     Check(runProperties.All(field => JsonElement.DeepEquals(run.GetProperty(field), recentRuns[0].GetProperty(field))),
@@ -173,18 +162,20 @@ try
 
     var recentFailures = collectors[0].GetProperty("recent_read_failures").EnumerateArray().ToArray();
     Check(recentFailures.Select(item => (item.GetProperty("database").GetString(), item.GetProperty("error").GetString()))
-        .SequenceEqual([("latest", "latest recent"), ("older", "older recent"), ("latest", "latest 1"), ("latest", "latest 2"),
-            ("older", "older 1"), ("older", "older 2"), ("latest", "latest 3"), ("older", "older 3"), ("latest", "latest 4"), ("older", "older 4")]),
+        .SequenceEqual([(Id("latest"), "latest recent"), (Id("older"), "older recent"), (Id("latest"), "latest 1"), (Id("latest"), "latest 2"),
+            (Id("older"), "older 1"), (Id("older"), "older 2"), (Id("latest"), "latest 3"), (Id("older"), "older 3"), (Id("latest"), "latest 4"), (Id("older"), "older 4")]),
         "ten newest read failures merge both databases and include earlier than one hour");
     CheckProperties(recentFailures[0], "observed_at_utc_ms", "run_id", "scope", "error", "database");
     Check(recentFailures[0].GetProperty("observed_at_utc_ms").GetInt64() == now - 1000 &&
-        recentFailures[0].GetProperty("run_id").GetInt64() == 2 && recentFailures[0].GetProperty("scope").ValueKind == JsonValueKind.Null &&
+        recentFailures[0].GetProperty("run_id").GetInt64() == 2 && recentFailures[0].GetProperty("scope").GetString() == "read" &&
         recentFailures[1].GetProperty("run_id").GetInt64() == 8 && recentFailures[1].GetProperty("scope").GetString() == "fixture scope",
         "read failures include their timestamps, run IDs and nullable scopes");
     Check(collectors[5].GetProperty("recent_runs").GetArrayLength() == 0 &&
         collectors[5].GetProperty("recent_read_failures").GetArrayLength() == 0, "empty histories serialize as arrays");
-    Check(collectors[1].GetProperty("recent_runs").EnumerateArray().All(item => item.GetProperty("database").GetString() == "live") &&
-        collectors[1].GetProperty("recent_read_failures").GetArrayLength() == 0, "copies from other hardware are not this host's history");
+    Check(collectors[1].GetProperty("recent_runs").EnumerateArray().All(item => item.GetProperty("database").GetString() == Id("live")) &&
+        collectors[1].GetProperty("read_failures_last_hour").GetInt64() == 0 &&
+        collectors[1].GetProperty("recent_read_failures").GetArrayLength() == 1,
+        "copies from other hardware are excluded and future rollback failures are not counted in last hour");
     CheckHealth(collectors[0], "attention", "not_installed", "run_failed");
     CheckHealth(collectors[1], "ok");
     CheckHealth(collectors[2], "attention", "not_installed", "not_running");
@@ -206,14 +197,13 @@ try
     Install(overallStore, "collecting");
     using var healthyRun = OpenDatabase("collecting", "healthy", overallStore);
     Execute(healthyRun, $"""
-        {RunTables}
-        INSERT INTO capture_runs VALUES (1, {started}, NULL, NULL, {started + 10_000}, 'completed', NULL);
+        INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, {started + 10_000}, 'completed', NULL);
         """);
     await CheckOverall("attention", 3);
     Directory.Delete(overallStore.Collector("unloaded"), recursive: true);
     Directory.Delete(overallStore.Collector("another_unloaded"), recursive: true);
     await CheckOverall("ok", 1);
-    Execute(healthyRun, $"INSERT INTO capture_runs VALUES (2, {now - 60_000}, NULL, {started}, NULL, NULL, NULL)");
+    Execute(healthyRun, $"INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (2, {now - 60_000}, NULL, {started}, NULL, NULL, NULL)");
     await CheckOverall("ok", 1);
     Console.WriteLine("PASS: empty, stopped, mixed and healthy stores, including completed runs and fresh starts");
 
@@ -256,15 +246,18 @@ try
                 .SequenceEqual(problems)), $"overall health is {health} with {count} collectors and problems [{string.Join(", ", problems ?? [])}]");
     }
 
-    SqliteConnection OpenDatabase(string source, string name, Store? destination = null)
+    SqliteConnection OpenDatabase(string source, string name, Store? destination = null, int segment = 1)
     {
-        var directory = (destination ?? store).Observations(source);
-        Directory.CreateDirectory(directory);
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = Path.Combine(directory, name + ".sqlite"), Pooling = false,
-        }.ToString());
+        var target = destination ?? store;
+        var path = target.SegmentFile("facts", source, Id(name), new(segment, new(2026, 1, 1)));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string seed;
+        using (var template = new SegmentStreamWriter(Path.Combine(temp.FullName, "seed"), new("facts", source, []), "fixture"))
+            seed = template.CurrentPath;
+        File.Copy(seed, path);
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
         connection.Open();
+        Execute(connection, $"UPDATE _segment SET stream_id='{Id(name)}', segment_no={segment}; DELETE FROM _runs");
         return connection;
     }
 
@@ -295,11 +288,9 @@ static void CheckHealth(JsonElement collector, string health, params string[] pr
         $"{name} has expected problem codes in order");
 }
 
-static string Identity(string? hardwareUuid) => $"""
-    CREATE TABLE database_identity (singleton INTEGER PRIMARY KEY, database_id TEXT, created_at_utc_ms INTEGER,
-        platform TEXT, hardware_uuid TEXT);
-    INSERT INTO database_identity VALUES (1, '{new string('0', 32)}', 0, '{Platforms.Current}', {(hardwareUuid is null ? "NULL" : $"'{hardwareUuid}'")});
-    """;
+static string Remote() => $"UPDATE _segment SET platform='{(Platforms.Current == "macos" ? "windows" : "macos")}', hardware_uuid='other-hardware'";
+
+static string Id(string name) => Convert.ToHexStringLower(System.Text.Encoding.UTF8.GetBytes(name)).PadRight(32, '0');
 
 static void Execute(SqliteConnection db, string sql)
 {

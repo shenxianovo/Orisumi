@@ -1,0 +1,101 @@
+using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Segments;
+using Orisumi.Capture.Storage;
+using Orisumi.Core;
+
+namespace Orisumi.Cli;
+
+internal sealed record FactStream(string Id, string[] Paths, DatabaseHost Host, string[] Missing)
+{
+    internal sealed record Run(long Id, long Start, string? Version, long? Confirmed, long? Stop, string? Reason, string? Error, string? Config);
+
+    internal Dictionary<long, Run> Runs()
+    {
+        var runs = new Dictionary<long, Run>();
+        foreach (var r in SegmentRows.Read(Paths, """
+            SELECT run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error,config_json FROM _runs ORDER BY run
+            """))
+        {
+            var id = r.GetInt64(0);
+            runs.TryGetValue(id, out var previous);
+            var confirmed = (previous?.Confirmed, r.Number(3)) switch
+            {
+                (long a, long b) => Math.Max(a, b),
+                (long a, null) => a,
+                (null, long b) => b,
+                _ => (long?)null
+            };
+            runs[id] = new(id, previous?.Start ?? r.GetInt64(1), previous?.Version ?? r.Text(2),
+                confirmed, r.Number(4) ?? previous?.Stop, r.Text(5) ?? previous?.Reason,
+                r.Text(6) ?? previous?.Error, r.Text(7) ?? previous?.Config);
+        }
+        return runs;
+    }
+
+    internal static IEnumerable<FactStream> Read(Store store, string source)
+    {
+        foreach (var stream in store.FactStreams(source))
+        {
+            var segments = store.LatestSegments("facts", source, stream);
+            if (segments.Count == 0) continue;
+            var present = segments.Select(s => s.File.SegmentNo).ToHashSet();
+            var maxSeg = segments[^1].File.SegmentNo;
+            var missing = new List<string>();
+            for (var n = 1; n <= maxSeg; n++)
+                if (!present.Contains(n)) missing.Add($"segment {n:D6}");
+
+            DatabaseHost? host = null;
+            var paths = new string[segments.Count];
+            for (var i = 0; i < segments.Count; i++)
+            {
+                var (path, file) = segments[i];
+                var segHost = ReadHost(path, source, stream, file);
+                if (host is null) host = segHost;
+                else if (segHost != host)
+                    throw new InvalidDataException($"流 {source}/{stream} 的分段主机身份不一致：{path}");
+                paths[i] = path;
+            }
+            yield return new(stream, paths, host!, missing.ToArray());
+        }
+    }
+
+    private static DatabaseHost ReadHost(string path, string source, string stream, SegmentFileName file)
+    {
+        try
+        {
+            using var db = SegmentDb.Open(path);
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = """
+                SELECT category,source,stream_id,segment_no,revision,platform,hardware_uuid,machine_guid
+                FROM _segment WHERE (SELECT count(*) FROM _segment)=1
+                """;
+            using var row = cmd.ExecuteReader();
+            if (!row.Read() || row.GetString(0) != "facts" || row.GetString(1) != source ||
+                row.GetString(2) != stream || row.GetInt64(3) != file.SegmentNo || row.GetInt64(4) != file.Revision)
+                throw new InvalidDataException($"流 {source}/{stream} 的分段路径与 _segment 不符：{path}");
+            return new(row.Text(5), row.Text(6), row.Text(7));
+        }
+        catch (SqliteException e)
+        {
+            throw new InvalidDataException($"无法读取流 {source}/{stream} 的分段 {path}：{e.Message}", e);
+        }
+    }
+}
+
+internal static class SegmentRows
+{
+    // Consume each row before advancing the reader. Only one segment is opened at a time.
+    internal static IEnumerable<SqliteDataReader> Read(IEnumerable<string> paths, string sql, long? from = null, long? to = null)
+    {
+        foreach (var path in paths)
+        {
+            using var db = SegmentDb.Open(path);
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = sql;
+            if (from.HasValue) cmd.Parameters.AddWithValue("$from", from.Value);
+            if (to.HasValue) cmd.Parameters.AddWithValue("$to", to.Value);
+            using var row = cmd.ExecuteReader();
+            while (row.Read()) yield return row;
+        }
+    }
+}

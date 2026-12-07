@@ -1,220 +1,164 @@
 #:project ../Host/Cli/Orisumi.Cli.csproj
 #:property AssemblyName=ExportChecks
 #:property PublishAot=false
-#:property JsonSerializerIsReflectionEnabledByDefault=true
 
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Schemas;
+using Orisumi.Capture.Segments;
 using Orisumi.Cli;
 using Orisumi.Core;
 
 var temp = Directory.CreateTempSubdirectory("orisumi-export-");
 try
 {
-    var store = new Store(Path.Combine(temp.FullName, "store"));
-    var destination = new Store(store.Root + "-user's snapshots");
-    (string Source, string Id, string Value)[] fixtures =
-    [
-        ("claude", Guid.NewGuid().ToString("N"), "claude current"),
-        ("claude", Guid.NewGuid().ToString("N"), "claude older"),
-        ("codex", Guid.NewGuid().ToString("N"), "codex current"),
-        ("codex", Guid.NewGuid().ToString("N"), "codex older"),
-        ("other-device-only", Guid.NewGuid().ToString("N"), "copied from another device"),
-    ];
-    foreach (var (source, id, value) in fixtures)
+    var store = new Store(Path.Combine(temp.FullName, "source"));
+    var target = new Store(Path.Combine(temp.FullName, "snapshot's 中文"));
+    long now = 0;
+    string sealedPath, hotPath;
+    using (var writer = new SegmentStreamWriter(store.Root, BrowserSchema.Schema, "fixture", clockUtcMs: () => now))
     {
-        CreateDatabase(Database(store, source, id), id, value);
+        writer.Run(r => r.WriteCoverage("tabs", "notify", now, now, "before"));
+        sealedPath = writer.CurrentPath;
+        now = new DateTimeOffset(1970, 2, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        writer.Run(r => r.WriteCoverage("tabs", "notify", now, now, "after"));
+        hotPath = writer.CurrentPath;
     }
-    var current = Directory.CreateDirectory(Path.Combine(store.State, "current"));
-    foreach (var (source, id, _) in fixtures.Where((_, index) => index is 0 or 2))
+    using (var statements = new SegmentStreamWriter(store.Root, StatementsSchema.Schema, "fixture"))
+        statements.Run(r => r.WriteState("statement", "k", "set", now, "cli", new Dictionary<string, object?> { ["body_json"] = "123" }));
+    using (var reading = new SegmentStreamWriter(store.Root, new("readings", "digest", []), "fixture"))
+        reading.Run(r => r.WriteCoverage("digest", "analysis", now, now, "computed"));
+
+    // Only the highest revision is authoritative, even when a superseded copy is unreadable.
+    var coldName = SegmentFileName.Parse(Path.GetFileName(sealedPath))!.Value;
+    var revision = Path.Combine(Path.GetDirectoryName(sealedPath)!, new SegmentFileName(coldName.SegmentNo, coldName.Month, 2).ToString());
+    File.Copy(sealedPath, revision);
+    Store.SetReadOnly(revision, false);
+    using (var db = Open(revision)) Sql(db, "UPDATE _segment SET revision=2");
+    Store.SetReadOnly(revision, true);
+    Store.SetReadOnly(sealedPath, false);
+    File.WriteAllText(sealedPath, "superseded");
+    sealedPath = revision;
+
+    var sealedHash = Hash(sealedPath);
+    using var live = Open(hotPath);
+    Sql(live, "PRAGMA wal_autocheckpoint=0");
+    Sql(live, "PRAGMA wal_checkpoint(TRUNCATE)");
+    var hotHash = Hash(hotPath);
+    Sql(live, "INSERT INTO _progress VALUES ('in-wal','123')");
+    Check(Hash(hotPath) == hotHash && new FileInfo(hotPath + "-wal").Length > 0, "fixture has uncheckpointed WAL");
+    var rows = Export(0);
+    Check(rows.Length == 4 && rows.Select(row => Text(row, "category")).Distinct().SequenceEqual(["facts", "statements", "readings"]),
+        "all authoritative stream categories exported");
+    foreach (var r in rows)
     {
-        File.WriteAllText(Path.Combine(current.FullName, source + ".json"), JsonSerializer.Serialize(new { databaseId = id, platform = Platforms.Current }));
-        Check(store.CurrentDatabase(source) == Database(store, source, id), source + " current database fixture");
+        var file = FilePath(target, r);
+        Check(Text(r, "status") == "exported" && r.GetProperty("detail").ValueKind == JsonValueKind.Null &&
+            r.GetProperty("bytes").GetInt64() == new FileInfo(file).Length, "report matches exported file");
+        using var db = Open(file, SqliteOpenMode.ReadOnly);
+        Check(Sql(db, "PRAGMA integrity_check") is "ok" && Sql(db, "PRAGMA journal_mode") is "delete", "standalone copy");
     }
-    var log = Directory.CreateDirectory(store.Logs);
-    File.WriteAllText(Path.Combine(log.FullName, "capture.log"), "log fixture");
+    var coldCopy = Path.Combine(target.Root, Path.GetRelativePath(store.Root, sealedPath));
+    var hotCopy = Path.Combine(target.Root, Path.GetRelativePath(store.Root, hotPath));
+    Check(Hash(coldCopy) == sealedHash && new FileInfo(coldCopy).IsReadOnly, "sealed bytes and read-only mode");
+    using (var db = Open(hotCopy)) Check(Sql(db, "SELECT value_json FROM _progress WHERE scope='in-wal'") is "123", "WAL snapshot");
+    var backup = new Store(Path.Combine(store.Root, "backups", "fixture"));
+    StoreExport.Backup(store, backup, default);
+    Check(backup.AllSegmentStreams().Count() == 3 && rows.All(r => File.Exists(FilePath(backup, r))), "backup includes every stream");
+    Sql(live, "UPDATE _progress SET value_json='456' WHERE scope='in-wal'");
+    Export(0);
+    using (var db = Open(hotCopy)) Check(Sql(db, "SELECT value_json FROM _progress WHERE scope='in-wal'") is "456", "atomic refresh");
 
-    var (liveSource, liveId, liveValue) = fixtures[0];
-    var livePath = Database(store, liveSource, liveId);
-    var liveCopy = Database(destination, liveSource, liveId);
-    using var writer = Open(livePath, SqliteOpenMode.ReadWrite);
-    Check(Execute(writer, "PRAGMA journal_mode=WAL") is "wal", "writer WAL fixture");
-    Execute(writer, "PRAGMA wal_autocheckpoint=0");
-    Execute(writer, "PRAGMA wal_checkpoint(TRUNCATE)");
-    var main = Hash(livePath);
-    Execute(writer, "INSERT INTO observations VALUES ('only in WAL')");
-    Check(File.Exists(livePath + "-wal") && new FileInfo(livePath + "-wal").Length > 0 && Hash(livePath) == main,
-        "committed row is still in WAL");
-
-    var before = SourceHashes();
-    using (var report = Export(0))
+    var link = Path.Combine(temp.FullName, "link");
+    Directory.CreateSymbolicLink(link, store.Root);
+    foreach (var path in new[] { store.Root, Path.Combine(store.Root, "inside"), Path.Combine(link, "inside") })
     {
-        Check(report.RootElement.GetProperty("store").GetString() == store.Root &&
-            report.RootElement.GetProperty("destination").GetString() == destination.Root, "report identifies source and target stores");
-        var rows = ReportRows(report);
-        Check(rows.Length == fixtures.Length, "reports every fixture database");
-        foreach (var (source, id, value) in fixtures)
-        {
-            var copy = Database(destination, source, id);
-            var row = Result(rows, source, id, "exported");
-            Check(row.GetProperty("bytes").GetInt64() == new FileInfo(copy).Length && row.GetProperty("detail").ValueKind == JsonValueKind.Null,
-                "export reports the snapshot size");
-            var values = id == liveId ? value + ",only in WAL" : value;
-            CheckSnapshot(copy, id, values);
-        }
-    }
-    Check(Directory.GetFiles(destination.Root, "*", SearchOption.AllDirectories).Length == fixtures.Length &&
-        Directory.GetDirectories(destination.Root).SequenceEqual([Path.Combine(destination.Root, "observations")]),
-        "only the observation snapshots are exported");
-    Check(SourceHashes().SequenceEqual(before), "first export changed a source database");
-    Console.WriteLine("PASS: current and older databases, uncheckpointed WAL rows and a copied source without a collector");
-
-    Execute(writer, "INSERT INTO observations VALUES ('later row')");
-    Check(Hash(livePath) == main, "later row is still in WAL");
-    var partial = liveCopy + ".partial";
-    File.WriteAllText(partial, "interrupted snapshot");
-    File.WriteAllText(partial + "-journal", "interrupted journal");
-    using (var report = Export(0))
-        Result(ReportRows(report), liveSource, liveId, "exported");
-    CheckSnapshot(liveCopy, liveId, liveValue + ",only in WAL,later row");
-    Check(!File.Exists(partial) && !File.Exists(partial + "-journal"), "stale partial files are removed");
-    Check(SourceHashes().SequenceEqual(before), "re-export changed a source database");
-    Console.WriteLine("PASS: re-export replaces the snapshot and stale partial, leaves a standalone DELETE-mode file and preserves source hashes");
-
-    var beforePaths = Directory.GetFileSystemEntries(store.Root, "*", SearchOption.AllDirectories).Order().ToArray();
-    var alias = Path.Combine(temp.FullName, "store alias");
-    Directory.CreateSymbolicLink(alias, store.Root);
-    foreach (var refused in new[] { store.Root + Path.DirectorySeparatorChar, Path.Combine(store.Root, "new", "inside"), Path.Combine(alias, "inside") })
-    {
-        using var output = new StringWriter();
-        try
-        {
-            StoreExport.Write(store.Root, refused, output);
-            throw new Exception("export accepted a destination inside the store");
-        }
+        try { StoreExport.Write(store.Root, path, TextWriter.Null); throw new Exception("destination inside store accepted"); }
         catch (ArgumentException) { }
-        Check(output.ToString().Length == 0, "refused export emitted a report");
     }
-    Check(Directory.GetFileSystemEntries(store.Root, "*", SearchOption.AllDirectories).Order().SequenceEqual(beforePaths) &&
-        SourceHashes().SequenceEqual(before), "refused exports left the source tree unchanged");
-    Console.WriteLine("PASS: destination equal to, inside or symlinked into the source store is refused before writing");
+    Directory.Delete(link);
+    Check(!Directory.Exists(Path.Combine(store.Root, "inside")), "inside-store paths refused before creation");
+    var empty = new Store(Path.Combine(temp.FullName, "empty"));
+    Directory.CreateDirectory(empty.FactsRoot);
+    Check(StoreExport.Write(empty.Root, empty.Root + "-copy", TextWriter.Null) == 0 && Instance.IsStore(empty.Root + "-copy"), "empty store export");
 
-    var emptyStore = Instance.Create(Path.Combine(temp.FullName, "empty store"), "test_export").Store;
-    var emptyExport = Path.Combine(temp.FullName, "empty export");
-    using (var output = new StringWriter())
-        Check(StoreExport.Write(emptyStore.Root, emptyExport, output) == 0 && Instance.IsStore(emptyExport),
-            "exporting a store with no databases still makes a store");
-    Console.WriteLine("PASS: an empty export is a store");
-
-    var empty = Guid.NewGuid().ToString("N");
-    using (File.Create(Database(store, "claude", empty))) { }
-    var missingRow = Guid.NewGuid().ToString("N");
-    using (var db = Open(Database(store, "claude", missingRow), SqliteOpenMode.ReadWriteCreate))
-        Execute(db, "CREATE TABLE database_identity(database_id TEXT NOT NULL)");
-    var mismatch = Guid.NewGuid().ToString("N");
-    CreateDatabase(Database(store, "claude", mismatch), Guid.NewGuid().ToString("N"), "wrong identity");
-    var unchanged = Hash(Database(store, "claude", mismatch));
-    using (var report = Export(1))
+    var fileName = SegmentFileName.Parse(Path.GetFileName(hotPath))!.Value;
+    string Fixture(char c)
     {
-        var rows = ReportRows(report);
-        Result(rows, "claude", empty, "skipped");
-        Result(rows, "claude", missingRow, "skipped");
-        Result(rows, "claude", mismatch, "failed");
-        Check(rows.Count(row => row.GetProperty("status").GetString() == "exported") == fixtures.Length, "valid databases still export");
+        var path = store.SegmentFile("facts", "browser", new string(c, 32), fileName);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        return path;
     }
-    Check(new[] { empty, missingRow, mismatch }.All(id => !File.Exists(Database(destination, "claude", id))),
-        "invalid or incomplete databases do not produce a snapshot");
-    Check(Hash(Database(store, "claude", mismatch)) == unchanged && SourceHashes().SequenceEqual(before), "mixed result changed a source database");
-    Console.WriteLine("PASS: missing identities are skipped, a source identity mismatch fails, and other databases still export");
+    var corrupt = Fixture('a');
+    File.WriteAllText(corrupt, "invalid sqlite");
+    var mismatch = Fixture('b');
+    File.Copy(hotCopy, mismatch);
+    var before = (Hash(corrupt), Hash(mismatch));
+    rows = Export(1);
+    var failed = rows.Where(r => Text(r, "status") == "failed").ToArray();
+    Check(failed.Length == 2 && failed.All(r => !File.Exists(FilePath(target, r)) && Text(r, "detail")?.Length > 0),
+        "invalid and mismatched sources each report failure and leave no snapshot");
+    Check(!Directory.EnumerateFiles(target.Root, "*.partial*", SearchOption.AllDirectories).Any() &&
+        (Hash(corrupt), Hash(mismatch)) == before && Hash(sealedPath) == sealedHash && Hash(hotPath) == hotHash, "source bytes preserved");
 
-    var (otherSource, otherId, _) = fixtures[2];
-    var conflict = Database(destination, otherSource, otherId);
-    using (var db = Open(conflict, SqliteOpenMode.ReadWrite))
-        Execute(db, $"UPDATE database_identity SET database_id='{Guid.NewGuid():N}'");
-    var original = Hash(conflict);
-    var blocked = Database(destination, fixtures[3].Source, fixtures[3].Id);
-    File.Delete(blocked);
-    Directory.CreateDirectory(blocked);
-    using (var report = Export(1))
+    // Contract-corrupt segment (dangling FK where PRAGMA integrity_check is still 'ok') must fail and preserve existing target.
+    var prevTargetHash = Hash(hotCopy);
+    using (var fk = Open(hotPath))
     {
-        var rows = ReportRows(report);
-        Result(rows, otherSource, otherId, "failed");
-        Result(rows, fixtures[3].Source, fixtures[3].Id, "failed");
-        Result(rows, liveSource, liveId, "exported");
+        Sql(fk, "PRAGMA foreign_keys=OFF; INSERT INTO _coverage(seq,run,scope,mode,start_at,end_at,evidence,detail) VALUES(999999,9999,'tabs','read',1,1,'read_failed','dangling');");
     }
-    Check(Hash(conflict) == original && !File.Exists(blocked + ".partial"), "bad destination identity or failed rename must preserve the final path and remove the partial");
-    Console.WriteLine("PASS: a conflicting destination is preserved and a failed publish removes its partial file");
+    var fkRows = Export(1);
+    Check(fkRows.Single(r => Text(r, "segment") == Path.GetFileName(hotPath) && Text(r, "stream_id") == Path.GetFileName(Path.GetDirectoryName(hotPath)))
+        .GetProperty("status").GetString() == "failed" && Hash(hotCopy) == prevTargetHash,
+        "contract-corrupt segment rejected by SegmentChecker without overwriting valid target");
 
-    JsonDocument Export(int expectedCode)
+    // Target directory symlink pointing back into source store must be refused.
+    var parentOut = Path.Combine(temp.FullName, "outer");
+    var liveInOuter = new Store(Path.Combine(parentOut, "live"));
+    using (var w = new SegmentStreamWriter(liveInOuter.Root, BrowserSchema.Schema, "fixture"))
+        w.Run(r => r.WriteCoverage("tabs", "notify", now, now, "ok"));
+    var liveSeg = liveInOuter.LatestSegments("facts", "browser", liveInOuter.FactStreams("browser").Single()).Single().Path;
+    var liveSegHash = Hash(liveSeg);
+    Directory.CreateSymbolicLink(Path.Combine(parentOut, "facts"), liveInOuter.FactsRoot);
+    using (var symOut = new StringWriter())
+        Check(StoreExport.Write(liveInOuter.Root, parentOut, symOut) == 1 && Hash(liveSeg) == liveSegHash,
+            "symlinked target directory pointing into source store is refused");
+
+    // Unmigrated v5 observations/ database must be refused rather than silently exporting 0 segments.
+    var v5Store = new Store(Path.Combine(temp.FullName, "v5-legacy"));
+    Directory.CreateDirectory(Path.Combine(v5Store.Root, "observations", "macos"));
+    File.WriteAllText(Path.Combine(v5Store.Root, "observations", "macos", "old.sqlite"), "v5");
+    try { StoreExport.Write(v5Store.Root, Path.Combine(temp.FullName, "v5-out"), TextWriter.Null); throw new Exception("accepted unmigrated v5 store"); }
+    catch (InvalidDataException) { }
+
+    Console.WriteLine("PASS: v6 hot WAL, sealed bytes, all categories, atomic refresh, backup, contract/symlink/v5 refusals");
+
+    JsonElement[] Export(int expected)
     {
         using var output = new StringWriter();
-        var code = StoreExport.Write(store.Root, destination.Root, output);
-        Check(code == expectedCode, $"expected export exit {expectedCode}, got {code}: {output}");
-        return JsonDocument.Parse(output.ToString());
+        Check(StoreExport.Write(store.Root, target.Root, output) == expected, output.ToString());
+        using var doc = JsonDocument.Parse(output.ToString());
+        Check(Text(doc.RootElement, "store") == store.Root && Text(doc.RootElement, "destination") == target.Root, "report identifies stores");
+        return doc.RootElement.GetProperty("segments").EnumerateArray().Select(r => r.Clone()).ToArray();
     }
-
-    string[] SourceHashes() => fixtures.Select(fixture => Hash(Database(store, fixture.Source, fixture.Id))).ToArray();
 }
-finally { temp.Delete(recursive: true); }
+finally { DirectoryPaths.DeleteTreeWithSegments(temp); }
 
-static JsonElement[] ReportRows(JsonDocument report) => report.RootElement.GetProperty("databases").EnumerateArray().ToArray();
-
-static JsonElement Result(JsonElement[] rows, string source, string id, string status)
-{
-    var row = rows.Single(row => row.GetProperty("source").GetString() == source && row.GetProperty("database").GetString() == id);
-    Check(row.GetProperty("status").GetString() == status, row.ToString());
-    if (status != "exported")
-        Check(row.GetProperty("bytes").ValueKind == JsonValueKind.Null && !string.IsNullOrWhiteSpace(row.GetProperty("detail").GetString()), row.ToString());
-    return row;
-}
-
-static void CheckSnapshot(string path, string id, string values)
-{
-    using (var copy = Open(path, SqliteOpenMode.ReadOnly))
-    {
-        Check(Execute(copy, "SELECT database_id FROM database_identity") as string == id, "snapshot identity differs");
-        Check(Execute(copy, "SELECT group_concat(value, ',') FROM (SELECT value FROM observations ORDER BY rowid)") as string == values,
-            "snapshot rows differ");
-        Check(Execute(copy, "PRAGMA journal_mode") is "delete", "snapshot journal mode");
-    }
-    Check(!File.Exists(path + "-wal") && !File.Exists(path + "-shm"), "snapshot has WAL sidecars");
-}
-
-static void CreateDatabase(string path, string id, string value)
-{
-    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-    using var db = Open(path, SqliteOpenMode.ReadWriteCreate);
-    using var command = db.CreateCommand();
-    command.CommandText = """
-        CREATE TABLE database_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), database_id TEXT NOT NULL);
-        INSERT INTO database_identity VALUES (1, $id);
-        CREATE TABLE observations(value TEXT NOT NULL);
-        INSERT INTO observations VALUES ($value);
-        """;
-    command.Parameters.AddWithValue("$id", id);
-    command.Parameters.AddWithValue("$value", value);
-    command.ExecuteNonQuery();
-}
-
-static SqliteConnection Open(string path, SqliteOpenMode mode)
+static string FilePath(Store store, JsonElement row) => store.SegmentFile(Text(row, "category")!, Text(row, "source")!,
+    Text(row, "stream_id")!, SegmentFileName.Parse(Text(row, "segment")!)!.Value);
+static string? Text(JsonElement row, string name) => row.GetProperty(name).GetString();
+static SqliteConnection Open(string path, SqliteOpenMode mode = SqliteOpenMode.ReadWrite)
 {
     var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = mode, Pooling = false }.ToString());
     db.Open();
     return db;
 }
-
-static object? Execute(SqliteConnection db, string sql)
+static object? Sql(SqliteConnection db, string sql)
 {
-    using var command = db.CreateCommand();
-    command.CommandText = sql;
-    return command.ExecuteScalar();
+    using var cmd = db.CreateCommand();
+    cmd.CommandText = sql;
+    return cmd.ExecuteScalar();
 }
-
-static string Database(Store store, string source, string id) => Path.Combine(store.Observations(source), id + ".sqlite");
-static string Hash(string path)
-{
-    using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-    return Convert.ToHexString(SHA256.HashData(file));
-}
+static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }

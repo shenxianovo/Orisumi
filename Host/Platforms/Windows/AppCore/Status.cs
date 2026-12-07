@@ -111,6 +111,7 @@ internal static class Presentation
         "browser" => "Browser",
         "claude" => "Claude Code",
         "codex" => "Codex",
+        "antigravity" => "Antigravity",
         _ => string.Join(' ', name.Split('_', StringSplitOptions.RemoveEmptyEntries)
             .Select(word => char.ToUpperInvariant(word[0]) + word[1..])),
     };

@@ -1,4 +1,6 @@
+using System.Text;
 using System.Text.Json;
+using Orisumi.Core;
 using System.Text.RegularExpressions;
 
 namespace Orisumi.Cli.Day;
@@ -7,12 +9,16 @@ internal sealed class DayTitles(List<DayTitles.Rule> rules)
 {
     internal sealed record Rule(string Field, string? AppId, Regex Pattern, string Replacement, int Index);
 
-    internal static DayTitles Read(string path)
+    internal static DayTitles Read(Store store)
     {
-        byte[] bytes;
-        try { bytes = File.ReadAllBytes(path); }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return new([]); }
+        if (RulesCommand.Active(store).GetValueOrDefault("rule/titles") is not { } rule) return new([]);
+        if (rule.Kind != "title_rules") throw new InvalidDataException($"rule/titles 的 kind 必须为 title_rules，当前为 {rule.Kind ?? "(空)"}。");
+        return rule.BodyJson is { } json ? Parse(json) : new([]);
+    }
 
+    internal static DayTitles Parse(string json)
+    {
+        var bytes = Encoding.UTF8.GetBytes(json);
         var reader = new Utf8JsonReader(bytes.AsSpan().StartsWith("\uFEFF"u8) ? bytes.AsSpan(3) : bytes);
         var index = 0;
         try
@@ -55,7 +61,7 @@ internal sealed class DayTitles(List<DayTitles.Rule> rules)
         }
         catch (Exception error) when (error is JsonException or ArgumentException)
         {
-            throw new InvalidDataException($"titles.json 规则索引 {index}：{error.Message}", error);
+            throw new InvalidDataException($"rule/titles 规则索引 {index}：{error.Message}", error);
         }
 
         static string Required(JsonElement rule, string key) =>
@@ -72,7 +78,7 @@ internal sealed class DayTitles(List<DayTitles.Rule> rules)
             try { title = rule.Pattern.Replace(title, rule.Replacement); }
             catch (RegexMatchTimeoutException error)
             {
-                throw new InvalidDataException($"titles.json 规则索引 {rule.Index}：标题匹配超时。", error);
+                throw new InvalidDataException($"rule/titles 规则索引 {rule.Index}：标题匹配超时。", error);
             }
         }
         return title;

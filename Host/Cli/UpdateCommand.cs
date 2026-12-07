@@ -158,7 +158,6 @@ internal static class UpdateCommand
         var staging = new Store(Path.Combine(store.Backups, ".backup-" + Guid.NewGuid().ToString("N")));
         try
         {
-            Directory.CreateDirectory(staging.ObservationsRoot);
             StoreExport.Backup(store, staging, token);
             token.ThrowIfCancellationRequested();
             Directory.SetLastWriteTimeUtc(staging.Root, DateTime.UtcNow);
@@ -171,11 +170,11 @@ internal static class UpdateCommand
                 .Where(directory => directory.LinkTarget is null && ReleaseVersion.Parse(directory.Name) is not null)
                 .OrderByDescending(directory => directory.FullName == destination)
                 .ThenByDescending(directory => directory.LastWriteTimeUtc).ThenByDescending(directory => directory.Name, StringComparer.Ordinal).Skip(2))
-                old.Delete(recursive: true);
+                DirectoryPaths.DeleteTreeWithSegments(old);
         }
         finally
         {
-            if (Directory.Exists(staging.Root)) Directory.Delete(staging.Root, recursive: true);
+            if (Directory.Exists(staging.Root)) DirectoryPaths.DeleteTreeWithSegments(new(staging.Root));
         }
     }
 }

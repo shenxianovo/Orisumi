@@ -27,6 +27,7 @@
     <InternalsVisibleTo Include="CaptureCoverageChecks" />
     <InternalsVisibleTo Include="ExportChecks" />
     <InternalsVisibleTo Include="DayChecks" />
+    <InternalsVisibleTo Include="RulesChecks" />
     <InternalsVisibleTo Include="SchemaChecks" />
   </ItemGroup>
 </Project>

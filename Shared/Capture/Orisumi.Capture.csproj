@@ -8,6 +8,7 @@
 
   <!-- Schema/ holds the tables every source database has; each collector embeds its own Schema/ the same way. -->
   <ItemGroup>
+    <InternalsVisibleTo Include="orisumi" />
     <InternalsVisibleTo Include="orisumi-dev" />
     <InternalsVisibleTo Include="SchemaChecks" />
     <ProjectReference Include="../Core/Orisumi.Core.csproj" />

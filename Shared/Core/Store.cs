@@ -23,7 +23,6 @@ public sealed partial class Store(string root)
     public string Collector(string name) => Path.Combine(Collectors, name);
 
     internal string ObservationsRoot => Path.Combine(Root, "observations");
-    internal string TitleRules => Path.Combine(Root, "rules", "titles.json");
     internal string Backups => Path.Combine(Root, "backups");
 
     public string Observations(string source) => Path.Combine(ObservationsRoot, source);
@@ -72,6 +71,27 @@ public sealed partial class Store(string root)
         ValidateSegmentSource("facts", source);
         return Subdirectories(Path.Combine(FactsRoot, source)).Where(IsStreamId);
     }
+
+    public IEnumerable<string> StatementStreams() => Subdirectories(StatementsRoot).Where(IsStreamId);
+    public IEnumerable<string> ReadingPipelines() => Subdirectories(ReadingsRoot).Where(Instance.IsName);
+
+    public IEnumerable<string> ReadingStreams(string pipeline)
+    {
+        ValidateSegmentSource("readings", pipeline);
+        return Subdirectories(Path.Combine(ReadingsRoot, pipeline)).Where(IsStreamId);
+    }
+
+    public IEnumerable<(string Category, string Source, string StreamId)> AllSegmentStreams()
+    {
+        foreach (var source in FactSources())
+            foreach (var stream in FactStreams(source)) yield return ("facts", source, stream);
+        foreach (var stream in StatementStreams()) yield return ("statements", "statements", stream);
+        foreach (var pipeline in ReadingPipelines())
+            foreach (var stream in ReadingStreams(pipeline)) yield return ("readings", pipeline, stream);
+    }
+
+    public IReadOnlyList<(string Path, SegmentFileName File)> LatestSegments(string category, string sourceOrPipeline, string streamId) =>
+        Segments(category, sourceOrPipeline, streamId).GroupBy(s => s.File.SegmentNo).Select(group => group.Last()).ToArray();
 
     private static IEnumerable<string> Subdirectories(string path) => Directory.Exists(path)
         ? Directory.EnumerateDirectories(path).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal) : [];

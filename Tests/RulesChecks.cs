@@ -1,0 +1,144 @@
+#:project ../Host/Cli/Orisumi.Cli.csproj
+#:property AssemblyName=RulesChecks
+#:property PublishAot=false
+#:property JsonSerializerIsReflectionEnabledByDefault=false
+
+using System.CommandLine;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Schemas;
+using Orisumi.Capture.Segments;
+using Orisumi.Cli;
+using Orisumi.Core;
+
+var temp = Directory.CreateTempSubdirectory("orisumi-rules-");
+var stdin = Console.In;
+try
+{
+    var store = new Store(temp.FullName);
+    Directory.CreateDirectory(store.FactsRoot);
+    using var output = new StringWriter();
+    var cli = Commands.Create(null, output);
+    Check((await Invoke("rules")).Contains("暂无声明"), "empty rules text");
+    const string rules = """{"rules":[{"field":"window_title","pattern":" [0-9]+$","replacement":""}]}""";
+    Console.SetIn(new StringReader(rules));
+    await Invoke("rules", "edit", "--from-stdin", "--note", "initial");
+    using (var list = JsonDocument.Parse(await Invoke("rules", "--json")))
+    {
+        var row = list.RootElement.EnumerateArray().Single();
+        Check(row.EnumerateObject().Select(p => p.Name).SequenceEqual(["key", "kind", "body_json", "note", "at", "stream_id", "seq"]) &&
+            row.GetProperty("key").GetString() == "rule/titles" && row.GetProperty("body_json").GetString() == rules &&
+            row.GetProperty("note").GetString() == "initial", "rules JSON contract");
+    }
+
+    var id = store.StatementStreams().Single();
+    var path = store.LatestSegments("statements", "statements", id).Single().Path;
+    var file = Path.Combine(temp.FullName, "edited rules.json");
+    File.WriteAllText(file, rules.Replace("{", "{\n ", StringComparison.Ordinal));
+    var counts = Counts();
+    Check((await Invoke("rules", "edit", "--file", file)).Contains("未修改") && counts == Counts(), "no-op creates neither run nor statement");
+    await Invoke("rules", "edit", "--file", file, "--note", "changed rationale");
+    Check(Scalar("SELECT kind IS NULL AND body_json IS NULL AND note='changed rationale' FROM statement ORDER BY seq DESC LIMIT 1") is 1L,
+        "note-only edits append a sparse patch");
+    counts = Counts();
+    File.WriteAllText(file, """{"rules":[{"field":"window_title","pattern":"[","replacement":"x"}]}""");
+    await Reject<InvalidDataException>();
+    File.WriteAllText(file, "{");
+    await Reject<JsonException>();
+    Check(counts == Counts(), "validation happens before writing");
+    File.WriteAllText(file, """{"text":"test"}""");
+    await Invoke("rules", "edit", "--kind", "note", "--key", "memo", "--file", file);
+    using (var list = JsonDocument.Parse(await Invoke("rules", "list", "--kind", "note", "--json")))
+        Check(list.RootElement.EnumerateArray().Single().GetProperty("key").GetString() == "memo", "file and kind filtering");
+
+    var now = DateTimeOffset.Parse("2026-03-04T12:00:00Z").ToUnixTimeMilliseconds();
+    using (var desktop = new SegmentStreamWriter(store.Root, DesktopSchema.For("macos"), "test", clockUtcMs: () => now))
+    {
+        desktop.Run(r =>
+        {
+            r.WriteState("process", "p", "set", now, null, new Dictionary<string, object?> { ["app_name"] = "Terminal" });
+            r.WriteState("window", "w", "set", now, null, new Dictionary<string, object?> { ["process"] = "p", ["title"] = "Task 42" });
+            return r.WriteState("focus", "", "set", now, null, new Dictionary<string, object?> { ["process"] = "p", ["window"] = "w" });
+        });
+        now += 100;
+    }
+    Check(await Title() == "Task", "day reads edited statements");
+    File.Delete(store.SegmentPointerFile("statements", "statements"));
+    await Invoke("rules", "delete", "rule/titles", "--note", "retired");
+    Check(await Title() == "Task 42", "new stream tombstone masks older stream");
+    Check((await Invoke("rules", "delete", "rule/titles")).Contains("未修改"), "deleting inactive key is a no-op");
+    Check((await Invoke("rules", "list")).Contains("memo [note]"), "list text includes remaining statement");
+
+    // rule/titles must reject non-title_rules kind before opening writer.
+    counts = Counts();
+    File.WriteAllText(file, "{}");
+    try { await Invoke("rules", "edit", "--kind", "note", "--file", file); throw new Exception("accepted wrong kind for rule/titles"); }
+    catch (ArgumentException) { }
+    Check(counts == Counts(), "wrong kind for rule/titles rejected before writing");
+
+    // ParseEditor handles bare spaces in executable path and quoted arguments without shell execution.
+    var spaceEditor = Path.Combine(temp.FullName, "my editor script");
+    File.WriteAllText(spaceEditor, "#!/bin/sh\nexit 1\n");
+    var parsedBare = RulesCommand.ParseEditor(spaceEditor);
+    Check(parsedBare.FileName == spaceEditor && parsedBare.Arguments.Length == 0, "bare path with spaces parsed as executable");
+    var parsedQuoted = RulesCommand.ParseEditor("\"my code\" --wait 'arg two'");
+    Check(parsedQuoted.FileName == "my code" && parsedQuoted.Arguments.SequenceEqual(["--wait", "arg two"]), "quoted args parsed cleanly");
+
+    // Cross-stream conflict with intra-stream clock rollback (A: set@100, gone@80; B: set@90 -> A set@100 wins)
+    // and local delete against a future-timestamped peer statement succeeds.
+    var conflictStore = new Store(Path.Combine(temp.FullName, "conflict"));
+    Directory.CreateDirectory(conflictStore.FactsRoot);
+    long t = 100;
+    using (var streamA = new SegmentStreamWriter(conflictStore.Root, StatementsSchema.Schema, "test", clockUtcMs: () => t))
+    {
+        streamA.Run(r => r.WriteState("statement", "k", "set", 100, "cli", new Dictionary<string, object?> { ["kind"] = "note", ["body_json"] = "\"A\"" }));
+        streamA.Run(r => r.WriteState("statement", "k", "gone", 80, "cli"));
+    }
+    File.Delete(conflictStore.SegmentPointerFile("statements", "statements"));
+    using (var streamB = new SegmentStreamWriter(conflictStore.Root, StatementsSchema.Schema, "test", clockUtcMs: () => t))
+    {
+        streamB.Run(r => r.WriteState("statement", "k", "set", 90, "cli", new Dictionary<string, object?> { ["kind"] = "note", ["body_json"] = "\"B\"" }));
+        var future = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60_000;
+        streamB.Run(r => r.WriteState("statement", "future", "set", future, "cli", new Dictionary<string, object?> { ["kind"] = "note", ["body_json"] = "\"F\"" }));
+    }
+    var activeConflict = RulesCommand.Active(conflictStore);
+    Check(activeConflict["k"].BodyJson == "\"A\"", "intra-stream rollback keeps highest (at, seq, stream_id) winner");
+    File.Delete(conflictStore.SegmentPointerFile("statements", "statements"));
+    output.GetStringBuilder().Clear();
+    Check(await cli.Parse(["--store", conflictStore.Root, "rules", "delete", "future"]).InvokeAsync(
+        new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0 &&
+        !RulesCommand.Active(conflictStore).ContainsKey("future"), "local delete supersedes future-timestamped peer rule");
+
+    Console.WriteLine("PASS: statements CLI, day integration, validation, no-op edits, rollback conflict, editor parsing and cross-stream deletes");
+
+    async Task<string> Title()
+    {
+        using var doc = JsonDocument.Parse(await Invoke("day", "--date", "2026-03-04", "--time-zone", "UTC"));
+        return doc.RootElement.GetProperty("devices")[0].GetProperty("attention")[0].GetProperty("title").GetString()!;
+    }
+    async Task<string> Invoke(params string[] args)
+    {
+        output.GetStringBuilder().Clear();
+        var code = await cli.Parse(["--store", store.Root, .. args]).InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false });
+        Check(code == 0, string.Join(' ', args));
+        return output.ToString();
+    }
+    async Task Reject<T>() where T : Exception
+    {
+        try { await Invoke("rules", "edit", "--file", file); }
+        catch (T) { return; }
+        throw new Exception($"Expected {typeof(T).Name}");
+    }
+    string Counts() => (string)Scalar("SELECT (SELECT count(*) FROM _runs)||':'||(SELECT count(*) FROM statement)")!;
+    object? Scalar(string sql)
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = sql;
+        return cmd.ExecuteScalar();
+    }
+}
+finally { Console.SetIn(stdin); temp.Delete(true); }
+
+static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }

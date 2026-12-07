@@ -61,6 +61,7 @@ struct Collector: Decodable, Identifiable {
         case "browser": "Browser"
         case "claude": "Claude Code"
         case "codex": "Codex"
+        case "antigravity": "Antigravity"
         default: name.replacingOccurrences(of: "_", with: " ").capitalized
         }
     }

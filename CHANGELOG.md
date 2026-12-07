@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `day` 从 v6 分段汇总设备活动，包含 Antigravity 会话。`capture status` 和 `capture coverage` 按流读取运行与覆盖记录，`export` 导出各类数据流的最新分段修订。
+- 新增 `orisumi rules`，可列出、编辑和删除 `statements/` 中的声明。`day` 使用其中的窗口和标签页标题规则。
+
 - Claude 和 Codex 会话采集迁移到 v6 分段库，新增 Antigravity 会话摘要和对话步骤采集。
 
 - macOS、Windows 和浏览器采集写入 v6 分段库。浏览器重连只记录下载和书签的变化。

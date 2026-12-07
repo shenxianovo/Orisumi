@@ -140,7 +140,7 @@ struct Evidence: Decodable {
     func isRun(for source: String) -> Bool {
         // These are the capture_runs arms of the four capture_coverage views. The
         // same scopes also carry read failures, and run_id is shared by channel rows.
-        let runScopes = ["macos": "foreground", "browser": "browser", "claude": "project_logs", "codex": "import"]
+        let runScopes = ["macos": "foreground", "browser": "browser", "claude": "project_logs", "codex": "import", "antigravity": "antigravity"]
         return runId != nil && ["unconfirmed", "completed", "failed"].contains(evidence)
             && (runScopes[source].map { $0 == scope } ?? true)
     }

@@ -1,9 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
-using Orisumi.Core;
+using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
-using static Orisumi.Capture.Storage.DatabaseSnapshot;
+using Orisumi.Core;
 
 namespace Orisumi.Cli;
 
@@ -11,117 +11,156 @@ internal static partial class StoreExport
 {
     internal static int Write(string store, string destination, TextWriter output)
     {
-        var sourceStore = new Store(store);
-        var destinationStore = new Store(destination);
-        // Compared after resolving symlinks, so a link into the store cannot overwrite the databases being read.
-        if (DirectoryPaths.Contains(DirectoryPaths.Resolve(sourceStore.Root), DirectoryPaths.Resolve(destinationStore.Root)))
+        var source = new Store(store);
+        var target = new Store(destination);
+        EnsureMigrated(source);
+        if (DirectoryPaths.Contains(DirectoryPaths.Resolve(source.Root), DirectoryPaths.Resolve(target.Root)))
             throw new ArgumentException("导出目标必须位于存储目录之外。");
-        if (HasSegments(sourceStore.FactsRoot) || HasSegments(sourceStore.StatementsRoot) || HasSegments(sourceStore.ReadingsRoot))
-            throw new InvalidDataException("当前导出命令尚未支持 v6 分段存储。");
-        // Even with nothing to export, the destination is then a store that day and coverage accept.
-        Directory.CreateDirectory(destinationStore.ObservationsRoot);
-
-        var databases = sourceStore.Sources().Order(StringComparer.Ordinal)
-            .SelectMany(source => sourceStore.Databases(source).Select(path => (source, path)))
-            .AsParallel().AsOrdered().WithDegreeOfParallelism(2)
-            .Select(item => Export(item.source, item.path, destinationStore.Observations(item.source))).ToList();
-
-        output.WriteLine(JsonSerializer.Serialize(new ExportResult(sourceStore.Root, destinationStore.Root, databases), ExportJson.Default.ExportResult));
-        return databases.Any(database => database.Status == "failed") ? 1 : 0;
-    }
-
-    private static DatabaseResult Export(string source, string path, string directory)
-    {
-        var database = Path.GetFileNameWithoutExtension(path);
-        try
+        var results = new List<SegmentResult>();
+        foreach (var item in Segments(source, target))
         {
-            using var connection = Open(path, SqliteOpenMode.ReadOnly);
-            var identity = DatabaseHost.Read(connection).DatabaseId;
-            if (identity is null) return new(source, database, "skipped", null, "缺少 database_identity 表或记录。");
-            CheckIdentity(identity, database);
-
-            Directory.CreateDirectory(directory);
-            var final = Path.Combine(directory, Path.GetFileName(path));
-            var bytes = Snapshot(connection, database, final);
-            return new(source, database, "exported", bytes, null);
+            try { results.Add(item.Result("exported", Copy(item), null)); }
+            catch (Exception e) when (e is IOException or InvalidDataException or SqliteException or UnauthorizedAccessException)
+            {
+                results.Add(item.Result("failed", null, e.Message));
+            }
         }
-        catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or InvalidDataException or SqliteException)
-        {
-            return new(source, database, "failed", null, error.Message);
-        }
+        output.WriteLine(JsonSerializer.Serialize(new ExportResult(source.Root, target.Root, results), ExportJson.Default.ExportResult));
+        return results.Any(s => s.Status == "failed") ? 1 : 0;
     }
 
     internal static void Backup(Store source, Store destination, CancellationToken token)
     {
-        var paths = source.Sources().SelectMany(name => source.Databases(name).Select(path => (name, path)));
-        Parallel.ForEachAsync(paths, new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token },
-            (item, cancellation) =>
-            {
-                cancellation.ThrowIfCancellationRequested();
-                using var connection = Open(item.path, SqliteOpenMode.ReadOnly);
-                var directory = Directory.CreateDirectory(destination.Observations(item.name));
-                Snapshot(connection, null, Path.Combine(directory.FullName, Path.GetFileName(item.path)));
-                return ValueTask.CompletedTask;
-            }).GetAwaiter().GetResult();
+        token.ThrowIfCancellationRequested();
+        EnsureMigrated(source);
+        foreach (var item in Segments(source, destination))
+        {
+            token.ThrowIfCancellationRequested();
+            Copy(item);
+        }
     }
 
-    private static long Snapshot(SqliteConnection source, string? database, string final)
+    private static void EnsureMigrated(Store source)
     {
-        // A partial file left by an interrupted export is replaced.
+        var legacy = Path.Combine(source.Root, "observations");
+        if (Directory.Exists(legacy) && Directory.EnumerateFiles(legacy, "*.sqlite", SearchOption.AllDirectories).Any())
+            throw new InvalidDataException("存储目录仍包含未迁移的 v5 observations/ 数据库，请先迁移到 v6。");
+    }
+
+    private sealed record Segment(string Category, string Source, string StreamId, SegmentFileName File,
+        string Path, string Final, string SourceRoot, string Destination)
+    {
+        internal SegmentResult Result(string status, long? bytes, string? detail) =>
+            new(Category, Source, StreamId, File.ToString(), status, bytes, detail);
+    }
+
+    private static IEnumerable<Segment> Segments(Store source, Store target)
+    {
+        var sourceRoot = DirectoryPaths.Resolve(source.Root);
+        var destination = DirectoryPaths.Resolve(target.Root);
+        Directory.CreateDirectory(target.FactsRoot);
+        foreach (var (category, name, stream) in source.AllSegmentStreams())
+            foreach (var (path, file) in source.LatestSegments(category, name, stream))
+                yield return new(category, name, stream, file, path, target.SegmentFile(category, name, stream, file), sourceRoot, destination);
+    }
+
+    private static long Copy(Segment segment)
+    {
+        var final = segment.Final;
+        var directory = Path.GetDirectoryName(final)!;
+        var resolvedDir = DirectoryPaths.Resolve(directory);
+        if (!DirectoryPaths.Contains(segment.Destination, resolvedDir))
+            throw new IOException($"目标分段目录指向导出目录之外：{directory}");
+        // Protect live source segments from symlinked target directories pointing back into the source store.
+        if (DirectoryPaths.Contains(segment.SourceRoot, resolvedDir) && !DirectoryPaths.Contains(segment.SourceRoot, segment.Destination))
+            throw new IOException($"目标分段目录指向源存储目录之内：{directory}");
+        Directory.CreateDirectory(directory);
+        DatabaseSnapshot.CheckDestination(final);
+        if (File.Exists(final))
+        {
+            using var previous = SegmentDb.Open(final, immutable: true);
+            Identity(previous, segment);
+        }
+
         var partial = final + ".partial";
         try
         {
-            DeletePartial(partial);
-            CheckDestination(final);
-            if (File.Exists(final))
+            DatabaseSnapshot.DeletePartial(partial);
+            using var source = SegmentDb.Open(segment.Path);
+            var sealedSegment = Identity(source, segment);
+            var directCopy = sealedSegment && File.GetAttributes(segment.Path).HasFlag(FileAttributes.ReadOnly);
+            using var command = source.CreateCommand();
+            if (!directCopy)
             {
-                // Only an earlier snapshot of the same database is replaced.
-                using var previous = OpenStandalone(final);
-                if (database is not null) CheckIdentity(DatabaseHost.Read(previous).DatabaseId, database);
+                if (command.Scalar("PRAGMA integrity_check") is not "ok") throw new InvalidDataException("源分段未通过 SQLite 完整性检查。");
+                command.Execute("VACUUM INTO $p0", partial);
+                using var copy = SegmentDb.Open(partial, writable: true);
+                using var check = copy.CreateCommand();
+                if (check.Scalar("PRAGMA journal_mode=DELETE") is not "delete")
+                    throw new InvalidDataException("快照无法切换到 DELETE 日志模式。");
+                // Rollover can seal the source between the initial identity read and VACUUM's snapshot.
+                sealedSegment = Identity(copy, segment);
+                directCopy = sealedSegment && File.GetAttributes(segment.Path).HasFlag(FileAttributes.ReadOnly);
             }
-
-            using (var command = source.CreateCommand())
+            if (directCopy)
             {
-                command.CommandText = "VACUUM INTO $partial";
-                command.Parameters.AddWithValue("$partial", partial);
-                command.ExecuteNonQuery();
+                if (command.Scalar("PRAGMA journal_mode") is not "delete") throw new InvalidDataException("已封存分段仍有活动日志。");
+                DatabaseSnapshot.DeletePartial(partial);
+                File.Copy(segment.Path, partial);
             }
-
-            using (var copy = Open(partial, SqliteOpenMode.ReadWrite))
-            using (var command = copy.CreateCommand())
+            var verified = SegmentChecker.Check(partial);
+            if (!verified.Valid || verified.Segment is not { } info ||
+                info.Category != segment.Category || info.Source != segment.Source || info.StreamId != segment.StreamId ||
+                info.SegmentNo != segment.File.SegmentNo || info.Revision != segment.File.Revision ||
+                (info.SealedAt != null) != sealedSegment)
+                throw new InvalidDataException("分段未通过 v6 契约校验：" + string.Join("; ", verified.Errors));
+            using (var copy = SegmentDb.Open(partial))
+            using (var check = copy.CreateCommand())
             {
-                command.CommandText = "PRAGMA journal_mode=DELETE";
-                if (command.ExecuteScalar() is not "delete") throw new InvalidDataException("快照无法切换到 DELETE 日志模式。");
-                command.CommandText = "PRAGMA integrity_check";
-                if (command.ExecuteScalar() is not "ok") throw new InvalidDataException("快照未通过 SQLite 完整性检查。");
-                if (database is not null) CheckIdentity(DatabaseHost.Read(copy).DatabaseId, database);
+                if (check.Scalar("PRAGMA journal_mode") is not "delete")
+                    throw new InvalidDataException("导出副本不是 DELETE 日志模式。");
             }
-
             var bytes = new FileInfo(partial).Length;
-            AtomicFile.Replace(partial, final);
+            Store.SetReadOnly(partial, sealedSegment && !OperatingSystem.IsWindows());
+            var restoreReadOnly = OperatingSystem.IsWindows() && File.Exists(final) && new FileInfo(final).IsReadOnly;
+            if (restoreReadOnly) Store.SetReadOnly(final, false);
+            try { AtomicFile.Replace(partial, final); }
+            catch
+            {
+                if (restoreReadOnly) Store.SetReadOnly(final, true);
+                throw;
+            }
+            if (sealedSegment && OperatingSystem.IsWindows()) Store.SetReadOnly(final, true);
             return bytes;
         }
-        catch
+        finally
         {
-            DeletePartial(partial);
-            throw;
+            if (File.Exists(partial)) Store.SetReadOnly(partial, false);
+            DatabaseSnapshot.DeletePartial(partial);
         }
     }
 
-    private static bool HasSegments(string root) =>
-        Directory.Exists(root) && Directory.EnumerateFiles(root, "*.sqlite", SearchOption.AllDirectories).Any();
-
-    private static void CheckIdentity(string? identity, string database)
+    private static bool Identity(SqliteConnection db, Segment segment)
     {
-        if (identity != database)
-            throw new InvalidDataException($"database_identity.database_id（{identity ?? "缺失"}）与文件名（{database}）不符。");
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT sealed_at FROM _segment WHERE category=$category AND source=$source AND stream_id=$id
+            AND segment_no=$number AND revision=$revision AND (SELECT count(*) FROM _segment)=1
+            """;
+        cmd.Parameters.AddWithValue("$category", segment.Category);
+        cmd.Parameters.AddWithValue("$source", segment.Source);
+        cmd.Parameters.AddWithValue("$id", segment.StreamId);
+        cmd.Parameters.AddWithValue("$number", segment.File.SegmentNo);
+        cmd.Parameters.AddWithValue("$revision", segment.File.Revision);
+        using var row = cmd.ExecuteReader();
+        if (!row.Read()) throw new InvalidDataException($"_segment 与分段路径不符：{db.DataSource}");
+        return !row.IsDBNull(0);
     }
 
-    private sealed record ExportResult(string Store, string Destination, List<DatabaseResult> Databases);
+    private sealed record ExportResult(string Store, string Destination, List<SegmentResult> Segments);
+    private sealed record SegmentResult(string Category, string Source, string StreamId, string Segment, string Status, long? Bytes, string? Detail);
 
-    [JsonSourceGenerationOptions(JsonSerializerDefaults.Web, WriteIndented = true)]
+    [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower, WriteIndented = true)]
     [JsonSerializable(typeof(ExportResult))]
     private sealed partial class ExportJson : JsonSerializerContext;
-
-    private sealed record DatabaseResult(string Source, string Database, string Status, long? Bytes, string? Detail);
 }

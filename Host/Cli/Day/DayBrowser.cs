@@ -1,3 +1,7 @@
+using Orisumi.Capture.Segments;
+using Orisumi.Capture.Storage;
+using Orisumi.Core;
+
 namespace Orisumi.Cli.Day;
 
 internal sealed record DayTab(string? Url, string? Title);
@@ -5,151 +9,332 @@ internal sealed record DayBrowserFocus(long FocusedAt, DayTab? Tab);
 internal sealed record DayVisit(long At, string? Url, string? Title, string? Transition);
 internal sealed record DayDownload(long Start, string? Url, string? Path, string? State);
 
-internal sealed class DayBrowser(DayDatabase database, DayTitles titles)
+internal static class DayBrowser
 {
-    internal void ReadInto(DayDevice device)
+    internal static void ReadInto(IEnumerable<string[]> streamGroups, DayRange day, DayTitles titles, DayDevice device)
     {
-        device.Tabs.AddRange(ReadTabs());
-        device.Visits.AddRange(ReadVisits());
-        device.Downloads.AddRange(ReadDownloads());
+        var groups = streamGroups.ToArray();
+        // Build device-wide page title index across all browser streams so visits on older streams see later titles.
+        var pageTitles = new Dictionary<(string? Browser, string? Profile, string? Url), (long At, long Seq, string? Title)>();
+        foreach (var paths in groups)
+        {
+            var pages = new Dictionary<string, (string? Browser, string? Profile, string? Url, string? Title, long At, long Seq)>();
+            long? prevSegNo = null;
+            foreach (var path in paths)
+            {
+                var segNo = SegmentNumber(path);
+                var contiguous = prevSegNo == null || segNo == prevSegNo.Value + 1;
+                prevSegNo = segNo;
+                var prior = contiguous ? pages.Keys.ToHashSet(StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
+                foreach (var r in SegmentRows.Read([path], "SELECT key,browser,profile_id,url,title,unknown,op,at,seq FROM page ORDER BY seq"))
+                {
+                    var key = r.GetString(0);
+                    var op = r.GetString(6);
+                    if (op == "carry" && prior.Contains(key)) continue;
+                    if (op == "gone") { pages.Remove(key); continue; }
+                    var prev = pages.GetValueOrDefault(key);
+                    var unknown = SegmentDb.Names(r.Text(5));
+                    var browser = unknown.Contains("browser") ? null : r.Text(1) ?? prev.Browser;
+                    var profile = unknown.Contains("profile_id") ? null : r.Text(2) ?? prev.Profile;
+                    var url = unknown.Contains("url") ? null : r.Text(3) ?? prev.Url;
+                    var title = unknown.Contains("title") ? null : r.Text(4) ?? prev.Title;
+                    pages[key] = (browser, profile, url, title, r.GetInt64(7), r.GetInt64(8));
+                }
+            }
+            foreach (var p in pages.Values)
+            {
+                var k = (p.Browser, p.Profile, p.Url);
+                if (!pageTitles.TryGetValue(k, out var existing) || (p.At, p.Seq).CompareTo((existing.At, existing.Seq)) >= 0)
+                    pageTitles[k] = (p.At, p.Seq, p.Title);
+            }
+        }
+
+        foreach (var paths in groups)
+        {
+            var selected = SegmentFolder.SelectSegments(paths, day.From, day.To);
+            if (selected.Count > 0) ReadTabs(selected, day, titles, device);
+
+            foreach (var r in SegmentRows.Read(selected, """
+                SELECT browser,profile_id,url,visited_at,transition FROM visit WHERE is_local=1 AND visited_at >= $from AND visited_at < $to
+                """, day.From, day.To))
+            {
+                var url = r.Text(2);
+                var title = pageTitles.TryGetValue((r.Text(0), r.Text(1), url), out var entry) ? entry.Title : null;
+                device.Visits.Add(new(r.GetInt64(3), url, title, r.Text(4)));
+            }
+
+            var activeDownloads = new Dictionary<string, (long? Start, string? Url, string? Final, string? Path, string? State)>(StringComparer.Ordinal);
+            var completedDownloads = new List<(long? Start, string? Url, string? Final, string? Path, string? State)>();
+            long? prevDlSeg = null;
+            foreach (var path in paths)
+            {
+                var segNo = SegmentNumber(path);
+                var contiguous = prevDlSeg == null || segNo == prevDlSeg.Value + 1;
+                prevDlSeg = segNo;
+                var prior = contiguous ? activeDownloads.Keys.ToHashSet(StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
+                foreach (var r in SegmentRows.Read([path], "SELECT key,started_at,url,final_url,local_path,state,unknown,op FROM download ORDER BY seq"))
+                {
+                    var key = r.GetString(0);
+                    var op = r.GetString(7);
+                    if (op == "carry" && prior.Contains(key)) continue;
+                    if (op == "gone")
+                    {
+                        if (activeDownloads.Remove(key, out var ended)) completedDownloads.Add(ended);
+                        continue;
+                    }
+                    var prev = activeDownloads.GetValueOrDefault(key);
+                    var unknown = SegmentDb.Names(r.Text(6));
+                    activeDownloads[key] = (
+                        unknown.Contains("started_at") ? null : r.Number(1) ?? prev.Start,
+                        unknown.Contains("url") ? null : r.Text(2) ?? prev.Url,
+                        unknown.Contains("final_url") ? null : r.Text(3) ?? prev.Final,
+                        unknown.Contains("local_path") ? null : r.Text(4) ?? prev.Path,
+                        unknown.Contains("state") ? null : r.Text(5) ?? prev.State);
+                }
+            }
+            foreach (var d in completedDownloads.Concat(activeDownloads.Values))
+                if (d.Start is long start && start >= day.From && start < day.To)
+                    device.Downloads.Add(new(start, d.Final ?? d.Url, d.Path, d.State));
+        }
     }
 
-    private IEnumerable<DaySpan<DayBrowserFocus>> ReadTabs()
+    private sealed record Patch(long Seq, long Obs, long Run, long At, string Table, string Key, string Op,
+        string[] Unknown, string? First, string? Second, long MaxEnd);
+
+    private readonly record struct RawSpan(long Start, long End, long Seq, DayBrowserFocus? Focus);
+
+    private static void ReadTabs(IReadOnlyList<string> paths, DayRange day, DayTitles titles, DayDevice device)
     {
-        var runs = database.Runs();
-        var hasCoverage = database.Has("capture_channel_events", "run_id", "scope", "started_at_utc_ms", "stopped_at_utc_ms", "evidence");
-        var hasObservations = database.Has("tab_observations", "observation_id", "run_id", "run_sequence", "observed_at_utc_ms");
-        var hasFocus = database.Has("active_tab_focus", "observation_id", "window_focus_observation_id", "window_active_observation_id",
-            "has_tab", "tab_key");
-        var hasWindows = database.Has("browser_window_focus_events", "observation_id", "has_window");
-        var (url, urlJoin) = TabFact("url");
-        var (title, titleJoin) = TabFact("title");
-        if (!hasCoverage || !hasObservations || !hasFocus || !hasWindows || runs.Count == 0) yield break;
+        // Gaps ending before midnight can still invalidate the last known focus.
+        var ctx = SegmentFolder.LoadStreamContext(paths, long.MinValue, day.To);
+        var runs = ctx.Runs.Where(r => r.Value.Start < day.To && r.Value.End > day.From)
+            .ToDictionary(r => r.Key, r => new DaySpan<long>(r.Value.Start, r.Value.End!.Value, r.Key));
+        if (runs.Count == 0) return;
 
-        // Browser coverage records whole gaps. The next snapshot supplies fresh tab facts.
-        var gaps = database.Read($"""
-            SELECT run_id, started_at_utc_ms, stopped_at_utc_ms
-            FROM capture_channel_events
-            WHERE run_id IN ({database.RunIds}) AND scope='tabs' AND evidence IN ('snapshot_timeout','reconciliation_changed')
-              AND (stopped_at_utc_ms IS NULL OR stopped_at_utc_ms > started_at_utc_ms)
-            """, row => (Run: row.GetInt64(0), Start: row.GetInt64(1), End: DayDatabase.Number(row, 2) ?? long.MaxValue))
-            .GroupBy(gap => gap.Run).ToDictionary(group => group.Key, group =>
-            {
-                var ordered = group.OrderBy(gap => gap.Start).ToArray();
-                var furthestEnd = long.MinValue;
-                var cover = ordered.Select(gap => (gap.Start, End: furthestEnd = Math.Max(furthestEnd, gap.End))).ToArray();
-                return (Starts: cover.Select(gap => gap.Start).ToArray(), Ends: cover.Select(gap => gap.End).ToArray(),
-                    OrderedEnds: ordered.Select(gap => gap.End).Order().ToArray());
-            });
+        var events = new List<Patch>();
+        var seen = new HashSet<(string Table, long Run, string Key)>();
+        var runIds = string.Join(',', runs.Keys);
+        long? prevSegNo = null;
+        var previousEnds = new Dictionary<long, long?>();
+        // Index of first event written in the previous segment per run so a segment gap can cap its MaxEnd.
+        var lastEventByRun = new Dictionary<long, List<int>>();
 
-        var changes = database.Read($"""
-            SELECT o.run_id, o.run_sequence, o.observed_at_utc_ms, w.has_window, f.has_tab, f.tab_key,
-                   window.observed_at_utc_ms, active.observed_at_utc_ms, {url}, {title}
-            FROM {database.Series("tab_observations")} o JOIN active_tab_focus f USING(observation_id)
-            LEFT JOIN tab_observations window ON window.observation_id=f.window_focus_observation_id AND window.run_id=o.run_id
-            LEFT JOIN browser_window_focus_events w ON w.observation_id=window.observation_id
-            LEFT JOIN tab_observations active ON active.observation_id=f.window_active_observation_id AND active.run_id=o.run_id
-            {urlJoin}
-            {titleJoin}
-            """, row =>
+        foreach (var path in paths)
+        {
+            var segNo = SegmentNumber(path);
+            var contiguous = prevSegNo == null || segNo == prevSegNo.Value + 1;
+            prevSegNo = segNo;
+            if (!contiguous)
             {
-                var position = DayDatabase.Position(row);
-                var freshSince = long.MinValue;
-                if (gaps.TryGetValue(position.Run, out var gap))
+                foreach (var (runId, indices) in lastEventByRun)
                 {
-                    var next = UpperBound(gap.OrderedEnds, position.At);
-                    if (next > 0) freshSince = gap.OrderedEnds[next - 1];
+                    var segEnd = previousEnds.GetValueOrDefault(runId) ?? long.MinValue;
+                    foreach (var i in indices)
+                        events[i] = events[i] with { MaxEnd = Math.Min(events[i].MaxEnd, segEnd) };
                 }
-                var windowAt = DayDatabase.Number(row, 6);
+                seen.Clear();
+            }
+            lastEventByRun.Clear();
+
+            long segCreatedAt;
+            using (var db = SegmentDb.Open(path))
+            using (var cmd = db.CreateCommand())
+            {
+                segCreatedAt = cmd.Scalar("SELECT created_at FROM _segment") as long? ?? long.MinValue;
+                previousEnds.Clear();
+                cmd.CommandText = "SELECT run,coalesce(stopped_at,confirmed_until_at) FROM _runs";
+                using var runRows = cmd.ExecuteReader();
+                while (runRows.Read()) previousEnds[runRows.GetInt64(0)] = runRows.Number(1);
+            }
+
+            var prior = seen.ToHashSet();
+            foreach (var (table, fields) in new[] { ("browser", "focused_window,NULL"), ("window", "active_tab,NULL"), ("tab", "url,title") })
+            {
+                foreach (var r in SegmentRows.Read([path], $"""
+                    SELECT seq,obs,run,at,key,op,unknown,{fields} FROM "{table}" WHERE run IN ({runIds}) ORDER BY seq
+                    """))
+                {
+                    var runId = r.GetInt64(2);
+                    var key = (table, runId, r.GetString(4));
+                    var op = r.GetString(5);
+                    if (op == "carry" && prior.Contains(key)) continue;
+                    seen.Add(key);
+                    var at = r.GetInt64(3);
+                    if (!contiguous && op == "carry" && segCreatedAt != long.MinValue) at = Math.Max(at, segCreatedAt);
+                    var idx = events.Count;
+                    events.Add(new(r.GetInt64(0), r.GetInt64(1), runId, at, table, key.Item3,
+                        op, SegmentDb.Names(r.Text(6)), r.Text(7), r.Text(8), long.MaxValue));
+                    if (!lastEventByRun.TryGetValue(runId, out var list)) lastEventByRun[runId] = list = [];
+                    list.Add(idx);
+                }
+            }
+        }
+
+        var patchesByRun = events.ToLookup(p => p.Run);
+        var channelsByRun = ctx.Channels.Where(c => c.Name == "tabs" && c.Available.HasValue).ToLookup(c => c.Run);
+        var coverageByRun = ctx.Coverage.Where(c => c.Scope == "tabs").ToLookup(c => c.Run);
+
+        foreach (var (runId, runSpan) in runs.OrderBy(p => p.Key))
+        {
+            var runStart = Math.Max(day.From, runSpan.Start);
+            var runEnd = Math.Min(day.To, runSpan.End);
+            if (runStart >= runEnd) continue;
+
+            // Timeline items strictly ordered by seq: patch batches, channel outages, snapshot_timeout, and complete snapshots.
+            var items = new List<(long Seq, int Kind, long At, long MaxEnd, List<Patch>? Batch)>();
+            foreach (var batch in patchesByRun[runId].OrderBy(p => p.Seq).GroupBy(p => p.Obs))
+            {
+                var list = batch.ToList();
+                items.Add((list[0].Seq, 0, list[0].At, list.Min(p => p.MaxEnd), list));
+            }
+            foreach (var ch in channelsByRun[runId])
+                if (ch.Available == 0) items.Add((ch.Seq, 1, ch.At, long.MaxValue, null));
+            var maskGaps = new List<(long Start, long End)>();
+            foreach (var cov in coverageByRun[runId])
+            {
+                if (cov.Evidence == "snapshot_timeout")
+                {
+                    var end = cov.End ?? long.MaxValue;
+                    if (end > cov.Start) maskGaps.Add((cov.Start, end));
+                    items.Add((cov.Seq, 2, cov.Start, long.MaxValue, null));
+                }
+                else if (cov.Evidence == "reconciliation_changed")
+                {
+                    var end = cov.End ?? long.MaxValue;
+                    if (end > cov.Start) maskGaps.Add((cov.Start, end));
+                }
+                else if (cov.Evidence == "complete")
+                {
+                    items.Add((cov.Seq, 3, cov.Start, long.MaxValue, null));
+                }
+            }
+            items.Sort((a, b) => a.Seq.CompareTo(b.Seq));
+
+            var fields = new Dictionary<(string Key, string Field), (long Seq, long At, string? Value)>();
+            var browsers = new HashSet<string>(StringComparer.Ordinal);
+            var invalidBeforeSeq = long.MinValue;
+            var confirmedSeq = long.MinValue;
+            var raw = new List<RawSpan>();
+
+            foreach (var item in items)
+            {
+                if (item.Kind is 1 or 2) // tabs unavailable or snapshot_timeout
+                {
+                    invalidBeforeSeq = Math.Max(invalidBeforeSeq, item.Seq);
+                    var s = Math.Max(runStart, item.At);
+                    if (s < runEnd) raw.Add(new(s, runEnd, item.Seq, null));
+                    continue;
+                }
+                if (item.Kind == 3) // complete snapshot confirms all currently tracked live state
+                {
+                    confirmedSeq = item.Seq;
+                    var s = Math.Max(runStart, item.At);
+                    if (s < runEnd) raw.Add(new(s, runEnd, item.Seq, CurrentFocus()));
+                    continue;
+                }
+                foreach (var p in item.Batch!)
+                {
+                    switch (p.Table)
+                    {
+                        case "browser":
+                            if (p.Op == "gone") browsers.Remove(p.Key); else browsers.Add(p.Key);
+                            Apply(p, "focused_window", p.First);
+                            break;
+                        case "window": Apply(p, "active_tab", p.First); break;
+                        case "tab": Apply(p, "url", p.First); Apply(p, "title", p.Second); break;
+                    }
+                }
+                var start = Math.Max(runStart, item.At);
+                var end = Math.Min(runEnd, item.MaxEnd);
+                if (start < end) raw.Add(new(start, end, item.Seq, CurrentFocus()));
+            }
+
+            if (raw.Count == 0) continue;
+
+            // Sweep-line by seq (highest seq wins) so clock-rollback unfocus/outages override earlier focus.
+            raw.Sort((a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : a.Seq.CompareTo(b.Seq));
+            var active = new PriorityQueue<RawSpan, long>();
+            var resolved = new List<DaySpan<DayBrowserFocus>>();
+            var idx = 0;
+            var at = long.MinValue;
+            while (idx < raw.Count || active.Count > 0)
+            {
+                if (active.Count == 0) at = raw[idx].Start;
+                while (idx < raw.Count && raw[idx].Start == at)
+                {
+                    active.Enqueue(raw[idx], -raw[idx].Seq);
+                    idx++;
+                }
+                while (active.TryPeek(out var expired, out _) && expired.End <= at) active.Dequeue();
+                if (!active.TryPeek(out var current, out _)) continue;
+                var end = idx < raw.Count ? Math.Min(current.End, raw[idx].Start) : current.End;
+                if (current.Focus is { } focus && at < end) DayTimeline.Append(resolved, new(at, end, focus));
+                at = end;
+            }
+
+            // Subtract coverage gap intervals (reconciliation_changed / snapshot_timeout) without invalidating post-gap confirmed state.
+            var mergedGaps = MergeIntervals(maskGaps);
+            foreach (var span in resolved)
+            {
+                var cursor = span.Start;
+                foreach (var (gs, ge) in mergedGaps)
+                {
+                    if (ge <= cursor) continue;
+                    if (gs >= span.End) break;
+                    if (gs > cursor) device.Tabs.Add(new(cursor, gs, span.Value));
+                    cursor = Math.Max(cursor, ge);
+                    if (cursor >= span.End) break;
+                }
+                if (cursor < span.End) device.Tabs.Add(new(cursor, span.End, span.Value));
+            }
+
+            DayBrowserFocus? CurrentFocus()
+            {
                 DayBrowserFocus? focus = null;
-                if (DayDatabase.Number(row, 3) == 1 && windowAt is { } focusedAt && focusedAt >= freshSince)
+                foreach (var browser in browsers)
                 {
-                    DayTab? tab = null;
-                    if (DayDatabase.Number(row, 4) == 1 && DayDatabase.Number(row, 5) is not null &&
-                        DayDatabase.Number(row, 7) >= freshSince)
-                        tab = new(FreshText(8), FreshText(10));
-                    focus = new(focusedAt, tab);
+                    if (Value(browser, "focused_window") is not { Length: > 0 } window) continue;
+                    var tab = Value(window, "active_tab");
+                    focus = new(fields[(browser, "focused_window")].At, string.IsNullOrEmpty(tab) ? null :
+                        new(Value(tab, "url"), titles.Apply("tab_title", Value(tab, "title"))));
                 }
-                return new DayChange<DayBrowserFocus?>(position, focus);
+                return focus;
+            }
 
-                string? FreshText(int index) => DayDatabase.Number(row, index + 1) >= freshSince
-                    ? DayDatabase.Text(row, index) : null;
-            }, bounded: true);
+            string? Value(string key, string field) =>
+                fields.TryGetValue((key, field), out var stamp) &&
+                (stamp.Seq > invalidBeforeSeq || confirmedSeq > invalidBeforeSeq)
+                    ? stamp.Value : null;
 
-        foreach (var span in DayTimeline.Values(database.Day, runs, changes, End))
-        {
-            if (span.Value is not { } focus) continue;
-            if (focus.Tab is { } tab)
-                focus = focus with { Tab = tab with { Title = titles.Apply("tab_title", tab.Title) } };
-            yield return new(span.Start, span.End, focus);
-        }
-
-        long? End(DayPosition position)
-        {
-            if (!gaps.TryGetValue(position.Run, out var gapsForRun)) return long.MaxValue;
-            var next = UpperBound(gapsForRun.Starts, position.At);
-            if (next > 0 && gapsForRun.Ends[next - 1] > position.At) return null;
-            return next < gapsForRun.Starts.Length ? gapsForRun.Starts[next] : long.MaxValue;
+            void Apply(Patch p, string field, string? value)
+            {
+                var key = (p.Key, field);
+                if (p.Op == "gone") fields.Remove(key);
+                else if (p.Unknown.Contains(field)) fields[key] = (p.Seq, p.At, null);
+                else if (value != null) fields[key] = (p.Seq, p.At, value);
+            }
         }
     }
 
-    private static int UpperBound(long[] values, long value)
+    private static List<(long Start, long End)> MergeIntervals(List<(long Start, long End)> intervals)
     {
-        var low = 0;
-        var high = values.Length;
-        while (low < high)
+        var merged = new List<(long Start, long End)>();
+        foreach (var interval in intervals.OrderBy(g => g.Start).ThenBy(g => g.End))
         {
-            var middle = low + (high - low) / 2;
-            if (values[middle] <= value) low = middle + 1;
-            else high = middle;
+            if (merged.Count > 0 && interval.Start <= merged[^1].End)
+                merged[^1] = (merged[^1].Start, Math.Max(merged[^1].End, interval.End));
+            else
+                merged.Add(interval);
         }
-        return low;
+        return merged;
     }
 
-    private (string Columns, string Join) TabFact(string field)
+    private static long SegmentNumber(string path)
     {
-        var table = $"tab_{field}_observations";
-        if (!database.Has(table, "observation_id", "tab_key", field)) return ("NULL, NULL", "");
-        return ($"{field}.{field}, {field}_time.observed_at_utc_ms", $"""
-            LEFT JOIN {table} {field} ON {field}.tab_key=f.tab_key AND {field}.observation_id=(
-                SELECT fact.observation_id FROM {table} fact JOIN tab_observations fact_time USING(observation_id)
-                WHERE fact.tab_key=f.tab_key AND fact.observation_id<=o.observation_id AND fact_time.run_id=o.run_id
-                ORDER BY fact.observation_id DESC LIMIT 1)
-            LEFT JOIN tab_observations {field}_time ON {field}_time.observation_id={field}.observation_id
-            """);
-    }
-
-    private IEnumerable<DayVisit> ReadVisits()
-    {
-        if (!database.Has("visits", "visited_at_utc_ms", "is_local")) return [];
-        var url = database.Column("visits", "url", "v.");
-        var transition = database.Column("visits", "transition", "v.");
-        var titles = database.Has("history_pages", "browser", "profile_id", "url", "title")
-            && database.Has("visits", "browser", "profile_id", "url");
-        var title = titles ? "h.title" : "NULL";
-        var join = titles ? "LEFT JOIN history_pages h USING(browser,profile_id,url)" : "";
-        return database.Read($"""
-            SELECT v.visited_at_utc_ms, {url}, {title}, {transition}
-            FROM visits v {join}
-            WHERE v.is_local=1 AND v.visited_at_utc_ms >= $from AND v.visited_at_utc_ms < $to
-            """, row => new DayVisit(row.GetInt64(0), DayDatabase.Text(row, 1), DayDatabase.Text(row, 2), DayDatabase.Text(row, 3)),
-            bounded: true);
-    }
-
-    private IEnumerable<DayDownload> ReadDownloads()
-    {
-        if (!database.Has("downloads", "started_at_utc_ms")) return [];
-        var originalUrl = database.Column("downloads", "url", "d.");
-        var joined = database.Has("current_downloads", "download_key") && database.Has("downloads", "download_key");
-        var finalUrl = joined ? database.Column("current_downloads", "final_url", "c.") : "NULL";
-        var path = joined ? database.Column("current_downloads", "local_path", "c.") : "NULL";
-        var state = joined ? database.Column("current_downloads", "state", "c.") : "NULL";
-        var join = joined ? "LEFT JOIN current_downloads c USING(download_key)" : "";
-        return database.Read($"""
-            SELECT d.started_at_utc_ms, COALESCE({finalUrl},{originalUrl}), {path}, {state}
-            FROM downloads d {join}
-            WHERE d.started_at_utc_ms >= $from AND d.started_at_utc_ms < $to
-            """, row => new DayDownload(row.GetInt64(0), DayDatabase.Text(row, 1), DayDatabase.Text(row, 2), DayDatabase.Text(row, 3)),
-            bounded: true);
+        if (SegmentFileName.Parse(Path.GetFileName(path)) is { } file) return file.SegmentNo;
+        using var db = SegmentDb.Open(path);
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT segment_no FROM _segment";
+        return (long)cmd.ExecuteScalar()!;
     }
 }

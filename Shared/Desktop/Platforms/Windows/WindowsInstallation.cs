@@ -40,7 +40,7 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
         if (!Directory.Exists(Retired)) return;
         foreach (var path in Directory.EnumerateDirectories(Retired))
         {
-            try { Directory.Delete(path, recursive: true); }
+            try { DirectoryPaths.DeleteTreeWithSegments(new(path)); }
             catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33 or 145) { }
             catch (UnauthorizedAccessException) when (Directory.Exists(path)) { } // Windows maps deletion of a mapped image to access denied.
         }
