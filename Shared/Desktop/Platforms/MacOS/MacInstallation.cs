@@ -55,7 +55,7 @@ internal sealed class MacInstallation(Instance instance, SystemLocations locatio
         try
         {
             File.CreateSymbolicLink(temporary, instance.Store.HostExecutable);
-            File.Move(temporary, path, overwrite: true);
+            AtomicFile.Replace(temporary, path);
         }
         finally { File.Delete(temporary); }
     }

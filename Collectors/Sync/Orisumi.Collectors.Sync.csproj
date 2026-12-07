@@ -4,6 +4,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="ZstdSharp.Port" Version="0.8.7" />
     <InternalsVisibleTo Include="SyncChecks" />
   </ItemGroup>
 </Project>

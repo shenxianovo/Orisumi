@@ -1,27 +1,30 @@
 using System.Text.Json.Serialization;
 using Orisumi.Capture.Storage;
+using Orisumi.Capture.Segments;
 using Orisumi.Core;
 
 namespace Orisumi.Collectors.Sync;
 
-internal sealed record Progress(long RunId, long? AtUtcMs) : IComparable<Progress>
+internal sealed record Progress(long Run, long Seq, long? AtUtcMs) : IComparable<Progress>
 {
-    public int CompareTo(Progress? other) => other is null ? 1 : RunId != other.RunId
-        ? RunId.CompareTo(other.RunId) : Nullable.Compare(AtUtcMs, other.AtUtcMs);
+    public int CompareTo(Progress? other) => other == null ? 1 :
+        Run != other.Run ? Run.CompareTo(other.Run) :
+        Seq != other.Seq ? Seq.CompareTo(other.Seq) : Nullable.Compare(AtUtcMs, other.AtUtcMs);
 }
 
-internal sealed record Entry(string Source, string DatabaseId, string Platform, string? HardwareUuid, string? MachineGuid,
-    Progress? Progress, long Size)
+internal sealed record Entry(string Category, string Source, string StreamId, int SegmentNo, int Revision, string Month,
+    string Platform, string? HardwareUuid, string? MachineGuid, Progress Progress, long Size, bool Sealed, string? Sha256, long? MaxTimeMs)
 {
-    internal DatabaseHost Identity => new(Platform, HardwareUuid, MachineGuid, DatabaseId);
+    internal string Segment => FormattableString.Invariant($"{SegmentNo:D6}-{Month}.r{Revision}.sqlite");
+    internal DatabaseHost Identity => new(Platform, HardwareUuid, MachineGuid);
 }
 
 internal sealed record Signal;
 internal sealed record Hello(int Protocol, string Instance, string DeviceKey, string Version);
 internal sealed record Clock(long T1, long T2 = 0, long T3 = 0);
 internal sealed record Sample(long T1, long T2, long T3, long T4);
-internal sealed record Request(string Source, string DatabaseId, string[] Blocks);
-internal sealed record Metadata(long Size, int PageSize, string Sha256, Progress? Progress);
+internal sealed record Request(int EntryIndex, string[] Blocks);
+internal sealed record Metadata(long Size, int PageSize, string Sha256, bool Sealed, Progress Progress);
 internal sealed record Block(long Offset, string[] Hashes);
 internal sealed record Fault(string Outcome, string Message);
 
@@ -29,7 +32,10 @@ internal sealed class Transfer(string direction, Entry entry)
 {
     public string Direction { get; } = direction;
     public string Source { get; } = entry.Source;
-    public string DatabaseId { get; } = entry.DatabaseId;
+    public string Category { get; } = entry.Category;
+    public string StreamId { get; } = entry.StreamId;
+    public string Segment { get; } = entry.Segment;
+    public string Mode { get; } = entry.Sealed ? "sealed_zstd" : "hot_pages";
     public string Outcome { get; set; } = "failed";
     public string? Reason { get; set; }
     public long SizeBytes { get; set; } = entry.Size;
@@ -40,6 +46,7 @@ internal sealed class Transfer(string direction, Entry entry)
 
 internal sealed class Session(string role, string endpoint)
 {
+    public string SessionId { get; } = Guid.NewGuid().ToString();
     public string Role { get; } = role;
     public string PeerEndpoint { get; } = endpoint;
     public Hello? Peer { get; set; }
@@ -52,22 +59,56 @@ internal sealed class Session(string role, string endpoint)
     public List<Transfer> Transfers { get; } = [];
     public List<Sample> Samples { get; } = [];
 
-    internal void Record(CaptureWriter writer) => writer.Run((cmd, run) =>
+    internal void Record(SegmentStreamWriter writer) => writer.Run(round =>
     {
-        var id = (long)cmd.Scalar("""
-            INSERT INTO sync_sessions VALUES(NULL,$p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9,$p10,$p11)
-            RETURNING session_id
-            """, run, Role, PeerEndpoint, Peer?.DeviceKey, Peer?.Instance, Peer?.Version, StartedAtUtcMs, EndedAtUtcMs,
-            Outcome, Error, BytesSent, BytesReceived)!;
+        round.WriteEvent("session", EndedAtUtcMs, new Dictionary<string, object?>
+        {
+            ["session_id"] = SessionId,
+            ["role"] = Role,
+            ["peer_endpoint"] = PeerEndpoint,
+            ["peer_device_key"] = Peer?.DeviceKey,
+            ["peer_instance"] = Peer?.Instance,
+            ["peer_version"] = Peer?.Version,
+            ["started_at"] = StartedAtUtcMs,
+            ["ended_at"] = EndedAtUtcMs,
+            ["outcome"] = Outcome,
+            ["error"] = Error,
+            ["bytes_sent"] = BytesSent,
+            ["bytes_received"] = BytesReceived
+        }, eventAtUtcMs: StartedAtUtcMs);
         for (var i = 0; i < Samples.Count; i++)
         {
             var s = Samples[i];
-            cmd.InsertRow("sync_clock_samples", id, i, s.T1, s.T2, s.T3, s.T4);
+            round.WriteEvent("clock_sample", EndedAtUtcMs, new Dictionary<string, object?>
+            {
+                ["session_id"] = SessionId,
+                ["sample_index"] = i,
+                ["local_sent_us"] = s.T1,
+                ["peer_received_us"] = s.T2,
+                ["peer_sent_us"] = s.T3,
+                ["local_received_us"] = s.T4
+            });
         }
         foreach (var t in Transfers)
-            cmd.InsertRow("sync_transfers", id, t.Direction, t.Source, t.DatabaseId, t.Outcome, t.Reason, t.SizeBytes,
-                t.Pages, t.PayloadBytes, t.Progress?.RunId, t.Progress?.AtUtcMs);
-        return id;
+            round.WriteEvent("transfer", EndedAtUtcMs, new Dictionary<string, object?>
+            {
+                ["session_id"] = SessionId,
+                ["direction"] = t.Direction,
+                ["category"] = t.Category,
+                ["source"] = t.Source,
+                ["stream_id"] = t.StreamId,
+                ["segment"] = t.Segment,
+                ["mode"] = t.Mode,
+                ["outcome"] = t.Outcome,
+                ["reason"] = t.Reason,
+                ["size_bytes"] = t.SizeBytes,
+                ["pages"] = t.Pages,
+                ["payload_bytes"] = t.PayloadBytes,
+                ["progress_run"] = t.Progress?.Run,
+                ["progress_seq"] = t.Progress?.Seq,
+                ["progress_at"] = t.Progress?.AtUtcMs
+            });
+        return true;
     }, failureScope: "sync");
 }
 

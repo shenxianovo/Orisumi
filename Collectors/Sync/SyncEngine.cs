@@ -11,13 +11,13 @@ internal sealed class SyncEngine(Instance instance)
     private readonly HostIdentity host = HostIdentity.Read();
     private static long Micros() => (DateTime.UtcNow.Ticks - DateTime.UnixEpoch.Ticks) / 10;
 
-    internal Task<Session> Connect(string endpoint, long rate, CancellationToken stop) =>
-        Task.Run(() => Run(endpoint, null, rate, stop));
+    internal Task<Session> Connect(string endpoint, SyncConfig config, CancellationToken stop) =>
+        Task.Run(() => Run(endpoint, null, config, stop));
 
-    internal Task<Session> Respond(TcpClient socket, long rate, CancellationToken stop) =>
-        Task.Run(() => Run(socket.Client.RemoteEndPoint!.ToString()!, socket, rate, stop));
+    internal Task<Session> Respond(TcpClient socket, SyncConfig config, CancellationToken stop) =>
+        Task.Run(() => Run(socket.Client.RemoteEndPoint!.ToString()!, socket, config, stop));
 
-    private Session Run(string endpoint, TcpClient? inbound, long rate, CancellationToken stop)
+    private Session Run(string endpoint, TcpClient? inbound, SyncConfig config, CancellationToken stop)
     {
         var initiator = inbound is null;
         var result = new Session(initiator ? "initiator" : "responder", endpoint);
@@ -47,7 +47,7 @@ internal sealed class SyncEngine(Instance instance)
                 client.ConnectAsync(address.Host, address.Port, timeout.Token).AsTask().GetAwaiter().GetResult();
                 wire = new(client, result);
             }
-            Exchange(wire!, result, initiator, rate, stop);
+            Exchange(wire!, result, initiator, config, stop);
         }
         catch (PeerError error)
         {
@@ -76,18 +76,18 @@ internal sealed class SyncEngine(Instance instance)
         catch (IOException error) when ((error.HResult & 0xffff) is 11 or 32 or 33 or 35) { return null; }
     }
 
-    private void Exchange(Wire wire, Session result, bool initiator, long rate, CancellationToken stop)
+    private void Exchange(Wire wire, Session result, bool initiator, SyncConfig config, CancellationToken stop)
     {
         var json = SyncJson.Default;
-        var database = Path.GetFileNameWithoutExtension(instance.Store.CurrentDatabase("sync"));
+        var database = instance.Store.ReadSegmentStreamId("facts", "sync") ?? "sync";
         var key = new DatabaseHost(host.Platform, host.HardwareUuid, host.MachineGuid)
             .DeviceKey(database);
-        var hello = new Hello(1, instance.Name, key, Collector.Version);
+        var hello = new Hello(2, instance.Name, key, Collector.Version);
         // The responder speaks first so a busy reply can close without unread client data.
         if (!initiator) wire.Send(Tag.Hello, hello, json.Hello);
         result.Peer = wire.Receive(Tag.Hello, json.Hello);
         if (initiator) wire.Send(Tag.Hello, hello, json.Hello);
-        if (result.Peer.Protocol != 1 || result.Peer.Instance != instance.Name)
+        if (result.Peer.Protocol != 2 || result.Peer.Instance != instance.Name)
             throw new Refusal("Protocol or instance mismatch");
 
         for (var i = 0; i < 5; i++)
@@ -108,7 +108,7 @@ internal sealed class SyncEngine(Instance instance)
                 wire.Send(Tag.Clock, new Clock(request.T1, t2, Micros()), json.Clock);
             }
         }
-        var transfer = new PageTransfer(instance, host, wire, result, rate, stop);
+        var transfer = new PageTransfer(instance, host, wire, result, config, stop);
         if (initiator)
         {
             transfer.Fetch("pull");

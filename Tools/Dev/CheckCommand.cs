@@ -45,6 +45,7 @@ internal static class CheckCommand
                 FileCheck("Rules"),
                 FileCheck("Export"),
                 FileCheck("Sync"),
+                FileCheck("MigrateV5"),
                 FileCheck("AntigravityIncremental"),
                 FileCheck("ClaudeIncremental"),
                 FileCheck("CodexIncremental"),

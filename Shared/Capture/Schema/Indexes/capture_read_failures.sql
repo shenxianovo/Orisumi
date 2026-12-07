@@ -1,1 +1,0 @@
-CREATE INDEX capture_read_failures_by_time ON capture_read_failures(observed_at_utc_ms);

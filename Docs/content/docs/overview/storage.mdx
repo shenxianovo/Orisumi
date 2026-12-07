@@ -11,8 +11,10 @@ description: 存储目录的位置与结构，以及每个来源写哪个库。
 
 | 路径 | 内容 | 丢失后 | 同步 |
 | --- | --- | --- | --- |
-| `observations/<来源>/<database_id>.sqlite` | 观测库：本机正在写的、以前写的、其他设备的副本 | 补不回来 | 要 |
-| `rules/` | 人或 Agent 写的规则，如[标题规则](../query/index.mdx#规则)；设备合并未实现 | 补不回来 | 要 |
+| `facts/<来源>/<stream_id>/` | 采集事实 | 补不回来 | 要 |
+| `statements/<stream_id>/` | 人或 Agent 写的声明和规则 | 补不回来 | 要 |
+| `readings/<管线>/<stream_id>/` | 管线生成的读出 | 可能无法重建 | 要 |
+| `archive/` | v5 原始文件、被更高修订取代的分段 | 旧版本丢失 | 否 |
 | `derived/` | 确定性派生的缓存，能从上两项原样重建（未实现，[查询](../query/index.mdx)现在直接读各库） | 重建 | 不 |
 | `sync.json` | 本机的同步监听地址和对端，见[同步](./devices.mdx#配置与拓扑) | 重新配置 | 不 |
 | `instance.json` | 实例名，见[实例](../development/release.mdx#实例) | 程序找不到所属实例 | 不 |
@@ -21,27 +23,16 @@ description: 存储目录的位置与结构，以及每个来源写哪个库。
 | `state/` | 本机运行状态：`current/<来源>.json`、`locks/` | 下次采集从新库开始 | 不 |
 | `logs/` | 采集器日志 | 无影响 | 不 |
 
-备份和同步只管 `observations/` 和 `rules/`；[同步](./devices.mdx#同步)现在只传 `observations/`。重跑结果会变或要付费的派生（如模型读出）不算可重建，出现时另定需要备份的位置。
-
 ## 导出
 
-`orisumi export <目标目录>` 把每个来源的所有库拍成快照，按同样的布局写到 `<目标目录>/observations/<来源>/<库 ID>.sqlite`，不含 `state/`、`logs/` 和 `backups/`。
-
-- 快照用 `VACUUM INTO`：采集器照常写入，快照取同一时刻的已提交内容，包括还在 WAL 里的部分。每份是单个文件（DELETE 日志模式），通过完整性检查和库 ID 核对后才替换目标。
-- 存储里的库只读打开，内容不变；但打开一个没人在写的 WAL 库时，SQLite 仍可能建出 `-wal`、`-shm`。目标不能落在存储目录里。
-- 再次导出时，新快照替换同一库 ID 的旧快照；目标里同名文件的库 ID 对不上就不覆盖。
-- 输出 JSON，逐库给出 `exported`、`skipped`（没有 `database_identity`，如建库中途留下的空文件）或 `failed`；有失败时退出码为 1。
-
-导出的库放进另一个存储的 `observations/<来源>/`，就是那里的只读副本，见[多设备](./devices.mdx#合并)。
+`orisumi export <目标目录>` 按原布局导出三个类别每个段号的最高修订。热段快照包含 WAL 中已提交的内容，封存段保留完整文件字节。目标位于存储目录之外。命令输出逐段 JSON 报告，失败时退出码为 1。
 
 ## 每个来源写哪个库
 
-- 文件名就是库 ID（`database_identity.database_id`），建库时生成，之后不变。
-- 一个库只有一个写入方：创建它的主机上的采集器。其他设备只保存只读副本，所以[同步](./devices.mdx#同步)只是复制文件。
-- `state/current/<来源>.json` 记库 ID、建库平台、硬件 UUID 和 Windows 的 `MachineGuid`。指针或文件缺失、平台不同、主机标识不匹配时，写入方新建库并更新指针，旧库留作只读副本；指针无法解析或缺少库 ID、平台时报错，不新建库。
-- 同平台时，优先用本机有效的硬件 UUID 匹配建库记录。Windows 的 SMBIOS UUID 缺失、全 0 或全 F 时，改用本机 `MachineGuid` 匹配。若本机没有可用标识，就沿用当前库。
-- 新库在锁内建成空文件，同一来源的并发写入方（如多个 Chrome 配置各自的连接）使用同一个库。
-- 只读命令不建库。`capture coverage` 和 `export` 读每个来源的所有库，来源按 `observations/` 下的目录认，本机没装对应采集器的（如从其他设备拷来的库）也读；`capture status` 只读本机建的库；`macos timeline` 只读本机当前的 macOS 库。
-- 判断库是否属于本机时，用同一规则匹配 `database_identity`。正在创建、尚无身份记录的库也算本机库。
+`state/current/v6.<类别>.<来源或管线>.json` 记录写入流、当前分段和绑定的主机。首次打开、硬件改变或原流已丢失时，写入方创建新流。跨 UTC 月、大小达到上限或结构发生变化时封段，后继段以 carry 保留仍然有效的状态。分段文件名形如 `000001-2026-12.r1.sqlite`。
 
-改结构的规则见[数据库结构](../capture/index.mdx#数据库结构)。
+## 迁移 v5
+
+1. 停止旧版写入进程，或使用 v5 导出的副本。运行 `orisumi migrate v5 --store <目录> --dry-run`，查看每个来源生成的分段数、字节数与归档路径。
+2. 去掉 `--dry-run` 执行迁移。导入器校验所有暂存段后安装封存副本，将原观测目录、标题规则与旧指针移入 `archive/v5/`。已有非空同名目标流会使迁移停止。
+3. 用 `orisumi day`、`orisumi rules list` 或 `orisumi capture coverage` 查询。之后启动的采集器使用本机的 v6 指针。

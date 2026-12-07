@@ -1,6 +1,5 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
-using System.Text.Json;
 using Orisumi.Capture.Segments;
 using Orisumi.Core;
 
@@ -11,10 +10,8 @@ public static class ActivityTimeline
     public static async Task Write(string store, DateTimeOffset from, DateTimeOffset to, TextWriter output)
     {
         var layout = new Store(store);
-        var pointer = layout.SegmentPointerFile("facts", "macos");
-        if (!File.Exists(pointer)) throw new FileNotFoundException($"no macOS activity stream in {layout.Root}");
-        using var identity = JsonDocument.Parse(await File.ReadAllBytesAsync(pointer));
-        var stream = identity.RootElement.GetProperty("streamId").GetString()!;
+        var stream = layout.ReadSegmentStreamId("facts", "macos") ??
+            throw new FileNotFoundException($"no macOS activity stream in {layout.Root}");
         var start = MillisecondCeiling(from);
         var end = MillisecondCeiling(to);
         var paths = SegmentFolder.SelectSegments(layout.StreamDirectory("facts", "macos", stream), start, end);
@@ -89,7 +86,7 @@ public static class ActivityTimeline
         foreach (var channel in context.Channels.Where(c => c.At >= start && c.At < end && c.Available.HasValue))
             rows.Add(new(channel.At, channel.Run, channel.Seq, "capture_channel:" + channel.Name, channel.Reason ?? "",
                 null, null, null, null, channel.Available == 1 ? "available" : "unavailable", null, null));
-        if (rows.Count == 0) output.WriteLine("No activity recorded in this time range.");
+        if (rows.Count == 0) await output.WriteLineAsync("No activity recorded in this time range.");
         foreach (var row in rows.OrderBy(r => r.ObservedAtUtcMs).ThenBy(r => r.RunId)
                      .ThenBy(r => r.RunSequence ?? (r.EventKind == "started" ? long.MinValue : long.MaxValue)))
         {

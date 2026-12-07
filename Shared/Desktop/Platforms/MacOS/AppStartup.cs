@@ -23,7 +23,7 @@ internal static class AppStartup
         {
             plist.Save(temporary);
             File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            File.Move(temporary, path, overwrite: true);
+            AtomicFile.Replace(temporary, path);
         }
         finally { File.Delete(temporary); }
 

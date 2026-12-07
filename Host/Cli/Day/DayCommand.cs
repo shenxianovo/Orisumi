@@ -35,7 +35,7 @@ internal static class DayCommand
                     devices.Add(key, device = new(key, stream.Host.IsThisHost(host), stream.Host.Platform ?? source));
                 device.Databases.Add(new(source, stream.Id, stream.Missing));
                 foreach (var r in SegmentRows.Read(stream.Paths, "SELECT started_at,host_json FROM _runs WHERE host_json IS NOT NULL"))
-                    if (SegmentFolder.HostObservation(r.Text(1), r.GetInt64(0)) is { } observation && observation.At > device.NameAt)
+                    if (SegmentFolder.ObservedHostName(r.Text(1), r.GetInt64(0)) is { } observation && observation.At > device.NameAt)
                         (device.NameAt, device.Name) = observation;
 
                 switch (source)

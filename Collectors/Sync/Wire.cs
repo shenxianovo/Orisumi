@@ -11,7 +11,7 @@ internal sealed class PeerError(Fault fault) : IOException(fault.Message)
 }
 
 // The big-endian length includes the one-byte message tag. Each state accepts only its own tags.
-internal enum Tag : byte { Hello, Clock, Catalog, Request, Metadata, Block, HashesEnd, Pages, Data, Stored, CatalogEnd, End, Error, Rejected }
+internal enum Tag : byte { Hello, Clock, Catalog, Request, Metadata, Block, HashesEnd, Pages, Data, Stored, CatalogEnd, End, Error, Rejected, DataEnd }
 
 internal sealed class Wire(TcpClient client, Session session)
 {
@@ -105,7 +105,7 @@ internal sealed class Wire(TcpClient client, Session session)
         return length;
     }
 
-    private void Read(Span<byte> bytes, Transfer? transfer = null)
+    internal void Read(Span<byte> bytes, Transfer? transfer = null)
     {
         while (!bytes.IsEmpty)
         {
@@ -118,4 +118,53 @@ internal sealed class Wire(TcpClient client, Session session)
     }
 
     private static int Limit(Tag tag) => tag == Tag.Data ? Snapshot.BlockSize : ControlLimit;
+}
+
+// Adapt a sequence of bounded data frames to the streaming zstd codec.
+internal sealed class DataFrames(Wire wire, Transfer transfer, long rate, CancellationToken stop) : Stream
+{
+    private readonly RateLimiter limiter = new(rate);
+    private int remaining;
+    internal bool Ended { get; private set; }
+
+    public override int Read(Span<byte> buffer)
+    {
+        if (Ended || buffer.IsEmpty) return 0;
+        if (remaining == 0)
+        {
+            var tag = wire.ReadHeader(out remaining);
+            if (tag == Tag.DataEnd)
+            {
+                wire.ReadSignal(remaining);
+                Ended = true;
+                return 0;
+            }
+            if (tag != Tag.Data || remaining == 0) throw new InvalidDataException("Invalid compressed data frame");
+        }
+        var count = Math.Min(buffer.Length, remaining);
+        wire.Read(buffer[..count], transfer);
+        remaining -= count;
+        return count;
+    }
+
+    public override void Write(ReadOnlySpan<byte> bytes)
+    {
+        while (!bytes.IsEmpty)
+        {
+            var count = Math.Min(bytes.Length, Snapshot.BlockSize);
+            wire.WritePage(bytes[..count], limiter, transfer, stop);
+            bytes = bytes[count..];
+        }
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+    public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+    public override bool CanRead => true;
+    public override bool CanWrite => true;
+    public override bool CanSeek => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Flush() { }
 }

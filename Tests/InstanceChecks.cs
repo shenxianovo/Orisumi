@@ -10,7 +10,6 @@
 using System.CommandLine;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Schemas;
@@ -383,60 +382,6 @@ async Task Install()
     Check(jobs.Jobs.Values.All(job => !job.Supervised), "stop removes every active job");
 }
 
-// Build the three previous release snapshots in the fixture repository before deploying the candidate.
-async Task ReleaseSchemaHistory(string source)
-{
-    const string browser = "Collectors/Browser/Schema";
-    const string entries = browser + "/Tables/entries.sql";
-    const string runs = "Collectors/Codex/Schema/Tables/runs.sql";
-    const string devices = "Shared/Capture/Schema/Tables/devices.sql";
-    const string shared = "CREATE TABLE devices(platform TEXT DEFAULT '{platform}');";
-    // A release from before the schema files, as if their directory had since been renamed.
-    await Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-        "commit", "--allow-empty", "-m", "unschemaed");
-    await Git("tag", "fixture-unschemaed");
-    Write(devices, "CREATE TABLE devices(platform TEXT DEFAULT '{platform}') STRICT;");
-    Write(entries, "CREATE TABLE entries(id TEXT NOT NULL DEFAULT 0, removed TEXT); CREATE TABLE lost(value TEXT);");
-    Write(runs, "CREATE TABLE runs(second INTEGER, first INTEGER);");
-    await Snapshot("breaking");
-
-    Write(devices, shared.Replace("{platform}", Platforms.Current));
-    Write(entries, "CREATE TABLE entries(id INTEGER PRIMARY KEY, required TEXT NOT NULL);");
-    Write(runs, "CREATE TABLE runs(first INTEGER, second INTEGER);");
-    Write(browser + "/Indexes/entries.sql", "CREATE INDEX by_entry ON entries(id);");
-    Write(browser + "/Views/entries.sql", "CREATE VIEW entry_values AS SELECT id FROM entries;");
-    await Snapshot("additive");
-
-    Write(devices, shared);
-    Write(entries, """
-        CREATE TABLE entries(id INTEGER PRIMARY KEY, required TEXT NOT NULL, optional TEXT, with_default TEXT NOT NULL DEFAULT 'default');
-        CREATE TABLE new_table(value TEXT);
-        """);
-    Write(browser + "/Indexes/entries.sql", "CREATE INDEX by_entry ON entries(optional);");
-    Write(browser + "/Views/entries.sql", "CREATE VIEW entry_values AS SELECT optional FROM entries;");
-    const string limits = browser + "/Tables/limits.sql";
-    Write(limits, "CREATE TABLE limits(value INTEGER, CHECK(value >= 0));");
-    await Snapshot("check");
-    Write(limits, "CREATE TABLE limits(value INTEGER, CHECK(value > 0));");
-
-    void Write(string path, string sql)
-    {
-        var file = Path.Combine(source, path);
-        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        File.WriteAllText(file, sql);
-    }
-
-    async Task Snapshot(string name)
-    {
-        await Git("add", "Collectors", "Shared/Capture/Schema");
-        await Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-            "commit", "-m", name);
-        await Git("tag", $"fixture-{name}");
-    }
-
-    Task<string> Git(params string[] args) => Repository.Query("git", source, default, args);
-}
-
 async Task Deployment(string source)
 {
     var fixture = Directory.CreateDirectory(Under("deploy tools")).FullName;
@@ -446,7 +391,6 @@ async Task Deployment(string source)
     var dotnet = program.Tool(fixture, "publish-fixture");
     File.WriteAllText(Path.Combine(fixture, "dotnet-path"), RunProcess.Dotnet);
     program.Tool(fixture, "npm");
-    await ReleaseSchemaHistory(source);
     var path = Environment.GetEnvironmentVariable("PATH");
     using var output = new StringWriter();
     var host = new FixtureHost(RunHost);
@@ -688,28 +632,16 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
 
         - 首个受控正式发布。
         """);
-    await PriorRelease("5.9.7", "fixture-check", first.Components);
+    await PriorRelease("5.9.7", "HEAD^", first.Components);
     await OtherPlatform("5.9.8", "HEAD^");
     await Git("tag", "v6.0.0");
-    await Refused(null, "browser: limits: table constraints changed");
-    Check(Events().TakeLast(3).SequenceEqual(["assets v5.9.8", "assets v5.9.7", "download v5.9.7"]),
-        "schema checks skip a newer release with only the other platform's assets");
-
-    // The incompatible 5.9.7 manifest must not be compared when backfilling an older release.
     await OtherPlatform("5.2.0", "HEAD");
     await Run("5.2.0");
     Check(File.ReadAllText(Path.Combine(remote, "v5.2.0", "notes")).Contains("codex: unchanged") &&
         Events().TakeLast(3).SequenceEqual(["download v5.1.0", "upload v5.2.0", "edit v5.2.0"]),
         "explicit append compares against the nearest strictly earlier same-platform release");
 
-    await PriorRelease("5.9.9", "fixture-breaking", new(first.Components) { ["lost_source"] = first.Components["codex"] });
-    await Refused(null, "lost_source: source removed", "browser: lost: table removed", "browser: entries.removed: column removed",
-        "browser: entries.id: type changed", "browser: entries.id: notnull changed", "browser: entries.id: default changed",
-        "browser: entries.id: pk changed", "browser: entries.required: new NOT NULL column has no default",
-        "browser: devices: table options changed", "codex: devices: table options changed",
-        "codex: runs: existing columns must keep their order, and new columns must come last");
-
-    await PriorRelease("5.9.10", "fixture-additive", new(first.Components)
+    await PriorRelease("5.9.10", "HEAD^", new(first.Components)
     {
         ["codex"] = first.Components["codex"] with { Identity = new string('0', 40) },
     });
@@ -738,9 +670,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Check(ReadAssets("v5.12.3").Version == "5.12.3" &&
         File.ReadAllText(Path.Combine(remote, "v5.12.3", "notes")).StartsWith("- 显式带 v 前缀发布。\n\n"),
         "explicit prefixed version is normalized and uses its CHANGELOG.md section");
-    await PriorRelease("5.12.4", "fixture-unschemaed", first.Components);
-    await Refused(null, "browser: no schema in Collectors/Browser/Schema at", "codex: no schema in Collectors/Codex/Schema at");
-    Console.WriteLine("PASS: changelog-driven release selection, all refusals, additive schema rules, package hashes and notes via local origin and fake gh");
+    Console.WriteLine("PASS: changelog-driven release selection, package hashes and notes");
 
     Task Run(string? version) => ReleaseCommand.Run(source, version, dev.Store.Root, Platforms.CurrentRid, dotnet, output, default, host);
     Task<string> Git(params string[] arguments) => Repository.Query("git", source, default, arguments);
@@ -765,11 +695,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         var directory = Directory.CreateDirectory(Path.Combine(remote, tag)).FullName;
         var path = Path.Combine(directory, $"orisumi-{version}-{Platforms.CurrentRid}.json");
         prior.Write(path);
-        // Older release assets contain this field. Their committed SQL still determines compatibility.
-        var json = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
-        Check(!json.ContainsKey("schema"), "new manifests omit schema");
-        json["schema"] = JsonNode.Parse("""{"browser":[{"name":"obsolete","columns":[]}]}""");
-        File.WriteAllText(path, json.ToJsonString());
+
     }
 
     async Task OtherPlatform(string version, string commit)
@@ -1008,12 +934,14 @@ async Task ForwardingAndReset()
     var refuse = await InvokeDev("capture", "stop", "--store", prod.Root);
     Check(refuse.Code != 0 && refuse.Error.Contains("prod"), "forwarding refuses a prod store override");
 
-    foreach (var directory in new[] { store.ObservationsRoot, store.State, store.Logs })
+    foreach (var directory in new[] { store.FactsRoot, store.StatementsRoot, store.ReadingsRoot, store.ArchiveRoot, store.DerivedRoot, store.State, store.Logs })
         Directory.CreateDirectory(directory);
     await jobs.Set("browser", new JobSpec(["capture"], store.Root, "out", "err"), default);
     await DevInstance.Reset(store.Root, _ => jobs, default);
     Check(File.Exists(store.HostExecutable) && Instance.Open(store.Root).Name == "dev" && jobs.Jobs["browser"].Spec is null &&
-        new[] { store.ObservationsRoot, store.State, store.Logs }.All(directory => !Directory.Exists(directory)), "reset stops capture and clears only data");
+        new[] { store.FactsRoot, store.ReadingsRoot, store.DerivedRoot, store.State, store.Logs }.All(directory => !Directory.Exists(directory)) &&
+        Directory.Exists(store.StatementsRoot) && Directory.Exists(store.ArchiveRoot),
+        "reset stops capture and clears observations/state/logs while preserving statements and archive");
     Console.WriteLine("PASS: forwarding to installed dev host, missing host guidance, prod refusal and dev reset");
 
     async Task<(int Code, string Output, string Error)> InvokeDev(params string[] args)

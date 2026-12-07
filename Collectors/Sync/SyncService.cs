@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using System.Text.Json;
-using Orisumi.Capture.Storage;
+using Orisumi.Capture.Segments;
+using Orisumi.Capture.Schemas;
 using Orisumi.Core;
 
 namespace Orisumi.Collectors.Sync;
@@ -10,7 +11,7 @@ internal static class SyncService
     internal static async Task Watch(Instance instance, CancellationToken stop, TimeSpan? tickInterval = null)
     {
         var engine = new SyncEngine(instance);
-        using var writer = new CaptureWriter(instance.Store.Root, SyncEngine.Collector);
+        using var writer = new SegmentStreamWriter(instance.Store.Root, SyncSchema.Schema, SyncEngine.Collector.Version);
         var writeLock = new object();
         var work = new List<Task>();
         Task outbound = Task.CompletedTask;
@@ -28,39 +29,49 @@ internal static class SyncService
             {
                 for (var i = work.Count - 1; i >= 0; i--)
                     if (work[i].IsCompleted) { await work[i]; work.RemoveAt(i); }
+                var configOk = true;
                 try
                 {
                     var next = SyncConfig.Read(instance, out var contents);
                     if (previous != contents || (next.Listen is not null && listener is null))
                     {
-                        binding?.Cancel();
-                        listener?.Stop();
-                        binding?.Dispose();
-                        listener = null;
-                        binding = null;
-                        if (next.Listen is not null)
+                        var needRebind = next.Listen != config.Listen || (next.Listen is not null && listener is null);
+                        if (needRebind)
                         {
-                            var replacement = next.Listener(instance.SyncPort);
-                            replacement.Start();
+                            TcpListener? replacement = null;
+                            if (next.Listen is not null)
+                            {
+                                replacement = next.Listener(instance.SyncPort);
+                                replacement.Start();
+                            }
+                            binding?.Cancel();
+                            listener?.Stop();
+                            binding?.Dispose();
                             listener = replacement;
-                            binding = CancellationTokenSource.CreateLinkedTokenSource(token);
-                            work.Add(Accept(listener, next.BytesPerSecond, binding.Token));
+                            binding = null;
+                            if (listener is not null)
+                            {
+                                binding = CancellationTokenSource.CreateLinkedTokenSource(token);
+                                work.Add(Accept(listener, binding.Token));
+                            }
                         }
-                        config = next;
+                        Volatile.Write(ref config, next);
                         previous = contents;
                     }
                 }
                 catch (Exception error) when (error is JsonException or InvalidDataException or IOException or UnauthorizedAccessException or SocketException)
                 {
-                    lock (writeLock) writer.RecordReadFailure(error, "config");
+                    configOk = false;
+                    var at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    lock (writeLock) writer.Run(round => round.WriteCoverage("config", "read", at, at, "read_failed", error.Message), confirm: false);
                 }
-                lock (writeLock) writer.Run((_, _) => true, failureScope: "sync");
+                if (configOk) lock (writeLock) writer.Run(_ => true, failureScope: "sync");
                 var now = DateTimeOffset.UtcNow;
                 if (config.Peers is { Length: > 0 } peers && outbound.IsCompleted &&
                     (last is null || now - last >= TimeSpan.FromMinutes(30)))
                 {
                     last = now;
-                    outbound = Dial(peers, config.BytesPerSecond);
+                    outbound = Dial(peers, config);
                     work.Add(outbound);
                 }
             } while (await ticks.WaitForNextTickAsync(token));
@@ -73,16 +84,16 @@ internal static class SyncService
             finally { binding?.Dispose(); }
         }
 
-        async Task Dial(string[] peers, long rate)
+        async Task Dial(string[] peers, SyncConfig settings)
         {
             foreach (var peer in peers)
             {
                 token.ThrowIfCancellationRequested();
-                Record(await engine.Connect(peer, rate, token));
+                Record(await engine.Connect(peer, settings, token));
             }
         }
 
-        async Task Accept(TcpListener server, long rate, CancellationToken bound)
+        async Task Accept(TcpListener server, CancellationToken bound)
         {
             var sessions = new List<Task>();
             try
@@ -100,7 +111,7 @@ internal static class SyncService
             catch (Exception error) when (bound.IsCancellationRequested && error is OperationCanceledException or SocketException or ObjectDisposedException) { }
             finally { await Task.WhenAll(sessions); }
 
-            async Task Respond(TcpClient client) => Record(await engine.Respond(client, rate, token));
+            async Task Respond(TcpClient client) => Record(await engine.Respond(client, Volatile.Read(ref config), token));
         }
 
         void Record(Session session)
@@ -117,9 +128,9 @@ internal static class SyncService
             var engine = new SyncEngine(instance);
             var sessions = new List<Session>();
             foreach (var endpoint in peer is null ? config.Peers ?? [] : [peer])
-                sessions.Add(await engine.Connect(endpoint, config.BytesPerSecond, stop));
+                sessions.Add(await engine.Connect(endpoint, config, stop));
             output.WriteLine(JsonSerializer.Serialize(sessions, SyncJson.Default.ListSession));
-            return sessions.Any(s => s.Outcome != "completed" || s.Transfers.Any(t => t.Outcome == "failed")) ? 1 : 0;
+            return sessions.Any(s => s.Outcome != "completed" || s.Transfers.Any(t => t.Outcome is "failed" or "refused")) ? 1 : 0;
         }
         catch (Exception error) when (error is InvalidDataException or IOException or JsonException or UnauthorizedAccessException)
         {

@@ -14,13 +14,14 @@ public sealed class SegmentRound
     private readonly HashSet<(long Run, string Channel)> unavailableChannels;
     private readonly HashSet<(long Run, string Channel)> pendingUnavailable;
     private readonly bool requireKeyInScope;
+    private readonly bool defaultEventTimeToObservation;
     private readonly Dictionary<(string Kind, string Key), SegmentState?> changes = [];
     private long sequence;
     private long? seqMin, seqMax, observedMin, observedMax, eventMin, eventMax;
 
     internal SegmentRound(SqliteCommand cmd, IReadOnlyDictionary<string, KindSpec> kinds, long run, long lastSeq,
         Dictionary<string, Dictionary<string, SegmentState>> baseline,
-        HashSet<(long Run, string Channel)>? unavailableChannels = null, bool requireKeyInScope = false)
+        HashSet<(long Run, string Channel)>? unavailableChannels = null, bool requireKeyInScope = false, bool defaultEventTimeToObservation = false)
     {
         this.cmd = cmd;
         this.kinds = kinds;
@@ -28,6 +29,7 @@ public sealed class SegmentRound
         this.unavailableChannels = unavailableChannels ?? [];
         pendingUnavailable = [.. this.unavailableChannels];
         this.requireKeyInScope = requireKeyInScope;
+        this.defaultEventTimeToObservation = defaultEventTimeToObservation;
         RunId = run;
         sequence = lastSeq;
     }
@@ -45,6 +47,7 @@ public sealed class SegmentRound
         seqMax = seq;
         observedMin = Math.Min(observedMin ?? observed, observed);
         observedMax = Math.Max(observedMax ?? observed, observed);
+        if (defaultEventTimeToObservation) eventTime ??= observed;
         if (eventTime is long at)
         {
             eventMin = Math.Min(eventMin ?? at, at);

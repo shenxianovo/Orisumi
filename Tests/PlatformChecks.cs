@@ -1,8 +1,9 @@
 #:project ../Shared/Capture/Orisumi.Capture.csproj
 #:property PublishAot=false
 
-using System.Text.Json;
-using Orisumi.Capture.Hosting;
+using Orisumi.Capture.Segments;
+using Orisumi.Capture.Schemas;
+using System.Text.Json.Nodes;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
 
@@ -27,66 +28,44 @@ var temp = Directory.CreateTempSubdirectory("orisumi-platform-");
 try
 {
     var store = new Store(temp.FullName);
-    Check(store.CurrentDatabase("codex") is null && !Directory.Exists(store.State), "reading never starts a database");
+    Check(store.ReadSegmentStreamId("facts", "codex") == null && !Directory.Exists(store.State), "read-only pointer lookup");
+    (string Id, string Path) Open()
+    {
+        using var writer = new SegmentStreamWriter(store.Root, CodexSchema.Schema, "test");
+        return (writer.StreamId, writer.CurrentPath);
+    }
+    var original = Open();
+    Check(original == Open(), "same host reuses stream");
+    using (var db = DatabaseSnapshot.OpenStandalone(original.Path))
+    using (var cmd = db.CreateCommand())
+        Check(cmd.Scalar("SELECT count(*) FROM _segment WHERE platform=$p0 AND hardware_uuid IS $p1 AND machine_guid IS $p2",
+            host.Platform, host.HardwareUuid, host.MachineGuid) is 1L, "segment bound to current host");
 
-    var (path, id, platform, hardwareUuid, machineGuid) = store.WritableDatabase("codex");
-    Check(platform == host.Platform && hardwareUuid == host.HardwareUuid && machineGuid == host.MachineGuid,
-        "the new database reports its bound host identity");
-    Check(Path.GetFileName(path) == id + ".sqlite" && Path.GetDirectoryName(path) == store.Observations("codex") && new FileInfo(path).Length == 0,
-        "a new database is an empty file named by its ID under observations/<source>/");
-    if (OperatingSystem.IsMacOS())
-        Check(File.GetUnixFileMode(path) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "a new Mac database is private");
-    Check(store.WritableDatabase("codex").DatabaseId == id && store.CurrentDatabase("codex") == path, "the current database is reused");
-
-    var pointer = Path.Combine(store.State, "current", "codex.json");
+    var pointer = store.SegmentPointerFile("facts", "codex");
     var valid = File.ReadAllText(pointer);
-    foreach (var damaged in new[] { JsonSerializer.Serialize(new { databaseId = id, hardwareUuid }), "{", JsonSerializer.Serialize(new { databaseId = "x", platform }) })
+    foreach (var damaged in new[] { "{", "{}", valid.Replace(original.Id, "x"), valid.Replace(host.Platform, "linux") })
     {
         File.WriteAllText(pointer, damaged);
-        foreach (var read in new Action[] { () => store.CurrentDatabase("codex"), () => store.WritableDatabase("codex") })
+        foreach (var read in new Action[] { () => store.ReadSegmentStreamId("facts", "codex"), () => Open() })
         {
-            try { read(); throw new Exception("accepted a damaged pointer: " + damaged); }
+            try { read(); throw new Exception("accepted damaged pointer"); }
             catch (InvalidDataException) { }
         }
-        Check(store.Databases("codex").Count == 1, "a damaged pointer starts no database: " + damaged);
     }
-    File.WriteAllText(pointer, valid);
-
-    var other = OperatingSystem.IsMacOS() ? "windows" : "macos";
-    File.WriteAllText(pointer, JsonSerializer.Serialize(new { databaseId = id, platform = other, hardwareUuid, machineGuid }));
-    Check(store.CurrentDatabase("codex") is null && store.Databases("codex").Contains(path), "a foreign database remains readable as a copy");
-    var moved = store.WritableDatabase("codex").DatabaseId;
-    Check(moved != id && File.Exists(path) && store.Databases("codex").Count == 2, "a foreign pointer starts a new database");
-
-    File.WriteAllText(pointer, JsonSerializer.Serialize(new { databaseId = moved, platform, hardwareUuid = "different-uuid", machineGuid = "different-guid" }));
-    Check(store.WritableDatabase("codex").DatabaseId != moved, "changed machine identity starts a new database");
-    var previous = store.CurrentDatabase("codex")!;
-    File.Delete(previous);
-    Check(store.WritableDatabase("codex").Path != previous, "a deleted database is never recreated under its old ID");
-
-    var ids = await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(() => store.WritableDatabase("browser").DatabaseId)));
-    Check(ids.Distinct().Count() == 1 && store.Databases("browser").Count == 1, "concurrent first opens start one database");
-    Console.WriteLine("PASS: database pointers across hosts, legacy pointers, deleted files and concurrent first opens");
-
-    using (var database = CollectorDatabase.Open(store.Root, new Collector("fixture", typeof(Program).Assembly)))
-    using (var command = database.CreateCommand())
+    var foreign = JsonNode.Parse(valid)!;
+    foreign["hardwareUuid"] = Guid.NewGuid().ToString();
+    foreign["machineGuid"] = Guid.NewGuid().ToString();
+    File.WriteAllText(pointer, foreign.ToJsonString());
+    var moved = Open();
+    Check(moved.Id != original.Id && File.Exists(original.Path), "changed hardware starts a new stream");
+    File.Delete(moved.Path);
+    Check(Open().Id != moved.Id, "deleted segment never reused");
+    var ids = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(() =>
     {
-        Check(command.Scalar("""
-            SELECT COUNT(*) FROM database_identity WHERE platform = $p0 AND hardware_uuid IS $p1 AND machine_guid IS $p2
-            """, platform, hardwareUuid, machineGuid) is 1L, "database identity preserves the raw host keys");
-        using var transaction = database.BeginTransaction();
-        command.Transaction = transaction;
-        var observation = HostObservation.Record(command, store.Root);
-        Check(HostObservation.Record(command, store.Root) == observation && command.Scalar("""
-            SELECT COUNT(*) FROM host_observations WHERE observation_id = $p0 AND user_id IS $p1 AND user_sid IS $p2
-                AND hardware_uuid IS $p3 AND machine_guid IS $p4
-            """, observation, host.UserId, host.UserSid, hardwareUuid, machineGuid) is 1L,
-            "unchanged host keys and user identities share an observation");
-        Check(command.Execute("INSERT OR IGNORE INTO host_observations(observed_at_utc_ms,platform,store_path) VALUES(1,$p0,$p1)", other, store.Root) == 0,
-            "the packaged schema rejects the other platform");
-        transaction.Commit();
-    }
-    Console.WriteLine("PASS: database identity, host observations and platform constraint");
+        using var writer = new SegmentStreamWriter(store.Root, BrowserSchema.Schema, "test", lockIdentity: $"profile{i}");
+        return writer.StreamId;
+    })));
+    Check(ids.Distinct().Count() == 1, "concurrent first opens share stream");
 
     var log = Path.Combine(temp.FullName, "log.jsonl");
     var renamed = log + ".old";

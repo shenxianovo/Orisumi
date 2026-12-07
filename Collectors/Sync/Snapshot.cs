@@ -14,7 +14,8 @@ internal sealed unsafe class Snapshot : IDisposable
     private readonly IntPtr buffer;
     internal long Size { get; }
     internal int PageSize { get; }
-    internal Progress? Progress { get; }
+    internal bool Sealed { get; }
+    internal Progress Progress { get; }
     internal string Hash { get; }
 
     internal Snapshot(string path, Entry entry)
@@ -51,8 +52,22 @@ internal sealed unsafe class Snapshot : IDisposable
             using var view = DatabaseSnapshot.Open(":memory:", SqliteOpenMode.ReadWriteCreate);
             if (raw.sqlite3_deserialize(view.Handle!, "main", buffer, size, size, 4) != raw.SQLITE_OK)
                 throw new IOException("Could not open the serialized snapshot");
-            if (DatabaseHost.Read(view) != entry.Identity) throw new InvalidDataException("Snapshot identity changed");
-            Progress = Catalog.ReadProgress(view);
+            using var command = view.CreateCommand();
+            var metadata = Catalog.ReadHeader(command, entry.Category, entry.Source, entry.StreamId,
+                Orisumi.Core.SegmentFileName.Parse(entry.Segment)!.Value);
+            if (metadata.Identity != entry.Identity) throw new Refusal("Snapshot identity changed");
+            Progress = metadata.Progress;
+            Sealed = metadata.Sealed;
+            // A backup may normalize page 1. A concurrently sealed segment must retain the
+            // author's canonical bytes so its next sealed offer has the same digest.
+            if (Sealed)
+            {
+                using var canonical = File.OpenRead(path);
+                if (canonical.Length != Size) throw new IOException("Sealed segment changed size during snapshot");
+                for (long offset = 0; offset < Size; offset += BlockSize)
+                    canonical.ReadExactly(new Span<byte>((byte*)buffer + offset, (int)Math.Min(BlockSize, Size - offset)));
+                if (header[18] != 1 || header[19] != 1) throw new IOException("Segment sealing is in progress");
+            }
             using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             for (long offset = 0; offset < Size; offset += BlockSize) digest.AppendData(BlockAt(offset));
             Hash = Convert.ToHexStringLower(digest.GetHashAndReset());

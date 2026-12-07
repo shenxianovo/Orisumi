@@ -84,6 +84,6 @@ public sealed partial class Instance
 
     private static partial string ApplicationSupport(string folder);
 
-    internal static bool IsName(string name) => name.Length > 0 && name.All(IsNameCharacter);
+    public static bool IsName(string? name) => name is { Length: > 0 } && name.All(IsNameCharacter);
     private static bool IsNameCharacter(char character) => character is >= 'a' and <= 'z' or >= '0' and <= '9' or '_';
 }

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
@@ -11,69 +12,119 @@ internal static class Catalog
     internal static Entry[] Read(Store store)
     {
         var entries = new List<Entry>();
-        foreach (var source in store.Sources())
+        foreach (var (category, source, stream) in store.AllSegmentStreams(path =>
         {
-            var directory = store.Observations(source);
-            if (LinkedDirectory(directory)) continue;
-            foreach (var path in store.Databases(source))
+            if (new FileInfo(path).LinkTarget != null) return;
+        }))
+        {
+            foreach (var (path, file) in store.LatestSegments(category, source, stream))
             {
-                if (new FileInfo(path).LinkTarget is not null) continue;
-                // One unreadable database is not offered; it does not hold back the others. capture coverage reports it.
+                // One unreadable or symlinked segment is not offered; it does not hold back healthy streams.
                 try
                 {
-                    using var db = DatabaseSnapshot.Open(path, SqliteOpenMode.ReadOnly);
-                    using var tx = db.BeginTransaction(deferred: true);
-                    var identity = DatabaseHost.Read(db, tx);
-                    if (identity.DatabaseId is null || identity.Platform is null) continue;
-                    var id = Path.GetFileNameWithoutExtension(path);
-                    if (identity.DatabaseId != id) continue;
-                    entries.Add(new(source, id, identity.Platform, identity.HardwareUuid, identity.MachineGuid,
-                        ReadProgress(db, tx), new FileInfo(path).Length));
+                    CheckPath(store, path);
+                    entries.Add(ReadFile(path, category, source, stream, file));
                 }
-                catch (Exception error) when (error is SqliteException or IOException or InvalidDataException) { }
+                catch (Exception e) when (e is Refusal or SqliteException or IOException or UnauthorizedAccessException or InvalidDataException) { }
             }
         }
-        return entries.ToArray();
+        return [.. entries];
     }
 
-    internal static Progress? ReadProgress(SqliteConnection db, SqliteTransaction? transaction = null)
+    internal static void CheckPath(Store store, string path)
     {
+        for (var current = path; current != store.Root; current = Path.GetDirectoryName(current)!)
+            if (current == null || new FileInfo(current).LinkTarget != null)
+                throw new Refusal($"Linked segment path: {path}");
+    }
+
+    internal static string Digest(string path)
+    {
+        using var file = File.OpenRead(path);
+        return Convert.ToHexStringLower(SHA256.HashData(file));
+    }
+
+    internal static Entry ReadFile(string path, string category, string source, string stream, SegmentFileName file)
+    {
+        using var db = DatabaseSnapshot.Open(path, SqliteOpenMode.ReadOnly);
+        using var tx = db.BeginTransaction(deferred: true);
         using var cmd = db.CreateCommand();
-        cmd.Transaction = transaction;
-        if (cmd.Scalar("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='capture_runs'") is null) return null;
-        cmd.CommandText = """
-            SELECT MAX(run_id), MAX(MAX(COALESCE(stopped_at_utc_ms,confirmed_until_utc_ms),
-                                        COALESCE(confirmed_until_utc_ms,stopped_at_utc_ms))) FROM capture_runs
-            """;
-        using var reader = cmd.ExecuteReader();
-        reader.Read();
-        return reader.IsDBNull(0) ? null : new(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1));
+        cmd.Transaction = tx;
+        var entry = ReadHeader(cmd, category, source, stream, file);
+        var sealedFile = entry.Sealed && File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly) &&
+            cmd.Scalar("PRAGMA journal_mode") is "delete";
+        return entry with { Size = new FileInfo(path).Length, Sealed = sealedFile, Sha256 = sealedFile ? Digest(path) : null };
     }
 
-    // False skips without a record: an equal revision, or this host's own database offered back by a peer that holds a
-    // copy, which every two-way session does. Other exclusions have a recorded reason.
-    internal static bool Want(Store store, HostIdentity host, Entry entry)
+    internal static Entry ReadHeader(SqliteCommand cmd, string category, string source, string stream, SegmentFileName file)
     {
-        if (entry.Source.Length == 0 || !entry.Source.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_') ||
-            entry.DatabaseId.Length != 32 || !entry.DatabaseId.All(char.IsAsciiHexDigitLower))
-            throw new Refusal("Invalid source or database ID");
+        cmd.CommandText = """
+            SELECT category,source,stream_id,segment_no,revision,platform,hardware_uuid,machine_guid,sealed_at,
+                coalesce(seq_max,0),coalesce(max(event_time_max,observed_time_max),event_time_max,observed_time_max,sealed_at),
+                (SELECT coalesce(max(run),0) FROM _runs),
+                (SELECT max(max(coalesce(stopped_at,confirmed_until_at),coalesce(confirmed_until_at,stopped_at))) FROM _runs)
+            FROM _segment
+            """;
+        using var r = cmd.ExecuteReader();
+        if (!r.Read() || r.GetString(0) != category || r.GetString(1) != source || r.GetString(2) != stream ||
+            r.GetInt64(3) != file.SegmentNo || r.GetInt64(4) != file.Revision)
+            throw new Refusal("Segment identity disagrees with path");
+        var entry = new Entry(category, source, stream, file.SegmentNo, file.Revision, file.ToString()[7..14],
+            r.GetString(5), r[6] as string, r[7] as string, new(r.GetInt64(11), r.GetInt64(9), r[12] as long?),
+            0, !r.IsDBNull(8), null, r[10] as long?);
+        if (r.Read()) throw new Refusal("Expected one segment identity");
+        return entry;
+    }
+
+    internal static bool Want(Store store, HostIdentity host, SyncConfig config, Entry entry, long nowUtcMs)
+    {
+        if (entry.Category is not ("facts" or "statements" or "readings") || !Instance.IsName(entry.Source) ||
+            entry.Category == "statements" && entry.Source != "statements" || !Store.IsStreamId(entry.StreamId) ||
+            SegmentFileName.Parse(entry.Segment) is not { } file || entry.Platform is not ("macos" or "windows") ||
+            entry.Sealed && (entry.Sha256?.Length != 64 || !entry.Sha256.All(char.IsAsciiHexDigitLower)))
+            throw new Refusal("Invalid catalog entry");
         if (entry.Identity.IsThisHost(host)) return false;
-        if (store.IsPointedTo(entry.DatabaseId)) throw new Refusal("Database has a current pointer");
-        var path = store.Database(entry.Source, entry.DatabaseId);
-        if (LinkedDirectory(store.Observations(entry.Source))) throw new Refusal("Linked observations directory");
-        try { DatabaseSnapshot.CheckDestination(path); }
-        catch (IOException error) { throw new Refusal(error.Message); }
-        if (!File.Exists(path)) return true;
-        using var local = DatabaseSnapshot.OpenStandalone(path);
-        var identity = DatabaseHost.Read(local);
-        if (identity.IsThisHost(host)) throw new Refusal("Local database belongs to this host");
-        if (identity != entry.Identity) throw new Refusal("Different database identity");
-        var progress = ReadProgress(local);
-        var comparison = Comparer<Progress>.Default.Compare(entry.Progress, progress);
+        if (entry.Category != "statements")
+        {
+            if (config.Sources is { Length: > 0 } sources && !sources.Contains(entry.Source) &&
+                !(entry.Category == "readings" && sources.Contains("readings"))) return false;
+            if (entry.Sealed && config.SinceDays is int days && entry.MaxTimeMs < nowUtcMs - days * 86_400_000L) return false;
+        }
+        if (store.IsSegmentStreamPointedTo(entry.Category, entry.Source, entry.StreamId)) throw new Refusal("Stream has a current pointer");
+        var target = store.SegmentFile(entry.Category, entry.Source, entry.StreamId, file);
+        CheckPath(store, target);
+        CheckDestination(target);
+        Entry? same = null;
+        foreach (var (path, localFile) in store.Segments(entry.Category, entry.Source, entry.StreamId))
+        {
+            CheckPath(store, path);
+            CheckDestination(path);
+            using var db = DatabaseSnapshot.OpenStandalone(path);
+            using var cmd = db.CreateCommand();
+            var local = ReadHeader(cmd, entry.Category, entry.Source, entry.StreamId, localFile);
+            if (local.Identity.IsThisHost(host) || local.Identity != entry.Identity) throw new Refusal("Different segment host identity");
+            if (local.SegmentNo != entry.SegmentNo) continue;
+            if (local.Month != entry.Month) throw new Refusal("Inconsistent segment month");
+            same = local;
+        }
+        if (same == null || entry.Revision > same.Revision) return true;
+        if (entry.Revision < same.Revision) throw new Refusal("Older revision");
+        if (same.Sealed)
+        {
+            if (!entry.Sealed) throw new Refusal("Local segment is already sealed");
+            if (entry.Sha256 != Digest(target)) throw new Refusal("Sealed segment digest mismatch");
+            if (!new FileInfo(target).IsReadOnly) Store.SetReadOnly(target, true);
+            return false;
+        }
+        var comparison = entry.Progress.CompareTo(same.Progress);
         if (comparison < 0) throw new Refusal("Older revision");
+        if (entry.Sealed) return true;
         return comparison > 0;
     }
 
-    private static bool LinkedDirectory(string source) => new DirectoryInfo(source).LinkTarget is not null ||
-        Directory.GetParent(source)!.LinkTarget is not null;
+    private static void CheckDestination(string path)
+    {
+        try { DatabaseSnapshot.CheckDestination(path); }
+        catch (IOException error) { throw new Refusal(error.Message); }
+    }
 }

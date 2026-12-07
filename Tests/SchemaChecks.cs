@@ -38,8 +38,6 @@ Check(!typeof(CollectorPrograms).Assembly.GetReferencedAssemblies().Any(referenc
     "host does not reference collectors");
 Console.WriteLine("PASS: each collector has a standalone build and the host assembly has no collector reference");
 
-// capture coverage reads these columns from every source; extra columns follow them.
-string[] coverageColumns = ["scope", "mode", "started_at_utc_ms", "stopped_at_utc_ms", "evidence", "detail"];
 try
 {
     var host = Path.Combine(root, "Host/Cli/bin/Debug/net11.0/orisumi.dll");
@@ -57,8 +55,6 @@ try
         Check(solution.Count(path => path == $"Collectors/{project}/{prefix}{project}.csproj") == 1,
             project + " appears in Orisumi.slnx once");
         var name = source.ToLowerInvariant();
-        var segmented = name is "antigravity" or "claude" or "codex" or "browser" or "macos" or "windows";
-        if (segmented)
         {
             Check(!Directory.Exists(Path.Combine(root, "Collectors", project, "Schema")), project + " legacy schema directory");
             var (schema, count) = name switch
@@ -66,6 +62,7 @@ try
                 "antigravity" => (AntigravitySchema.Schema, 3),
                 "claude" => (ClaudeSchema.Schema, 4),
                 "codex" => (CodexSchema.Schema, 5),
+                "sync" => (SyncSchema.Schema, 3),
                 "browser" => (BrowserSchema.Schema, 8),
                 _ => (DesktopSchema.For(name), 10),
             };
@@ -89,60 +86,8 @@ try
             System.Text.RegularExpressions.Regex.IsMatch(program.Description.Version, @"^0\.1\.0\+[0-9a-f]{40}$"),
             source + " describe reports the informational version with commit");
         Console.WriteLine($"PASS: describe {name} {program.Description.Version} [{string.Join(", ", program.Description.Arguments!)}]");
-        Check(assembly.GetReferencedAssemblies().Any(reference => reference.Name == "ZstdSharp") == (source is "Antigravity" or "Claude" or "Codex"),
+        Check(assembly.GetReferencedAssemblies().Any(reference => reference.Name == "ZstdSharp") == (source is "Antigravity" or "Claude" or "Codex" or "Sync"),
             source + " Zstandard assembly dependency");
-        if (segmented) continue;
-        // Each database has the shared Shared/Capture/Schema tables; loaders order both sets by file name.
-        string[] schemas = [
-            Path.Combine(root, "Collectors", project, "Schema"),
-            Path.Combine(root, "Shared/Capture/Schema"),
-        ];
-        using var expected = Open(":memory:");
-        foreach (var group in new[] { "Tables", "Indexes", "Views" })
-            foreach (var file in schemas.Select(schema => Path.Combine(schema, group)).Where(Directory.Exists)
-                         .SelectMany(directory => Directory.EnumerateFiles(directory, "*.sql")).OrderBy(Path.GetFileName, StringComparer.Ordinal))
-                Execute(expected, File.ReadAllText(file).ReplaceLineEndings("\n").Replace("'{platform}'", $"'{Platforms.Current}'", StringComparison.Ordinal));
-        Check(TextRows(expected, "SELECT name FROM pragma_table_info('capture_coverage') ORDER BY cid").Take(coverageColumns.Length)
-            .SequenceEqual(coverageColumns), source + " capture_coverage columns");
-        Check(TextRows(expected, "SELECT name FROM pragma_table_info('capture_coverage')")
-            .Contains("confirmed_until_utc_ms"), source + " capture_coverage includes run confirmation");
-        foreach (var view in TextRows(expected, "SELECT name FROM sqlite_schema WHERE type='view'"))
-            Execute(expected, $"SELECT * FROM \"{view}\" LIMIT 0");
-
-        var ensureCreated = (SqliteConnection connection, string id, string platform, string? hardware) =>
-            SqliteSchema.EnsureCreated(connection, assembly, id, platform, hardware);
-        var newId = Guid.NewGuid().ToString("N");
-        var path = Path.Combine(temporary.FullName, newId + ".sqlite");
-        var platform = Platforms.Current;
-        const string hardwareUuid = "00000000-0000-0000-0000-000000000001";
-        const string identity = "SELECT database_id || ':' || platform || ':' || hardware_uuid FROM database_identity";
-        var expectedIdentity = $"{newId}:{platform}:{hardwareUuid}";
-        using (var actual = Open(path))
-        {
-            // Compare the packaged initializer's result with the entire source schema.
-            ensureCreated(actual, newId, platform, hardwareUuid);
-            const string objects = "SELECT type || ':' || name || ':' || sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name";
-            Check(TextRows(actual, objects).SequenceEqual(TextRows(expected, objects)), source + " packaged schema differs from source");
-            foreach (var view in TextRows(actual, "SELECT name FROM sqlite_schema WHERE type='view'"))
-                Execute(actual, $"SELECT * FROM \"{view}\" LIMIT 0");
-            Check(TextRows(actual, "PRAGMA foreign_key_check").Count == 0, source + " foreign keys");
-            Check(TextRows(actual, identity).SequenceEqual([expectedIdentity]), source + " database identity records the given ID and host");
-            // Reopening must not recreate objects or lose an existing capture interval.
-            Execute(actual, $"""
-                INSERT INTO host_observations(observation_id,observed_at_utc_ms,platform,store_path) VALUES(1,1,'{platform}','test');
-                INSERT INTO capture_runs(started_at_utc_ms,host_observation_id) VALUES(1,1);
-                """);
-        }
-        using (var reopened = Open(path))
-        {
-            var schemaVersion = Number(reopened, "PRAGMA schema_version");
-            ensureCreated(reopened, Guid.NewGuid().ToString("N"), platform, null);
-            Check(Number(reopened, "PRAGMA schema_version") == schemaVersion, source + " matching schema is not written on reopen");
-            Check(Number(reopened, "SELECT COUNT(*) FROM capture_runs WHERE collector_version IS NULL") == 1,
-                source + " an older run retains an unknown collector version on reopen");
-            Check(TextRows(reopened, identity).SequenceEqual([expectedIdentity]), source + " database identity changed on reopen");
-        }
-        Console.WriteLine($"PASS: {source} complete schema, views and reopen");
     }
 }
 finally { temporary.Delete(recursive: true); }
@@ -178,19 +123,7 @@ static SqliteConnection Open(string path)
     db.Open();
     return db;
 }
-static void Execute(SqliteConnection db, string sql)
-{
-    using var command = db.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
-}
 static long Number(SqliteConnection db, string sql)
 {
     using var command = db.CreateCommand(); command.CommandText = sql; return (long)command.ExecuteScalar()!;
-}
-static List<string> TextRows(SqliteConnection db, string sql)
-{
-    using var command = db.CreateCommand(); command.CommandText = sql;
-    using var reader = command.ExecuteReader();
-    var result = new List<string>();
-    while (reader.Read()) result.Add(reader.GetString(0));
-    return result;
 }

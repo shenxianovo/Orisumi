@@ -5,7 +5,8 @@ using Orisumi.Core;
 
 namespace Orisumi.Collectors.Sync;
 
-internal sealed record SyncConfig(string? Listen = null, string[]? Peers = null, long BytesPerSecond = 2_000_000)
+internal sealed record SyncConfig(string? Listen = null, string[]? Peers = null, long BytesPerSecond = 2_000_000,
+    string[]? Sources = null, int? SinceDays = null)
 {
     internal static SyncConfig Read(Instance instance, out string? contents)
     {
@@ -13,6 +14,8 @@ internal sealed record SyncConfig(string? Listen = null, string[]? Peers = null,
         catch (FileNotFoundException) { contents = null; return new(); }
         var config = JsonSerializer.Deserialize(contents, SyncJson.Default.SyncConfig) ?? throw new InvalidDataException("Empty config");
         if (config.BytesPerSecond <= 0) throw new InvalidDataException("bytes_per_second must be positive");
+        if (config.Sources?.Any(s => !Instance.IsName(s)) == true || config.SinceDays <= 0)
+            throw new InvalidDataException("Invalid sources or since_days");
         if (config.Listen is not null) _ = config.Listener(instance.SyncPort);
         foreach (var peer in config.Peers ?? []) _ = Address(peer, instance.SyncPort);
         return config;

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
-using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Segments;
+using ZstdSharp;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
 
@@ -26,7 +27,7 @@ internal sealed class RateLimiter(long bytesPerSecond)
 }
 
 internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wire, Session session,
-    long bytesPerSecond, CancellationToken stop)
+    SyncConfig config, CancellationToken stop)
 {
     private static SyncJson Json => SyncJson.Default;
     private Store Store => instance.Store;
@@ -36,7 +37,7 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
     {
         var entries = Catalog.Read(Store);
         wire.Send(Tag.Catalog, entries, Json.EntryArray);
-        var offered = entries.ToDictionary(e => (e.Source, e.DatabaseId));
+        var offered = entries.Index().ToDictionary(item => item.Index, item => item.Item);
         while (true)
         {
             var tag = wire.ReadHeader(out var length);
@@ -47,7 +48,7 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
             }
             if (tag != Tag.Request) throw new InvalidDataException("Expected a database request");
             var request = wire.Json(length, Json.Request);
-            if (!offered.Remove((request.Source, request.DatabaseId), out var entry))
+            if (!offered.Remove(request.EntryIndex, out var entry))
                 throw new InvalidDataException("Database was not offered");
             var transfer = new Transfer(direction, entry);
             try { Send(entry, request, transfer); }
@@ -62,10 +63,26 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
 
     private void Send(Entry entry, Request request, Transfer transfer)
     {
-        using var snapshot = new Snapshot(Store.Database(entry.Source, entry.DatabaseId), entry);
+        var name = SegmentFileName.Parse(entry.Segment)!.Value;
+        var path = Store.SegmentFile(entry.Category, entry.Source, entry.StreamId, name);
+        Catalog.CheckPath(Store, path);
+        if (entry.Sealed)
+        {
+            var current = Catalog.ReadFile(path, entry.Category, entry.Source, entry.StreamId, name);
+            if (current != entry) throw new Refusal("Sealed segment changed");
+            wire.Send(Tag.Metadata, new Metadata(entry.Size, 0, entry.Sha256!, true, entry.Progress), Json.Metadata);
+            using var file = File.OpenRead(path);
+            using var frames = new DataFrames(wire, transfer, config.BytesPerSecond, stop);
+            using (var compressed = new CompressionStream(frames, 3, leaveOpen: true))
+                file.CopyTo(compressed, Snapshot.BlockSize);
+            wire.Signal(Tag.DataEnd);
+            Acknowledged(wire.ReadHeader(out var length), length, transfer);
+            return;
+        }
+        using var snapshot = new Snapshot(path, entry);
         transfer.SizeBytes = snapshot.Size;
         transfer.Progress = snapshot.Progress;
-        wire.Send(Tag.Metadata, new Metadata(snapshot.Size, snapshot.PageSize, snapshot.Hash, snapshot.Progress), Json.Metadata);
+        wire.Send(Tag.Metadata, new Metadata(snapshot.Size, snapshot.PageSize, snapshot.Hash, snapshot.Sealed, snapshot.Progress), Json.Metadata);
         for (long offset = 0; offset < snapshot.Size; offset += Snapshot.BlockSize)
         {
             stop.ThrowIfCancellationRequested();
@@ -77,20 +94,14 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
             wire.Send(Tag.Block, new Block(offset, hashes), Json.Block);
         }
         wire.Signal(Tag.HashesEnd);
-        var limiter = new RateLimiter(bytesPerSecond);
+        var limiter = new RateLimiter(config.BytesPerSecond);
         long previous = -1;
         while (true)
         {
             var tag = wire.ReadHeader(out var length);
-            if (tag == Tag.Stored)
+            if (tag is Tag.Stored or Tag.Rejected)
             {
-                wire.ReadSignal(length);
-                return;
-            }
-            if (tag == Tag.Rejected)
-            {
-                transfer.Reason = wire.Json(length, Json.Fault).Message;
-                session.Transfers.Add(transfer);
+                Acknowledged(tag, length, transfer);
                 return;
             }
             if (tag != Tag.Pages) throw new InvalidDataException("Expected page request");
@@ -104,16 +115,28 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
         }
     }
 
+    private void Acknowledged(Tag tag, int length, Transfer transfer)
+    {
+        if (tag == Tag.Stored) { wire.ReadSignal(length); return; }
+        if (tag != Tag.Rejected) throw new InvalidDataException("Expected transfer acknowledgement");
+        var fault = wire.Json(length, Json.Fault);
+        transfer.Outcome = fault.Outcome;
+        transfer.Reason = fault.Message;
+        session.Transfers.Add(transfer);
+    }
+
+    private bool Want(Entry entry) => Catalog.Want(Store, host, config, entry, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
     internal void Fetch(string direction)
     {
         var entries = wire.Receive(Tag.Catalog, Json.EntryArray);
-        foreach (var entry in entries)
+        foreach (var (index, entry) in entries.Index())
         {
             var transfer = new Transfer(direction, entry);
             try
             {
-                if (!Catalog.Want(Store, host, entry)) continue;
-                Receive(entry, transfer);
+                if (!Want(entry)) continue;
+                Receive(index, entry, transfer);
             }
             catch (Refusal error)
             {
@@ -131,17 +154,22 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
         wire.Signal(Tag.CatalogEnd);
     }
 
-    private void Receive(Entry entry, Transfer transfer)
+    private void Receive(int index, Entry entry, Transfer transfer)
     {
-        var target = Store.Database(entry.Source, entry.DatabaseId);
+        var name = SegmentFileName.Parse(entry.Segment)!.Value;
+        var target = Store.SegmentFile(entry.Category, entry.Source, entry.StreamId, name);
         var partial = target + ".partial";
-        Directory.CreateDirectory(Store.Observations(entry.Source));
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         var exists = File.Exists(target);
         try
         {
             DatabaseSnapshot.DeletePartial(partial);
             // A copy keeps its source's mode; a new one gets the mode of a database this host creates.
-            if (exists) File.Copy(target, partial);
+            if (exists && !entry.Sealed)
+            {
+                File.Copy(target, partial);
+                Store.SetReadOnly(partial, false);
+            }
             else Store.CreateDatabaseFile(partial);
             Metadata meta;
             using (var file = new FileStream(partial, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
@@ -154,65 +182,143 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
                     file.ReadExactly(buffer.AsSpan(0, count));
                     blocks.Add(Digest(buffer.AsSpan(0, count)));
                 }
-                wire.Send(Tag.Request, new Request(entry.Source, entry.DatabaseId, blocks.ToArray()), Json.Request);
+                wire.Send(Tag.Request, new Request(index, blocks.ToArray()), Json.Request);
                 meta = wire.Receive(Tag.Metadata, Json.Metadata);
-                if (!Snapshot.ValidSize(meta.Size, meta.PageSize)) throw new InvalidDataException("Invalid snapshot dimensions");
                 transfer.SizeBytes = meta.Size;
                 transfer.Progress = meta.Progress;
-                var pages = ChangedPages(file, buffer, meta);
-                foreach (var batch in pages.Chunk(BatchSize))
+                if (entry.Sealed)
                 {
-                    wire.Send(Tag.Pages, batch, Json.Int64Array);
-                    foreach (var index in batch)
+                    if (!meta.Sealed || meta.PageSize != 0 || meta.Size != entry.Size || meta.Size <= 0 ||
+                        meta.Sha256 != entry.Sha256 || meta.Progress != entry.Progress)
+                        throw new InvalidDataException("Sealed metadata disagrees with catalog");
+                    using var frames = new DataFrames(wire, transfer, config.BytesPerSecond, stop);
+                    using var decompressed = new DecompressionStream(frames, leaveOpen: true);
+                    int count;
+                    while ((count = decompressed.Read(buffer)) > 0)
                     {
-                        var page = buffer.AsSpan(0, meta.PageSize);
-                        wire.ReceivePage(page, transfer);
-                        var offset = index * meta.PageSize;
-                        if (offset > file.Length) throw new InvalidDataException("Missing preceding snapshot pages");
-                        file.Position = offset;
-                        file.Write(page);
-                        transfer.Pages++;
+                        if (count > meta.Size - file.Length) throw new InvalidDataException("Decompressed segment too large");
+                        file.Write(buffer, 0, count);
                     }
+                    if (!frames.Ended || file.Length != meta.Size) throw new InvalidDataException("Incomplete sealed segment");
                 }
-                if (meta.Size > file.Length) throw new InvalidDataException("Missing snapshot pages");
-                file.SetLength(meta.Size);
+                else
+                {
+                    if (!Snapshot.ValidSize(meta.Size, meta.PageSize)) throw new InvalidDataException("Invalid snapshot dimensions");
+                    var pages = ChangedPages(file, buffer, meta);
+                    foreach (var batch in pages.Chunk(BatchSize))
+                    {
+                        wire.Send(Tag.Pages, batch, Json.Int64Array);
+                        foreach (var pageIndex in batch)
+                        {
+                            var page = buffer.AsSpan(0, meta.PageSize);
+                            wire.ReceivePage(page, transfer);
+                            var offset = pageIndex * meta.PageSize;
+                            if (offset > file.Length) throw new InvalidDataException("Missing preceding snapshot pages");
+                            file.Position = offset;
+                            file.Write(page);
+                            transfer.Pages++;
+                        }
+                    }
+                    if (meta.Size > file.Length) throw new InvalidDataException("Missing snapshot pages");
+                    file.SetLength(meta.Size);
+                }
                 file.Position = 0;
                 if (Convert.ToHexStringLower(SHA256.HashData(file)) != meta.Sha256)
                     throw new InvalidDataException("Snapshot SHA-256 mismatch");
                 file.Position = 18;
                 if (file.ReadByte() != 1 || file.ReadByte() != 1) throw new InvalidDataException("Expected rollback journal format");
             }
-            using (var copy = DatabaseSnapshot.Open(partial, SqliteOpenMode.ReadOnly))
-            using (var cmd = copy.CreateCommand())
-            {
-                if (cmd.Scalar("PRAGMA integrity_check") is not "ok" || (long)cmd.Scalar("PRAGMA page_size")! != meta.PageSize ||
-                    DatabaseHost.Read(copy) != entry.Identity ||
-                    Catalog.ReadProgress(copy) != meta.Progress) throw new InvalidDataException("Snapshot verification failed");
-            }
-            // The session lock still covers the second check and rename.
+            var check = SegmentChecker.Check(partial);
+            if (!check.Valid) throw new InvalidDataException(string.Join("; ", check.Errors));
             try
             {
-                if (!Catalog.Want(Store, host, entry with { Progress = meta.Progress }))
-                    throw new Refusal("Snapshot revision already present");
+                using (var copy = DatabaseSnapshot.OpenStandalone(partial))
+                using (var cmd = copy.CreateCommand())
+                {
+                    var header = Catalog.ReadHeader(cmd, entry.Category, entry.Source, entry.StreamId, name);
+                    if (header.Identity != entry.Identity || header.Progress != meta.Progress || header.Sealed != meta.Sealed ||
+                        !entry.Sealed && (long)cmd.Scalar("PRAGMA page_size")! != meta.PageSize)
+                        throw new InvalidDataException("Snapshot verification failed");
+                    if (!Want(header with { Size = meta.Size, Sha256 = meta.Sha256 }))
+                        throw new Refusal("Snapshot revision already present");
+                }
+                transfer.Outcome = Install(entry, name, target, partial, meta.Sealed);
             }
-            catch (Refusal error)
-            {
-                wire.Send(Tag.Rejected, new Fault("refused", error.Message), Json.Fault);
-                throw;
-            }
-            try { AtomicFile.Replace(partial, target); }
             catch (IOException error)
             {
-                // A reader on Windows can hold the target without sharing delete. The old copy stays; the next
-                // session retries, and the rest of this one goes on.
+                transfer.Outcome = error is Refusal ? "refused" : "failed";
                 transfer.Reason = error.Message;
-                wire.Send(Tag.Rejected, new Fault("failed", error.Message), Json.Fault);
+                wire.Send(Tag.Rejected, new Fault(transfer.Outcome, error.Message), Json.Fault);
                 return;
             }
-            transfer.Outcome = exists ? "replaced" : "created";
             wire.Signal(Tag.Stored);
         }
         finally { DatabaseSnapshot.DeletePartial(partial); }
+    }
+
+    private string Install(Entry entry, SegmentFileName name, string target, string partial, bool sealedFile)
+    {
+        var older = Store.Segments(entry.Category, entry.Source, entry.StreamId)
+            .Where(s => s.File.SegmentNo == name.SegmentNo && s.File.Revision < name.Revision).ToArray();
+        var archivedCopies = new List<(string Old, string Archive)>();
+        var exists = File.Exists(target);
+        var restore = exists && OperatingSystem.IsWindows() && new FileInfo(target).IsReadOnly;
+        var installed = false;
+        try
+        {
+            // Keep older revisions readable in place until the new revision is installed, so readers never see a gap.
+            foreach (var (old, file) in older)
+            {
+                var archive = UniqueArchivePath(Store.SupersededSegmentFile(entry.Category, entry.Source, entry.StreamId, file));
+                Catalog.CheckPath(Store, archive);
+                Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
+                File.Copy(old, archive);
+                if (new FileInfo(old).IsReadOnly) Store.SetReadOnly(archive, true);
+                archivedCopies.Add((old, archive));
+            }
+            if (restore) Store.SetReadOnly(target, false);
+            if (sealedFile && !OperatingSystem.IsWindows()) Store.SetReadOnly(partial, true);
+            AtomicFile.Replace(partial, target);
+            installed = true;
+            if (sealedFile && OperatingSystem.IsWindows()) Store.SetReadOnly(target, true);
+        }
+        catch
+        {
+            if (!installed)
+            {
+                if (restore) Store.SetReadOnly(target, true);
+                foreach (var (_, archive) in archivedCopies)
+                {
+                    try
+                    {
+                        if (File.Exists(archive)) Store.SetReadOnly(archive, false);
+                        File.Delete(archive);
+                    }
+                    catch { }
+                }
+            }
+            throw;
+        }
+        foreach (var (old, _) in archivedCopies)
+        {
+            try
+            {
+                if (OperatingSystem.IsWindows() && new FileInfo(old).IsReadOnly) Store.SetReadOnly(old, false);
+                File.Delete(old);
+            }
+            catch { /* New higher revision is already authoritative via LatestSegments. */ }
+        }
+        return archivedCopies.Count > 0 ? "superseded" : exists ? "replaced" : "created";
+    }
+
+    private static string UniqueArchivePath(string path)
+    {
+        if (!File.Exists(path)) return path;
+        for (var i = 1; ; i++)
+        {
+            var candidate = $"{path}.{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.{i}";
+            if (!File.Exists(candidate)) return candidate;
+        }
     }
 
     private List<long> ChangedPages(FileStream file, byte[] buffer, Metadata meta)

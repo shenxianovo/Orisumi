@@ -64,7 +64,7 @@ try
         Check(duplicate.ExitCode != 0 && !host.HasExited, "exclusive supervisor lock");
     }
     var initial = await Running("claude");
-    await Until(() => Count("confirmed_until_utc_ms IS NOT NULL") == 1, "initial Claude run");
+    await Until(() => Count("confirmed_until_at IS NOT NULL") == 1, "initial Claude run");
     using (var child = Process.GetProcessById(initial.Pid!.Value))
     {
         child.Kill();
@@ -74,9 +74,9 @@ try
     var restarted = await Running("claude", initial.Pid);
     var delta = restarted.StartedAtUtcMs - initial.StartedAtUtcMs;
     Check(delta is >= 9900 and <= 20000, $"crash throttle: {delta}ms");
-    await Until(() => Count("confirmed_until_utc_ms IS NOT NULL AND stop_reason IS NULL AND stopped_at_utc_ms IS NULL") == 2, "unconfirmed killed run");
+    await Until(() => Count("confirmed_until_at IS NOT NULL AND stop_reason IS NULL AND stopped_at IS NULL") == 2, "unconfirmed killed run");
     Set("claude", null);
-    await Until(() => !files.Status().ContainsKey("claude") && Count("stop_reason='completed' AND stopped_at_utc_ms IS NOT NULL") == 1, "graceful Claude stop");
+    await Until(() => !files.Status().ContainsKey("claude") && Count("stop_reason='completed' AND stopped_at IS NOT NULL") == 1, "graceful Claude stop");
     var changed = fixture with { Command = [.. fixture.Command[..^1], "two"] };
     Set("fixture", changed);
     var replacement = await Running("fixture", first.Pid);
@@ -209,7 +209,7 @@ async Task CheckStopEventCallbackMayDispose()
 async Task CheckSessionEndRecordsStop()
 {
     var completed = Count("stop_reason='completed'");
-    var confirmed = Count("confirmed_until_utc_ms IS NOT NULL");
+    var confirmed = Count("confirmed_until_at IS NOT NULL");
     var start = new ProcessStartInfo(claude, ["--store", store.Root, "capture"]) { UseShellExecute = false, CreateNoWindow = true };
     start.Environment["CLAUDE_CONFIG_DIR"] = config;
     using var child = Process.Start(start)!;
@@ -217,7 +217,7 @@ async Task CheckSessionEndRecordsStop()
     {
         nint window = 0;
         var timer = Stopwatch.StartNew();
-        while ((window = SessionWindows.Find(child.Id)) == 0 || Count("confirmed_until_utc_ms IS NOT NULL") == confirmed)
+        while ((window = SessionWindows.Find(child.Id)) == 0 || Count("confirmed_until_at IS NOT NULL") == confirmed)
         {
             if (child.HasExited || timer.Elapsed.TotalSeconds > 20) throw new Exception($"collector session window: exited={child.HasExited}");
             await Task.Delay(75);
@@ -308,15 +308,15 @@ async Task Until(Func<bool> condition, string description)
 
 long Count(string where)
 {
-    if (store.CurrentDatabase("claude") is not { } path) return 0;
-    using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
-    connection.Open();
-    using var command = connection.CreateCommand();
-    command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name='capture_runs'";
-    if ((long)command.ExecuteScalar()! == 0) return 0;
-    command.CommandText = "SELECT COUNT(*) FROM capture_runs WHERE " + where;
-    return (long)command.ExecuteScalar()!;
+    return store.FactStreams("claude").Sum(stream => store.LatestSegments("facts", "claude", stream).Sum(segment =>
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = segment.Path, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM _runs WHERE " + where;
+        return (long)cmd.ExecuteScalar()!;
+    }));
 }
 
 static string Log(string path) => JobFiles.Read(path) is { } bytes ? System.Text.Encoding.UTF8.GetString(bytes) : "";

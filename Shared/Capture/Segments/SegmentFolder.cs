@@ -87,7 +87,7 @@ public static class SegmentFolder
                 {
                     var run = r.GetInt64(0);
                     runs[run] = new(r.GetInt64(1), r.Number(2));
-                    if (HostObservation(r.Text(3), r.GetInt64(1)) is { } observation && observation.At >= hostAt)
+                    if (ObservedHostName(r.Text(3), r.GetInt64(1)) is { } observation && observation.At >= hostAt)
                         (hostAt, hostName) = observation;
                 }
             var seenAvail = new HashSet<(long, string)>();
@@ -130,7 +130,7 @@ public static class SegmentFolder
         return new(device, hostName, runs, channels.OrderBy(c => c.Seq).ToArray(), coverage);
     }
 
-    internal static (long At, string Name)? HostObservation(string? json, long startedAt)
+    internal static (long At, string Name)? ObservedHostName(string? json, long startedAt)
     {
         if (json == null) return null;
         using var doc = JsonDocument.Parse(json);

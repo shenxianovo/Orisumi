@@ -135,25 +135,11 @@ public sealed class SegmentStreamWriter : IDisposable
 
     public void Dispose() => Stop();
 
-    private SegmentPointer? Pointer()
-    {
-        try
-        {
-            var p = JsonSerializer.Deserialize(File.ReadAllText(pointerPath), SegmentJson.Default.SegmentPointer);
-            if (p == null || !Store.IsStreamId(p.StreamId) || string.IsNullOrWhiteSpace(p.Platform) ||
-                p.FileName == null || SegmentFileName.Parse(p.FileName) == null)
-                throw new InvalidDataException($"Invalid segment pointer: {pointerPath}");
-            return p;
-        }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
-        catch (JsonException e) { throw new InvalidDataException($"Invalid segment pointer: {pointerPath}", e); }
-    }
-
     private void Point(string path, long baseBytes = 0)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(pointerPath)!);
         File.WriteAllText(pointerPath + ".tmp", JsonSerializer.Serialize(new SegmentPointer(StreamId, Path.GetFileName(path),
-            binding.Platform!, binding.HardwareUuid, binding.MachineGuid, baseBytes), SegmentJson.Default.SegmentPointer));
+            binding.Platform!, binding.HardwareUuid, binding.MachineGuid, baseBytes), StoreJson.Default.SegmentPointer));
         AtomicFile.Replace(pointerPath + ".tmp", pointerPath);
     }
 
@@ -169,9 +155,10 @@ public sealed class SegmentStreamWriter : IDisposable
     // rename files even on Windows. The lifetime writer lock separately excludes duplicate profile writers.
     private SqliteConnection OpenCurrent(long now, bool starting = false, bool stopping = false)
     {
-        var pointer = Pointer();
+        var pointer = Store.ReadSegmentPointer(pointerPath);
         if (starting && (pointer == null || !host.MatchesDatabase(pointer.Platform, pointer.HardwareUuid, pointer.MachineGuid) ||
-            !Directory.Exists(store.StreamDirectory(schema.Category, schema.Source, pointer.StreamId))))
+            !store.Segments(schema.Category, schema.Source, pointer.StreamId)
+                .Any(s => s.File.SegmentNo >= SegmentFileName.Parse(pointer.FileName)!.Value.SegmentNo)))
         {
             StreamId = Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(DirectoryPath);
@@ -724,9 +711,6 @@ public sealed class SegmentStreamWriter : IDisposable
     }
 }
 
-internal sealed record SegmentPointer(string StreamId, string FileName, string Platform, string? HardwareUuid, string? MachineGuid, long BaseBytes = 0);
-
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
-[JsonSerializable(typeof(SegmentPointer))]
 [JsonSerializable(typeof(HostIdentity))]
 internal sealed partial class SegmentJson : JsonSerializerContext;

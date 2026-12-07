@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Sync 使用 v6 分段协议，支持封存段 zstd 整传、旧修订归档和订阅过滤。移除 v5 存储基础设施，新增一次性导入命令 `orisumi migrate v5`。
+
 - `day` 从 v6 分段汇总设备活动，包含 Antigravity 会话。`capture status` 和 `capture coverage` 按流读取运行与覆盖记录，`export` 导出各类数据流的最新分段修订。
 - 新增 `orisumi rules`，可列出、编辑和删除 `statements/` 中的声明。`day` 使用其中的窗口和标签页标题规则。
 
