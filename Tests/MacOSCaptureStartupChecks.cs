@@ -97,6 +97,10 @@ async Task ConfigurationChecks()
 
 async Task ProxyChecks()
 {
+    // Restore default SIGHUP disposition when invoked from nohup / non-interactive runners that ignore SIGHUP.
+    var previousHup = Native.signal(1, IntPtr.Zero);
+    try
+    {
     string[] literal = ["", "--", "--store", "-h", "literal 'quotes' \"double\" ; $(not-a-command) 中文", "@missing-response-file"];
     foreach (var signal in new[] { PosixSignal.SIGTERM, PosixSignal.SIGINT, PosixSignal.SIGHUP, PosixSignal.SIGQUIT })
     {
@@ -133,9 +137,12 @@ async Task ProxyChecks()
         [host, "launch", "--", "/bin/sh", "-c", "kill -TERM $$"], deadline.Token);
     Check(signaled.ExitStatus is { ExitCode: 143, Canceled: false }, "launch preserves a signal-derived exit status");
     Console.WriteLine("PASS: launch preserves literal arguments, stdin/stdout/stderr, process group and exit status and forwards TERM/INT/HUP/QUIT");
+    }
+    finally { Native.signal(1, previousHup); }
 }
 
 static class Native
 {
     [DllImport("/usr/lib/libSystem.B.dylib")] internal static extern int getpgid(int pid);
+    [DllImport("/usr/lib/libSystem.B.dylib")] internal static extern IntPtr signal(int sig, IntPtr handler);
 }

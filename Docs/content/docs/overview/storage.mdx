@@ -15,12 +15,12 @@ description: 存储目录的位置与结构，以及每个来源写哪个库。
 | `statements/<stream_id>/` | 人或 Agent 写的声明和规则 | 补不回来 | 要 |
 | `readings/<管线>/<stream_id>/` | 管线生成的读出 | 可能无法重建 | 要 |
 | `archive/` | v5 原始文件、被更高修订取代的分段 | 旧版本丢失 | 否 |
-| `derived/` | 确定性派生的缓存，能从上两项原样重建（未实现，[查询](../query/index.mdx)现在直接读各库） | 重建 | 不 |
+| `derived/` | 确定性派生的缓存，能从权威流原样重建（未实现，[查询](../query/index.mdx)现在直接读各库） | 重建 | 不 |
 | `sync.json` | 本机的同步监听地址和对端，见[同步](./devices.mdx#配置与拓扑) | 重新配置 | 不 |
 | `instance.json` | 实例名，见[实例](../development/release.mdx#实例) | 程序找不到所属实例 | 不 |
 | `app/` | 装好的宿主和采集器，`manifest.json` 记各组件的标识和版本 | 重新安装 | 不 |
 | `backups/` | 生产 `update` 前的库快照，保留最近两份，见[更新](../development/release.mdx#更新) | 无影响 | 不 |
-| `state/` | 本机运行状态：`current/<来源>.json`、`locks/` | 下次采集从新库开始 | 不 |
+| `state/` | 本机运行状态：`current/v6.<类别>.<来源或管线>.json`、`locks/` | 下次采集从新库开始 | 不 |
 | `logs/` | 采集器日志 | 无影响 | 不 |
 
 ## 导出

@@ -3,7 +3,7 @@ title: Windows
 description: 前台应用、窗口、输入、离开、屏幕与会话、音频和摄像头。
 ---
 
-`orisumi-windows foreground` 是一个 C# 进程：一条线程跑隐藏顶层窗口的消息循环，WinEvent 钩子、Raw Input、会话和电源通知都在这条线程上，比较也在这里做，变化按批交给 `CaptureWriter` 入库。流程见[架构](../../overview/architecture.mdx#各来源怎么走)。语义和 [macOS](./macos.mdx) 相同的表、视图和通道沿用同样的名字，`day` 用同一套读法；下面只写 Windows 的不同。不需要授权。
+`orisumi-windows foreground` 是一个 C# 进程：一条线程跑隐藏顶层窗口的消息循环，WinEvent 钩子、Raw Input、会话和电源通知都在这条线程上，比较也在这里做，变化按批交给 `SegmentStreamWriter` 入库。流程见[架构](../../overview/architecture.mdx#各来源怎么走)。语义和 [macOS](./macos.mdx) 相同的表和通道沿用 `DesktopSchema` 的同一套定义，`day` 用同一套读法；下面只写 Windows 的不同。不需要授权。
 
 ## 应用和窗口
 

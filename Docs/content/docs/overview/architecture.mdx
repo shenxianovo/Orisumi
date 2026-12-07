@@ -3,11 +3,12 @@ title: 架构
 description: 采集进程、数据怎么流进库，以及各来源共享什么。
 ---
 
-每个来源由自己的程序 `orisumi-<来源>` 决定采集哪些事实，写进自己的 SQLite 库。各来源都用 C# 写库，`Shared/Capture` 的 `CaptureWriter` 负责单写入、运行记录、事务和进度。宿主 `orisumi` 通过 `describe` 发现采集器，直接读库做覆盖查询、导出和[派生读出](../query/index.mdx)。接口约定见[新增采集器](../capture/index.mdx#新增采集器)，桌面托管的分工见[平台](../development/release.mdx#平台)。
+每个来源由自己的程序 `orisumi-<来源>` 决定采集哪些事实，写进自己的 v6 分段 SQLite 流。各来源都用 C# 写库，`Shared/Capture` 的 `SegmentStreamWriter` 负责单写入、运行记录、按月切段封存、事务和进度。宿主 `orisumi` 通过 `describe` 发现采集器，直接读分段流做覆盖查询、导出、声明管理和[派生读出](../query/index.mdx)。接口约定见[新增采集器](../capture/index.mdx#新增采集器)，桌面托管的分工见[平台](../development/release.mdx#平台)。
 
 ```mermaid
 flowchart LR
   subgraph 来源
+    AG["~/.gemini/antigravity"]
     CJ["~/.claude 会话 JSONL"]
     CR["~/.codex rollout"]
     CS["state_5.sqlite"]
@@ -16,6 +17,7 @@ flowchart LR
     WS["Windows 系统 API"]
   end
   subgraph 采集进程
+    AGC["orisumi-antigravity capture"]
     CL["orisumi-claude capture"]
     CX["orisumi-codex capture"]
     EXT["Chrome 扩展"]
@@ -24,40 +26,42 @@ flowchart LR
     FG["orisumi-macos foreground"]
     WF["orisumi-windows foreground"]
   end
-  W[["CaptureWriter"]]
-  DB[("observations/来源/库 ID.sqlite")]
-  Q["orisumi：capture coverage · export · day"]
+  W[["SegmentStreamWriter"]]
+  DB[("facts/来源/流 ID/分段.sqlite")]
+  Q["orisumi：capture coverage · export · day · rules"]
+  AG --> AGC
   CJ --> CL
   CR --> CX
   CS -. 现值 .-> CX
   CH --> EXT -- WebSocket --> NH
   OS --> SW -- JSONL --> FG
   WS --> WF
-  CL & CX & NH & FG & WF --> W --> DB --> Q
+  AGC & CL & CX & NH & FG & WF --> W --> DB --> Q
 ```
 
 ## 进程
 
 | 进程 | 一次运行 | 取数 |
 | --- | --- | --- |
+| `orisumi-antigravity capture` | 进程生命期 | 读本地摘要现值并增量回放 transcript |
 | `orisumi-claude capture` | 进程生命期 | 回放会话日志 |
 | `orisumi-codex capture` | 进程生命期 | 回放 rollout；名称、归档、置顶读现值 |
 | `orisumi-browser capture` | 一条扩展连接，每个 Chrome 配置一条 | 通知加定时快照；历史回放 |
 | `orisumi-macos foreground` 与 Swift 助手 | 进程生命期 | 通知加读现值 |
 | `orisumi-windows foreground` | 进程生命期 | 通知加读现值 |
-| `orisumi-sync capture` | 进程生命期 | 和其他设备交换观测库，见[同步](./devices.mdx#同步) |
+| `orisumi-sync capture` | 进程生命期 | 和其他设备交换三类权威分段，见[同步](./devices.mdx#同步) |
 
-`capture start` 在 macOS 上把四个采集器装成 LaunchAgent，在 Windows 上交给实例的托管进程，`orisumi <来源> …` 把命令转给对应程序。GUI 也通过 CLI 查询和启停采集。见[安装与启停](../development/release.mdx#安装与启停)和 [GUI](../development/release.mdx#gui)。
+`capture start` 在 macOS 上把各采集器装成 LaunchAgent，在 Windows 上交给实例的托管进程，`orisumi <来源> …` 把命令转给对应程序。GUI 也通过 CLI 查询和启停采集。见[安装与启停](../development/release.mdx#安装与启停)和 [GUI](../development/release.mdx#gui)。
 
 ## 一轮写入
 
-采集进程启动时创建 `CaptureWriter`：拿到该来源的单写入锁，记一行 `capture_runs` 和这次运行的主机观测。之后每一轮都是
+采集进程启动时创建 `SegmentStreamWriter`：拿到该来源的单写入锁，打开当前热段，记一行 `_runs`（含主机观测与运行配置）。之后每一轮都是
 
-1. 来源代码在同一个事务里写它的事实和读取游标；
-2. `CaptureWriter` 把 `confirmed_until_utc_ms` 更新到这一轮，提交；
-3. 失败就回滚这一轮，在 `capture_read_failures` 记下错误，运行继续。
+1. 来源代码在同一个事务里写它的事实和 `_progress` 读取游标；
+2. `SegmentStreamWriter` 把 `_runs.confirmed_until_at` 与 `_segment` 边界更新到这一轮，提交；跨 UTC 月或达到大小上限时封存旧段并自动 `carry` 在场状态到新段；
+3. 失败就回滚这一轮，在 `_coverage` 记下 `read_failed`，运行继续。
 
-进程正常退出时写运行的结束；崩溃时结束留空，`confirmed_until_utc_ms` 说明至少确认到了哪。写什么表、何时算一轮，各来源自己定，规则见[采集开发](../capture/index.mdx)。
+进程正常退出时写运行的结束；崩溃时结束留空，`confirmed_until_at` 说明至少确认到了哪。写什么事实、何时算一轮，各来源自己定，规则见[采集开发](../capture/index.mdx)。
 
 ## 各来源怎么走
 

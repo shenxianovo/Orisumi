@@ -93,25 +93,25 @@ void GitHubVersions()
 {
     using var json = JsonDocument.Parse("""
         [
-          {"tag_name":"v5.15.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-5.15.0-osx-arm64.json"}]},
-          {"tag_name":"v5.14.0","draft":true,"prerelease":false,"assets":[{"name":"orisumi-5.14.0-win-x64.json"}]},
-          {"tag_name":"v5.13.0","draft":false,"prerelease":true,"assets":[{"name":"orisumi-5.13.0-win-x64.json"}]},
-          {"tag_name":"v6.0.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-6.0.0-win-x64.json"}]},
-          {"tag_name":"5.12.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-5.12.0-win-x64.json"}]},
-          {"tag_name":"v5.11.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-5.10.0-win-x64.json"}]},
-          {"tag_name":"v5.10.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-5.10.0-win-x64.json"}]},
-          {"tag_name":"v5.9.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-5.9.0-win-x64.json"}]}
+          {"tag_name":"v6.15.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-6.15.0-osx-arm64.json"}]},
+          {"tag_name":"v6.14.0","draft":true,"prerelease":false,"assets":[{"name":"orisumi-6.14.0-win-x64.json"}]},
+          {"tag_name":"v6.13.0","draft":false,"prerelease":true,"assets":[{"name":"orisumi-6.13.0-win-x64.json"}]},
+          {"tag_name":"v7.0.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-7.0.0-win-x64.json"}]},
+          {"tag_name":"6.12.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-6.12.0-win-x64.json"}]},
+          {"tag_name":"v6.11.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-6.10.0-win-x64.json"}]},
+          {"tag_name":"v6.10.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-6.10.0-win-x64.json"}]},
+          {"tag_name":"v6.9.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-6.9.0-win-x64.json"}]}
         ]
         """);
     var releases = json.RootElement;
-    Check(UpdateCommand.SelectGitHubVersion(releases, null, "win-x64") == new Version(5, 10, 0) &&
-        UpdateCommand.SelectGitHubVersion(releases, null, "osx-arm64") == new Version(5, 15, 0),
-        "latest stable v5 release with an exact platform manifest uses numeric order");
-    var explicitVersion = new Version(5, 15, 0);
+    Check(UpdateCommand.SelectGitHubVersion(releases, null, "win-x64") == new Version(6, 10, 0) &&
+        UpdateCommand.SelectGitHubVersion(releases, null, "osx-arm64") == new Version(6, 15, 0),
+        "latest stable v6 release with an exact platform manifest uses numeric order");
+    var explicitVersion = new Version(6, 15, 0);
     Check(UpdateCommand.SelectGitHubVersion(releases[0], explicitVersion, "osx-arm64") == explicitVersion, "explicit platform release");
     Expect<InvalidDataException>(() => UpdateCommand.SelectGitHubVersion(releases, null, "other"));
     Expect<InvalidDataException>(() => UpdateCommand.SelectGitHubVersion(releases[0], explicitVersion, "win-x64"),
-        "v5.15.0 没有 win-x64 的发布包");
+        "v6.15.0 没有 win-x64 的发布包");
 }
 
 void Changelog()
@@ -533,20 +533,20 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
 
         - 草稿条目
 
-        ## [5.0.0] - 2026-11-21
+        ## [6.0.0] - 2026-11-21
 
         - 首个受控正式发布。
         """);
-    await Git("tag", "v4.99.99");
-    await Git("tag", "v5.9.7", "HEAD^");
-    await Refused("5.9.7", "没有版本 5.9.7");
-    await Git("tag", "v5.0.0", "HEAD^");
-    await Refused(null, "顶部版本 v5.0.0", "添加新版本节");
-    await Refused("5.0.0", "与 HEAD 不同");
-    await ExpectAsync<ArgumentException>(() => Run("5.2"), "无效的发布版本");
+    await Git("tag", "v5.99.99");
+    await Git("tag", "v6.9.7", "HEAD^");
+    await Refused("6.9.7", "没有版本 6.9.7");
+    await Git("tag", "v6.0.0", "HEAD^");
+    await Refused(null, "顶部版本 v6.0.0", "添加新版本节");
+    await Refused("6.0.0", "与 HEAD 不同");
+    await ExpectAsync<ArgumentException>(() => Run("6.2"), "无效的发布版本");
     Check(Events().Length == 0, "early refusals use no gh operation");
-    await Git("tag", "-d", "v5.9.7");
-    await Git("tag", "-d", "v5.0.0");
+    await Git("tag", "-d", "v6.9.7");
+    await Git("tag", "-d", "v6.0.0");
 
     var components = new Dictionary<string, ReleaseComponent>(installed.Components)
     {
@@ -565,50 +565,50 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Check(output.ToString().Contains($"dev installed_at_utc_ms: {installed.InstalledAtUtcMs}") &&
         output.ToString().Contains("dev health attention") && output.ToString().Contains("exit 19"),
         "dev installation time and health are printed and do not gate release");
-    Check(Events().Where(item => item.StartsWith("download") || item.StartsWith("create")).SequenceEqual(["create v5.0.0"]),
-        "v4 tags do not affect the first v5 release or cause a previous manifest download");
-    var first = ReadAssets("v5.0.0");
-    Check(first.Version == "5.0.0" && first.Instance == "prod" && first.HasSameComponents(installed),
+    Check(Events().Where(item => item.StartsWith("download") || item.StartsWith("create")).SequenceEqual(["create v6.0.0"]),
+        "v5 tags do not affect the first v6 release or cause a previous manifest download");
+    var first = ReadAssets("v6.0.0");
+    Check(first.Version == "6.0.0" && first.Instance == "prod" && first.HasSameComponents(installed),
         "release builds prod with the chosen version and components");
-    var firstNotes = File.ReadAllText(Path.Combine(remote, "v5.0.0", "notes"));
+    var firstNotes = File.ReadAllText(Path.Combine(remote, "v6.0.0", "notes"));
     Check(firstNotes.StartsWith($"- 首个受控正式发布。\n\n## {Platforms.CurrentRid}\n\n"),
         "first release starts with CHANGELOG.md notes followed by the platform section");
     var firstComponentLines = firstNotes.Split($"## {Platforms.CurrentRid}\n\n")[1].Split('\n', StringSplitOptions.RemoveEmptyEntries);
     Check(firstComponentLines.Length == first.Components.Count &&
-        firstComponentLines.All(line => line.Contains(": changed (5.0.0+")),
+        firstComponentLines.All(line => line.Contains(": changed (6.0.0+")),
         "first release lists every component as changed");
 
     // Start a separate release history whose first two tags were published only on the other platform.
-    Directory.Delete(Path.Combine(remote, "v5.0.0"), recursive: true);
+    Directory.Delete(Path.Combine(remote, "v6.0.0"), recursive: true);
     await SetChangelog("""
         # Changelog
 
         ## [Unreleased]
 
-        ## [5.1.0] - 2026-11-22
+        ## [6.1.0] - 2026-11-22
 
         - 第二版说明。
 
-        ## [5.0.0] - 2026-11-21
+        ## [6.0.0] - 2026-11-21
 
         - 首个受控正式发布。
         """);
     var otherRid = Platforms.CurrentRid == "win-x64" ? "osx-arm64" : "win-x64";
-    await OtherPlatform("5.0.0", "HEAD^");
-    await OtherPlatform("5.1.0", "HEAD");
+    await OtherPlatform("6.0.0", "HEAD^");
+    await OtherPlatform("6.1.0", "HEAD");
     var beforeAppend = Events().Length;
     await Run(null);
-    var appended = Path.Combine(remote, "v5.1.0");
-    Check(Events().Skip(beforeAppend).SequenceEqual(["assets v5.1.0", "assets v5.0.0", "upload v5.1.0", "edit v5.1.0"]),
+    var appended = Path.Combine(remote, "v6.1.0");
+    Check(Events().Skip(beforeAppend).SequenceEqual(["assets v6.1.0", "assets v6.0.0", "upload v6.1.0", "edit v6.1.0"]),
         "latest tag at HEAD appends without downloading a nonexistent previous platform manifest");
     var expectedFiles = new[] { Platforms.CurrentRid, otherRid }.SelectMany(platform =>
-        new[] { $"orisumi-5.1.0-{platform}.json", $"orisumi-5.1.0-{platform}.tar.gz" }).Append("notes");
+        new[] { $"orisumi-6.1.0-{platform}.json", $"orisumi-6.1.0-{platform}.tar.gz" }).Append("notes");
     var appendedNotes = File.ReadAllText(Path.Combine(appended, "notes"));
     Check(Directory.GetFiles(appended).Select(Path.GetFileName).Order().SequenceEqual(expectedFiles.Order()) &&
         appendedNotes.StartsWith($"## {otherRid}\n\n- host: original\n\n## {Platforms.CurrentRid}\n\n") &&
         appendedNotes.Split(": changed (").Length - 1 == first.Components.Count,
         "append preserves both platform assets and the original notes, then lists first-time components as changed");
-    await Refused("5.1.0", "已有", Platforms.CurrentRid);
+    await Refused("6.1.0", "已有", Platforms.CurrentRid);
     await Refused(null, "已有", Platforms.CurrentRid);
 
     await SetChangelog("""
@@ -616,39 +616,39 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
 
         ## [Unreleased]
 
-        ## [5.10.0] - 2026-12-03
+        ## [6.10.0] - 2026-12-03
 
         - 增量结构升级。
 
-        ## [5.2.0] - 2026-11-29
+        ## [6.2.0] - 2026-11-29
 
         - 补发第二平台。
 
-        ## [5.1.0] - 2026-11-22
+        ## [6.1.0] - 2026-11-22
 
         - 第二版说明。
 
-        ## [5.0.0] - 2026-11-21
+        ## [6.0.0] - 2026-11-21
 
         - 首个受控正式发布。
         """);
-    await PriorRelease("5.9.7", "HEAD^", first.Components);
-    await OtherPlatform("5.9.8", "HEAD^");
-    await Git("tag", "v6.0.0");
-    await OtherPlatform("5.2.0", "HEAD");
-    await Run("5.2.0");
-    Check(File.ReadAllText(Path.Combine(remote, "v5.2.0", "notes")).Contains("codex: unchanged") &&
-        Events().TakeLast(3).SequenceEqual(["download v5.1.0", "upload v5.2.0", "edit v5.2.0"]),
+    await PriorRelease("6.9.7", "HEAD^", first.Components);
+    await OtherPlatform("6.9.8", "HEAD^");
+    await Git("tag", "v7.0.0");
+    await OtherPlatform("6.2.0", "HEAD");
+    await Run("6.2.0");
+    Check(File.ReadAllText(Path.Combine(remote, "v6.2.0", "notes")).Contains("codex: unchanged") &&
+        Events().TakeLast(3).SequenceEqual(["download v6.1.0", "upload v6.2.0", "edit v6.2.0"]),
         "explicit append compares against the nearest strictly earlier same-platform release");
 
-    await PriorRelease("5.9.10", "HEAD^", new(first.Components)
+    await PriorRelease("6.9.10", "HEAD^", new(first.Components)
     {
         ["codex"] = first.Components["codex"] with { Identity = new string('0', 40) },
     });
     await Run(null);
-    var next = ReadAssets("v5.10.0");
-    Check(next.Version == "5.10.0", "release picks the top released version from CHANGELOG.md");
-    var notes = File.ReadAllText(Path.Combine(remote, "v5.10.0", "notes"));
+    var next = ReadAssets("v6.10.0");
+    Check(next.Version == "6.10.0", "release picks the top released version from CHANGELOG.md");
+    var notes = File.ReadAllText(Path.Combine(remote, "v6.10.0", "notes"));
     Check(notes.StartsWith($"- 增量结构升级。\n\n## {Platforms.CurrentRid}\n\n"), "release notes include the CHANGELOG.md entry");
     foreach (var name in new[] { "browser", "host" })
         Check(notes.Contains($"{name}: unchanged ({next.Components[name].Version})"), "unchanged release note has component version");
@@ -658,17 +658,17 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
 
         ## [Unreleased]
 
-        ## [5.13.0] - 2026-12-04
+        ## [6.13.0] - 2026-12-04
 
         - 待检查无结构快照。
 
-        ## [5.12.3] - 2026-12-03
+        ## [6.12.3] - 2026-12-03
 
         - 显式带 v 前缀发布。
         """);
-    await Run("v5.12.3");
-    Check(ReadAssets("v5.12.3").Version == "5.12.3" &&
-        File.ReadAllText(Path.Combine(remote, "v5.12.3", "notes")).StartsWith("- 显式带 v 前缀发布。\n\n"),
+    await Run("v6.12.3");
+    Check(ReadAssets("v6.12.3").Version == "6.12.3" &&
+        File.ReadAllText(Path.Combine(remote, "v6.12.3", "notes")).StartsWith("- 显式带 v 前缀发布。\n\n"),
         "explicit prefixed version is normalized and uses its CHANGELOG.md section");
     Console.WriteLine("PASS: changelog-driven release selection, package hashes and notes");
 
@@ -851,7 +851,8 @@ async Task Update()
             ("host", hostId, ""), ("codex", collectorId, "capture"), ("browser", 'e', "capture"));
         var release = ReleaseManifest.Read(Path.Combine(directory, ReleaseManifest.FileName));
         var path = Asset(version, "tar.gz");
-        await Repository.Query("tar", checkout, default, ["-czf", path, "-C", directory, "."]);
+        await Repository.Query("tar", checkout, default, ["-czf", path, "-C", directory, "."],
+            environment: new Dictionary<string, string> { ["COPYFILE_DISABLE"] = "1" });
         (release with { Package = new(Path.GetFileName(path), ReleaseManifest.HashFile(path)) }).Write(Asset(version, "json"));
     }
 

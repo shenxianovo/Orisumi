@@ -11,10 +11,10 @@ Orisumi 要在 macOS、Windows、Android 等多台设备上采集，再合到一
 
 | 概念 | 怎么来 | 状态 |
 | --- | --- | --- |
-| 库实例 | `_segment.stream_id`，建库时生成，即库文件名 | 已实现，见[存储](./storage.mdx) |
+| 库实例 | `_segment.stream_id`，建库时生成，即流目录名 | 已实现，见[存储](./storage.mdx) |
 | 建库主机 | `_segment` 的平台和原始主机标识随库保留 | macOS、Windows 已在真机验证 |
 | 主机观测 | 每次运行开始时，通过 `_runs.host_json` 记录主机、系统和用户的变化 | 字段按[数据库结构](../capture/index.mdx#数据库结构)记录 |
-| 设备 | 主机键加 `rules/devices.json` 里的合并和命名 | 未实现，做法见下 |
+| 设备 | 主机键加 `statements/` 里 `rule/devices` 的合并和命名 | 未实现，做法见下 |
 | 来源实例 | 浏览器扩展安装（`profile_id`）、`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 等 | 已由各来源记录；浏览器是哪个 Chrome 配置在派生层判断 |
 
 - 迁移助理把用户目录拷到新 Mac：硬件 UUID 不同，新 Mac 建自己的库，读出两台设备。设备 ID 若存成本地文件，会被一起拷走，新机器冒充旧机器。
@@ -25,18 +25,18 @@ macOS 的 `IOPlatformUUID` 和 Windows 的 SMBIOS UUID 来自硬件，Windows �
 
 ### 读出设备
 
-主机键已由[查询](../query/index.mdx#设备)读出；`rules/devices.json` 未实现。
+主机键已由[查询](../query/index.mdx#设备)读出；`rule/devices` 未实现。
 
 | 建库时的标识 | 查询时的设备键 |
 | --- | --- |
 | macOS 硬件 UUID | `macos:<IOPlatformUUID>` |
 | Windows 有效的 SMBIOS UUID | `windows:<SMBIOS UUID>` |
 | Windows SMBIOS UUID 缺失、全 0 或全 F，有 `MachineGuid` | `windows:machine-guid:<MachineGuid>` |
-| 缺少可用标识 | `db:<database_id>`，该库单独成组 |
+| 缺少可用标识 | `db:<stream_id>`，该流单独成组 |
 
 Windows 设备键中的 GUID 统一转成大写。Android 计划使用 `android:<ANDROID_ID>`。
 
-- `rules/devices.json` 把多个主机键归到一台设备并命名。未归类的主机键各自是一台；设备 ID 用规则里的 ID，否则用主机键；显示名用规则里的名字，否则用最近的主机名。
+- `rule/devices` 把多个主机键归到一台设备并命名。未归类的主机键各自是一台；设备 ID 用规则里的 ID，否则用主机键；显示名用规则里的名字，否则用最近的主机名。
 - 系统用户不算进设备：同一台 Mac 上的两个账号是同一台设备、不同用户。
 - 机器转手需要给规则加生效区间，暂不做。
 
@@ -46,7 +46,7 @@ Windows 设备键中的 GUID 统一转成大写。Android 计划使用 `android:
 
 - 其他设备的库作为只读副本放进同一个 `facts/<来源>/<stream_id>/`，见[存储](./storage.mdx)。本地 ID 只在库内有效，跨库用库实例加本地 ID。
 - 只读保留的旧库同样参与汇总，按它自己的结构读。
-- 观测设备不等于事情发生的设备。浏览器同步会带来其他设备的访问和书签，访问用 `visits.is_local` 区分。同一对象被多台设备观测到时，在派生层按来源自己的身份去重，例如书签 GUID。
+- 观测设备不等于事情发生的设备。浏览器同步会带来其他设备的访问和书签，访问用 `visit.is_local` 区分。同一对象被多台设备观测到时，在派生层按来源自己的身份去重，例如书签 GUID。
 
 ## 同步
 
@@ -89,7 +89,7 @@ Windows 设备键中的 GUID 统一转成大写。Android 计划使用 `android:
 - 时区不逐行记。每台设备记时区的初值和变化，其他来源按同一设备、同一时刻对照。
 - 启动 ID 随主机观测每次运行记一次，不逐行记。
 - macOS 已记录墙钟和单调时钟的初值，以及时钟调整后的变化，见[屏幕、会话和时间](../capture/sources/macos.mdx#屏幕会话和时间)。Windows 的 `WM_TIMECHANGE` 和 Android 的 `ACTION_TIME_CHANGED` 属于后续采集计划。
-- 时钟偏差由[同步](#时钟偏差)另记，未实现。校正只在派生层做：`corrected_at` 为原始时间加该设备当时的偏差，偏差未知时按 0；原始时间不改。
+- 时钟偏差由[同步](#时钟偏差)另记；校正只在派生层做（未实现）：`corrected_at` 为原始时间加该设备当时的偏差，偏差未知时按 0；原始时间不改。
 
 ## 查询与可视化
 

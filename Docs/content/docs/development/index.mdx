@@ -32,8 +32,10 @@ dotnet run --project Tools/Dev -- dev setup
 | `capture status [--json]` | 各采集器的版本、LaunchAgent 状态（pid 或上次退出码）、最近一次运行和最近一小时的读取失败；只读 |
 | `capture coverage --from … --to …` | 查询各来源的[观测依据与缺口](../capture/recovery.mdx) |
 | `day [--date …] [--time-zone …]` | 按设备读出一天，见[一天](../query/day.mdx)；只读 |
+| `rules [list \| edit \| delete]` | 列出、编辑或删除 `statements/` 中的规则声明，见[规则](../query/index.mdx#规则) |
 | `check segment <路径> [--json]` | 校验一个 v6 SQLite 段，可直接指定实例外的文件。通过返回 0，失败返回 1 |
-| `export <目标目录>` | 导出所有观测库的快照，见[导出](../overview/storage.mdx#导出) |
+| `export <目标目录>` | 导出三类权威流的最新分段快照，见[导出](../overview/storage.mdx#导出) |
+| `migrate v5 [--dry-run] [--include-foreign]` | 一次性将 v5 `observations/` 和 `rules/titles.json` 转换为封存分段，并将原文件归档至 `archive/v5/` |
 | `install <发布目录>` | 把发布装进本实例，只替换变了的组件，见[安装与启停](./release.mdx#安装与启停) |
 | `update [版本] [--from <目录>]` | 只用于生产：更新到正式发布，见[更新](./release.mdx#更新) |
 | `<来源> …` | 转给采集器 `orisumi-<来源>`，参数、标准输入输出、退出码和 SIGTERM 原样传递 |
@@ -74,16 +76,17 @@ orisumi-dev check
 | 检查 | 覆盖 |
 | --- | --- |
 | Windows compile | 按 `win-x64` 托管编译开发工具、宿主和 Windows 上的采集器；在 macOS 上跳过窗口（XAML 编译器只能在 Windows 运行），Windows 上由 Build 编译它 |
-| Platform | 主机标识、旧指针与跨平台选库、并发建库、文件改名和替换 |
+| Platform | 主机标识、v6 分段指针与跨机换流、并发开流、文件改名和原子替换 |
 | CaptureStartup | 采集器作业参数、日志位置和启动范围 |
-| CaptureStatus | 合并已装采集器、托管状态和本机写过库的来源目录（只有其他设备副本或空目录的不列）；运行中、未加载、已退出和已停止的运行；不写存储 |
+| CaptureStatus | 合并已装采集器、托管状态和本机写过流的来源目录（只有其他设备副本或空目录的不列）；运行中、未加载、已退出和已停止的运行；不写存储 |
 | Segment | 分段契约、跨段折叠、快照核对、封存与崩溃恢复、CLI 退出码 |
-| Schema | 项目与解决方案一致、`describe`、结构打包、视图、coverage 列、重复打开、旧库按只增补齐与各种不兼容的拒绝；CRLF 检出的结构与 LF 相同 |
-| CaptureIntegration、Antigravity/Claude/CodexIncremental | 独立变化、修订、重试、身份、中断、回放和增量 |
+| Schema | 项目与解决方案一致、`describe`、全部 7 个采集器的 v6 分段契约与依赖隔离 |
+| CaptureIntegration、Antigravity/Claude/CodexIncremental | 独立变化、修订、重试、身份、中断、回放、精简原件保险和增量 |
 | BrowserIntegration、扩展测试 | 扩展的转发、入队、重连、隐身过滤、版本握手与只重载一次；接收端的 Origin 校验、并发配置、心跳、快照核对、关闭握手、超时、历史事务 |
-| Day | 时间段的运行结束和通道中断、夏令时、今天截到现在、presence 优先级、attention 与标题规则、Chrome 标签、设备分组、缺表、子会话折叠 |
-| CaptureCoverage、Export | 覆盖查询的区间；导出时未检查点的 WAL、重复导出、目标位置、库 ID 不符、半成品 |
-| Sync | 经 127.0.0.1 的两个临时存储：新建、只在 WAL 里的增量、不变、只取并集、本机库和指针、旧进度、身份不符、非法名字、目标日志文件、传输中断、实例不符、`busy`、时钟采样；常驻循环的确认、重读配置、按计划发起、`now` 的 JSON 和退出码；限速（含逐页） |
+| Day、Rules | 时间段的运行结束和通道中断、夏令时、今天截到现在、presence 优先级、attention 与声明标题规则、Chrome 标签与断链/回拨、设备分组、缺段、子会话折叠；声明编辑、校验与跨流删除 |
+| CaptureCoverage、Export | 覆盖查询区间与模式传播；三类权威流导出（热段 WAL、封存段只读副本、修订优先级、契约校验与符号链接防护） |
+| Sync | 协议 v2 经 127.0.0.1 的两个临时存储：封存段 zstd 整传、修订升级归档至 `archive/superseded/`、摘要冲突、热段 WAL 增量与热转封、`statements/` 与 `readings/` 同步、`sources`/`since_days` 订阅过滤、本机流与指针保护、中断清理、busy 锁、时钟采样与限速 |
+| MigrateV5 | `--dry-run`、默认跳过外机副本与 `--include-foreign`、六类 v5 来源与标题规则转换、全段封存校验、原文件归档至 `archive/v5/` 与下游查询验证 |
 | Instance | 实例与组件标识（两个平台各自排除对方的实现）、选择性重启、部署、转发、重置、发布、更新与备份；用内存托管实现在第二个组件登记后注入失败，核对两个组件的文件、登记和原清单；发布用临时裸仓库充当 `origin`，只替身 `gh` |
 | SourceLauncher、Loc | 在临时仓库里测开发入口的构建、参数、退出码、二进制输入输出、信号，以及行数统计 |
 

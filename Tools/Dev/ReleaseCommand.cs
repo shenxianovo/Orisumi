@@ -36,7 +36,7 @@ internal static class ReleaseCommand
         var version = entry.Version;
         var tag = $"v{version}";
         var tags = (await Git("tag", "--list")).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var versions = tags.Where(t => t.StartsWith("v5.", StringComparison.Ordinal))
+        var versions = tags.Where(t => t.StartsWith("v6.", StringComparison.Ordinal))
             .Select(ReleaseVersion.Parse).OfType<Version>().OrderDescending().ToArray();
         var append = tags.Contains(tag, StringComparer.Ordinal);
         if (append && (await Git("rev-parse", $"refs/tags/{tag}^{{commit}}")).Trim() != source.Commit)
@@ -72,7 +72,8 @@ internal static class ReleaseCommand
             var prefix = ReleaseVersion.AssetPrefix(version, rid);
             var package = Path.Combine(temporary.FullName, prefix + ".tar.gz");
             var manifest = Path.Combine(temporary.FullName, prefix + ".json");
-            await Repository.Query("tar", checkout, token, ["-czf", package, "-C", directory, "."]);
+            await Repository.Query("tar", checkout, token, ["-czf", package, "-C", directory, "."],
+                environment: new Dictionary<string, string> { ["COPYFILE_DISABLE"] = "1" });
             (release with { Package = new(Path.GetFileName(package), ReleaseManifest.HashFile(package)) }).Write(manifest);
 
             var platformNotes = $"## {rid}\n\n" + string.Join('\n', release.Components.OrderBy(item => item.Key, StringComparer.Ordinal)

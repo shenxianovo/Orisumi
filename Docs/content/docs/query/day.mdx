@@ -19,7 +19,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `summary` | `observed_ms`、`active_ms`；`apps` 按活跃时长排的应用；`titles` 按应用和标题汇总，只列前台满 1 分钟的 |
 | `presence` | 在不在，见下 |
 | `attention` | 前台在看什么，见下 |
-| `agent_sessions` | 这天有事件的 Claude、Codex 会话 |
+| `agent_sessions` | 这天有事件的 Claude、Codex、Antigravity 会话 |
 | `visits` / `downloads` | 本机产生的网页访问（标题是读取时的最新标题）／这天开始的下载 |
 
 先读 `summary` 和 `agent_sessions`，要细节再看 `presence` 和 `attention`。`attention` 一天能有上千段，大多是切换时几十毫秒的过渡。
@@ -41,7 +41,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 | 字段 | 含义 |
 | --- | --- |
-| `title` | Claude 取自定义标题，没有就取 AI 标题；Codex 取会话名 |
+| `title` | Claude 取自定义标题，没有就取 AI 标题；Codex 取会话名；Antigravity 取会话摘要标题 |
 | `cwd` / `git_branch` | 这天最后一次记录的值；Codex 用会话创建时的值 |
 | `start` / `end` | 这天第一个和最后一个事件，中间可能空闲很久 |
 | `prompts` | 人输入的提示数 |

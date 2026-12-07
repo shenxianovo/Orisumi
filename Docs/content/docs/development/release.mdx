@@ -31,7 +31,7 @@ flowchart TD
 
 - LaunchAgent 是采集器 `dev.orisumi.<名字>.capture.<来源>` 和 GUI `dev.orisumi.<名字>.app`。测试用的其他名字，端口取 47900 加名字的 FNV-1a 哈希模 100，不建命令链接。
 - 程序没给 `--store` 时，从自己所在目录往上找 `instance.json`，找不到就报错。不回落到生产目录，也不读环境变量：LaunchAgent 拉起的进程不继承环境变量。
-- 给了 `--store`，它却既没有 `instance.json` 也没有 `observations/`，就报错：拼错的路径否则会读成一段没有活动的数据。
+- 给了 `--store`，它却既没有 `instance.json` 也没有 `facts/`、`statements/`、`readings/`，就报错：拼错的路径否则会读成一段没有活动的数据。
 
 ## 平台
 
@@ -63,11 +63,11 @@ orisumi-dev deploy [组件…]
 
 构建工作树，装进开发实例。部署结束时，若 launchd 没有加载该实例的任何采集任务，就执行 `capture start`。不要求提交。先算各组件标识，和开发实例装着的相同就不构建；都没变时只记下当前来源。实测：没有改动约 8 秒，改一个采集器约 20 秒，全部构建约 100 秒。两个检出先后部署，后者覆盖前者：开发实例只验证一份代码。
 
-`orisumi-dev reset` 停掉开发采集，删掉它的 `observations/`、`state/`、`logs/`，保留装好的程序；只接受开发实例。
+`orisumi-dev reset` 停掉开发采集，删掉它的 `facts/`、`readings/`、`derived/`、`state/`、`logs/`，保留装好的程序、`statements/` 和 `archive/`；只接受开发实例。
 
 ## 发布
 
-发布由仓库根目录的 `CHANGELOG.md` 驱动。日常改动先记在 `## [Unreleased]` 下；准备发版时将其切到顶部新版本节 `## [5.x.y] - YYYY-MM-DD`，提交并推送到 `main`，再在各构建机器上运行：
+发布由仓库根目录的 `CHANGELOG.md` 驱动。日常改动先记在 `## [Unreleased]` 下；准备发版时将其切到顶部新版本节 `## [6.x.y] - YYYY-MM-DD`，提交并推送到 `main`，再在各构建机器上运行：
 
 ```sh
 orisumi-dev release [版本]
@@ -82,8 +82,7 @@ orisumi-dev release [版本]
    | tag 不存在 | 新建 tag 和 GitHub Release |
    | tag 已存在 | tag 必须指向 `HEAD`，且还没有本平台的包，才追加；否则拒绝 |
 2. 构建全部组件前后都核对开发实例。每个组件的标识必须等于开发实例装着的，否则拒绝：发出的代码一定在开发实例里跑过。`CHANGELOG.md` 位于仓库根目录，不计入组件标识。打印开发实例的安装时间和 `capture status`，不设门槛，也没有强制开关。
-3. 和版本更小、含本平台清单的最新发布比较库结构，规则见[数据库结构](../capture/index.mdx#数据库结构)；没有这样的发布就跳过。不兼容就列出每处并拒绝。
-4. 打包 `orisumi-<版本>-<RID>.tar.gz`，清单加上包名和 SHA-256 存成 `orisumi-<版本>-<RID>.json`，新建发布或追加到已有发布。新建时说明为 `CHANGELOG.md` 对应版本节正文后接本平台组件变动节（`## <RID>`），列出各组件相对第 3 步那一版是否改变；追加时保留原说明并在末尾续接 `## <RID>`。上传和改说明是两次操作，上传成功而改说明失败时，重跑会因本平台的包已存在而拒绝，要用 `gh release edit` 手动补上说明。
+3. 打包 `orisumi-<版本>-<RID>.tar.gz`（macOS 下设置 `COPYFILE_DISABLE=1` 避免混入 AppleDouble 文件），清单加上包名和 SHA-256 存成 `orisumi-<版本>-<RID>.json`，新建发布或追加到已有发布。新建时说明为 `CHANGELOG.md` 对应版本节正文后接本平台组件变动节（`## <RID>`），列出各组件相对上一版是否改变；追加时保留原说明并在末尾续接 `## <RID>`。上传和改说明是两次操作，上传成功而改说明失败时，重跑会因本平台的包已存在而拒绝，要用 `gh release edit` 手动补上说明。
 
 不用 CI：macOS 的签名证书只在本机，Windows 包只能在 Windows 上构建（NativeAOT 不能交叉编译）。签名和 `gh` 的登录都在登录钥匙串里，SSH 会话读不到；远程运行 `deploy`、`release` 要放进图形会话（如一次性的 LaunchAgent）。
 
@@ -93,12 +92,12 @@ orisumi-dev release [版本]
 orisumi update [版本] [--from <目录>]
 ```
 
-只用于生产。从 GitHub Release（不给版本取含本平台包的最新正式发布）或 `--from` 指定的本地目录读清单；各组件标识都和已装的相同就结束。否则下载包、核对 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），用 `VACUUM INTO` 把生产库拍到 `backups/<旧版本>/`（第一次安装没有旧版本，不备份；保留最近两份），再按[安装](#安装与启停)只替换和重启变了的组件。结构只增不改，所以装回旧版本也安全。不自动更新。
+只用于生产。从 GitHub Release（不给版本取含本平台包的最新 v6 正式发布）或 `--from` 指定的本地目录读清单；各组件标识都和已装的相同就结束。否则下载包、核对 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），把生产分段备份到 `backups/<旧版本>/`（封存段原样复制，热段用 `VACUUM INTO`；第一次安装没有旧版本，不备份；保留最近两份），再按[安装](#安装与启停)只替换和重启变了的组件。v6 结构变更通过封存旧段并开启新段演进，历史段始终可读。不自动更新。
 
 没给 `--store`、而程序所在目录往上找不到 `instance.json` 时，`update` 在默认生产目录建 `prod` 实例，所以新机器直接运行解包出的宿主即可：
 
 ```powershell
-$v = "5.2.0"; $rid = "win-x64"
+$v = "6.0.0"; $rid = "win-x64"
 foreach ($ext in "json", "tar.gz") { curl.exe -LO "https://github.com/shenxianovo/Orisumi/releases/download/v$v/orisumi-$v-$rid.$ext" }
 mkdir pkg; tar -xf "orisumi-$v-$rid.tar.gz" -C pkg
 pkg\host\orisumi.exe update $v --from .

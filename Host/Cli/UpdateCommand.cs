@@ -128,10 +128,10 @@ internal static class UpdateCommand
         {
             if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean()) continue;
             var tag = release.GetProperty("tag_name").GetString();
-            if (tag?.StartsWith("v5.", StringComparison.Ordinal) == true && ReleaseVersion.Parse(tag) is { } version &&
+            if (tag?.StartsWith("v6.", StringComparison.Ordinal) == true && ReleaseVersion.Parse(tag) is { } version &&
                 version > latest && HasManifest(release, version)) latest = version;
         }
-        return latest ?? throw new InvalidDataException($"找不到含 {rid} 发布包的 v5 发布。");
+        return latest ?? throw new InvalidDataException($"找不到含 {rid} 发布包的 v6 发布。");
 
         bool HasManifest(JsonElement release, Version version)
         {

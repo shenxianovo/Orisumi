@@ -2,16 +2,11 @@
 
 ## [Unreleased]
 
-- Sync 使用 v6 分段协议，支持封存段 zstd 整传、旧修订归档和订阅过滤。移除 v5 存储基础设施，新增一次性导入命令 `orisumi migrate v5`。
-
-- `day` 从 v6 分段汇总设备活动，包含 Antigravity 会话。`capture status` 和 `capture coverage` 按流读取运行与覆盖记录，`export` 导出各类数据流的最新分段修订。
-- 新增 `orisumi rules`，可列出、编辑和删除 `statements/` 中的声明。`day` 使用其中的窗口和标签页标题规则。
-
-- Claude 和 Codex 会话采集迁移到 v6 分段库，新增 Antigravity 会话摘要和对话步骤采集。
-
-- macOS、Windows 和浏览器采集写入 v6 分段库。浏览器重连只记录下载和书签的变化。
-
-- 新增 `orisumi check segment <path> [--json]`，可直接校验 v6 分段 SQLite 文件的结构、字段声明和观测记录。
+- 存储底层重写为 v6 分段 SQLite 契约：按 UTC 月与大小切分、封存段只读自描述、跨段自动 `carry`；新增 `orisumi check segment <path> [--json]` 校验工具。
+- macOS、Windows、浏览器、Claude、Codex 与 Sync 全部迁移到 v6 分段流，新增 Antigravity 会话摘要与对话步骤采集；浏览器重连对下载和书签改为差异记录，人机对话保留脱敏后的 zstd 精简原件保险。
+- `day`、`capture status`、`capture coverage` 与 `export` 全面切换到 v6 分段读取与导出；新增 `orisumi rules` 管理 `statements/` 中的声明与标题规则。
+- Sync 升级至协议 v2，同步 `facts/`、`statements/`、`readings/` 三类权威流，封存段支持整文件 zstd 传输与旧修订归档至 `archive/superseded/`，`sync.json` 支持 `sources` 与 `since_days` 订阅过滤。
+- 移除 v5 存储与旧 Schema 基础设施，新增一次性迁移命令 `orisumi migrate v5`（默认仅迁移本机数据，归档原件至 `archive/v5/`）；发布与自动更新切换至 `v6.*` 序列并修复 macOS `tar` 打包。
 
 ## [5.7.1] - 2026-12-03
 
