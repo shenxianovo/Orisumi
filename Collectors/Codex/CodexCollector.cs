@@ -1,7 +1,8 @@
+using System.Runtime.ExceptionServices;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Hosting;
-using Orisumi.Capture.Storage;
-using Orisumi.Core;
+using Orisumi.Capture.Schemas;
+using Orisumi.Capture.Segments;
 
 namespace Orisumi.Collectors.Codex;
 
@@ -14,64 +15,77 @@ public static partial class CodexCollector
     // One capture round, for tests; the resident Watch holds the writer for its lifetime.
     public static string Capture(string store)
     {
-        using var writer = new CaptureWriter(store, Collector);
-        return Capture(store, writer, SourceHome(), reconcile: true);
+        using var writer = new SegmentStreamWriter(store, CodexSchema.Schema, Collector.Version);
+        return Capture(writer, SourceHome(), reconcile: true);
     }
 
-    private static string Capture(string store, CaptureWriter writer, string codexHome, bool reconcile, CancellationToken stop = default, IReadOnlyCollection<string>? paths = null)
+    internal static string Capture(SegmentStreamWriter writer, string codexHome, bool reconcile, CancellationToken stop = default, IReadOnlyCollection<string>? paths = null)
     {
         var state = Path.Combine(codexHome, "state_5.sqlite");
-        var hasState = File.Exists(state);
-        var (events, usage, bytesRead) = writer.Run((command, runId) =>
-            new RolloutReader(command, runId, codexHome, reconcile, stop).Read(paths));
+        (int events, int usage, long bytesRead) result = default;
+        Exception? rolloutFailure = null;
+        try
+        {
+            result = writer.Run(round =>
+                new RolloutReader(round, codexHome, reconcile, stop).Read(paths), failureScope: "rollout");
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+        {
+            rolloutFailure = error;
+        }
         stop.ThrowIfCancellationRequested();
         try
         {
-            writer.Run((command, runId) =>
+            writer.Run(round =>
             {
-                CaptureCurrent(command, runId, hasState);
+                CaptureCurrent(round, state, stop);
                 return 0;
-            }, hasState ? [("source_state", state)] : null, confirm: false, failureScope: "current_state");
+            }, confirm: false, failureScope: "current_state");
         }
-        catch (IOException) { } // The round records its own failure; rollout facts are already committed.
-        return $"Codex: {events} rollout events, {usage} usage events, {bytesRead} rollout bytes read in {new Store(store).CurrentDatabase(Source)}";
+        catch (Exception error) when (error is SqliteException or IOException) { }
+        if (rolloutFailure != null) ExceptionDispatchInfo.Capture(rolloutFailure).Throw();
+        return $"Codex: {result.events} rollout events, {result.usage} usage events, {result.bytesRead} rollout bytes read in {writer.CurrentPath}";
     }
 
-    private static void CaptureCurrent(SqliteCommand command, long runId, bool hasState)
+    private static void CaptureCurrent(SegmentRound round, string path, CancellationToken stop)
     {
-        var started = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        // Without the source state this runs on the writer's own connection, which keeps temporary views between rounds.
-        command.Execute("DROP VIEW IF EXISTS temp.thread_snapshot");
-        command.Execute(hasState ? """
-            CREATE TEMP VIEW thread_snapshot AS
-            SELECT t.thread_id,CASE WHEN s.id IS NOT NULL THEN COALESCE(s.name,'') END AS name,s.archived,s.is_pinned
-            FROM threads t LEFT JOIN source_state.threads s ON s.id=t.thread_id;
-            """ : """
-            CREATE TEMP VIEW thread_snapshot AS
-            SELECT thread_id,NULL AS name,NULL AS archived,NULL AS is_pinned FROM threads;
-            """);
-        static string Changed(string table, string column) => $"""
-            s.{column} IS NOT (
-                SELECT o.{column} FROM {table} o WHERE o.thread_id=s.thread_id ORDER BY observation_id DESC LIMIT 1)
-            """;
-        if (command.Scalar($"""
-            SELECT 1 FROM thread_snapshot s WHERE {Changed("thread_name_observations", "name")}
-                OR {Changed("thread_archive_observations", "archived")} OR {Changed("thread_pin_observations", "is_pinned")} LIMIT 1
-            """) is null) return;
-        var observation = command.Scalar("""
-            INSERT INTO database_observations(run_id,started_at_utc_ms,stopped_at_utc_ms)
-            VALUES($p0,$p1,$p1) RETURNING observation_id
-            """, runId, started);
-        int Observe(string table, string column) => command.Execute($"""
-            INSERT INTO {table}(thread_id,database_observation_id,{column})
-            SELECT s.thread_id,$p0,s.{column} FROM thread_snapshot s
-            WHERE {Changed(table, column)}
-            """, observation);
-        Observe("thread_name_observations", "name");
-        Observe("thread_archive_observations", "archived");
-        Observe("thread_pin_observations", "is_pinned");
-        command.Execute("UPDATE database_observations SET stopped_at_utc_ms=$p0 WHERE observation_id=$p1",
-                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), observation);
+        var threads = round.GetStates("thread");
+        var present = new HashSet<string>();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (File.Exists(path))
+        {
+            using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 5,
+            }.ToString());
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "SELECT id, name, archived, is_pinned FROM threads";
+            using var rows = command.ExecuteReader();
+            while (rows.Read())
+            {
+                stop.ThrowIfCancellationRequested();
+                var id = rows.GetString(0);
+                if (!threads.TryGetValue(id, out var previous)) continue;
+                present.Add(id);
+                var values = new Dictionary<string, object?>
+                {
+                    ["name"] = rows.IsDBNull(1) ? "" : rows.GetString(1),
+                    ["archived"] = rows.IsDBNull(2) ? null : rows.GetInt64(2),
+                    ["pinned"] = rows.IsDBNull(3) ? null : rows.GetInt64(3),
+                };
+                var patch = values.Where(p => p.Value != null && !Equals(p.Value, previous.Values.GetValueOrDefault(p.Key))).ToDictionary();
+                var unknown = values.Where(p => p.Value == null && previous.Values.ContainsKey(p.Key)).Select(p => p.Key).ToArray();
+                if (patch.Count > 0 || unknown.Length > 0) round.WriteState("thread", id, "set", now, "poll", patch, unknown);
+            }
+        }
+        foreach (var (id, previous) in threads)
+        {
+            stop.ThrowIfCancellationRequested();
+            if (present.Contains(id)) continue;
+            var unknown = previous.Values.Keys.Where(k => k is "name" or "archived" or "pinned").ToArray();
+            if (unknown.Length > 0) round.WriteState("thread", id, "set", now, "poll", unknownFields: unknown);
+        }
     }
 
     private static string SourceHome()

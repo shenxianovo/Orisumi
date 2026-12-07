@@ -1,0 +1,222 @@
+#!/usr/bin/env dotnet
+#:project ../Collectors/Antigravity/Orisumi.Collectors.Antigravity.csproj
+#:include Fixtures/TranscriptSegments.cs
+#:property PublishAot=false
+#:property AssemblyName=AntigravityIncrementalChecks
+
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Orisumi.Collectors.Antigravity;
+
+var root = Directory.CreateTempSubdirectory("orisumi-antigravity-");
+var home = Path.Combine(root.FullName, "source");
+var store = Path.Combine(root.FullName, "store");
+var oldHome = Environment.GetEnvironmentVariable("ANTIGRAVITY_HOME");
+Environment.SetEnvironmentVariable("ANTIGRAVITY_HOME", home);
+try
+{
+    void Capture() => AntigravityCollector.Capture(store);
+    Capture();
+    using var db = Open(TranscriptSegments.Latest(store, "antigravity")!);
+    Check("SELECT count(*) FROM _coverage", 0L);
+    var dir = Directory.CreateDirectory(Path.Combine(home, "brain", "conv", ".system_generated", "logs"));
+    var log = Path.Combine(dir.FullName, "transcript_full.jsonl");
+    var summaryPath = Path.Combine(home, "conversation_summaries.db");
+    using (var source = Open(summaryPath))
+    {
+        Sql(source, """
+            CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, title TEXT,
+                preview TEXT, workspace_uris TEXT, agent_name TEXT, nesting_depth INTEGER, status TEXT, step_count INTEGER,
+                last_modified_time TEXT, last_user_input_time TEXT, killed);
+            INSERT INTO conversation_summaries VALUES('conv',NULL,'A','Preview','["file:///work"]',NULL,0,'RUNNING',1,
+                '2026-01-01T00:00:00Z','0001-01-01 00:00:00+00:00','false');
+            """);
+        Capture();
+        Check("SELECT count(*) FROM conversation WHERE key='conv' AND title='A' AND parent_conversation='' AND agent_name='' AND last_modified_at=1767225600000 AND last_user_input_at IS NULL AND killed=0", 1L);
+        Capture();
+        Check("SELECT count(*) FROM conversation", 1L);
+        Sql(source, "UPDATE conversation_summaries SET title='B',status='DONE'");
+        Capture();
+        Check("SELECT count(*) FROM conversation WHERE title='B' AND status='DONE' AND preview IS NULL AND killed IS NULL AND unknown IS NULL", 1L);
+        foreach (var (input, expected) in new[] { ("1", 1), ("0.0", 0), ("'true'", 1) })
+        {
+            Sql(source, $"UPDATE conversation_summaries SET killed={input}");
+            Capture();
+            Check("SELECT killed FROM conversation ORDER BY seq DESC LIMIT 1", (long)expected);
+        }
+    }
+    const string user = """{"step_index":0,"type":"USER_INPUT","source":"user","status":"DONE","content":"问题","thinking":"private","created_at":"2025-12-31T23:59:00Z"}""";
+    const string planner = """{"step_index":1,"type":"PLANNER_RESPONSE","source":"model","status":"DONE","model":"test","created_at":"2026-01-01T00:02:00Z","input_tokens":10,"cache_read_tokens":2,"output_tokens":3,"content":"回答","tool_calls":[{"name":"read","args":{"x":1}}],"nested":{"signature":"secret","blocks":[{"type":"thinking","data":"hidden"}]}}""";
+    const string generic = """{"step_index":2,"type":"GENERIC","status":"RUNNING","content":"omitted","created_at":"0001-01-01 00:00:00+00:00"}""";
+    const string error = """{"step_index":3,"type":"ERROR_MESSAGE","content":"failure","error":{ "code": 7 }}""";
+    const string checkpoint = """{"step_index":4,"type":"CHECKPOINT","content":"saved"}""";
+    const string system = """{"step_index":5,"type":"SYSTEM_MESSAGE","content":"omitted"}""";
+    File.WriteAllText(log, user + "\n" + planner);
+    Capture();
+    Check("SELECT count(*) FROM step", 1L);
+    File.AppendAllText(log, "\n" + string.Join('\n', generic, error, checkpoint, system) + "\n");
+    Capture();
+    Check("SELECT count(*) FROM step", 6L);
+    Check("SELECT count(*) FROM step WHERE step_type IN ('USER_INPUT','PLANNER_RESPONSE') AND content IS NOT NULL AND raw_zstd IS NOT NULL", 2L);
+    Check("SELECT count(*) FROM step WHERE step_type IN ('GENERIC','SYSTEM_MESSAGE') AND content IS NULL AND created_at IS NULL AND raw_zstd IS NULL", 2L);
+    Check("SELECT count(*) FROM step WHERE key='conv/1' AND model='test' AND input_tokens=10 AND cache_read_tokens=2 AND output_tokens=3 AND tool_calls_json='[{\"name\":\"read\"}]'", 1L);
+    Check("SELECT count(*) FROM step WHERE key='conv/3' AND content='failure' AND error='{\"code\":7}' AND raw_zstd IS NULL", 1L);
+    Check("SELECT count(*) FROM step WHERE key='conv/4' AND content='saved' AND raw_zstd IS NULL", 1L);
+    foreach (var (index, content) in new[] { (0, "问题"), (1, "回答") })
+    {
+        var raw = TranscriptSegments.Raw(db, $"SELECT raw_zstd FROM step WHERE step_index={index}");
+        using var doc = JsonDocument.Parse(raw);
+        if (doc.RootElement.GetProperty("content").GetString() != content || raw.Contains("thinking") || raw.Contains("signature") || raw.Contains("hidden"))
+            throw new Exception("Dialogue content or redaction incorrect");
+    }
+    Check("SELECT event_time_min FROM _segment", 1767225540000L);
+    Check("SELECT event_time_max FROM _segment", 1767225720000L);
+    // An incremental status patch can omit source, type and token counts.
+    File.AppendAllText(log, """{"step_index":1,"status":"ARCHIVED"}""" + "\n");
+    Capture();
+    Check("SELECT count(*) FROM step WHERE key='conv/1' AND status='ARCHIVED' AND step_type IS NULL AND model IS NULL AND unknown IS NULL", 1L);
+    var updated = generic.Replace("RUNNING", "DONE", StringComparison.Ordinal);
+    File.AppendAllText(log, updated + "\n");
+    Capture();
+    Check("SELECT count(*) FROM step WHERE key='conv/2' AND status='DONE' AND step_type IS NULL AND conversation IS NULL AND step_index IS NULL AND unknown IS NULL", 1L);
+    File.WriteAllText(log, generic + "\n");
+    Capture();
+    File.AppendAllText(log, updated + "\n");
+    Capture();
+    Check("SELECT count(*) FROM step", 8L);
+    var revised = updated.Replace("DONE", "IDLE", StringComparison.Ordinal);
+    File.WriteAllText(log, generic + "\n" + revised + "\n");
+    Capture();
+    Check("SELECT count(*) FROM step WHERE status='IDLE'", 1L);
+    Check("SELECT count(*) FROM source_file WHERE kind IN ('truncated','rewritten')", 2L);
+    File.Move(log, log + ".parked");
+    Capture();
+    Capture();
+    File.Move(log + ".parked", log);
+    Capture();
+    Check("SELECT group_concat(kind ORDER BY seq) FROM source_file", "initial,truncated,rewritten,missing,resumed");
+
+    using (var source = Open(summaryPath)) Sql(source, "ALTER TABLE conversation_summaries RENAME TO unavailable");
+    File.AppendAllText(log, """{"step_index":6,"type":"CHECKPOINT","content":"during schema change"}""" + "\n");
+    Capture();
+    Check("SELECT count(*) FROM _coverage WHERE scope='summaries' AND evidence='read_failed'", 1L);
+    Check("SELECT content FROM step WHERE key='conv/6'", "during schema change");
+    File.Move(summaryPath, summaryPath + ".original");
+    File.WriteAllText(summaryPath, "corrupt SQLite header");
+    File.AppendAllText(log, """{"step_index":7,"type":"CHECKPOINT","content":"during corruption"}""" + "\n");
+    Capture();
+    Check("SELECT count(*) FROM _coverage WHERE scope='summaries' AND evidence='read_failed'", 2L);
+    Check("SELECT content FROM step WHERE key='conv/7'", "during corruption");
+    File.Delete(summaryPath);
+    File.Move(summaryPath + ".original", summaryPath);
+    using (var source = Open(summaryPath)) Sql(source, "ALTER TABLE unavailable RENAME TO conversation_summaries");
+
+    Directory.Move(home, home + ".away");
+    using var stop = new CancellationTokenSource();
+    var watch = AntigravityCollector.Watch(store, stop.Token, TimeSpan.FromMinutes(1));
+    try
+    {
+        Directory.Move(home + ".away", home);
+        using var source = Open(summaryPath);
+        Sql(source, "UPDATE conversation_summaries SET title='watched'");
+        await Until(() => Equals(Sql(db, "SELECT title FROM conversation WHERE title='watched'"), "watched"));
+        File.AppendAllText(log, """{"step_index":8,"type":"USER_INPUT","content":"notification"}""" + "\n");
+        await Until(() => Equals(Sql(db, "SELECT content FROM step WHERE key='conv/8'"), "notification"));
+    }
+    finally { stop.Cancel(); await watch.WaitAsync(TimeSpan.FromSeconds(5)); }
+    Check("SELECT stop_reason FROM _runs ORDER BY run DESC LIMIT 1", "completed");
+
+    // In-place rewrite OPEN -> DONE -> OPEN, tool_calls [] empty string, WAL read, summary row deletion & missing DB channel,
+    // and cross-segment update omitting type (retaining content + updating raw_zstd).
+    {
+        var rwHome = Path.Combine(root.FullName, "rw-source");
+        var rwStore = Path.Combine(root.FullName, "rw-store");
+        var rwDir = Directory.CreateDirectory(Path.Combine(rwHome, "brain", "c1", ".system_generated", "logs"));
+        var rwLog = Path.Combine(rwDir.FullName, "transcript_full.jsonl");
+        var rwSum = Path.Combine(rwHome, "conversation_summaries.db");
+        Environment.SetEnvironmentVariable("ANTIGRAVITY_HOME", rwHome);
+        using var walSource = Open(rwSum);
+        Sql(walSource, """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, title TEXT,
+                preview TEXT, workspace_uris TEXT, agent_name TEXT, nesting_depth INTEGER, status TEXT, step_count INTEGER,
+                last_modified_time TEXT, last_user_input_time TEXT, killed);
+            INSERT INTO conversation_summaries VALUES('c1','','T','P','[]','',0,'RUNNING',1,'2026-01-31T23:59:00Z','0001-01-01 00:00:00+00:00',0);
+            """);
+        var clock = DateTimeOffset.Parse("2026-01-31T23:59:00Z");
+        using var writer = new Orisumi.Capture.Segments.SegmentStreamWriter(rwStore, Orisumi.Capture.Schemas.AntigravitySchema.Schema, "test",
+            clockUtcMs: () => clock.ToUnixTimeMilliseconds());
+        void RunAt() => AntigravityCollector.Capture(writer, rwHome, true, null, CancellationToken.None);
+        File.WriteAllText(rwLog, """{"step_index":0,"type":"PLANNER_RESPONSE","status":"OPEN","content":"v1","tool_calls":[{"name":"ls"}]}""" + "\n");
+        RunAt();
+        File.WriteAllText(rwLog, """{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","content":"v2","tool_calls":[]}""" + "\n");
+        RunAt();
+        File.WriteAllText(rwLog, """{"step_index":0,"type":"PLANNER_RESPONSE","status":"OPEN","content":"v1","tool_calls":[{"name":"ls"}]}""" + "\n");
+        RunAt();
+        using (var seg1 = Open(writer.CurrentPath))
+        {
+            if (!Equals(Sql(seg1, "SELECT group_concat(status,',' ORDER BY seq) FROM step WHERE key='c1/0'"), "OPEN,DONE,OPEN"))
+                throw new Exception("In-place rewrite OPEN -> DONE -> OPEN lost final transition");
+            if (!Equals(Sql(seg1, "SELECT count(*) FROM step WHERE key='c1/0' AND tool_calls_json='' AND unknown IS NULL"), 1L))
+                throw new Exception("Empty tool_calls array should record empty string rather than unknown");
+        }
+        // Roll over to next month, then append revision omitting "type".
+        clock = clock.AddDays(1);
+        File.AppendAllText(rwLog, """{"step_index":0,"content":"revised-next-month"}""" + "\n");
+        // Delete conversation row in WAL DB and capture.
+        Sql(walSource, "DELETE FROM conversation_summaries WHERE conversation_id='c1'");
+        RunAt();
+        using (var seg2 = Open(writer.CurrentPath))
+        {
+            if (!Equals(Sql(seg2, "SELECT content FROM step WHERE key='c1/0' ORDER BY seq DESC LIMIT 1"), "revised-next-month"))
+                throw new Exception("Cross-segment update without type lost dialogue content");
+            var rawNext = TranscriptSegments.Raw(seg2, "SELECT raw_zstd FROM step WHERE key='c1/0' ORDER BY seq DESC LIMIT 1");
+            if (!rawNext.Contains("revised-next-month", StringComparison.Ordinal))
+                throw new Exception("Cross-segment update without type failed to update raw_zstd");
+            if (!Equals(Sql(seg2, "SELECT count(*) FROM conversation WHERE key='c1' AND op='gone'"), 1L))
+                throw new Exception("Deleted summary row did not retire conversation");
+        }
+        walSource.Close();
+        File.Delete(rwSum);
+        RunAt();
+        using (var seg2 = Open(writer.CurrentPath))
+            if (!Equals(Sql(seg2, "SELECT count(*) FROM channel WHERE name='summaries' AND available=0 AND reason='missing'"), 1L))
+                throw new Exception("Disappearing summaries DB did not record unavailable channel");
+        writer.Stop();
+        TranscriptSegments.Validate(rwStore, "antigravity");
+    }
+
+    TranscriptSegments.Validate(store, "antigravity");
+    Console.WriteLine("PASS: summaries, transcript patches, redaction, replay, watch recreation and cancellation");
+
+    void Check(string sql, object expected)
+    {
+        var actual = Sql(db, sql);
+        if (!Equals(actual, expected)) throw new Exception($"{sql}: expected {expected}, got {actual}");
+    }
+}
+finally
+{
+    Environment.SetEnvironmentVariable("ANTIGRAVITY_HOME", oldHome);
+    root.Delete(true);
+}
+
+static SqliteConnection Open(string path)
+{
+    var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+    db.Open();
+    return db;
+}
+
+static object? Sql(SqliteConnection db, string sql)
+{
+    using var command = db.CreateCommand();
+    command.CommandText = sql;
+    return command.ExecuteScalar();
+}
+
+static async Task Until(Func<bool> condition)
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    while (!condition()) await Task.Delay(30, timeout.Token);
+}

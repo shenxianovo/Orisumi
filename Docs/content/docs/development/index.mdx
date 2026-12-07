@@ -42,7 +42,7 @@ dotnet run --project Tools/Dev -- dev setup
 
 | 命令 | 用途 |
 | --- | --- |
-| `claude capture` / `codex capture` | 常驻监听并增量导入；由 `capture start` 装成 LaunchAgent，没有一次性导入 |
+| `antigravity capture` / `claude capture` / `codex capture` | 常驻监听并增量导入；由 `capture start` 装成 LaunchAgent，没有一次性导入 |
 | `macos foreground [秒数] --windows --input --microphone --audio-output --camera` | 采集 macOS，每个选项开一个通道；不给秒数就一直运行，Ctrl+C 正常停止 |
 | `macos timeline --from … --to …` | 活动时间线；时间要带 UTC 偏移或 `Z` |
 | `browser capture` | 常驻接收扩展的 WebSocket 连接；由 `capture start` 装成 LaunchAgent |
@@ -79,7 +79,7 @@ orisumi-dev check
 | CaptureStatus | 合并已装采集器、托管状态和本机写过库的来源目录（只有其他设备副本或空目录的不列）；运行中、未加载、已退出和已停止的运行；不写存储 |
 | Segment | 分段契约、跨段折叠、快照核对、封存与崩溃恢复、CLI 退出码 |
 | Schema | 项目与解决方案一致、`describe`、结构打包、视图、coverage 列、重复打开、旧库按只增补齐与各种不兼容的拒绝；CRLF 检出的结构与 LF 相同 |
-| CaptureIntegration、Claude/CodexIncremental | 独立变化、修订、重试、身份、中断、回放和增量 |
+| CaptureIntegration、Antigravity/Claude/CodexIncremental | 独立变化、修订、重试、身份、中断、回放和增量 |
 | BrowserIntegration、扩展测试 | 扩展的转发、入队、重连、隐身过滤、版本握手与只重载一次；接收端的 Origin 校验、并发配置、心跳、快照核对、关闭握手、超时、历史事务 |
 | Day | 时间段的运行结束和通道中断、夏令时、今天截到现在、presence 优先级、attention 与标题规则、Chrome 标签、设备分组、缺表、子会话折叠 |
 | CaptureCoverage、Export | 覆盖查询的区间；导出时未检查点的 WAL、重复导出、目标位置、库 ID 不符、半成品 |

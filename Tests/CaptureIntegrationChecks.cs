@@ -1,5 +1,7 @@
+#!/usr/bin/env dotnet
 #:project ../Collectors/Claude/Orisumi.Collectors.Claude.csproj
 #:project ../Collectors/Codex/Orisumi.Collectors.Codex.csproj
+#:include Fixtures/TranscriptSegments.cs
 #:property PublishAot=false
 #:property JsonSerializerIsReflectionEnabledByDefault=true
 
@@ -16,7 +18,7 @@ using Orisumi.Core;
 var root = Directory.GetParent(Path.GetDirectoryName(SourceFile())!)!.FullName;
 var claude = Path.Combine(root, "Collectors/Claude/bin/Debug/net11.0/orisumi-claude.dll");
 CodexChecks();
-await ClaudeChecks();
+ClaudeChecks();
 await ResidentRunChecks();
 Console.WriteLine("Codex and Claude capture integration checks passed.");
 
@@ -134,79 +136,83 @@ void CodexChecks()
     Capture(fixture, CodexCollector.Capture);
     Exec(state, "UPDATE threads SET name=NULL,is_pinned=1 WHERE id=$p0", main);
     Capture(fixture, CodexCollector.Capture);
-    Rows(db, "SELECT name FROM thread_name_observations ORDER BY observation_id", ["A"], ["B"], [""]);
-    Count(db, "thread_archive_observations", 2);
-    Count(db, "thread_pin_observations", 2);
-    Count(db, "database_observations", 3);
-    Rows(db, "SELECT thread_id,created_at_utc_ms,cwd,git_branch,git_sha,git_origin_url,name,archived,is_pinned FROM current_threads WHERE git_sha IS NOT NULL",
-        [main, 1767225600000L, "/work", "main", "abc", "https://example.test/repo", "", 1, 1]);
-    Rows(db, "SELECT thread_id,parent_thread_id,name FROM current_threads ORDER BY thread_id", [main, null, ""], [fork, main, null], [agent, main, null]);
-    Rows(db, "SELECT thread_id,turn_id,status,started_at_utc_ms,completed_at_utc_ms FROM current_turns ORDER BY turn_id",
-        [agent, "agent-turn", "inProgress", 1767225605000L, null], [fork, "fork-turn", "aborted", 1767225604000L, 1767225605000L],
-        [main, "resumed-turn", "inProgress", 1767225604000L, null], [main, "turn", "completed", 1767225600000L, 1767225603000L]);
-    Rows(db, "SELECT role,text,started_at_utc_ms,completed_at_utc_ms,rollout_ordinal,source_line FROM message_timeline WHERE turn_id='turn' ORDER BY source_line",
-        ["user", "Check the file.", 1767225600123L, 1767225600124L, 4, 5], ["assistant", "Checked.", null, null, 12, 13]);
-    Rows(db, "SELECT count(*) FROM message_timeline WHERE turn_id='resumed-turn'", [1]);
-    Rows(db, "SELECT thread_id,text FROM message_timeline WHERE item_id='agent-a'", [agent, "Done."]);
+    Rows(db, "SELECT name,archived,pinned FROM thread WHERE via='poll' ORDER BY seq",
+        ["A", 0, 0], ["B", 1, null], ["", null, 1]);
+    Rows(db, "SELECT key,created_at,cwd,git_branch,git_sha,git_origin_url FROM thread WHERE git_sha IS NOT NULL",
+        [main, 1767225600000L, "/work", "main", "abc", "https://example.test/repo"]);
+    Rows(db, "SELECT key,parent_thread FROM thread WHERE parent_thread IS NOT NULL ORDER BY key", [main, ""], [fork, main], [agent, main]);
+    Rows(db, "SELECT key, status, started_at, ended_at FROM turn WHERE status IS NOT NULL ORDER BY key,seq",
+        [main + "/resumed-turn", "started", 1767225604000L, null],
+        [main + "/turn", "started", 1767225600000L, null], [main + "/turn", "completed", null, 1767225603000L],
+        [fork + "/fork-turn", "started", 1767225604000L, null], [fork + "/fork-turn", "aborted", null, 1767225605000L],
+        [agent + "/agent-turn", "started", 1767225605000L, null]);
+    var rolloutName = Path.GetFileNameWithoutExtension(rollout);
+    Rows(db, "SELECT item_type,json_extract(content,'$.content[0].text'),started_at,completed_at,src FROM item WHERE turn_id='turn' AND raw_zstd IS NOT NULL ORDER BY seq",
+        ["UserMessage", "Check the file.", 1767225600123L, 1767225600124L, rolloutName + ":5"],
+        ["AgentMessage", "Checked.", null, null, rolloutName + ":13"]);
+    Rows(db, "SELECT count(*) FROM item WHERE raw_zstd IS NOT NULL AND turn_id='resumed-turn'", [1]);
+    Rows(db, "SELECT thread,json_extract(content,'$.content[0].text') FROM item WHERE item_id='agent-a'", [agent, "Done."]);
     Rows(db, """
-        SELECT item_id,json_extract(payload_json,'$.output_length'),json_extract(payload_json,'$.aggregated_output'),
-            json_extract(payload_json,'$.duration.secs') FROM rollout_events JOIN event_contents USING(event_id)
-        WHERE item_type='CommandExecution' ORDER BY source_line
+        SELECT item_id,json_extract(content,'$.output_length'),json_extract(content,'$.aggregated_output'),
+            json_extract(content,'$.duration.secs') FROM item
+        WHERE item_type='CommandExecution' ORDER BY seq
         """, ["ok", 8, null, 0], ["bad", 12, "file missing", 1]);
     Rows(db, """
-        SELECT item_id,json_extract(payload_json,'$.changes."/work/example.txt".type'),
-            json_extract(payload_json,'$.changes."/work/example.txt".move_path'),
-            json_extract(payload_json,'$.changes."/work/example.txt".unified_diff')
-        FROM rollout_events JOIN event_contents USING(event_id) WHERE item_type='FileChange'
+        SELECT item_id,json_extract(content,'$.changes."/work/example.txt".type'),
+            json_extract(content,'$.changes."/work/example.txt".move_path'),
+            json_extract(content,'$.changes."/work/example.txt".unified_diff')
+        FROM item WHERE item_type='FileChange'
         """, ["patch", "update", "/work/renamed.txt", null]);
     Rows(db, """
-        SELECT json_extract(payload_json,'$.server'),json_extract(payload_json,'$.tool'),json_extract(payload_json,'$.arguments.id'),
-            json_extract(payload_json,'$.status'),json_extract(payload_json,'$.result')
-        FROM rollout_events JOIN event_contents USING(event_id) WHERE item_type='McpToolCall'
+        SELECT json_extract(content,'$.server'),json_extract(content,'$.tool'),json_extract(content,'$.arguments.id'),
+            json_extract(content,'$.status'),json_extract(content,'$.result')
+        FROM item WHERE item_type='McpToolCall'
         """, ["test", "read", 1, "completed", null]);
     Rows(db, """
-        SELECT kind,turn_id,json_extract(payload_json,'$.query'),json_extract(payload_json,'$.queries[1]'),
-            json_extract(payload_json,'$.status'),json_extract(payload_json,'$.results')
-        FROM rollout_events JOIN event_contents USING(event_id) WHERE item_type='WebSearch' ORDER BY source_line
+        SELECT kind,turn_id,json_extract(content,'$.query'),json_extract(content,'$.queries[1]'),
+            json_extract(content,'$.status'),json_extract(content,'$.results')
+        FROM item WHERE item_type='WebSearch' ORDER BY seq
         """, ["item_completed", "turn", "example", "another query", "completed", null],
         ["web_search_call", "turn", "legacy query", null, "completed", null],
         ["item_completed", "turn", "direct query", null, "completed", null]);
     Rows(db, """
-        SELECT kind,item_type,started_at_utc_ms,completed_at_utc_ms,json_extract(payload_json,'$.duration_ms')
-        FROM rollout_events JOIN event_contents USING(event_id) WHERE item_id='sleep'
+        SELECT kind,item_type,started_at,completed_at,json_extract(content,'$.duration_ms')
+        FROM item WHERE item_id='sleep'
         """, ["item_completed", "Sleep", 1767225601000L, 1767225602500L, 1500]);
     Rows(db, """
-        SELECT item_type,json_extract(payload_json,'$.revised_prompt'),json_extract(payload_json,'$.status'),
-            json_extract(payload_json,'$.result'),json_extract(payload_json,'$.savedPath')
-        FROM rollout_events JOIN event_contents USING(event_id) WHERE item_id='image'
+        SELECT item_type,json_extract(content,'$.revised_prompt'),json_extract(content,'$.status'),
+            json_extract(content,'$.result'),json_extract(content,'$.savedPath')
+        FROM item WHERE item_id='image'
         """, ["ImageGeneration", "A blue square", "completed", null, null]);
     Rows(db, """
-        SELECT item_type,payload_json FROM rollout_events LEFT JOIN event_contents USING(event_id)
-        WHERE item_id IN ('r','future') ORDER BY source_line
+        SELECT item_type,content FROM item
+        WHERE item_id IN ('r','future') ORDER BY seq
         """, ["Reasoning", null], ["FutureItem", null]);
     Rows(db, """
-        SELECT json_extract(payload_json,'$.model'),json_extract(payload_json,'$.approval_policy'),json_extract(payload_json,'$.sandbox_policy.type'),
-            json_extract(payload_json,'$.effort') FROM rollout_events JOIN event_contents USING(event_id)
+        SELECT json_extract(content,'$.model'),json_extract(content,'$.approval_policy'),json_extract(content,'$.sandbox_policy.type'),
+            json_extract(content,'$.effort') FROM item
         WHERE turn_id='turn' AND kind='turn_context'
         """, ["model-a", "on-request", "read-only", null]);
     Rows(db, """
-        SELECT kind,model,total_input_tokens,cache_read_input_tokens,cache_write_input_tokens,total_output_tokens,reasoning_output_tokens,total_tokens
-        FROM response_token_usage
-        """, ["token_usage_record", "model-a", 10, 2, 1, 5, 2, 15]);
-    Count(db, "rollout_events", 23);
-    Rows(db, "SELECT stop_reason,error,confirmed_until_utc_ms IS NOT NULL FROM capture_runs GROUP BY stop_reason", ["completed", null, 1]);
+        SELECT model,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,reasoning_tokens,total_tokens
+        FROM usage
+        """, ["model-a", 10, 2, 1, 5, 2, 15]);
+    Count(db, "item", 23);
+    Rows(db, "SELECT stop_reason,error,confirmed_until_at IS NOT NULL FROM _runs GROUP BY stop_reason", ["completed", null, 1]);
     Exec(state, "DELETE FROM threads WHERE id=$p0", main);
     Capture(fixture, CodexCollector.Capture);
-    Rows(db, "SELECT name,archived,is_pinned FROM current_threads WHERE git_sha IS NOT NULL", new object?[] { null, null, null });
-    Count(db, "threads", 3);
-    Count(db, "rollout_events", 23);
+    Rows(db, "SELECT unknown FROM thread WHERE unknown IS NOT NULL", ["archived,name,pinned"]);
+    Rows(db, "SELECT count(DISTINCT key) FROM thread", [3]);
+    Rows(db, "SELECT event_time_min,event_time_max FROM _segment", [1767225600000L, 1767225605000L]);
+    TranscriptSegments.Validate(fixture.Store, "codex");
+    Count(db, "item", 23);
     Console.WriteLine("PASS: Codex rollout events, lineage, content, response usage and independent metadata changes");
 
     static string Stamp(string rows) => string.Join("\n", rows.Split('\n').Select((line, ordinal) =>
         "{\"timestamp\":\"2026-01-01T00:00:00Z\",\"ordinal\":" + ordinal + "," + line[1..])) + "\n";
 }
 
-async Task ClaudeChecks()
+void ClaudeChecks()
 {
     using var fixture = new Fixture();
     var directory = Directory.CreateDirectory(Path.Combine(fixture.Root, "projects/test"));
@@ -249,13 +255,13 @@ async Task ClaudeChecks()
     Capture(fixture, ClaudeCollector.Capture);
     using var db = Open(fixture.Database("claude"));
     Capture(fixture, ClaudeCollector.Capture);
-    Rows(db, "SELECT kind,title FROM session_title_observations ORDER BY observation_id",
+    Rows(db, "SELECT CASE WHEN ai_title IS NULL THEN 'custom' ELSE 'ai' END, coalesce(custom_title,ai_title) FROM session WHERE coalesce(custom_title,ai_title) IS NOT NULL ORDER BY seq",
         ["custom", "A"], ["ai", "A"], ["ai", "Suggestion"], ["custom", "B"], ["custom", "A"]);
-    Rows(db, "SELECT session_id,parent_session_id,custom_title,ai_title FROM current_sessions ORDER BY session_id",
-        ["child", "s", null, null], ["s", null, "A", "Suggestion"]);
+    Rows(db, "SELECT key,parent_session FROM session WHERE parent_session IS NOT NULL ORDER BY key",
+        ["child", "s"], ["s", ""]);
     Rows(db, """
-        SELECT uuid,parent_uuid,block_type,created_at_utc_ms,response_id,cwd,git_branch,entrypoint,prompt_source,permission_mode
-        FROM transcript_events WHERE uuid IN ('u','thinking','slash','unknown') ORDER BY uuid
+        SELECT uuid,parent_uuid,block_type,created_at,response_id,cwd,git_branch,entrypoint,prompt_source,permission_mode
+        FROM event WHERE uuid IN ('u','thinking','slash','unknown') ORDER BY uuid
         """,
         ["slash", "system", "text", null, null, null, null, null, null, null],
         ["thinking", "u", "thinking", 1767225600000L, "r", null, null, null, null, null],
@@ -263,42 +269,40 @@ async Task ClaudeChecks()
         ["unknown", null, null, null, null, null, null, null, null, null]);
     Rows(db, """
         SELECT uuid,parent_uuid,row_type,block_type,is_sidechain,agent_id
-        FROM transcript_events WHERE uuid IN ('attachment','system','side','child-root') ORDER BY uuid
+        FROM event WHERE uuid IN ('attachment','system','side','child-root') ORDER BY uuid
         """, ["attachment", "call", "attachment", "hook_success", 0, null], ["child-root", "", "user", "text", 1, "example"],
         ["side", "slash", "assistant", "text", 1, "side-agent"], ["system", "done", "system", "turn_duration", 0, null]);
     Rows(db, """
-        SELECT uuid,visible_parent_uuid,text FROM message_timeline WHERE session_id='s' ORDER BY chain_order
-        """, ["u", null, "Read the example."], ["a", "u", "Checking."], ["done", "a", "Done."],
-        ["slash", "done", "<command-name>/status</command-name>"], ["side", "slash", "Side task."],
-        ["branch", "done", null], ["document", "branch", null]);
+        SELECT uuid,parent_uuid,json_extract(content,'$.text') FROM event WHERE session='s' AND raw_zstd IS NOT NULL ORDER BY seq
+        """, ["u", "", "Read the example."], ["a", "thinking", "Checking."], ["done", "error", "Done."],
+        ["slash", "system", "<command-name>/status</command-name>"], ["branch", "system", null],
+        ["side", "slash", "Side task."], ["document", "future-block", null]);
     Rows(db, """
-        SELECT uuid,json_extract(payload_json,'$.source.data'),json_type(payload_json,'$.extra'),json_extract(payload_json,'$.title')
-        FROM transcript_events JOIN event_contents USING(observation_id) WHERE block_type IN ('image','document') ORDER BY uuid
+        SELECT uuid,json_extract(content,'$.source.data'),json_type(content,'$.extra'),json_extract(content,'$.title')
+        FROM event WHERE block_type IN ('image','document') ORDER BY uuid
         """, ["branch", "AA==", null, null], ["document", "sample", null, "Example"]);
     Rows(db, """
-        SELECT call.uuid,result.uuid,json_extract(input.payload_json,'$.name'),json_extract(input.payload_json,'$.input.range.first'),
-               json_type(output.payload_json,'$.is_error'),json_extract(output.payload_json,'$.content_length'),
-               json_extract(output.payload_json,'$.permission_decision'),json_extract(output.payload_json,'$.permission_source'),
-               json_type(output.payload_json,'$.content'),json_extract(output.payload_json,'$.error_text')
-        FROM transcript_events call JOIN transcript_events result USING(session_id,tool_use_id)
-        JOIN event_contents input ON input.observation_id=call.observation_id
-        JOIN event_contents output ON output.observation_id=result.observation_id
+        SELECT call.uuid,result.uuid,json_extract(call.content,'$.name'),json_extract(call.content,'$.input.range.first'),
+               json_type(result.content,'$.is_error'),json_extract(result.content,'$.content_length'),
+               json_extract(result.content,'$.permission_decision'),json_extract(result.content,'$.permission_source'),
+               json_type(result.content,'$.content'),json_extract(result.content,'$.error_text')
+        FROM event call JOIN event result USING(session,tool_use_id)
         WHERE call.block_type='tool_use' AND result.block_type='tool_result' ORDER BY call.uuid
         """, ["call", "result", "Read", 1, "null", 14, "allow", "rule", null, null],
         ["error-call", "error", "Read", null, "true", 26, null, null, null, "Missing.\nTry another file."]);
     Rows(db, """
-        SELECT e.uuid FROM transcript_events e LEFT JOIN event_contents c USING(observation_id)
-        WHERE c.observation_id IS NULL ORDER BY e.uuid
+        SELECT e.uuid FROM event e WHERE e.content IS NULL ORDER BY e.uuid
         """, ["attachment"], ["future-block"], ["meta"], ["system"], ["thinking"], ["unknown"]);
     Rows(db, """
-        SELECT COUNT(*) FROM transcript_events e WHERE e.parent_uuid != ''
-          AND NOT EXISTS (SELECT 1 FROM transcript_events p WHERE (p.session_id,p.uuid)=(e.session_id,e.parent_uuid))
+        SELECT COUNT(*) FROM event e WHERE e.parent_uuid != ''
+          AND NOT EXISTS (SELECT 1 FROM event p WHERE (p.session,p.uuid)=(e.session,e.parent_uuid))
         """, [0]);
-    Rows(db, "SELECT total_output_tokens FROM response_token_usage_observations ORDER BY observation_id", [1], [2]);
-    Rows(db, "SELECT response_id,total_input_tokens,total_output_tokens FROM response_token_usage", ["r", 10, 2]);
-    Count(db, "source_records", 25);
+    Rows(db, "SELECT output_tokens FROM usage ORDER BY seq", [1], [2]);
+    Rows(db, "SELECT response_id,input_tokens,output_tokens FROM usage ORDER BY seq DESC LIMIT 1", ["r", 10, 2]);
+    TranscriptSegments.Validate(fixture.Store, "claude");
+    Rows(db, "SELECT event_time_min,event_time_max FROM _segment", [1767225600000L, 1767225600000L]);
     Rows(db, "PRAGMA foreign_key_check");
-    Rows(db, "SELECT stop_reason,error FROM capture_runs GROUP BY stop_reason", ["completed", null]);
+    Rows(db, "SELECT stop_reason,error FROM _runs GROUP BY stop_reason", ["completed", null]);
     Console.WriteLine("PASS: Claude event chains, selected content, titles and response usage");
 }
 
@@ -322,19 +326,19 @@ async Task ResidentRunChecks()
             if (status?.StartsWith("Claude Code: ", StringComparison.Ordinal) != true)
                 throw new Exception(status ?? await error.WaitAsync(timeout.Token));
             using var db = Open(fixture.Database("claude"));
-            Rows(db, "SELECT run_id,confirmed_until_utc_ms IS NOT NULL FROM capture_runs WHERE run_id=(SELECT MAX(run_id) FROM capture_runs) AND stopped_at_utc_ms IS NULL", [run, 1]);
-            Rows(db, "SELECT collector_version FROM capture_runs WHERE run_id=(SELECT MAX(run_id) FROM capture_runs)",
+            Rows(db, "SELECT run,confirmed_until_at IS NOT NULL FROM _runs WHERE run=(SELECT MAX(run) FROM _runs) AND stopped_at IS NULL", [run, 1]);
+            Rows(db, "SELECT collector_version FROM _runs WHERE run=(SELECT MAX(run) FROM _runs)",
                 [typeof(ClaudeCollector).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion]);
             if (run == 1) process.Kill();
             else if (!OperatingSystem.IsWindows()) process.Signal(PosixSignal.SIGTERM);
             await process.WaitForExitAsync(timeout.Token);
             // Windows signals a killed process before its file objects are cleaned up (seen 1.7 ms later in ETW),
             // so the next writer starts only once the killed writer's lock can be opened exclusively.
-            if (run == 1) await Released(new Orisumi.Core.Store(fixture.Store).LockFile("claude.writer"));
+            if (run == 1) await Released(new Store(fixture.Store).LockFile("v6.facts.claude.writer"));
             if (run == 2) Check(process.ExitCode == 0, await error);
-            Rows(db, "SELECT run_id,evidence,stopped_at_utc_ms IS NOT NULL,confirmed_until_utc_ms IS NOT NULL FROM capture_coverage WHERE scope='project_logs' ORDER BY run_id",
-                run == 1 ? [[1, "unconfirmed", 0, 1]] : [[1, "unconfirmed", 0, 1], [2, "completed", 1, 1]]);
-            Count(db, "source_records", 1);
+            Rows(db, "SELECT run,stop_reason,stopped_at IS NOT NULL,confirmed_until_at IS NOT NULL FROM _runs ORDER BY run",
+                run == 1 ? [[1, null, 0, 1]] : [[1, null, 0, 1], [2, "completed", 1, 1]]);
+            Count(db, "event", 1);
         }
         finally
         {
@@ -352,7 +356,7 @@ async Task ResidentRunChecks()
             stop.Cancel();
             await watch;
             using var db = Open(fixture.Database("claude"));
-            Rows(db, "SELECT run_id,stop_reason,stopped_at_utc_ms IS NOT NULL FROM capture_runs ORDER BY run_id",
+            Rows(db, "SELECT run,stop_reason,stopped_at IS NOT NULL FROM _runs ORDER BY run",
                 [1, null, 0], [2, "completed", 1]);
         }
         finally { Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", previous); }
@@ -397,6 +401,6 @@ sealed class Fixture : IDisposable
     private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("orisumi-facts-");
     internal string Root => directory.FullName;
     internal string Store => Path.Combine(Root, "store");
-    internal string Database(string source) => new Orisumi.Core.Store(Store).CurrentDatabase(source)!;
+    internal string Database(string source) => TranscriptSegments.Latest(Store, source)!;
     public void Dispose() => directory.Delete(recursive: true);
 }

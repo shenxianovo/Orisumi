@@ -44,6 +44,7 @@ internal static class CheckCommand
                 FileCheck("Day"),
                 FileCheck("Export"),
                 FileCheck("Sync"),
+                FileCheck("AntigravityIncremental"),
                 FileCheck("ClaudeIncremental"),
                 FileCheck("CodexIncremental"),
                 FileCheck("Instance"),

@@ -197,6 +197,50 @@ public sealed class SegmentRound
         cmd.Execute("INSERT INTO _progress VALUES($p0,$p1) ON CONFLICT(scope) DO UPDATE SET value_json=excluded.value_json", scope, valueJson);
     public string? GetProgress(string scope) => cmd.Scalar("SELECT value_json FROM _progress WHERE scope=$p0", scope) as string;
 
+    public IReadOnlyDictionary<string, string> GetProgressByPrefix(string prefix)
+    {
+        using var query = cmd.Connection!.CreateCommand();
+        query.Transaction = cmd.Transaction;
+        query.CommandText = "SELECT scope, value_json FROM _progress";
+        // SQLite BINARY compares UTF-8. Advance the last scalar < U+10FFFF (carrying over trailing U+10FFFF).
+        if (PrefixUpperBound(prefix) is { } upper)
+        {
+            query.CommandText += " WHERE scope >= $p0 AND scope < $p1";
+            query.Parameters.AddWithValue("$p0", prefix);
+            query.Parameters.AddWithValue("$p1", upper);
+        }
+        else if (prefix.Length > 0)
+        {
+            query.CommandText += " WHERE scope >= $p0";
+            query.Parameters.AddWithValue("$p0", prefix);
+        }
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        using var rows = query.ExecuteReader();
+        while (rows.Read())
+        {
+            var key = rows.GetString(0);
+            if (key.StartsWith(prefix, StringComparison.Ordinal)) result.Add(key, rows.GetString(1));
+        }
+        return result;
+    }
+
+    private static string? PrefixUpperBound(string prefix)
+    {
+        var end = prefix.Length;
+        while (end > 0)
+        {
+            if (System.Text.Rune.DecodeLastFromUtf16(prefix.AsSpan(0, end), out var rune, out var len) != System.Buffers.OperationStatus.Done)
+                return null;
+            end -= len;
+            if (rune.Value < 0x10FFFF)
+            {
+                var next = new System.Text.Rune(rune.Value == 0xD7FF ? 0xE000 : rune.Value + 1);
+                return prefix[..end] + next;
+            }
+        }
+        return null;
+    }
+
     public long? ReconcileSnapshot(string kind, string scope, long atUtcMs,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, object?>> currentSnapshot, string via = "snapshot",
         Func<string, bool>? keyInScope = null, bool reuseAcrossRuns = false, long? obsSeq = null, bool writeCoverage = true) =>

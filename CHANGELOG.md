@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Claude 和 Codex 会话采集迁移到 v6 分段库，新增 Antigravity 会话摘要和对话步骤采集。
+
 - macOS、Windows 和浏览器采集写入 v6 分段库。浏览器重连只记录下载和书签的变化。
 
 - 新增 `orisumi check segment <path> [--json]`，可直接校验 v6 分段 SQLite 文件的结构、字段声明和观测记录。

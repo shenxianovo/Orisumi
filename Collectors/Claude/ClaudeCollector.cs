@@ -1,9 +1,8 @@
 using System.Globalization;
-using System.Text.Encodings.Web;
+using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
-using System.Text.Unicode;
-using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Segments;
+using ZstdSharp;
 using Orisumi.Capture.Hosting;
 using Orisumi.Capture.Storage;
 
@@ -14,67 +13,80 @@ public static partial class ClaudeCollector
     private const string Source = "claude";
     internal static readonly Collector Collector = new(Source, typeof(ClaudeCollector).Assembly);
 
-    private static readonly JsonSerializerOptions ContentJsonOptions = new()
+    private static int Import(SegmentRound round, string projects, IReadOnlyCollection<string>? changedPaths,
+        CancellationToken stop, out long bytesRead, out long recordsRead)
     {
-        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All),
-    };
-
-    private static int Import(SqliteConnection connection, SqliteTransaction transaction, long runId,
-        string projects, IReadOnlyCollection<string>? changedPaths, CancellationToken stop, out long bytesRead, out long recordsRead)
-    {
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
+        var ids = new Dictionary<string, HashSet<string>>();
+        var totals = new Dictionary<string, Dictionary<string, UsageProgress>>();
         var recordsWritten = 0;
-        var reader = new TranscriptReader(connection, transaction, runId, stop);
-        reader.Read(projects, changedPaths, (sourceId, path, lineNumber, line, row, nextOccurrence) =>
+        using var compressor = new Compressor();
+        var reader = new TranscriptReader(round, stop);
+        reader.Read(projects, changedPaths, (path, lineNumber, row, utf8, acceptLine) =>
         {
             var record = ReadRecord(row, TranscriptReader.AgentSource(projects, path));
-            if (record is null) return;
-            var sessionId = record.SessionId;
-            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(line)));
-            var occurrence = nextOccurrence(hash);
-            var observation = command.Scalar("""
-                INSERT OR IGNORE INTO source_records(run_id,source_id,source_path,source_line,record_hash,hash_occurrence)
-                VALUES($p0,$p1,$p2,$p3,$p4,$p5) RETURNING observation_id;
-                """, runId, sourceId, path, lineNumber, hash, occurrence);
-            if (observation is not long observationId) return;
-            recordsWritten++;
-            command.Scalar("""
-                INSERT INTO sessions(session_id,parent_session_id) VALUES($p0,$p1)
-                ON CONFLICT(session_id) DO UPDATE SET parent_session_id=excluded.parent_session_id
-                WHERE sessions.parent_session_id IS NULL AND excluded.parent_session_id IS NOT NULL;
-                """, sessionId, record.ParentSessionId);
-            if (record.Title is { } title)
-                command.Scalar("""
-                    INSERT INTO session_title_observations(observation_id,session_id,kind,title)
-                    SELECT $p0,$p1,$p2,$p3
-                    WHERE $p3 IS NOT (SELECT title FROM session_title_observations
-                        WHERE session_id=$p1 AND kind=$p2 ORDER BY observation_id DESC LIMIT 1);
-                    """, observationId, sessionId, title.Kind, title.Value);
+            if (record is null || !acceptLine()) return;
+            var session = record.SessionId;
+            var at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var previous = round.GetState("session", session)?.Values;
+            var patch = new Dictionary<string, object?>();
+            var parent = previous?.GetValueOrDefault("parent_session") as string;
+            if (parent == null || parent.Length == 0 && record.ParentSessionId != null)
+                patch["parent_session"] = record.ParentSessionId ?? "";
+            if (record.Title is { } title && !Equals(title.Value, previous?.GetValueOrDefault(title.Kind)))
+                patch[title.Kind] = title.Value;
+            if (patch.Count > 0) round.WriteState("session", session, "set", at, "replay", patch);
+
+            var duplicateEvent = false;
             if (record.Event is { } entry)
             {
-                var inserted = command.Scalar("""
-                    INSERT INTO transcript_events(
-                        session_id,uuid,observation_id,parent_uuid,row_type,block_type,created_at_utc_ms,cwd,git_branch,
-                        entrypoint,response_id,prompt_source,permission_mode,tool_use_id,is_sidechain,agent_id)
-                    VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9,$p10,$p11,$p12,$p13,$p14,$p15)
-                    ON CONFLICT(session_id,uuid) DO NOTHING RETURNING observation_id;
-                    """, sessionId, entry.Uuid, observationId, entry.ParentUuid, entry.RowType, entry.BlockType, entry.CreatedAt,
-                    entry.Cwd, entry.GitBranch, entry.Entrypoint, entry.ResponseId, entry.PromptSource, entry.PermissionMode,
-                    entry.ToolUseId, entry.IsSidechain, entry.AgentId);
-                if (inserted is not null && entry.Payload is not null)
-                    command.Scalar("INSERT INTO event_contents(observation_id,payload_json) VALUES($p0,$p1)",
-                        observationId, entry.Payload.ToJsonString(ContentJsonOptions));
+                if (!ids.TryGetValue(session, out var seen))
+                    ids[session] = seen = round.GetProgress("uuids:" + session) is { } saved
+                        ? JsonSerializer.Deserialize(saved, ClaudeJson.Default.HashSetString)! : [];
+                if (seen.Add(entry.Uuid))
+                {
+                    round.WriteEvent("event", at, new Dictionary<string, object?>
+                    {
+                        ["session"] = session, ["uuid"] = entry.Uuid, ["parent_uuid"] = entry.ParentUuid,
+                        ["row_type"] = entry.RowType, ["block_type"] = entry.BlockType, ["created_at"] = entry.CreatedAt,
+                        ["cwd"] = entry.Cwd, ["git_branch"] = entry.GitBranch, ["entrypoint"] = entry.Entrypoint,
+                        ["response_id"] = entry.ResponseId, ["prompt_source"] = entry.PromptSource,
+                        ["permission_mode"] = entry.PermissionMode, ["tool_use_id"] = entry.ToolUseId,
+                        ["is_sidechain"] = entry.IsSidechain, ["agent_id"] = entry.AgentId, ["content"] = entry.Payload,
+                        ["raw_zstd"] = entry.VisibleDialogue ? compressor.Wrap(TranscriptJson.WithoutThinking(row, utf8)).ToArray() : null,
+                        ["src"] = $"{path}:{lineNumber}",
+                    }, eventAtUtcMs: entry.CreatedAt);
+                }
+                else duplicateEvent = true;
             }
-            if (record.Usage is { } usage)
-                command.Scalar("""
-                    INSERT INTO response_token_usage_observations SELECT $p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9
-                    WHERE ($p4,$p5,$p6,$p7,$p8,$p9) IS NOT
-                      (SELECT model,total_input_tokens,cache_read_input_tokens,cache_write_input_tokens,total_output_tokens,reasoning_output_tokens
-                       FROM response_token_usage WHERE session_id=$p1 AND response_id=$p2);
-                    """, observationId, sessionId, usage.ResponseId, usage.RecordedAt, usage.Model, usage.Input,
-                    usage.Cached, usage.CacheWrite, usage.Output, usage.Reasoning);
+            if (!duplicateEvent) recordsWritten++;
+            if (!duplicateEvent && record.Usage is { } usage)
+            {
+                if (!totals.TryGetValue(session, out var responses))
+                    totals[session] = responses = round.GetProgress("usage:" + session) is { } saved
+                        ? JsonSerializer.Deserialize(saved, ClaudeJson.Default.DictionaryStringUsageProgress)! : [];
+                var counts = usage.Totals;
+                if (responses.TryGetValue(usage.ResponseId, out var progress))
+                {
+                    if (progress.Latest == counts || progress.Seen.Contains(counts)) return;
+                    progress.Seen.Add(counts);
+                    responses[usage.ResponseId] = progress with { Latest = counts };
+                }
+                else
+                {
+                    responses[usage.ResponseId] = new(counts, [counts]);
+                }
+                round.WriteEvent("usage", at, new Dictionary<string, object?>
+                {
+                    ["session"] = session, ["response_id"] = usage.ResponseId, ["recorded_at"] = usage.RecordedAt,
+                    ["model"] = counts.Model, ["input_tokens"] = counts.Input, ["cache_read_tokens"] = counts.Cached,
+                    ["cache_write_tokens"] = counts.CacheWrite, ["output_tokens"] = counts.Output, ["reasoning_tokens"] = counts.Reasoning,
+                }, eventAtUtcMs: usage.RecordedAt);
+            }
         });
+        foreach (var (session, seen) in ids)
+            round.SetProgress("uuids:" + session, JsonSerializer.Serialize(seen, ClaudeJson.Default.HashSetString));
+        foreach (var (session, responses) in totals)
+            round.SetProgress("usage:" + session, JsonSerializer.Serialize(responses, ClaudeJson.Default.DictionaryStringUsageProgress));
         bytesRead = reader.BytesRead;
         recordsRead = reader.RecordsRead;
         return recordsWritten;
@@ -94,7 +106,7 @@ public static partial class ClaudeCollector
         if (kind is "custom-title" or "ai-title")
         {
             var value = ReadString(row, kind == "custom-title" ? "customTitle" : "aiTitle");
-            return value is null ? null : new(sessionId, parentSession, Title: new(kind == "custom-title" ? "custom" : "ai", value));
+            return value is null ? null : new(sessionId, parentSession, Title: new(kind == "custom-title" ? "custom_title" : "ai_title", value));
         }
 
         long? createdAt = DateTimeOffset.TryParse(ReadString(row, "timestamp"), CultureInfo.InvariantCulture,
@@ -106,7 +118,21 @@ public static partial class ClaudeCollector
             return usage is null ? null : new(sessionId, parentSession, Usage: usage);
 
         var content = ReadValue(message, "content");
-        var block = content.ValueKind == JsonValueKind.Array ? content.EnumerateArray().FirstOrDefault() : default;
+        JsonElement firstBlock = default, primaryBlock = default;
+        var hasVisibleBlock = content.ValueKind == JsonValueKind.String;
+        if (content.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in content.EnumerateArray())
+            {
+                if (firstBlock.ValueKind == JsonValueKind.Undefined) firstBlock = item;
+                var itemType = ReadString(item, "type");
+                if (primaryBlock.ValueKind == JsonValueKind.Undefined && itemType is not ("thinking" or "redacted_thinking" or "signature"))
+                    primaryBlock = item;
+                if (itemType is "text" or "image" or "document") hasVisibleBlock = true;
+            }
+            if (primaryBlock.ValueKind == JsonValueKind.Undefined) primaryBlock = firstBlock;
+        }
+        var block = primaryBlock;
         var blockType = kind switch
         {
             "attachment" => ReadString(ReadValue(row, "attachment"), "type"),
@@ -114,8 +140,8 @@ public static partial class ClaudeCollector
             "user" or "assistant" => content.ValueKind == JsonValueKind.String ? "text" : ReadString(block, "type"),
             _ => ReadString(block, "type"),
         };
-        var visible = kind == "assistant" || kind == "user" && !IsTrue(row, "isMeta") && !IsTrue(row, "isCompactSummary") &&
-            ReadString(ReadValue(row, "origin"), "kind") is null or "human";
+        var visible = !IsTrue(row, "isMeta") && (kind == "assistant" ||
+            kind == "user" && !IsTrue(row, "isCompactSummary") && ReadString(ReadValue(row, "origin"), "kind") is null or "human");
         var humanPrompt = kind == "user" && visible && blockType is "text" or "image" or "document";
         var text = content.ValueKind == JsonValueKind.String ? content.GetString() : ReadString(block, "text");
         var slashCommand = text?.StartsWith("<command-name>", StringComparison.Ordinal) == true ||
@@ -131,7 +157,7 @@ public static partial class ClaudeCollector
         {
             ("assistant", "tool_use") => Pick(block, "name", "input"),
             ("user", "tool_result") => ToolResult(block, ReadValue(row, "permissionDecision")),
-            (_, "text") when visible && text is not null => new JsonObject { ["text"] = text },
+            (_, "text") when visible && text is not null => Payload(writer => writer.WriteString("text", text)),
             (_, "image") when visible => Pick(block, "source"),
             (_, "document") when visible => Pick(block, "source", "title", "context", "citations"),
             _ => null,
@@ -141,25 +167,34 @@ public static partial class ClaudeCollector
             ReadString(row, "gitBranch"), ReadString(row, "entrypoint"), kind == "assistant" ? ReadString(message, "id") : null,
             humanPrompt && !slashCommand ? ReadString(row, "promptSource") : null,
             humanPrompt ? ReadString(row, "permissionMode") : null, toolUseId,
-            IsTrue(row, "isSidechain") || agentSource.AgentId is not null, ReadString(row, "agentId") ?? agentSource.AgentId, payload);
+            IsTrue(row, "isSidechain") || agentSource.AgentId is not null, ReadString(row, "agentId") ?? agentSource.AgentId, payload,
+            visible && hasVisibleBlock);
         return new(sessionId, parentSession, Event: entry, Usage: usage);
     }
 
-    private static JsonObject Pick(JsonElement value, params string[] keys)
+    private static string Payload(Action<Utf8JsonWriter> write)
     {
-        var payload = new JsonObject();
-        foreach (var key in keys)
-            if (value.TryGetProperty(key, out var field))
-                payload[key] = field.ValueKind switch
-                {
-                    JsonValueKind.Object => JsonObject.Create(field),
-                    JsonValueKind.Array => JsonArray.Create(field),
-                    _ => JsonValue.Create(field),
-                };
-        return payload;
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, TranscriptJson.Options))
+        {
+            writer.WriteStartObject();
+            write(writer);
+            writer.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
     }
 
-    private static JsonObject ToolResult(JsonElement block, JsonElement permission)
+    private static string Pick(JsonElement value, params string[] keys) => Payload(writer =>
+    {
+        foreach (var key in keys)
+            if (value.TryGetProperty(key, out var field))
+            {
+                writer.WritePropertyName(key);
+                field.WriteTo(writer);
+            }
+    });
+
+    private static string ToolResult(JsonElement block, JsonElement permission) => Payload(writer =>
     {
         var isError = ReadValue(block, "is_error").ValueKind switch
         {
@@ -169,23 +204,20 @@ public static partial class ClaudeCollector
         };
         var content = ReadValue(block, "content");
         var text = content.ValueKind == JsonValueKind.String ? content.GetString() : null;
-        var payload = new JsonObject
-        {
-            ["is_error"] = isError,
-            ["permission_decision"] = ReadString(permission, "decision"),
-            ["permission_source"] = ReadString(permission, "source"),
-            ["content_length"] = content.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
-                ? (int?)null : text?.Length ?? content.GetRawText().Length,
-        };
+        if (isError is bool error) writer.WriteBoolean("is_error", error);
+        else writer.WriteNull("is_error");
+        writer.WriteString("permission_decision", ReadString(permission, "decision"));
+        writer.WriteString("permission_source", ReadString(permission, "source"));
+        if (content.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) writer.WriteNull("content_length");
+        else writer.WriteNumber("content_length", text?.Length ?? content.GetRawText().Length);
         if (isError == true)
         {
             if (content.ValueKind == JsonValueKind.Array)
                 text = string.Join('\n', content.EnumerateArray().Where(part => ReadString(part, "type") == "text")
                     .Select(part => ReadString(part, "text")));
-            if (text is not null) payload["error_text"] = text;
+            if (text is not null) writer.WriteString("error_text", text);
         }
-        return payload;
-    }
+    });
 
     private static Usage? ReadUsage(JsonElement message, long? recordedAt)
     {
@@ -201,7 +233,7 @@ public static partial class ClaudeCollector
         var cacheWrite = ReadCount(counts, "cache_creation_input_tokens") ?? 0;
         var reasoning = counts.TryGetProperty("output_tokens_details", out var details)
             ? ReadCount(details, "thinking_tokens") : null;
-        return new Usage(responseId, recordedAt, string.IsNullOrEmpty(model) ? null : model, uncached + cached + cacheWrite, cached, cacheWrite, output, reasoning);
+        return new Usage(responseId, recordedAt, new(string.IsNullOrEmpty(model) ? null : model, uncached + cached + cacheWrite, cached, cacheWrite, output, reasoning));
     }
 
     private static long? ReadCount(JsonElement value, string key) =>
@@ -224,6 +256,9 @@ public static partial class ClaudeCollector
     private sealed record Title(string Kind, string Value);
     private sealed record TranscriptEvent(string Uuid, string? ParentUuid, string? RowType, string? BlockType, long? CreatedAt,
         string? Cwd, string? GitBranch, string? Entrypoint, string? ResponseId, string? PromptSource, string? PermissionMode,
-        string? ToolUseId, bool IsSidechain, string? AgentId, JsonObject? Payload);
-    private sealed record Usage(string ResponseId, long? RecordedAt, string? Model, long Input, long Cached, long CacheWrite, long Output, long? Reasoning);
+        string? ToolUseId, bool IsSidechain, string? AgentId, string? Payload, bool VisibleDialogue);
+    private sealed record Usage(string ResponseId, long? RecordedAt, UsageTotals Totals);
 }
+
+internal sealed record UsageTotals(string? Model, long Input, long Cached, long CacheWrite, long Output, long? Reasoning);
+internal sealed record UsageProgress(UsageTotals Latest, List<UsageTotals> Seen);

@@ -26,6 +26,7 @@ Check(programs.Length == projects.Count(project => Platforms.Runs(project.ToLowe
     "build one executable per collector for this platform");
 var expectedArguments = new Dictionary<string, string[]>
 {
+    ["antigravity"] = ["capture"],
     ["browser"] = ["capture"],
     ["claude"] = ["capture"],
     ["sync"] = ["capture"],
@@ -56,18 +57,25 @@ try
         Check(solution.Count(path => path == $"Collectors/{project}/{prefix}{project}.csproj") == 1,
             project + " appears in Orisumi.slnx once");
         var name = source.ToLowerInvariant();
-        var segmented = name is "browser" or "macos" or "windows";
+        var segmented = name is "antigravity" or "claude" or "codex" or "browser" or "macos" or "windows";
         if (segmented)
         {
             Check(!Directory.Exists(Path.Combine(root, "Collectors", project, "Schema")), project + " legacy schema directory");
-            var schema = name == "browser" ? BrowserSchema.Schema : DesktopSchema.For(name);
+            var (schema, count) = name switch
+            {
+                "antigravity" => (AntigravitySchema.Schema, 3),
+                "claude" => (ClaudeSchema.Schema, 4),
+                "codex" => (CodexSchema.Schema, 5),
+                "browser" => (BrowserSchema.Schema, 8),
+                _ => (DesktopSchema.For(name), 10),
+            };
             using var writer = new SegmentStreamWriter(temporary.FullName, schema, "schema-check");
             writer.Stop();
             var check = SegmentChecker.Check(writer.CurrentPath);
             Check(check.Valid && check.Segment is { Category: "facts" } segment && segment.Source == name &&
                 segment.SchemaHash == schema.SchemaHash, $"{name} segment: {string.Join(", ", check.Errors)}");
             using var db = Open(writer.CurrentPath);
-            Check(Number(db, "SELECT count(*) FROM _kinds") == (name == "browser" ? 8 : 10), name + " fact kinds");
+            Check(Number(db, "SELECT count(*) FROM _kinds") == count, name + " fact kinds");
         }
         if (!Platforms.Runs(name, Platforms.CurrentRid)) continue;
         var projectDirectory = Path.Combine(root, "Collectors", project) + Path.DirectorySeparatorChar;
@@ -81,7 +89,7 @@ try
             System.Text.RegularExpressions.Regex.IsMatch(program.Description.Version, @"^0\.1\.0\+[0-9a-f]{40}$"),
             source + " describe reports the informational version with commit");
         Console.WriteLine($"PASS: describe {name} {program.Description.Version} [{string.Join(", ", program.Description.Arguments!)}]");
-        Check(assembly.GetReferencedAssemblies().Any(reference => reference.Name == "ZstdSharp") == (source == "Codex"),
+        Check(assembly.GetReferencedAssemblies().Any(reference => reference.Name == "ZstdSharp") == (source is "Antigravity" or "Claude" or "Codex"),
             source + " Zstandard assembly dependency");
         if (segmented) continue;
         // Each database has the shared Shared/Capture/Schema tables; loaders order both sets by file name.

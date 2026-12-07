@@ -60,7 +60,7 @@ async Task ConfigurationChecks()
     var instance = Instance.Create(Path.Combine(temp.FullName, "store & spaces ' 引号"), "test_startup");
     var store = instance.Store;
     var programs = await CollectorPrograms.Read(store.Root, CancellationToken.None, Path.GetDirectoryName(host));
-    Check(programs.Select(program => program.Description.Name).Order().SequenceEqual(["browser", "claude", "codex", "macos", "sync"]),
+    Check(programs.Select(program => program.Description.Name).Order().SequenceEqual(["antigravity", "browser", "claude", "codex", "macos", "sync"]),
         "all collector descriptions provide a launch command");
     foreach (var bundle in new[] { false, true })
     {

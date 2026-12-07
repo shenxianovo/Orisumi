@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="Collectors/Antigravity/Orisumi.Collectors.Antigravity.csproj" />
   <Project Path="Collectors/Browser/Orisumi.Collectors.Browser.csproj" />
   <Project Path="Collectors/Claude/Orisumi.Collectors.Claude.csproj" />
   <Project Path="Collectors/Codex/Orisumi.Collectors.Codex.csproj" />

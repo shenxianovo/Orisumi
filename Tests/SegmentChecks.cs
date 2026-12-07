@@ -1,3 +1,4 @@
+#!/usr/bin/env dotnet
 #:project ../Host/Cli/Orisumi.Cli.csproj
 #:property PublishAot=false
 
@@ -48,7 +49,11 @@ try
             r.WriteState("focus", "finished", "set", start, "notify", V(("window", "closed")));
             r.WriteAttr("metadata", "obj", "set", start + 7, null, "name", "example");
             r.WriteAttr("metadata", "obj", "set", start + 8, null, "color");
-            r.SetProgress("cursor", "17");
+            string[] scopes = ["cursor", "cursor:1", "cursor:2", "cursora", "test\uFFFF", "test\uFFFF/a", "test🗂/a", "test\U0010FFFF/a"];
+            foreach (var scope in scopes) r.SetProgress(scope, "17");
+            foreach (var prefix in new[] { "", "cursor:", "test\uFFFF", "test🗂", "test\U0010FFFF", "missing:" })
+                Check(r.GetProgressByPrefix(prefix).Keys.ToHashSet().SetEquals(scopes.Where(k => k.StartsWith(prefix, StringComparison.Ordinal))),
+                    "Progress prefix selection: " + prefix);
             return r.WriteEvent("visit", start + 9, V(("url", "example")), eventAtUtcMs: start - 100);
         }, observedThrough: start + 10);
 
