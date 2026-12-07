@@ -33,6 +33,7 @@ internal static partial class Commands
         root.HelpName = "orisumi";
 
         root.Add(Capture.CaptureCommand.Create(store, desktop, output, baseDirectory));
+        root.Add(CheckCommand.Create(output));
         root.Add(Day.DayCommand.Create(store, output));
 
         var destination = new Argument<string>("destination") { Description = "观测库快照的目标目录。" };

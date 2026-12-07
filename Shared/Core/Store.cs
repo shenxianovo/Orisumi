@@ -32,6 +32,61 @@ public sealed partial class Store(string root)
         ? Directory.EnumerateDirectories(ObservationsRoot).Select(Path.GetFileName).OfType<string>()
         : [];
 
+    public string FactsRoot => Path.Combine(Root, "facts");
+    public string StatementsRoot => Path.Combine(Root, "statements");
+    public string ReadingsRoot => Path.Combine(Root, "readings");
+    public string ArchiveRoot => Path.Combine(Root, "archive");
+    public string DerivedRoot => Path.Combine(Root, "derived");
+    public static partial void SetReadOnly(string path, bool readOnly);
+
+    public static bool IsStreamId(string? id) => id is { Length: 32 } && id.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    public static void ValidateSegmentSource(string category, string source)
+    {
+        if (category is not ("facts" or "statements" or "readings") || !Instance.IsName(source))
+            throw new ArgumentException($"Invalid segment category or source: {category}/{source}");
+    }
+
+    public string StreamDirectory(string category, string sourceOrPipeline, string streamId)
+    {
+        ValidateSegmentSource(category, sourceOrPipeline);
+        if (!IsStreamId(streamId)) throw new ArgumentException($"Invalid stream ID: {streamId}");
+        return category == "statements" ? Path.Combine(StatementsRoot, streamId) :
+            Path.Combine(Root, category, sourceOrPipeline, streamId);
+    }
+
+    public string SegmentPointerFile(string category, string sourceOrPipeline)
+    {
+        ValidateSegmentSource(category, sourceOrPipeline);
+        return PointerFile($"v6.{category}.{sourceOrPipeline}");
+    }
+
+    public string SegmentFile(string category, string sourceOrPipeline, string streamId, SegmentFileName file)
+    {
+        if (file.SegmentNo == 0) throw new ArgumentException("Invalid default segment file name");
+        return Path.Combine(StreamDirectory(category, sourceOrPipeline, streamId), file.ToString());
+    }
+
+    public IEnumerable<string> FactSources() => Subdirectories(FactsRoot).Where(Instance.IsName);
+    public IEnumerable<string> FactStreams(string source)
+    {
+        ValidateSegmentSource("facts", source);
+        return Subdirectories(Path.Combine(FactsRoot, source)).Where(IsStreamId);
+    }
+
+    private static IEnumerable<string> Subdirectories(string path) => Directory.Exists(path)
+        ? Directory.EnumerateDirectories(path).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal) : [];
+
+    public IEnumerable<(string Path, SegmentFileName File)> Segments(string category, string sourceOrPipeline, string streamId) =>
+        ListSegments(StreamDirectory(category, sourceOrPipeline, streamId));
+
+    internal static IEnumerable<(string Path, SegmentFileName File)> ListSegments(string directory) =>
+        from path in Directory.Exists(directory) ? Directory.EnumerateFiles(directory, "*.sqlite") : []
+        let parsed = SegmentFileName.Parse(Path.GetFileName(path))
+        where parsed.HasValue
+        let file = parsed.GetValueOrDefault()
+        orderby file.SegmentNo, file.Revision
+        select (path, file);
+
     public string LockFile(string name) => Path.Combine(State, "locks", name + ".lock");
 
     // Every database of the source here: the one written now, earlier ones and copies from other devices.
@@ -79,6 +134,7 @@ public sealed partial class Store(string root)
 
     public bool IsPointedTo(string databaseId) => Directory.Exists(CurrentDirectory) &&
         Directory.EnumerateFiles(CurrentDirectory, "*.json").Any(path =>
+            !Path.GetFileName(path).StartsWith("v6.", StringComparison.Ordinal) &&
             string.Equals(ReadPointerFile(path)?.DatabaseId, databaseId, StringComparison.OrdinalIgnoreCase));
 
     // A pointer from another platform, as in a copied store, is not this host's. A damaged one is an error rather than a

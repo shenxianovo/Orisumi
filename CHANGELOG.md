@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 新增 `orisumi check segment <path> [--json]`，可直接校验 v6 分段 SQLite 文件的结构、字段声明和观测记录。
+
 ## [5.7.1] - 2026-12-03
 
 - 修复：同步来其他设备的来源（如 Mac 上的 `windows`）后，`capture status` 和菜单栏把它当成本机未安装的采集器，总状态一直显示需要注意。

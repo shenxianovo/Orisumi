@@ -16,6 +16,8 @@ internal static partial class StoreExport
         // Compared after resolving symlinks, so a link into the store cannot overwrite the databases being read.
         if (DirectoryPaths.Contains(DirectoryPaths.Resolve(sourceStore.Root), DirectoryPaths.Resolve(destinationStore.Root)))
             throw new ArgumentException("导出目标必须位于存储目录之外。");
+        if (HasSegments(sourceStore.FactsRoot) || HasSegments(sourceStore.StatementsRoot) || HasSegments(sourceStore.ReadingsRoot))
+            throw new InvalidDataException("当前导出命令尚未支持 v6 分段存储。");
         // Even with nothing to export, the destination is then a store that day and coverage accept.
         Directory.CreateDirectory(destinationStore.ObservationsRoot);
 
@@ -105,6 +107,9 @@ internal static partial class StoreExport
             throw;
         }
     }
+
+    private static bool HasSegments(string root) =>
+        Directory.Exists(root) && Directory.EnumerateFiles(root, "*.sqlite", SearchOption.AllDirectories).Any();
 
     private static void CheckIdentity(string? identity, string database)
     {

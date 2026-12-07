@@ -37,6 +37,7 @@ internal static class CheckCommand
                 FileCheck("CaptureStartup"),
                 FileCheck("CaptureStatus"),
                 FileCheck("Schema"),
+                FileCheck("Segment"),
                 FileCheck("CaptureIntegration"),
                 FileCheck("BrowserIntegration"),
                 FileCheck("CaptureCoverage"),
