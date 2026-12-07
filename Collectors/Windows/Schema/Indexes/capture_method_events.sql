@@ -1,2 +1,0 @@
-CREATE INDEX capture_method_events_by_channel ON capture_method_events(run_id,channel,run_sequence);
-CREATE INDEX capture_method_events_by_time ON capture_method_events(observed_at_utc_ms);

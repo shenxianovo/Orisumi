@@ -1,1 +1,0 @@
-CREATE INDEX system_sleep_events_by_time ON system_sleep_events(observed_at_utc_ms);

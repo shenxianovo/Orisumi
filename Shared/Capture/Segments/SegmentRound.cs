@@ -34,6 +34,8 @@ public sealed class SegmentRound
 
     public long RunId { get; }
     internal long? LastWritten => seqMax;
+    internal bool ConfirmSuppressed { get; private set; }
+    public void SuppressConfirm() => ConfirmSuppressed = true;
     public long NextSeq() => checked(++sequence);
 
     private long Row(long observed, long? eventTime)
@@ -57,6 +59,33 @@ public sealed class SegmentRound
 
     private SegmentState? Previous(string kind, string key) => changes.TryGetValue((kind, key), out var state)
         ? state : baseline[kind].GetValueOrDefault(key);
+
+    private void RequireBaseline(string kind)
+    {
+        if (!kinds.TryGetValue(kind, out var spec) || spec.Shape is not (KindShape.State or KindShape.Attr))
+            throw new ArgumentException($"Unknown state or attr kind: {kind}");
+    }
+
+    public SegmentState? GetState(string kind, string key)
+    {
+        RequireBaseline(kind);
+        return Previous(kind, key) is { } state ? StatePatch.Clone(state) : null;
+    }
+
+    public IReadOnlyDictionary<string, SegmentState> GetStates(string kind, Func<string, bool>? keyInScope = null)
+    {
+        RequireBaseline(kind);
+        var states = new Dictionary<string, SegmentState>();
+        foreach (var (key, state) in baseline[kind])
+            if (keyInScope == null || keyInScope(key)) states[key] = StatePatch.Clone(state);
+        foreach (var ((name, key), state) in changes)
+        {
+            if (name != kind || keyInScope != null && !keyInScope(key)) continue;
+            if (state == null) states.Remove(key);
+            else states[key] = StatePatch.Clone(state);
+        }
+        return states;
+    }
 
     public long WriteState(string kind, string key, string op, long atUtcMs, string? via,
         IReadOnlyDictionary<string, object?>? values = null, IEnumerable<string>? unknownFields = null,
@@ -168,15 +197,15 @@ public sealed class SegmentRound
         cmd.Execute("INSERT INTO _progress VALUES($p0,$p1) ON CONFLICT(scope) DO UPDATE SET value_json=excluded.value_json", scope, valueJson);
     public string? GetProgress(string scope) => cmd.Scalar("SELECT value_json FROM _progress WHERE scope=$p0", scope) as string;
 
-    public void ReconcileSnapshot(string kind, string scope, long atUtcMs,
+    public long? ReconcileSnapshot(string kind, string scope, long atUtcMs,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, object?>> currentSnapshot, string via = "snapshot",
-        Func<string, bool>? keyInScope = null, bool reuseAcrossRuns = false) =>
+        Func<string, bool>? keyInScope = null, bool reuseAcrossRuns = false, long? obsSeq = null, bool writeCoverage = true) =>
         ReconcileSnapshot(kind, scope, atUtcMs,
-            currentSnapshot.ToDictionary(p => p.Key, p => new SnapshotState(p.Value)), via, keyInScope, reuseAcrossRuns);
+            currentSnapshot.ToDictionary(p => p.Key, p => new SnapshotState(p.Value)), via, keyInScope, reuseAcrossRuns, obsSeq, writeCoverage);
 
-    public void ReconcileSnapshot(string kind, string scope, long atUtcMs,
+    public long? ReconcileSnapshot(string kind, string scope, long atUtcMs,
         IReadOnlyDictionary<string, SnapshotState> currentSnapshot, string via = "snapshot",
-        Func<string, bool>? keyInScope = null, bool reuseAcrossRuns = false)
+        Func<string, bool>? keyInScope = null, bool reuseAcrossRuns = false, long? obsSeq = null, bool writeCoverage = true)
     {
         if (requireKeyInScope && keyInScope == null)
             throw new ArgumentException($"Multi-writer stream requires keyInScope for ReconcileSnapshot on {kind}");
@@ -184,7 +213,7 @@ public sealed class SegmentRound
         var fieldsByName = spec.Fields.ToDictionary(f => f.Name);
         var keys = baseline[kind].Keys.Concat(changes.Keys.Where(k => k.Kind == kind).Select(k => k.Key))
             .Where(k => keyInScope == null || keyInScope(k)).ToHashSet();
-        long? obs = null;
+        long? obs = obsSeq;
         foreach (var (key, item) in currentSnapshot)
         {
             if (keyInScope != null && !keyInScope(key))
@@ -238,7 +267,8 @@ public sealed class SegmentRound
             var seq = WriteState(kind, key, "gone", atUtcMs, via, obsSeq: obs);
             obs ??= seq;
         }
-        WriteCoverage(scope, "snapshot", atUtcMs, atUtcMs, "complete");
+        if (writeCoverage) WriteCoverage(scope, "snapshot", atUtcMs, atUtcMs, "complete");
+        return obs;
 
         bool SameField(SegmentState? old, string field, object? value, bool isUnknown, bool isCleared)
         {

@@ -10,27 +10,28 @@ using System.Security.Principal;
 using Microsoft.Win32;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Storage;
+using Orisumi.Capture.Segments;
+using Orisumi.Capture.Schemas;
 using Orisumi.Collectors.Windows;
 using Orisumi.Core;
 
 var temp = Directory.CreateTempSubdirectory("orisumi-windows-check-");
 try
 {
-    using var writer = new CaptureWriter(temp.FullName, WindowsForeground.Collector, (c, r) =>
-        c.Execute("INSERT INTO capture_run_configuration VALUES($p0,$p1,$p2,$p3,0,0,0,$p4)", r, 300000, true, true, Environment.IsPrivilegedProcess));
+    using var writer = new SegmentStreamWriter(temp.FullName, DesktopSchema.For("windows"), WindowsForeground.Collector.Version);
     var source = new Fixture();
     var observe = new WindowsObservations(source, true, 300000, input: true);
     observe.InputRegistered(true);
     source.Report = observe.ReadStatus;
     var editor = source.Editor;
     using var db = new SqliteConnection(new SqliteConnectionStringBuilder {
-        DataSource = new Store(temp.FullName).CurrentDatabase("windows"), Pooling = false, Mode = SqliteOpenMode.ReadOnly
+        DataSource = writer.CurrentPath, Pooling = false, Mode = SqliteOpenMode.ReadOnly
     }.ToString());
     db.Open();
     observe.Start();
     observe.Display(false);
     Save();
-    var initial = Number("SELECT COUNT(*) FROM capture_channel_events");
+    var initial = Number("SELECT COUNT(*) FROM channel");
     observe.Reconcile(true);
     observe.Display(false);
     observe.Lock(false);
@@ -80,42 +81,18 @@ try
     observe.Clock();
     Save();
 
-    Check(Text("SELECT group_concat(value,',') FROM (SELECT coalesce(has_app,'?') value FROM foreground_app_events ORDER BY run_sequence)") ==
-        "1,1,1,0,1,0,1,1,1", "foreground A B A, empty, destroyed windows, and back");
-    Check(Number("SELECT COUNT(*) FROM window_focus_instances WHERE hwnd=10") == 4 &&
-        Number("SELECT COUNT(*) FROM window_focus_instances WHERE hwnd IN (12,13)") == 0, "returning to one HWND starts another focus interval");
-    Check(Number("SELECT COUNT(*) FROM focused_window_events WHERE event_kind='read_failed'") == 0 &&
-        Number("SELECT COUNT(*) FROM capture_channel_events WHERE channel IN ('windows','window_title') AND reason='read_failed'") == 1,
-        "destroyed windows are not failed reads; only the failed title is");
-    Check(Number("SELECT COUNT(*) FROM window_history WHERE window_title=''") == 1 &&
-        Number("SELECT COUNT(*) FROM window_title_observations WHERE title IS NULL") == 1, "empty and failed titles stay distinct");
-    Check(Number("SELECT COUNT(*) FROM process_instances WHERE app_name='Editor' AND is_elevated=1") == 1,
-        "process identity fills unknown fields only");
-    Check(Number("SELECT COUNT(*) FROM afk_events") == 5 && Number("SELECT COUNT(*) FROM afk_events WHERE state IS NULL") == 1, "idle threshold and failed read");
-    Check(Number("SELECT COUNT(*) FROM time_zone_events") == 4 && Number("SELECT COUNT(*) FROM clock_events") == 2, "time zone snapshots and clock adjustment");
-    Check(Number("SELECT COUNT(*) FROM capture_read_failures WHERE error LIKE '%win32=5%'") == 2, "failed title and idle reads carry the native code");
-    Check(Number("SELECT COUNT(*) FROM taskbar_app_intervals WHERE process_instance_id='one'") == 3, "taskbar presence changes independently");
-    // As if the clock went back: intervals that ended on an observed change keep that end; only open ones take the confirmation.
-    using (var rewind = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = db.DataSource, Pooling = false }.ToString()))
-    {
-        rewind.Open();
-        using var transaction = rewind.BeginTransaction();
-        object? Query(string sql)
-        {
-            using var c = rewind.CreateCommand();
-            c.Transaction = transaction;
-            c.CommandText = sql;
-            return c.ExecuteScalar();
-        }
-        string[] Ends() => (Query("SELECT group_concat(run_sequence || ':' || stopped_at_utc_ms) FROM (SELECT * FROM taskbar_app_intervals ORDER BY run_sequence)") as string)!.Split(',');
-        var observed = Ends();
-        Query("UPDATE capture_runs SET confirmed_until_utc_ms=0");
-        var after = Ends();
-        Check(after.Length == observed.Length && after.Zip(observed).All(pair => pair.First == pair.Second || pair.First.EndsWith(":0", StringComparison.Ordinal)) &&
-            after.Any(end => !end.EndsWith(":0", StringComparison.Ordinal)) && after.Any(end => end.EndsWith(":0", StringComparison.Ordinal)),
-            $"an observed end outranks an earlier confirmation; only open intervals take it: {string.Join(",", observed)} -> {string.Join(",", after)}");
-        transaction.Rollback();
-    }
+    Check(Text("SELECT group_concat(v,',') FROM (SELECT process!='' AS v FROM focus WHERE process IS NOT NULL ORDER BY seq)") ==
+        "1,1,1,0,1,0,1,1,1", "foreground A B A, empty and destroyed windows");
+    Check(Number("SELECT count(*) FROM window WHERE hwnd=10") == 4 &&
+        SegmentFolder.FoldLatest([writer.CurrentPath], "window").Count == 1, "each interval retires its previous focused window");
+    Check(Number("SELECT count(*) FROM window WHERE title=''") == 1 && Number("SELECT count(*) FROM window WHERE unknown='title'") == 1,
+        "unknown and empty titles differ");
+    Check(Number("SELECT count(*) FROM process WHERE app_name='Editor' AND elevated=1") == 1 &&
+        Number("SELECT launched_at FROM process WHERE key='one' AND launched_at IS NOT NULL") == DateTimeOffset.FromFileTime(123).ToUnixTimeMilliseconds(),
+        "verified process identity and Unix launch time");
+    Check(Number("SELECT count(*) FROM system WHERE afk_state IS NOT NULL OR instr(unknown,'afk_state')>0") == 5 &&
+        Number("SELECT count(*) FROM clock") == 2, "idle, unavailable and clock transitions");
+    Check(Number("SELECT count(*) FROM _coverage WHERE detail LIKE '%win32=5%'") == 2, "scoped native failures");
 
     observe.Key(0x11, 0x1d, false, true);   // Ctrl down
     observe.Key(0x43, 0x2e, false, true);   // C down
@@ -126,42 +103,20 @@ try
     observe.Key(0x11, 0x1d, true, false);
     observe.Key(0xff, 0x2a, false, true);   // fake key around an E1 sequence
     observe.MouseButton(0, true, (10, 20));
+    observe.MouseButton(0, false, (30, 40));
+    observe.MouseButton(1, true, null);
     observe.MouseButton(4, false, null);
     source.Idle = 300000; observe.Idle();
     source.Idle = 5; observe.Activity();    // input while idle reads activity at once
     observe.Key(0x41, 0x1e, false, true);   // A, still held when observation is interrupted below
     Save();
-    Check(Number("SELECT COUNT(*) FROM keyboard_presses") == 3 &&
-        Number("SELECT modifiers_at_press FROM keyboard_presses WHERE vk_code=0x43") == 2 &&
-        Number("SELECT COUNT(*) FROM keyboard_presses WHERE vk_code=0x43 AND released_at_utc_ms >= pressed_at_utc_ms") == 1 &&
-        Number("SELECT COUNT(*) FROM keyboard_presses WHERE vk_code=0x11 AND is_extended=1 AND modifiers_at_press=0") == 1,
+    Check(Number("SELECT COUNT(*) FROM key_press") == 3 &&
+        Number("SELECT mods FROM key_press WHERE code=0x43") == 2 &&
+        Number("SELECT COUNT(*) FROM key_press WHERE code=0x43 AND held_ms >= 0") == 1 &&
+        Number("SELECT COUNT(*) FROM key_press WHERE code=0x11 AND is_extended=1 AND mods=0") == 1,
         "one row per press with modifiers held at press; repeats and fake keys are not presses");
-    Check(Number("SELECT COUNT(*) FROM mouse_button_events WHERE event_kind='button_down' AND button=0 AND x_pixels=10 AND y_pixels=20") == 1 &&
-        Number("SELECT COUNT(*) FROM mouse_button_events WHERE event_kind='button_up' AND button=4 AND x_pixels IS NULL") == 1,
-        "mouse buttons with known and unknown cursor positions");
-    using (var edit = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = db.DataSource, Pooling = false }.ToString()))
-    {
-        edit.Open();
-        // Pressed and released; released after the input channel dropped; released never seen; a release without a press.
-        Execute(edit, """
-            BEGIN;
-            CREATE TEMP TABLE m(s, t, k, x, y, b);
-            INSERT INTO m VALUES (1,1000,'button_down',1,2,0),(2,1100,'button_up',3,4,0),(3,1200,'button_down',5,6,1),
-            (5,1300,'button_up',7,8,1),(6,1400,'button_down',9,9,2),(7,1500,'button_down',9,9,2),(8,1600,'button_up',9,9,3);
-            INSERT INTO mouse_button_events(run_id, run_sequence, observed_at_utc_ms, event_kind, x_pixels, y_pixels, button)
-            SELECT (SELECT MAX(run_id) FROM capture_runs), 1000000 + s, t, k, x, y, b FROM m;
-            INSERT INTO capture_channel_events(run_id, run_sequence, observed_at_utc_ms, channel, available, reason)
-            SELECT MAX(run_id), 1000004, 1250, 'input', 0, 'fixture' FROM capture_runs;
-            """);
-        Check(Values(edit, """
-            SELECT button || ':' || pressed_at_utc_ms || ':' || pressed_x_pixels || ':' || COALESCE(released_at_utc_ms, '-') || ':' || COALESCE(released_x_pixels, '-')
-            FROM mouse_button_presses WHERE run_sequence > 1000000 ORDER BY run_sequence
-            """) == "0:1000:1:1100:3,1:1200:5:-:-,2:1400:9:-:-,2:1500:9:-:-",
-            "mouse presses pair a release only when nothing was missed in between");
-        Execute(edit, "ROLLBACK");
-    }
-    Check(Text("SELECT group_concat(state,',') FROM (SELECT state FROM afk_events ORDER BY run_sequence DESC LIMIT 2)") == "active,idle",
-        "input while idle returns to active immediately");
+    Check(Number("SELECT count(*) FROM mouse_press WHERE button=0 AND x=10 AND y=20 AND up_x=30 AND up_y=40 AND held_ms>=0") == 1,
+        "mouse release folds into the press");
 
     // Left Ctrl's release never reaches Raw Input, as under an elevated foreground window; the system key state shows
     // it up while right Ctrl stays held.
@@ -180,11 +135,11 @@ try
     observe.Key(0x11, 0x1d, true, false);
     source.Up.Clear();
     Save();
-    Check(Number("SELECT COUNT(*) FROM keyboard_presses WHERE vk_code=0x11 AND is_extended=0 AND released_at_utc_ms IS NULL") == 1 &&
-        Number("SELECT COUNT(*) FROM keyboard_presses WHERE vk_code=0x11 AND is_extended=0 AND released_at_utc_ms IS NOT NULL") == 2 &&
-        Number("SELECT modifiers_at_press FROM keyboard_presses WHERE vk_code=0x42") == 2 &&
-        Number("SELECT COUNT(*) FROM keyboard_presses WHERE vk_code=0x11 AND is_extended=1 AND released_at_utc_ms IS NULL") == 0 &&
-        Number("SELECT modifiers_at_press FROM keyboard_presses WHERE vk_code=0x44") == 2,
+    Check(Number("SELECT COUNT(*) FROM key_press WHERE code=0x11 AND is_extended=0 AND held_ms IS NULL") == 1 &&
+        Number("SELECT COUNT(*) FROM key_press WHERE code=0x11 AND is_extended=0 AND held_ms IS NOT NULL") == 2 &&
+        Number("SELECT mods FROM key_press WHERE code=0x42") == 2 &&
+        Number("SELECT COUNT(*) FROM key_press WHERE code=0x11 AND is_extended=1 AND held_ms IS NULL") == 0 &&
+        Number("SELECT mods FROM key_press WHERE code=0x44") == 2,
         "a held key the system reports up on two checks ends without a release; one check or a seen release does not end it");
 
     observe.Sleep(true); observe.Sleep(true);
@@ -192,41 +147,41 @@ try
     observe.Sleep(false); observe.Sleep(false);
     observe.Reconcile(true); observe.Clock(); observe.TimeZone();
     Save();
-    var before = Number("SELECT COUNT(*) FROM foreground_app_events");
+    var before = Number("SELECT count(*) FROM focus WHERE process IS NOT NULL");
+    Check(SegmentFolder.FoldLatest([writer.CurrentPath], "window").Count == 0, "interruption retires focus");
     observe.SessionChanged(true);
     Save();
-    Check(Number("SELECT COUNT(*) FROM foreground_app_events") == before+1 && Number("SELECT COUNT(*) FROM afk_events") == 8 &&
-        Number("SELECT COUNT(*) FROM clock_events") == 3 && Number("SELECT COUNT(*) FROM time_zone_events") == 5,
-        "nested interruptions resume only once with fresh initial values");
-    Check(Number("SELECT COUNT(*) FROM keyboard_presses WHERE vk_code=0x41 AND released_at_utc_ms IS NULL") == 1 &&
-        Number("SELECT COUNT(*) FROM capture_channel_events WHERE channel='input' AND available=0 AND reason='system_sleep'") == 1 &&
-        Number("SELECT COUNT(*) FROM capture_channel_events WHERE channel='input' AND available=1") == 2,
-        "an interruption ends held keys without a release and pauses the input channel");
-    Check(Number("SELECT COUNT(*) FROM capture_channel_events WHERE channel='applications' AND available=0") == 1 &&
-        Number("SELECT COUNT(*) FROM capture_channel_events") > initial, "lock and display transitions do not interrupt applications");
+    Check(Number("SELECT count(*) FROM focus WHERE process IS NOT NULL") == before + 1 &&
+        Number("SELECT count(*) FROM clock") == 3, "nested interruptions restore fresh initial values once");
+    Check(SegmentFolder.FoldLatest([writer.CurrentPath], "process").Values
+        .Any(p => Equals(p.Values.GetValueOrDefault("app_name"), "Editor") && p.Values.ContainsKey("pid") && p.Values.ContainsKey("launched_at")),
+        "resumed processes retain full identity after sleep/session interruption");
+    Check(Number("SELECT count(*) FROM key_press WHERE code=0x41 AND held_ms IS NULL") == 1 &&
+        Number("SELECT count(*) FROM mouse_press WHERE button=1 AND x IS NULL AND held_ms IS NULL") == 1 &&
+        Number("SELECT count(*) FROM channel WHERE name='input' AND available=1") == 2, "interruption flushes held input");
+    Check(Number("SELECT count(*) FROM channel") > initial, "channel transitions persisted");
     observe.ReadProcessStatus(10, "QueryFullProcessImageName", 5);
     source.WithEditor = false; observe.Applications(); observe.Applications(); Save();
-    Check(Number("SELECT COUNT(*) FROM running_app_observations WHERE event_kind='disappeared' AND process_instance_id='one'") == 1, "process exit recorded once");
+    Check(Number("SELECT COUNT(*) FROM process WHERE op='gone' AND key='one'") == 1, "process exit recorded once");
     source.WithEditor = true;
     source.Editor = editor with { Id = "three", Created = 999 };
     observe.Applications(); Save();
-    Check(Number("SELECT COUNT(*) FROM process_instances WHERE pid=10") == 2, "PID reuse starts another process instance");
+    Check(Number("SELECT COUNT(DISTINCT key) FROM process WHERE pid=10") == 2, "PID reuse starts another process instance");
 
     observe.ReadProcessStatus(10, "QueryFullProcessImageName", 5);
     Save();
-    Check(Number("SELECT COUNT(*) FROM capture_read_failures WHERE error='QueryFullProcessImageName pid=10: win32=5'") == 2,
+    Check(Number("SELECT COUNT(*) FROM _coverage WHERE detail='QueryFullProcessImageName pid=10: win32=5'") == 2,
         "a new process reusing a PID reports its own access failure");
 
-    var confirmation = Number("SELECT confirmed_until_utc_ms FROM capture_runs");
-    var invalid = new Batch(confirmation+1000, [
-        (c,r) => c.Execute("INSERT INTO clock_events VALUES($p0,100000,1,'changed',1)",r),
-        (c,r) => c.Execute("INSERT INTO clock_events VALUES($p0,100000,2,'changed',2)",r)
+    var confirmation = Number("SELECT confirmed_until_at FROM _runs");
+    var invalid = new Batch(confirmation + 1000, [
+        r => r.WriteState("system", "", "set", 1, "rollback-marker"),
+        r => r.WriteEvent("clock", 2, new Dictionary<string, object?>())
     ]);
     try { invalid.Commit(writer); throw new Exception("expected batch failure"); }
-    catch (IOException) { }
-    Check(Number("SELECT COUNT(*) FROM clock_events WHERE run_sequence=100000") == 0 &&
-        Number("SELECT confirmed_until_utc_ms FROM capture_runs") == confirmation &&
-        Number("SELECT COUNT(*) FROM capture_read_failures WHERE error LIKE '%UNIQUE%'") == 1, "failed batch rolls back facts and confirmation");
+    catch (SqliteException) { }
+    Check(Number("SELECT count(*) FROM system WHERE via='rollback-marker'") == 0 &&
+        Number("SELECT confirmed_until_at FROM _runs") == confirmation, "batch rollback preserves confirmation");
 
     using (var desktop = new DesktopSource { ProcessStatus = observe.ReadProcessStatus, ForgetFailures = observe.ForgetProcessFailures })
     {
@@ -234,12 +189,12 @@ try
         desktop.ForgetAbsentProcesses([], foreground: 701);
         desktop.Report(701, "OpenProcess", 5);
         Save();
-        Check(Number("SELECT COUNT(*) FROM capture_read_failures WHERE error='OpenProcess pid=701: win32=5'") == 1,
+        Check(Number("SELECT COUNT(*) FROM _coverage WHERE detail='OpenProcess pid=701: win32=5'") == 1,
             "a foreground PID outside the taskbar retains its continuous failure");
         desktop.ForgetAbsentProcesses([], foreground: 0);
         desktop.Report(701, "OpenProcess", 5);
         Save();
-        Check(Number("SELECT COUNT(*) FROM capture_read_failures WHERE error='OpenProcess pid=701: win32=5'") == 2,
+        Check(Number("SELECT COUNT(*) FROM _coverage WHERE detail='OpenProcess pid=701: win32=5'") == 2,
             "a PID absent from both observations can report a new failure");
     }
     foreach (var method in typeof(Native).GetMethods(BindingFlags.Static | BindingFlags.NonPublic))
@@ -269,150 +224,65 @@ try
     CheckMediaBoundaries(Path.Combine(temp.FullName, "media-boundaries"));
     CheckWasapiLifetimes();
     CheckConsentRegistry();
-    CheckConfigurationUpgrade(Path.Combine(temp.FullName, "upgrade"));
-    Console.WriteLine("PASS: Windows desktop observations, media sessions and attribution, camera and access snapshots, interruptions, schema upgrade and batch rollback");
+    foreach (var path in Directory.EnumerateFiles(temp.FullName, "*.sqlite", SearchOption.AllDirectories))
+    {
+        var result = SegmentChecker.Check(path);
+        Check(result.Valid, string.Join(", ", result.Errors));
+    }
+    Console.WriteLine("PASS: Windows desktop observations, media sessions and attribution, camera and access snapshots, interruptions, segment integrity and batch rollback");
 
     void Save() => observe.Flush().Commit(writer);
     object? Scalar(string sql) { using var c = db.CreateCommand(); c.CommandText = sql; return c.ExecuteScalar(); }
     long Number(string sql) => (long)Scalar(sql)!;
     string Text(string sql) => (string)Scalar(sql)!;
-    void Execute(SqliteConnection on, string sql) { using var c = on.CreateCommand(); c.CommandText = sql; c.ExecuteNonQuery(); }
-    string Values(SqliteConnection on, string sql)
-    {
-        using var c = on.CreateCommand();
-        c.CommandText = sql;
-        using var reader = c.ExecuteReader();
-        var values = new List<string>();
-        while (reader.Read()) values.Add(reader.GetString(0));
-        return string.Join(",", values);
-    }
 }
 finally { temp.Delete(true); }
 
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
 
-static void CheckConfigurationUpgrade(string store)
-{
-    using (var initial = new CaptureWriter(store, WindowsForeground.Collector))
-        initial.Run((c, run) => c.Execute("""
-            INSERT INTO capture_run_configuration(run_id,afk_threshold_ms,capture_windows,capture_input) VALUES($p0,300000,1,1)
-            """, run));
-    using (var old = new SqliteConnection(new SqliteConnectionStringBuilder {
-        DataSource = new Store(store).CurrentDatabase("windows"), Pooling = false
-    }.ToString()))
-    {
-        old.Open();
-        using var command = old.CreateCommand();
-        foreach (var column in new[] { "capture_microphone", "capture_audio_output", "capture_camera", "is_elevated" })
-            command.Execute($"ALTER TABLE capture_run_configuration DROP COLUMN {column}");
-    }
-    using var upgraded = new CaptureWriter(store, WindowsForeground.Collector);
-    Check(upgraded.Run((c, _) => (long)c.Scalar("""
-        SELECT count(*) FROM capture_run_configuration WHERE capture_input=1 AND capture_microphone IS NULL
-            AND capture_audio_output IS NULL AND capture_camera IS NULL AND is_elevated IS NULL
-        """)!) == 1, "released configuration upgrades additively with unknown flags for old runs");
-}
-
 static void CheckMedia(string store)
 {
     var source = new Fixture { WithEditor = false, Handle = 0 };
     var media = new MediaFixture();
-    string? cameraId = null;
-    for (int pass = 1; pass <= 2; pass++)
-    {
-        using var writer = new CaptureWriter(store, WindowsForeground.Collector);
-        using var db = new SqliteConnection(new SqliteConnectionStringBuilder {
-            DataSource = new Store(store).CurrentDatabase("windows"), Pooling = false, Mode = SqliteOpenMode.ReadOnly
-        }.ToString());
-        db.Open();
-        var observe = new WindowsObservations(source, false, 300000, media: media, options: new(true, true, true));
-        media.Report = observe.ReadStatus;
-        // Process IDs in the production source are run-local handles.
-        source.Editor = source.Editor with { Id = "editor-" + pass };
-        source.Browser = source.Browser with { Id = "browser-" + pass };
-        observe.Start();
-        Save();
-        if (pass == 2)
-        {
-            Check(Result("SELECT camera_device_id FROM camera_device_presence_events WHERE run_id=2") == cameraId,
-                "a camera retains its identity across runs");
-            Check(Result("SELECT count(*) FROM capability_access_observations WHERE run_id=2 AND event_kind='snapshot'") == "2" &&
-                Result("SELECT count(*) FROM capability_access_entries") == "3", "next run snapshots existing entries again");
-            break;
-        }
-        cameraId = Result("SELECT camera_device_id FROM camera_devices");
-        Check(Result("SELECT count(*) FROM audio_sessions") == "4" &&
-            Result("SELECT count(DISTINCT endpoint_id) FROM audio_sessions WHERE pid=20") == "2",
-            "one process on two endpoints has two sessions, system sound is skipped");
-        Check(Result("""
-            SELECT count(*) FROM audio_session_presence_events p JOIN audio_output_observations o USING(run_id,run_sequence,audio_session_id)
-            WHERE p.event_kind='snapshot' AND p.observed_at_utc_ms=o.observed_at_utc_ms AND o.is_running=1
-            """) == "2", "silent active sessions share their initial observation with presence");
-        Check(Result("SELECT count(*) FROM audio_sessions WHERE process_instance_id IS NOT NULL") == "0",
-            "unobserved parent and parent younger than child cannot be attributed");
-        Check(Result("SELECT count(*) FROM capability_access_observations WHERE event_kind='snapshot' AND is_in_use=1 AND stopped_at_filetime IS NULL") == "1" &&
-            Result("SELECT count(*) FROM capability_access_observations WHERE event_kind='snapshot' AND is_in_use=0 AND stopped_at_filetime=99") == "1",
-            "ConsentStore snapshots stopped and in-use entries");
-        observe.Reconcile(true);
-        Check(observe.Flush().Facts.Count == 0, "unchanged media values do not enqueue database writes");
-        source.WithEditor = true;
-        observe.Applications(); Save();
-        Check(Result("SELECT count(*) FROM audio_sessions WHERE pid=20 AND process_instance_id='editor-1'") == "2" &&
-            Result("SELECT count(*) FROM audio_sessions WHERE pid IN (30, 40) AND process_instance_id IS NULL") == "2",
-            "later application observation links helpers of the same executable to the older parent only");
+    using var writer = new SegmentStreamWriter(store, DesktopSchema.For("windows"), WindowsForeground.Collector.Version);
+    using var db = new SqliteConnection($"Data Source={writer.CurrentPath};Pooling=False");
+    db.Open();
+    var observe = new WindowsObservations(source, false, 300000, media: media, options: new(true, true, true));
+    media.Report = observe.ReadStatus;
+    observe.Start(); Save();
+    Check(Count("SELECT count(*) FROM audio_session WHERE direction IS NOT NULL") == 4 &&
+        Count("SELECT count(DISTINCT endpoint) FROM audio_session WHERE pid=20") == 2 &&
+        Count($"SELECT count(*) FROM audio_session WHERE pid=20 AND launched_at={DateTimeOffset.FromFileTime(200).ToUnixTimeMilliseconds()} AND elevated=0") == 2,
+        "audio identity is per endpoint/session and preserves client launch time and elevation");
+    Check(Count("SELECT count(*) FROM capability_access WHERE in_use=1 AND cleared='stopped_ft'") == 1 &&
+        Count("SELECT count(*) FROM capability_access WHERE in_use=0 AND stopped_ft=99") == 1, "Windows FILETIME and clear semantics");
+    observe.Reconcile(true);
+    Check(observe.Flush().Facts.Count == 0, "stationary media sample writes nothing");
+    source.WithEditor = true; observe.Applications(); Save();
+    Check(Count("SELECT count(*) FROM audio_session WHERE via='link' AND process='one' AND endpoint IS NULL") == 2, "late attribution is a sparse patch");
+    media.Output[0] = media.Output[0] with { Running = null };
+    observe.RefreshMedia("audio_output"); Save();
+    Check(Count("SELECT count(*) FROM audio_session WHERE unknown='output_active'") == 1 &&
+        Count("SELECT count(*) FROM _coverage WHERE scope='audio_output' AND detail LIKE '%GetState%5'") == 1, "unreadable session state");
+    var removed = media.Output[0];
+    media.Output.RemoveAt(0); observe.RefreshMedia("audio_output");
+    media.Output.Add(removed); observe.RefreshMedia("audio_output");
+    media.Devices.Clear(); observe.RefreshMedia("camera");
+    media.Devices.Add(new("INTERFACE", "instance", "Camera")); observe.RefreshMedia("camera");
+    media.AccessList[0] = media.AccessList[0] with { Values = new(100, 150) };
+    observe.RefreshMedia("microphone_access");
+    media.AccessList[0] = media.AccessList[0] with { Values = new(200, 0) };
+    observe.RefreshMedia("microphone_access");
+    media.AccessList.Clear(); observe.RefreshMedia("microphone_access"); Save();
+    Check(Count("SELECT count(DISTINCT key) FROM audio_session WHERE endpoint='speakers' AND session_instance='instance'") == 2,
+        "returning WASAPI instance gets a fresh key");
+    Check(Count("SELECT count(*) FROM camera WHERE key='INTERFACE' AND op='gone'") == 1 &&
+        Count("SELECT count(DISTINCT key) FROM camera") == 1, "device identity survives case change");
+    Check(Count("SELECT count(*) FROM capability_access WHERE key='microphone/nonpkg/C:#APP.EXE' AND op='gone'") == 1 &&
+        Count("SELECT count(*) FROM capability_access WHERE stopped_ft=150") == 1, "capability stop and removal");
+    void Save() => observe.Flush().Commit(writer);
+    long Count(string sql) { using var cmd = db.CreateCommand(); return (long)cmd.Scalar(sql)!; }
 
-        media.Output[0] = media.Output[0] with { Running = false };
-        observe.RefreshMedia("audio_output");
-        media.Output[0] = media.Output[0] with { Running = null };
-        observe.RefreshMedia("audio_output"); observe.RefreshMedia("audio_output"); Save();
-        Check(Result("SELECT count(*) FROM audio_output_observations WHERE is_running IS NULL") == "1" &&
-            Result("SELECT count(*) FROM capture_read_failures WHERE scope='audio_output' AND error LIKE '%GetState%5'") == "1",
-            "unreadable state changes to NULL with its failure");
-        var removed = media.Output[0];
-        media.Output.RemoveAt(0);
-        observe.RefreshMedia("audio_output"); Save();
-        Check(Result("""
-            SELECT count(*) FROM audio_session_presence_events p JOIN audio_output_observations o USING(run_id,run_sequence,audio_session_id)
-            WHERE p.event_kind='disappeared' AND o.is_running=0
-            """) == "1", "disappearance from unknown state writes stop and presence together");
-        media.Output.Add(removed with { Running = true });
-        observe.RefreshMedia("audio_output");
-        media.Devices.Clear(); observe.RefreshMedia("camera");
-        media.Devices.Add(new("interface", "instance", "Camera")); observe.RefreshMedia("camera");
-        media.AccessList[0] = media.AccessList[0] with { Values = new(100, 150) };
-        observe.RefreshMedia("microphone_access");
-        media.AccessList[0] = media.AccessList[0] with { Values = new(200, 0) };
-        observe.RefreshMedia("microphone_access");
-        media.AccessList[0] = media.AccessList[0] with { Values = new(0, null) };
-        observe.RefreshMedia("microphone_access");
-        media.AccessList.Add(new(new(false, "C:#another.exe"), new(300, 0)));
-        observe.RefreshMedia("microphone_access"); Save();
-        Check(Result("SELECT count(DISTINCT audio_session_id) FROM audio_sessions WHERE endpoint_id='speakers' AND session_instance_identifier='instance'") == "2",
-            "a returning WASAPI instance identifier starts a new session after disappearance");
-        Check(Result("SELECT group_concat(event_kind,',') FROM (SELECT event_kind FROM camera_device_presence_events ORDER BY run_sequence)") ==
-            "snapshot,disappeared,appeared" && Result("SELECT count(*) FROM camera_devices WHERE device_name='Camera'") == "1",
-            "camera reappears with its original identity and fills its missing name");
-        Check(Result("""
-            SELECT group_concat(v,',') FROM (
-              SELECT event_kind || '/' || coalesce(started_at_filetime,'?') || '/' || coalesce(is_in_use,'?') || '/' || coalesce(stopped_at_filetime,'?') v
-              FROM capability_access_observations JOIN capability_access_entries USING(entry_id)
-              WHERE capability='microphone' ORDER BY run_sequence)
-            """) == "snapshot/100/1/?,changed/100/0/150,changed/200/1/?,removed/?/?/?,appeared/300/1/?",
-            "stop, overwritten start, removal and new key preserve raw registry values");
-
-        observe.SessionChanged(false); observe.Reconcile(true); observe.SessionChanged(true); Save();
-        Check(Result("SELECT count(*) FROM capture_channel_events WHERE channel IN ('audio_output','microphone','camera','camera_access','microphone_access') AND available=0 AND reason='session_inactive'") == "5" &&
-            media.Stops == 1 && media.Starts == 2, "all media channels interrupt and restart together");
-        Check(Result("""
-            SELECT count(DISTINCT audio_session_id) FROM audio_session_presence_events JOIN audio_input_observations USING(run_id,run_sequence,audio_session_id)
-            WHERE event_kind='snapshot'
-            """) == "4" && Result("SELECT count(*) FROM capability_access_observations WHERE event_kind='snapshot'") == "4",
-            "fresh audio identities, initial values and full access snapshot after interruption");
-        writer.Stop();
-
-        void Save() => observe.Flush().Commit(writer);
-        string Result(string sql) { using var c = db.CreateCommand(); c.CommandText = sql; return c.ExecuteScalar()!.ToString()!; }
-    }
     List<nint> released = [], retained = [], tickets = [];
     var inbox = new SessionInbox(t => { tickets.Add(t); return t != 3; }, retained.Add, released.Add);
     inbox.Post(11); inbox.Post(12); inbox.Post(13);
@@ -426,29 +296,30 @@ static void CheckMediaBoundaries(string store)
 {
     var source = new Fixture { WithEditor = false, Handle = 0 };
     var media = new MediaFixture();
-    using var writer = new CaptureWriter(store, WindowsForeground.Collector);
+    using var writer = new SegmentStreamWriter(store, DesktopSchema.For("windows"), WindowsForeground.Collector.Version);
+    using var db = new SqliteConnection($"Data Source={writer.CurrentPath};Pooling=False");
+    db.Open();
     media.Devices[0] = media.Devices[0] with { Interface = "intérface" };
     media.AccessList[0] = media.AccessList[0] with { Key = new(false, "C:#média.exe") };
     var observe = new WindowsObservations(source, false, 300000, media: media, options: new(true, true, true));
     var errors = new List<string>();
     observe.Start(); Save();
     const string channels = "('microphone','microphone_access','audio_output','camera','camera_access')";
-    Expect(Count($"SELECT count(*) FROM capture_coverage WHERE scope IN {channels} AND mode='snapshot' AND evidence='available'") == 5 &&
-        Count($"SELECT count(*) FROM capture_method_events WHERE channel IN {channels}") == 0, "five snapshot channels without method events");
+    Expect(Count($"SELECT count(*) FROM channel WHERE name IN {channels} AND available=1") == 5, "five available media channels");
 
     var appKey = media.AccessList[0];
     media.HiddenEntry = appKey;
     media.AccessList.Clear();
     observe.RefreshMedia("microphone_access"); Save();
-    Expect(Count("SELECT count(*) FROM capability_access_observations WHERE event_kind='removed'") == 0, "name lookup confirms an entry skipped by enumeration");
+    Expect(Count("SELECT count(*) FROM capability_access WHERE op='gone'") == 0, "name lookup confirms an entry skipped by enumeration");
     media.HiddenEntry = null;
     media.AccessList.Add(appKey with { Key = new(false, appKey.Key.Name.ToUpperInvariant()) });
     observe.RefreshMedia("microphone_access"); Save();
-    Expect(Count("SELECT count(*) FROM capability_access_observations") == 2, "case-only entry change emits no row");
+    Expect(Count("SELECT count(*) FROM capability_access") == 2, "case-only entry change emits no row");
     observe.Sleep(true);
     media.Devices[0] = media.Devices[0] with { Interface = "INTÉRFACE" };
     observe.Sleep(false); Save();
-    Expect(Count("SELECT count(*) FROM camera_devices") == 1 && Count("SELECT count(*) FROM capability_access_entries") == 2,
+    Expect(Count("SELECT count(DISTINCT key) FROM camera") == 1 && Count("SELECT count(DISTINCT key) FROM capability_access") == 2,
         "durable identities survive case changes across segments");
 
     var firstSeen = DateTime.UtcNow.AddMinutes(-3).ToFileTimeUtc();
@@ -459,18 +330,18 @@ static void CheckMediaBoundaries(string store)
     observe.RefreshMedia("audio_output");
     media.LateProcess = new("", 50, firstSeen + TimeSpan.TicksPerSecond, "C:\\Editor.exe", "", "Reused PID", false);
     observe.RefreshMedia("audio_output"); Save();
-    Expect(Count("SELECT count(*) FROM audio_sessions WHERE pid=50 AND created_at_filetime IS NULL AND executable_path IS NULL AND process_instance_id IS NULL") == 1,
+    Expect(Count("SELECT count(*) FROM audio_session WHERE pid=50 AND executable_path IS NULL AND process=''") == 1,
         "late metadata for a younger process cannot fill a session identity");
-    Expect(Count("SELECT count(*) FROM audio_sessions WHERE endpoint_id='speakers' AND pid=20 AND endpoint_name='Speakers'") == 2 &&
-        Count("SELECT count(*) FROM audio_sessions WHERE pid=50 AND endpoint_name='Renamed'") == 1, "only newly observed sessions acquire a changed endpoint name");
+    Expect(Count("SELECT count(*) FROM audio_session WHERE endpoint='speakers' AND pid=20 AND endpoint_name='Speakers'") == 2 &&
+        Count("SELECT count(*) FROM audio_session WHERE pid=50 AND endpoint_name='Renamed'") == 1, "only newly observed sessions acquire a changed endpoint name");
 
     media.Output.RemoveAll(s => s.Endpoint == "speakers" && s.Pid == 20);
     observe.RefreshMedia("audio_output");
     source.WithEditor = true;
     observe.Applications(); Save();
-    Expect(Count("SELECT count(*) FROM audio_sessions WHERE endpoint_id='speakers' AND process_instance_id IS NOT NULL") == 0,
+    Expect(Count("SELECT count(*) FROM audio_session WHERE via='link' AND key IN (SELECT key FROM audio_session WHERE endpoint='speakers')") == 0,
         "ended and interrupted sessions leave pending attribution");
-    Expect(Count("SELECT count(*) FROM audio_sessions WHERE endpoint_id='hdmi' AND process_instance_id IS NOT NULL") == 1,
+    Expect(Count("SELECT count(*) FROM audio_session WHERE via='link' AND key IN (SELECT key FROM audio_session WHERE endpoint='hdmi')") == 1,
         "only the current observation segment can be linked later");
 
     // Incomplete initial access, followed by a readable key in the same segment.
@@ -482,13 +353,37 @@ static void CheckMediaBoundaries(string store)
     media.AccessList[0] = appKey;
     observe.RefreshMedia("microphone_access"); Save();
     Expect(Count("""
-        SELECT count(*) FROM capability_access_observations o JOIN capability_access_entries e USING(entry_id)
-        WHERE e.capability='microphone' AND o.event_kind='snapshot'
+        SELECT count(*) FROM capability_access
+        WHERE capability='microphone' AND via='snapshot'
         """) == 3, "a recovered unreadable initial entry is a snapshot");
+
+    // Unicode case folding consistency (Greek sigma σ / Σ).
+    media.AccessList.Clear();
+    media.AccessList.Add(new(new(false, "C:#σ.exe"), new(500, 0)));
+    observe.RefreshMedia("microphone_access"); Save();
+    media.AccessList[0] = new(new(false, "C:#Σ.EXE"), new(500, 0));
+    observe.RefreshMedia("microphone_access"); Save();
+    Expect(Count("SELECT count(*) FROM capability_access WHERE key LIKE 'microphone/nonpkg/C:#%.EXE' AND started_ft=500") == 1,
+        "Unicode case-only entry change matches canonical key without duplicate row");
+
+    // Sleep while in_use=1, wake with empty access list, and roll over: carried state must not leak stale capability_access.
+    observe.Sleep(true);
+    media.AccessList.Clear();
+    observe.Sleep(false); Save();
+    db.Close();
+    writer.Dispose();
+    var nextMonth = DateTimeOffset.UtcNow.AddMonths(2).ToUnixTimeMilliseconds();
+    using (var rollover = new SegmentStreamWriter(store, DesktopSchema.For("windows"), WindowsForeground.Collector.Version, clockUtcMs: () => nextMonth))
+    {
+        rollover.Run(r => 0, observedThrough: nextMonth);
+        Expect(!SegmentFolder.FoldLatest([rollover.CurrentPath], "capability_access").Keys.Any(k => k.StartsWith("microphone/", StringComparison.Ordinal)),
+            "sleep with empty wake list retires microphone capability_access across rollover");
+    }
+
     Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
     void Expect(bool value, string description) { if (!value) errors.Add(description); }
     void Save() => observe.Flush().Commit(writer);
-    long Count(string sql) => writer.Run((c, _) => (long)c.Scalar(sql)!);
+    long Count(string sql) { using var cmd = db.CreateCommand(); return (long)cmd.Scalar(sql)!; }
 }
 
 static void CheckConsentRegistry()

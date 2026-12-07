@@ -1,6 +1,3 @@
-using Orisumi.Capture.Storage;
-using Microsoft.Data.Sqlite;
-
 namespace Orisumi.Collectors.Windows;
 
 internal readonly record struct MediaOptions(bool Microphone, bool AudioOutput, bool Camera)
@@ -19,8 +16,10 @@ internal sealed record AudioSample(string Endpoint, string? EndpointName, string
 internal sealed record CameraSample(string Interface, string? Instance, string? Name);
 internal readonly record struct AccessKey(bool Packaged, string Name)
 {
-    public bool Equals(AccessKey other) => Packaged == other.Packaged && StringComparer.OrdinalIgnoreCase.Equals(Name, other.Name);
-    public override int GetHashCode() => HashCode.Combine(Packaged, StringComparer.OrdinalIgnoreCase.GetHashCode(Name));
+    // Normalize both in-memory comparison and persisted key with the same rule so Unicode case folding never diverges.
+    internal string CanonicalName => Name.ToUpperInvariant();
+    public bool Equals(AccessKey other) => Packaged == other.Packaged && StringComparer.Ordinal.Equals(CanonicalName, other.CanonicalName);
+    public override int GetHashCode() => HashCode.Combine(Packaged, StringComparer.Ordinal.GetHashCode(CanonicalName));
 }
 internal readonly record struct AccessValues(long? Start, long? Stop);
 internal sealed record AccessSample(AccessKey Key, AccessValues Values);
@@ -47,39 +46,24 @@ internal sealed partial class WindowsObservations
         internal string? Application;
         internal List<ProcessFacts> Candidates = [];
     }
-    private sealed class CameraObject(CameraSample facts)
-    {
-        internal string Id = NewId();
-        internal CameraSample Facts = facts;
-    }
-    private sealed class AccessEntry
-    {
-        internal string Id = NewId();
-        internal AccessValues Values;
-    }
-
     private readonly Dictionary<(string Channel, string Endpoint, string Handle), AudioObject> sessions = [];
-    private readonly Dictionary<string, CameraObject> devices = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<(string Capability, AccessKey Key), AccessEntry> entries = [];
+    private readonly Dictionary<string, CameraSample> devices = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Capability, AccessKey Key), AccessValues> entries = [];
     private readonly Dictionary<(uint Pid, long Created), string> applicationsByBirth = [];
     private readonly HashSet<AudioObject> unlinked = [];
     private bool applicationsChanged;
     private readonly HashSet<string> snapshots = [];
-    private bool registeredNameCollation;
     private static string NewId() => Guid.NewGuid().ToString("N");
-
-    // Windows compares these names ignoring case, beyond the ASCII folding of SQLite NOCASE. Resolve them with Unicode case
-    // differences on the writer connection; the database remains readable with stock SQLite.
-    private void RegisterNameCollation(SqliteCommand command)
-    {
-        if (registeredNameCollation) return;
-        command.Connection!.CreateCollation("windows_ordinal_ignore_case", StringComparer.OrdinalIgnoreCase.Compare);
-        registeredNameCollation = true;
-    }
+    private static string CameraKey(string iface) => iface.ToUpperInvariant();
+    private static string AccessEntryId(string capability, AccessKey key) =>
+        $"{capability}/{(key.Packaged ? "pkg" : "nonpkg")}/{key.CanonicalName}";
 
     private void InterruptMedia(string reason)
     {
         media?.Stop();
+        foreach (var session in sessions.Values) Gone("audio_session", session.Id, reason);
+        foreach (var key in devices.Keys) Gone("camera", key, reason);
+        foreach (var (capability, accessKey) in entries.Keys) Gone("capability_access", AccessEntryId(capability, accessKey), reason);
         foreach (var channel in options.Channels()) Channel(channel, false, reason);
         sessions.Clear();
         unlinked.Clear();
@@ -112,14 +96,22 @@ internal sealed partial class WindowsObservations
         if (read.Complete && availability.TryGetValue(channel, out var coverage) && !coverage.Available)
         {
             // An incomplete enumeration cannot establish disappearances during the gap.
-            // The first complete list starts a new comparison segment for this channel.
+            // Retire stale tracked objects and start a new comparison segment on the first complete list.
             foreach (var key in sessions.Keys.Where(k => k.Channel == channel).ToArray())
-                if (sessions.Remove(key, out var session)) unlinked.Remove(session);
-            if (channel == "camera") devices.Clear();
+                if (sessions.Remove(key, out var session)) { unlinked.Remove(session); Gone("audio_session", session.Id, "interrupted"); }
+            if (channel == "camera")
+            {
+                foreach (var key in devices.Keys) Gone("camera", key, "interrupted");
+                devices.Clear();
+            }
             if (channel is "camera_access" or "microphone_access")
             {
                 var capability = channel == "camera_access" ? "webcam" : "microphone";
-                foreach (var key in entries.Keys.Where(k => k.Capability == capability).ToArray()) entries.Remove(key);
+                foreach (var key in entries.Keys.Where(k => k.Capability == capability).ToArray())
+                {
+                    Gone("capability_access", AccessEntryId(capability, key.Key), "interrupted");
+                    entries.Remove(key);
+                }
             }
             snapshots.Remove(channel);
         }
@@ -145,7 +137,7 @@ internal sealed partial class WindowsObservations
             if (FindApplication(session.Candidates) is not { } id) continue;
             session.Application = id;
             unlinked.Remove(session);
-            pending.Add((c, _) => c.Execute("UPDATE audio_sessions SET process_instance_id=$p0 WHERE audio_session_id=$p1 AND process_instance_id IS NULL", id, session.Id));
+            Set("audio_session", session.Id, "link", new() { ["process"] = id });
         }
     }
 
@@ -187,7 +179,6 @@ internal sealed partial class WindowsObservations
         var key = (channel, sample.Endpoint, sample.Handle);
         if (sample.Ended && sessions.ContainsKey(key)) { EndSession(key); return; }
         var direction = channel == "microphone" ? "input" : "output";
-        var table = $"audio_{direction}_observations";
         if (!sessions.TryGetValue(key, out var session)) sessions[key] = session = new(sample.FirstObservedFiletime ?? DateTime.UtcNow.ToFileTimeUtc());
         var previous = session.Facts;
         var previousProcess = session.Process;
@@ -221,27 +212,24 @@ internal sealed partial class WindowsObservations
         }
         var process = session.Process;
         var app = session.Application;
+        var fields = new Dictionary<string, object?>();
         if (previous == null || facts != (previous with { Running = facts.Running }) || process != previousProcess || app != previousApp)
         {
-            pending.Add((c, run) => c.Execute("""
-                INSERT INTO audio_sessions VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9,$p10,$p11,$p12,$p13)
-                ON CONFLICT(audio_session_id) DO UPDATE SET endpoint_name=coalesce(endpoint_name,excluded.endpoint_name),
-                    session_identifier=coalesce(session_identifier,excluded.session_identifier),
-                    session_instance_identifier=coalesce(session_instance_identifier,excluded.session_instance_identifier),
-                    pid=coalesce(pid,excluded.pid), created_at_filetime=coalesce(created_at_filetime,excluded.created_at_filetime),
-                    executable_path=coalesce(executable_path,excluded.executable_path), aumid=coalesce(aumid,excluded.aumid),
-                    app_name=coalesce(app_name,excluded.app_name), is_elevated=coalesce(is_elevated,excluded.is_elevated),
-                    process_instance_id=coalesce(process_instance_id,excluded.process_instance_id)
-                """, session.Id, run, direction, facts.Endpoint, facts.EndpointName, facts.Identifier, facts.Instance, (long?)facts.Pid,
-                process?.Created, process?.Path, process?.Aumid, process?.Name, process?.Elevated, app));
+            fields["direction"] = direction;
+            fields["endpoint"] = facts.Endpoint;
+            fields["endpoint_name"] = facts.EndpointName;
+            fields["session_identifier"] = facts.Identifier;
+            fields["session_instance"] = facts.Instance;
+            fields["pid"] = (long?)facts.Pid;
+            fields["launched_at"] = process?.Created is long created ? DateTimeOffset.FromFileTime(created).ToUnixTimeMilliseconds() : null;
+            fields["executable_path"] = process?.Path;
+            fields["app_id"] = process?.Aumid;
+            fields["app_name"] = process?.Name;
+            fields["elevated"] = process?.Elevated;
+            fields["process"] = app ?? "";
         }
-        if (previous == null || previous.Running != sample.Running)
-        {
-            var seq = ++sequence;
-            var at = Now;
-            if (previous == null) Row("audio_session_presence_events", seq, at, session.Id, kind);
-            Row(table, seq, at, session.Id, sample.Running);
-        }
+        if (previous == null || previous.Running != sample.Running) fields[direction + "_active"] = sample.Running;
+        if (fields.Count != 0) Set("audio_session", session.Id, previous == null ? kind : "changed", fields);
         if (sample.Ended) EndSession(key);
     }
 
@@ -256,53 +244,30 @@ internal sealed partial class WindowsObservations
         var session = sessions[key];
         sessions.Remove(key);
         unlinked.Remove(session);
-        var seq = ++sequence;
-        var at = Now;
-        var table = key.Channel == "microphone" ? "audio_input_observations" : "audio_output_observations";
-        if (session.Facts!.Running != false) Row(table, seq, at, session.Id, false);
-        Row("audio_session_presence_events", seq, at, session.Id, "disappeared");
+        Gone("audio_session", session.Id, "disappeared");
     }
 
     private void ReadCameras()
     {
         var read = media!.Cameras();
         var kind = MediaCoverage("camera", read);
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var sample in read.Items)
         {
-            seen.Add(sample.Interface);
-            var fresh = !devices.TryGetValue(sample.Interface, out var camera);
-            camera ??= new(sample);
-            var facts = camera.Facts with { Instance = camera.Facts.Instance ?? sample.Instance, Name = camera.Facts.Name ?? sample.Name };
-            if (fresh || facts != camera.Facts)
-            {
-                devices[sample.Interface] = camera;
-                camera.Facts = facts;
-                pending.Add((c, _) =>
-                {
-                    RegisterNameCollation(c);
-                    camera.Id = (string)c.Scalar("""
-                        INSERT INTO camera_devices VALUES($p0,coalesce((SELECT device_interface_id FROM camera_devices
-                            WHERE device_interface_id=$p1 COLLATE windows_ordinal_ignore_case),$p1),$p2,$p3)
-                        ON CONFLICT(device_interface_id) DO UPDATE SET device_instance_id=coalesce(device_instance_id,excluded.device_instance_id),
-                            device_name=coalesce(device_name,excluded.device_name) RETURNING camera_device_id
-                        """, camera.Id, facts.Interface, facts.Instance, facts.Name)!;
-                });
-            }
-            if (fresh) Presence(camera, kind);
+            var camKey = CameraKey(sample.Interface);
+            seen.Add(camKey);
+            devices.TryGetValue(camKey, out var old);
+            var facts = old == null ? sample : old with { Instance = old.Instance ?? sample.Instance, Name = old.Name ?? sample.Name };
+            if (old == facts) continue;
+            devices[camKey] = facts;
+            Set("camera", camKey, kind,
+                new() { ["uid"] = facts.Interface, ["instance_id"] = facts.Instance, ["name"] = facts.Name });
         }
         if (!read.Complete) return;
         foreach (var key in devices.Keys.Where(k => !seen.Contains(k)).ToArray())
         {
-            Presence(devices[key], "disappeared");
+            Gone("camera", key, "disappeared");
             devices.Remove(key);
-        }
-
-        void Presence(CameraObject camera, string change)
-        {
-            var seq = ++sequence;
-            var at = Now;
-            pending.Add((c, run) => c.InsertRow("camera_device_presence_events", [run, seq, at, camera.Id, change]));
         }
     }
 
@@ -334,37 +299,23 @@ internal sealed partial class WindowsObservations
             var fresh = !entries.TryGetValue(key, out var entry);
             // Only a positive start establishes an entry. An unreadable start can update an established entry.
             if (fresh && sample.Values.Start is not > 0) continue;
-            if (entry == null)
-            {
-                entries[key] = entry = new();
-                pending.Add((c, _) =>
-                {
-                    RegisterNameCollation(c);
-                    if (c.Scalar("""
-                        SELECT entry_id FROM capability_access_entries WHERE capability=$p0 AND is_packaged=$p1
-                            AND entry_key=$p2 COLLATE windows_ordinal_ignore_case
-                        """, capability, sample.Key.Packaged, sample.Key.Name) is string id) entry.Id = id;
-                    else c.Execute("INSERT INTO capability_access_entries VALUES($p0,$p1,$p2,$p3)",
-                        entry.Id, capability, sample.Key.Packaged, sample.Key.Name);
-                });
-            }
-            if (fresh || entry.Values != sample.Values) Observe(entry, fresh ? kind : "changed", sample.Values);
-            entry.Values = sample.Values;
+            if (!fresh && entry == sample.Values) continue;
+            entries[key] = sample.Values;
+            var inUse = sample.Values.Stop == 0;
+            var values = new Dictionary<string, object?> { ["capability"] = capability, ["is_packaged"] = sample.Key.Packaged,
+                ["entry_key"] = sample.Key.Name, ["started_ft"] = sample.Values.Start,
+                ["in_use"] = sample.Values.Stop == null ? null : inUse };
+            if (!inUse) values["stopped_ft"] = sample.Values.Stop;
+            var id = AccessEntryId(capability, sample.Key);
+            var at = Now;
+            pending.Add(round => round.WriteState("capability_access", id, "set", at, fresh ? kind : "changed", values,
+                values.Where(p => p.Value == null).Select(p => p.Key), clearedFields: inUse ? ["stopped_ft"] : null));
         }
         if (!read.Complete) return;
         foreach (var key in entries.Keys.Where(k => k.Capability == capability && !seen.Contains(k.Key)).ToArray())
         {
-            Observe(entries[key], "removed", default);
+            Gone("capability_access", AccessEntryId(capability, key.Key), "removed");
             entries.Remove(key);
-        }
-
-        void Observe(AccessEntry entry, string change, AccessValues values)
-        {
-            var seq = ++sequence;
-            var at = Now;
-            bool? inUse = values.Stop == null ? null : values.Stop == 0;
-            pending.Add((c, run) => c.InsertRow("capability_access_observations",
-                [run, seq, at, entry.Id, change, values.Start, inUse, inUse == false ? values.Stop : null]));
         }
     }
 }

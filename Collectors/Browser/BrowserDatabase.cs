@@ -1,19 +1,24 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Hosting;
-using Orisumi.Capture.Storage;
+using Orisumi.Capture.Schemas;
+using Orisumi.Capture.Segments;
 
 namespace Orisumi.Collectors.Browser;
 
 internal sealed class BrowserDatabase : IDisposable
 {
-    private const string Source = "browser";
-    internal static readonly Collector Collector = new(Source, typeof(BrowserDatabase).Assembly);
-    private readonly CaptureWriter writer;
+    internal static readonly Collector Collector = new("browser", typeof(BrowserDatabase).Assembly);
+    private readonly SegmentStreamWriter writer;
     private readonly string profile;
     private readonly string queue;
     private readonly string browserSession;
+    private string DeliveryKey => $"delivery:{profile}:{queue}";
+    private long? timeoutStarted;
+
+    internal sealed record Config(string Browser, string ProfileId, string BrowserSession, string? ExtensionVersion);
+    internal sealed record DeliveryProgress(long Sequence, HashSet<long> Rejected);
+    internal sealed record SnapshotProgress(string BrowserSession, long Run, long At);
 
     internal BrowserDatabase(string store, Hello hello, long now)
     {
@@ -22,15 +27,21 @@ internal sealed class BrowserDatabase : IDisposable
         profile = hello.ProfileId.ToString();
         queue = hello.QueueId.ToString();
         browserSession = hello.BrowserSession.ToString();
-        writer = new CaptureWriter(store, Collector, (command, run) =>
+        var config = new Config("chrome", profile, browserSession, hello.ExtensionVersion);
+        writer = new(store, BrowserSchema.Schema, Collector.Version, lockIdentity: profile,
+            configJson: JsonSerializer.Serialize(config, BrowserJson.Default.Config));
+        try
         {
-            command.Execute("""
-                INSERT INTO browser_runs(run_id,browser,profile_id,browser_session,extension_version)
-                VALUES($p0,'chrome',$p1,$p2,$p3)
-                """, run, profile, browserSession, hello.ExtensionVersion);
-            TabDatabase.TrackOpenTabs(command);
-            command.Execute("INSERT OR IGNORE INTO _history_cursors VALUES($p0,$p1,$p1,$p1)", profile, now);
-        }, lockIdentity: profile);
+            writer.Run(round =>
+            {
+                HistoryDatabase.Initialize(round, profile, now);
+                if (hello.ExtensionVersion != null && hello.ExtensionVersion != Collector.Version)
+                    round.WriteCoverage("browser", "connection", now, now, "extension_version_mismatch",
+                        $"extension={hello.ExtensionVersion}, receiver={Collector.Version}");
+                return 0;
+            }, confirm: false);
+        }
+        catch (Exception error) { writer.Stop(error); throw; }
     }
 
     internal sealed record Hello(Guid ProfileId, Guid QueueId, Guid BrowserSession, string? ExtensionVersion);
@@ -41,161 +52,179 @@ internal sealed class BrowserDatabase : IDisposable
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReceiverVersion = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Reload = null);
 
+    private DeliveryProgress Progress(SegmentRound r) => r.GetProgress(DeliveryKey) is string json
+        ? JsonSerializer.Deserialize(json, BrowserJson.Default.DeliveryProgress)! : new(0, []);
+
+    private void Confirm(SegmentRound r, long sequence, DeliveryProgress previous) =>
+        r.SetProgress(DeliveryKey, JsonSerializer.Serialize(previous with { Sequence = sequence }, BrowserJson.Default.DeliveryProgress));
+
     internal Reply Receive(JsonElement payload, long now, out bool polledTabs)
     {
         polledTabs = false;
         try
         {
-            var entry = payload.Deserialize(BrowserJson.Default.Delivery)!;
-            var reply = Receive(entry, now);
-            polledTabs = !reply.Rejected && entry is { Scope: "tabs", Kind: "snapshot" } &&
-                entry.BrowserSession.ToString() == browserSession;
-            return reply;
-        }
-        catch (Exception error) when (PermanentError(error) || error is IOException { InnerException: { } inner } && PermanentError(inner))
-        {
-            if (payload.Field("sequence") is not { ValueKind: JsonValueKind.Number } number ||
-                !number.TryGetInt64(out var sequence) || sequence <= 0) throw;
-            var rejection = error is IOException ? error.InnerException! : error;
-            var scope = payload.Text("scope");
-            if (scope is not ("tabs" or "bookmarks" or "downloads" or "history")) scope = Source;
-            var observedAt = payload.Field("observedAtUtcMs");
-            var time = observedAt.ValueKind == JsonValueKind.Number && observedAt.TryGetInt64(out var timestamp) && timestamp > 0
-                ? timestamp : now;
-            return writer.Run((command, run) =>
+            var entry = payload.Deserialize(BrowserJson.Default.Delivery) ?? throw new InvalidDataException("missing browser delivery");
+            if (entry.Sequence <= 0 || entry.ObservedAtUtcMs <= 0 || entry.BrowserSession == Guid.Empty ||
+                entry.Scope is not ("tabs" or "bookmarks" or "downloads" or "history") || string.IsNullOrEmpty(entry.Kind))
+                throw new InvalidDataException("invalid browser delivery");
+            var snapshot = entry is { Scope: "tabs", Kind: "snapshot" } && entry.BrowserSession.ToString() == browserSession;
+            var clearsTimeout = false;
+            var reply = writer.Run(round =>
             {
-                command.Execute("""
-                    INSERT INTO browser_rejected_deliveries(run_id,profile_id,queue_id,sequence,scope,observed_at_utc_ms,payload_json,error)
-                    VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7)
-                    ON CONFLICT(profile_id,queue_id,sequence) DO NOTHING
-                    """, run, profile, queue, sequence, scope, time, payload.GetRawText(), rejection.Message);
-                ConfirmDelivery(command, sequence);
-                return new Reply(Sequence: sequence, Rejected: true);
-            }, confirm: false);
-        }
-    }
-
-    private static bool PermanentError(Exception error) => error is InvalidDataException or JsonException or FormatException;
-
-    private Reply Receive(Delivery entry, long now)
-    {
-        if (entry.Sequence <= 0 || entry.ObservedAtUtcMs <= 0 || entry.BrowserSession == Guid.Empty ||
-            entry.Scope is not ("tabs" or "bookmarks" or "downloads" or "history") || string.IsNullOrEmpty(entry.Kind))
-            throw new InvalidDataException("invalid browser delivery");
-
-        var reply = writer.Run((command, run) =>
-        {
-            var change = new Observation(command, run, profile, queue, entry);
-            var last = (long?)command.Scalar("SELECT sequence FROM _browser_deliveries WHERE profile_id=$p0 AND queue_id=$p1", profile, queue);
-            if (entry.Sequence <= last && command.Scalar("""
-                SELECT 1 FROM browser_rejected_deliveries WHERE profile_id=$p0 AND queue_id=$p1 AND sequence=$p2
-                """, profile, queue, entry.Sequence) is not null)
-                return new Reply(Sequence: entry.Sequence, Rejected: true);
-            if (entry.Sequence > (last ?? 0))
-            {
-                if (entry.Kind == "read_failed")
+                var progress = Progress(round);
+                if (progress.Rejected.Contains(entry.Sequence))
                 {
-                    command.Execute("INSERT INTO capture_read_failures(run_id,observed_at_utc_ms,error,scope) VALUES($p0,$p1,$p2,$p3)",
-                        run, entry.ObservedAtUtcMs, entry.Data.ValueKind == JsonValueKind.String
-                            ? entry.Data.GetString() : throw new InvalidDataException("invalid browser read failure"), entry.Scope);
+                    round.SuppressConfirm();
+                    return new Reply(Sequence: entry.Sequence, Rejected: true);
                 }
-                else
+                if (entry.Sequence > progress.Sequence)
                 {
-                    switch (entry.Scope)
+                    var resumed = snapshot && timeoutStarted.HasValue && entry.ObservedAtUtcMs >= timeoutStarted.Value;
+                    if (resumed)
+                    {
+                        CloseTimeout(round, entry.ObservedAtUtcMs, recovered: true);
+                        clearsTimeout = true;
+                    }
+                    var change = new Observation(round, profile, entry, resumed);
+                    if (entry.Kind == "read_failed")
+                        round.WriteCoverage(entry.Scope, "read", change.Time, change.Time, "read_failed",
+                            entry.Data.ValueKind == JsonValueKind.String ? entry.Data.GetString() : throw new InvalidDataException("invalid browser read failure"));
+                    else switch (entry.Scope)
                     {
                         case "tabs": TabDatabase.Capture(change); break;
                         case "bookmarks": BookmarkDatabase.Capture(change); break;
                         case "downloads": DownloadDatabase.Capture(change); break;
                         case "history": HistoryDatabase.Capture(change); break;
                     }
+                    Confirm(round, entry.Sequence, progress);
                 }
-                ConfirmDelivery(command, entry.Sequence);
-            }
-            if (entry.Kind != "read_failed")
-                command.Execute("UPDATE capture_runs SET confirmed_until_utc_ms=$p0 WHERE run_id=$p1", now, run);
-            return new Reply(Sequence: entry.Sequence, History: entry is { Scope: "history", Kind: "range" }
-                ? HistoryDatabase.Next(command, profile, now) : null);
-        }, confirm: false, failureScope: entry.Scope);
-
-        return reply;
+                else if (snapshot && timeoutStarted.HasValue)
+                {
+                    // An acknowledged snapshot predates the outage and cannot restore current state.
+                    snapshot = false;
+                }
+                if (snapshot && timeoutStarted.HasValue && !clearsTimeout)
+                {
+                    // A backlogged snapshot sampled before timeoutStarted cannot prove recovery.
+                    snapshot = false;
+                }
+                return new Reply(Sequence: entry.Sequence, History: entry is { Scope: "history", Kind: "range" }
+                    ? HistoryDatabase.Next(round, profile, now) : null);
+            }, observedThrough: now, confirm: entry.Kind != "read_failed", failureScope: entry.Scope);
+            polledTabs = snapshot && !reply.Rejected;
+            if (clearsTimeout) timeoutStarted = null;
+            return reply;
+        }
+        catch (Exception error) when (error is InvalidDataException or JsonException or FormatException or OverflowException)
+        {
+            if (payload.Field("sequence") is not { ValueKind: JsonValueKind.Number } number ||
+                !number.TryGetInt64(out var sequence) || sequence <= 0) throw;
+            var scope = payload.Text("scope");
+            if (scope is not ("tabs" or "bookmarks" or "downloads" or "history")) scope = "browser";
+            var observedAt = payload.Field("observedAtUtcMs");
+            var at = observedAt.ValueKind == JsonValueKind.Number && observedAt.TryGetInt64(out var stamp) && stamp > 0 ? stamp : now;
+            return writer.Run(round =>
+            {
+                var progress = Progress(round);
+                if (sequence <= progress.Sequence) return new Reply(Sequence: sequence, Rejected: progress.Rejected.Contains(sequence));
+                round.WriteEvent("rejected_delivery", at, new Dictionary<string, object?> { ["profile_id"] = profile, ["queue_id"] = queue,
+                    ["sequence"] = sequence, ["scope"] = scope, ["payload_json"] = payload.GetRawText(), ["error"] = error.Message });
+                round.WriteCoverage(scope, "delivery", at, at, "delivery_rejected", error.Message);
+                progress.Rejected.Add(sequence);
+                Confirm(round, sequence, progress);
+                return new Reply(Sequence: sequence, Rejected: true);
+            }, confirm: false);
+        }
     }
 
-    private void ConfirmDelivery(SqliteCommand command, long sequence) =>
-        command.Execute("""
-            INSERT INTO _browser_deliveries VALUES($p0,$p1,$p2)
-            ON CONFLICT(profile_id,queue_id) DO UPDATE SET sequence=MAX(sequence,excluded.sequence)
-            """, profile, queue, sequence);
-
     internal Reply PollHistory(long now) =>
-        writer.Run((command, _) => new Reply(History: HistoryDatabase.Next(command, profile, now)), confirm: false, deferred: true);
+        writer.Run(r => new Reply(History: HistoryDatabase.Next(r, profile, now)), confirm: false);
 
-    internal void SnapshotTimeout(long started) => writer.Run((command, run) =>
-        command.Execute("""
-            INSERT INTO capture_channel_events(run_id,scope,mode,started_at_utc_ms,evidence)
-            VALUES($p0,'tabs','snapshot',$p1,'snapshot_timeout')
-            """, run, started), confirm: false);
+    internal void SnapshotTimeout(long started)
+    {
+        writer.Run(r => r.WriteChannel(started, "tabs", available: 0, mode: "snapshot", reason: "snapshot_timeout"), confirm: false);
+        timeoutStarted = started;
+    }
+
+    private long CloseTimeout(SegmentRound round, long at, bool recovered)
+    {
+        var start = timeoutStarted!.Value;
+        if (recovered) round.WriteChannel(at, "tabs", available: 1);
+        return round.WriteCoverage("tabs", "snapshot", start, Math.Max(start, at), "snapshot_timeout");
+    }
 
     internal void Stop(long now, Exception? error)
     {
         try
         {
-            writer.Run((command, run) => command.Execute("""
-                UPDATE capture_channel_events SET stopped_at_utc_ms=MAX(started_at_utc_ms,$p0)
-                WHERE run_id=$p1 AND evidence='snapshot_timeout' AND stopped_at_utc_ms IS NULL
-                """, now, run), confirm: false);
+            if (timeoutStarted.HasValue) writer.Run(r => CloseTimeout(r, now, false), confirm: false);
+            timeoutStarted = null;
         }
         finally { writer.Stop(error); }
     }
 
     public void Dispose() => writer.Dispose();
 
-    internal sealed class Observation(SqliteCommand command, long run, string profile, string queue, Delivery entry)
+    internal sealed class Observation(SegmentRound round, string profile, Delivery entry, bool resumed)
     {
-        internal SqliteCommand Command => command;
-        internal long Run => run;
+        internal SegmentRound Round => round;
         internal string Profile => profile;
         internal string Session { get; } = entry.BrowserSession.ToString();
-        internal string EventId => queue + ":" + entry.Sequence;
-        internal long Sequence => entry.Sequence;
         internal long Time => entry.ObservedAtUtcMs;
         internal string Kind => entry.Kind;
         internal JsonElement Data => entry.Data;
-        internal bool IsSnapshot => Kind == "snapshot";
+        private bool snapshotDiffers;
+        private long? obs;
 
-        // Scope progress is persisted separately from the last known values in the fact tables.
-        internal bool Snapshot(bool differs)
+        internal void Gone(string kind, string key)
         {
-            command.CommandText = """
-                SELECT run_id,observed_at_utc_ms,browser_session FROM _browser_snapshots
-                WHERE profile_id=$p0 AND scope=$p1
-                """;
-            command.Parameters.Clear();
-            command.Parameters.AddWithValue("$p0", profile);
-            command.Parameters.AddWithValue("$p1", entry.Scope);
-            (long Run, long Time, string Session)? previous = null;
-            using (var row = command.ExecuteReader())
-                if (row.Read()) previous = (row.GetInt64(0), row.GetInt64(1), row.GetString(2));
-
-            var reconciles = differs && previous is { } last && (entry.Scope != "tabs" || last.Session == Session);
-            var resumed = entry.Scope == "tabs" && command.Execute("""
-                UPDATE capture_channel_events SET stopped_at_utc_ms=MAX(started_at_utc_ms,$p0)
-                WHERE run_id=$p1 AND evidence='snapshot_timeout' AND stopped_at_utc_ms IS NULL
-                """, Time, run) > 0;
-            if (reconciles && !resumed)
-                Gap(entry.Scope, "snapshot", "reconciliation_changed", Math.Min(previous!.Value.Time, Time));
-            command.Execute("""
-                INSERT INTO _browser_snapshots VALUES($p0,$p1,$p2,$p3,$p4)
-                ON CONFLICT(profile_id,scope) DO UPDATE SET browser_session=excluded.browser_session,
-                    run_id=excluded.run_id, observed_at_utc_ms=excluded.observed_at_utc_ms
-                """, profile, entry.Scope, Session, run, Time);
-            return previous?.Run != run || previous?.Session != Session && entry.Scope == "tabs" || reconciles || resumed;
+            if (round.GetState(kind, key) == null) return;
+            var seq = round.WriteState(kind, key, "gone", Time, Kind, obsSeq: obs);
+            obs ??= seq;
         }
 
-        internal void Gap(string scope, string mode, string evidence, long from) =>
-            command.Execute("""
-                INSERT INTO capture_channel_events(run_id,scope,mode,started_at_utc_ms,stopped_at_utc_ms,evidence)
-                VALUES($p0,$p1,$p2,$p3,$p4,$p5)
-                """, run, scope, mode, from, Time, evidence);
+        internal void Patch(string kind, string key, SnapshotState item)
+        {
+            var old = round.GetState(kind, key);
+            var diff = Difference(old, item);
+            if (old != null && !Changed(diff)) return;
+            var seq = round.WriteState(kind, key, "set", Time, Kind, diff.Values, diff.Unknown, diff.Cleared, obsSeq: obs);
+            obs ??= seq;
+        }
+
+        internal void Reconcile(string kind, Dictionary<string, SnapshotState> items, string prefix, bool reuse, bool writeCoverage = true)
+        {
+            bool Scope(string key) => key.StartsWith(prefix, StringComparison.Ordinal);
+            var old = round.GetStates(kind, Scope);
+            snapshotDiffers |= old.Count != items.Count || items.Any(p =>
+                !old.TryGetValue(p.Key, out var state) || Changed(Difference(state, p.Value), kind == "bookmark" ? "last_used_at" : null));
+            obs = round.ReconcileSnapshot(kind, entry.Scope, Time, items, keyInScope: Scope, reuseAcrossRuns: reuse,
+                obsSeq: obs, writeCoverage: writeCoverage);
+        }
+
+        internal void FinishSnapshot()
+        {
+            var key = $"snapshot:{profile}:{entry.Scope}";
+            if (snapshotDiffers && !resumed && round.GetProgress(key) is string json)
+            {
+                var previous = JsonSerializer.Deserialize(json, BrowserJson.Default.SnapshotProgress)!;
+                if (entry.Scope != "tabs" || previous.BrowserSession == Session)
+                    round.WriteCoverage(entry.Scope, "snapshot", Math.Min(previous.At, Time), Time, "reconciliation_changed");
+            }
+            round.SetProgress(key, JsonSerializer.Serialize(new SnapshotProgress(Session, round.RunId, Time), BrowserJson.Default.SnapshotProgress));
+        }
+
+        internal static SnapshotState Fields(Dictionary<string, object?> fields, string[]? cleared = null) =>
+            new(fields, fields.Where(p => p.Value == null).Select(p => p.Key).ToArray(), cleared);
+
+        private static SnapshotState Difference(SegmentState? old, SnapshotState item) => new(
+            item.Values.Where(p => p.Value != null && !Equals(old?.Values.GetValueOrDefault(p.Key), p.Value)).ToDictionary(),
+            item.Unknown?.Where(f => old?.Unknown.Contains(f) != true).ToArray(),
+            item.Cleared?.Where(f => old == null || !old.Values.TryGetValue(f, out var v) || v != null).ToArray());
+
+        private static bool Changed(SnapshotState diff, string? ignore = null) =>
+            diff.Values.Keys.Any(k => k != ignore) || diff.Unknown?.Any(k => k != ignore) == true ||
+            diff.Cleared?.Any(k => k != ignore) == true;
     }
 }
 

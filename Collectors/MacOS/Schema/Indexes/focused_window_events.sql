@@ -1,1 +1,0 @@
-CREATE INDEX focused_window_events_by_time ON focused_window_events(observed_at_utc_ms);

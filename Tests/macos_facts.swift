@@ -40,4 +40,10 @@ try db.appendInputBatch([
     InputObservation(token: key, observedAt: observationTime,
                      event: .keyboardPress(KeyboardPress(keyCode: 42, modifiersAtPress: 131072, releasedAt: nil))),
 ])
+for (kind, offset, x, y) in [("button_down", 5.6, 10.0, 20.0), ("button_up", 5.7, 30.0, 40.0)] {
+    let at = now.addingTimeInterval(offset)
+    let token = try db.reserveInput(at: at)
+    try db.appendInputBatch([InputObservation(token: token, observedAt: at,
+        event: .mouse(kind: kind, xPoints: x, yPoints: y, button: 1))])
+}
 try db.flush(at: now.addingTimeInterval(6), stopped: true)

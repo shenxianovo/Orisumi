@@ -1,206 +1,277 @@
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
-using Orisumi.Capture.Storage;
+using Orisumi.Capture.Segments;
 
 namespace Orisumi.Collectors.MacOS;
 
-// One instance per helper stream. A failed batch ends the run because Swift has advanced
-// its comparison state. Local handles never cross runs.
 internal sealed class MacOSObservations
 {
-    private readonly Dictionary<long, long> pendingInput = new();
-    private readonly Dictionary<string, string> cameras = new();
+    private readonly Dictionary<long, long> pendingInput = [];
+    private readonly Dictionary<long, (long At, double X, double Y, long Epoch)> mouseDown = [];
+    private readonly Dictionary<string, string> cameras = [];
+    private readonly Dictionary<string, Dictionary<string, object?>> processMeta = [];
+    private readonly HashSet<string> unavailableChannels = [];
     private string? focus;
-    private long sequence;
+    private long windowSequence;
+    private long inputEpoch;
+    private bool started;
 
-    internal void Write(SqliteCommand command, long run, JsonElement batch)
+    internal void Write(SegmentRound round, JsonElement batch)
     {
-        foreach (var observation in batch.EnumerateArray())
-            WriteEvent(command, run, observation);
-    }
+        var items = batch.EnumerateArray().ToArray();
+        if (items.Length == 0) return;
 
-    internal void Finish()
-    {
-        if (pendingInput.Count != 0)
-            throw new InvalidDataException("macOS observer stopped with incomplete input events");
-    }
-
-    private void WriteEvent(SqliteCommand command, long run, JsonElement e)
-    {
-        string? Text(string key) => e.GetProperty(key).GetString();
-        long? Number(string key)
+        // Swift emits recovery snapshots (applications/media) immediately before channel(available=true) in the
+        // same batch. Emit those recovery channel transitions first so the recovery baseline is not masked.
+        var promotedChannels = new HashSet<int>();
+        var seenUnavailable = new HashSet<string>(unavailableChannels, StringComparer.Ordinal);
+        var promotedThisBatch = new Dictionary<int, List<int>>(); // targetEventIndex -> channelEventIndices to emit first
+        for (var i = 0; i < items.Length; i++)
         {
-            var value = e.GetProperty(key);
-            return value.ValueKind == JsonValueKind.Null ? null : value.GetInt64();
+            var item = items[i];
+            if (item.GetProperty("type").GetString() != "channel") continue;
+            var ch = item.GetProperty("channel").GetString()!;
+            var avail = item.GetProperty("available").ValueKind != JsonValueKind.Null && item.GetProperty("available").GetBoolean();
+            if (!avail) { seenUnavailable.Add(ch); continue; }
+            if (!seenUnavailable.Remove(ch)) continue;
+            // Find the first observation in this batch after any earlier available=0 for `ch` that writes a field of `ch`.
+            var earliest = -1;
+            for (var j = i - 1; j >= 0; j--)
+            {
+                var prev = items[j];
+                var pt = prev.GetProperty("type").GetString();
+                if (pt == "channel" && prev.GetProperty("channel").GetString() == ch) break;
+                if (BelongsToChannel(prev, ch)) earliest = j;
+            }
+            if (earliest >= 0)
+            {
+                promotedChannels.Add(i);
+                if (!promotedThisBatch.TryGetValue(earliest, out var list)) promotedThisBatch[earliest] = list = [];
+                list.Add(i);
+            }
         }
-        bool? Flag(string key) => Boolean(e.GetProperty(key));
-        string? Id(string key) => Text(key) is { } handle ? $"{run}:{handle}" : null;
 
-        var at = Number("at")!.Value;
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (!started)
+            {
+                var firstAt = items[i].GetProperty("at").GetInt64();
+                foreach (var table in new[] { "window", "focus", "process", "audio_session", "camera" })
+                    foreach (var key in round.GetStates(table).Keys)
+                        round.WriteState(table, key, "gone", firstAt, "interrupted");
+                started = true;
+            }
+            if (promotedThisBatch.TryGetValue(i, out var ready))
+                foreach (var chIndex in ready) Observe(round, items[chIndex]);
+            if (promotedChannels.Contains(i)) continue;
+            Observe(round, items[i]);
+        }
+    }
+
+    internal void Finish(SegmentRound round, long through)
+    {
+        if (pendingInput.Count != 0) throw new InvalidDataException("macOS observer stopped with incomplete input events");
+        FlushMouse(round);
+        if (focus != null)
+        {
+            round.WriteState("window", focus, "gone", through, "stopped");
+            round.WriteState("focus", "", "gone", through, "stopped");
+            focus = null;
+        }
+    }
+
+    private static bool BelongsToChannel(JsonElement e, string channel) => (e.GetProperty("type").GetString(), channel) switch
+    {
+        ("application" or "policy", "applications") => true,
+        ("workspace", "applications") => e.TryGetProperty("kind", out var k) && k.GetString() is "snapshot" or "activated",
+        ("media_presence", "camera") => e.GetProperty("media").GetString() == "camera_device",
+        ("media_presence", "microphone" or "audio_output") => e.GetProperty("media").GetString() == "audio_process" &&
+            e.TryGetProperty("values", out var v) && v.ValueKind == JsonValueKind.Object && v.TryGetProperty(channel, out _),
+        ("media_state", _) => e.GetProperty("channel").GetString() == channel,
+        _ => false
+    };
+
+    private void Observe(SegmentRound round, JsonElement e)
+    {
+        string? Text(string name) => e.GetProperty(name).GetString();
+        long? Number(string name) => e.GetProperty(name) is { ValueKind: JsonValueKind.Number } n ? n.GetInt64() : null;
+        bool? Flag(string name) => e.GetProperty(name) is { ValueKind: JsonValueKind.Null } ? null : e.GetProperty(name).GetBoolean();
+        string? Id(string name) => Text(name) is { } handle ? $"{round.RunId}:{handle}" : null;
+        var at = e.GetProperty("at").GetInt64();
         var type = Text("type");
+        var kind = e.TryGetProperty("kind", out var k) ? k.GetString() : type;
+        long? obs = null;
+        void Set(string table, string key, Dictionary<string, object?> values)
+        {
+            var seq = round.WriteState(table, key, "set", at, kind, values,
+                values.Where(p => p.Value == null).Select(p => p.Key), obsSeq: obs);
+            obs ??= seq;
+        }
+        void EndFocus()
+        {
+            if (focus != null) obs = round.WriteState("window", focus, "gone", at, kind);
+            focus = null;
+        }
+        long tokenEpoch = inputEpoch;
+        if (type is "keyboard" or "mouse" && !pendingInput.Remove(e.GetProperty("input").GetInt64(), out tokenEpoch))
+            throw new InvalidDataException("macOS input event has no start");
+
         switch (type)
         {
             case "process":
-                command.Execute("INSERT INTO process_instances VALUES($p0,$p1,$p2,$p3,$p4,$p5)",
-                    Id("instance"), run, Number("pid"), Text("bundle"), Text("name"), Number("launched"));
-                return;
-            case "read_failure":
-                command.Execute("INSERT INTO capture_read_failures(run_id,observed_at_utc_ms,error,scope) VALUES($p0,$p1,$p2,$p3)",
-                    run, at, Text("error"), Text("scope"));
-                return;
-            case "audio_link":
-                command.Execute("""
-                    UPDATE audio_process_instances SET process_instance_id=$p0
-                    WHERE audio_process_instance_id=$p1 AND process_instance_id IS NULL
-                    """, Id("application"), Id("instance"));
-                return;
-            case "camera_reset":
-                cameras.Clear();
-                return;
-            case "input_start":
-                pendingInput.Add(Number("input")!.Value, ++sequence);
-                return;
-        }
-
-        // A press is completed on release; keep the sequence assigned when it started.
-        var order = type is "keyboard" or "mouse" ? TakeInput(Number("input")!.Value) : ++sequence;
-        void Insert(string table, params object?[] fields) => WriteRow(command, table, run, order, at, fields);
-
-        switch (type)
-        {
+                var processKey = Id("instance")!;
+                var meta = new Dictionary<string, object?> { ["pid"] = Number("pid"), ["app_id"] = Text("bundle"),
+                    ["app_name"] = Text("name"), ["launched_at"] = Number("launched") };
+                processMeta[processKey] = meta;
+                Set("process", processKey, meta);
+                break;
+            case "application" when kind == "disappeared":
+                var goneProcess = Id("instance")!;
+                round.WriteState("process", goneProcess, "gone", at, kind);
+                processMeta.Remove(goneProcess);
+                break;
+            case "application" or "policy":
+                var appKey = Id("instance")!;
+                Dictionary<string, object?> appFields;
+                if (round.GetState("process", appKey) == null && processMeta.TryGetValue(appKey, out var saved))
+                    appFields = new Dictionary<string, object?>(saved) { ["policy"] = Text("policy") };
+                else
+                    appFields = new Dictionary<string, object?> { ["policy"] = Text("policy") };
+                Set("process", appKey, appFields);
+                break;
             case "workspace":
-                var kind = Text("kind");
                 switch (kind)
                 {
-                    case "snapshot" or "activated":
-                        var app = Id("instance");
-                        Insert("foreground_app_events", kind, app is not null, app);
-                        break;
-                    case "sleep" or "wake":
-                        Insert("system_sleep_events", kind);
-                        break;
-                    case "session_active" or "session_inactive":
-                        Insert("user_session_events", kind);
-                        break;
-                    default: throw new InvalidDataException($"Unknown macOS workspace event: {kind}");
+                    case "snapshot" or "activated": Set("focus", "", new() { ["process"] = Id("instance") ?? "" }); break;
+                    case "sleep" or "wake": Set("system", "", new() { ["asleep"] = kind == "sleep" }); break;
+                    case "session_active" or "session_inactive": Set("system", "", new() { ["user_active"] = kind == "session_active" }); break;
+                    default: throw new InvalidDataException($"Unknown workspace event: {kind}");
                 }
                 break;
-            case "screen_lock":
-                Insert("screen_lock_events", Text("kind"), Flag("value"));
-                break;
-            case "display_sleep":
-                Insert("display_sleep_events", Text("kind"), Flag("value"));
-                break;
-            case "application":
-                var instance = Id("instance");
-                Insert("running_app_observations", Text("kind"), instance);
-                if (Text("kind") != "disappeared")
-                    Insert("application_activation_policy_observations", instance, Text("policy"));
-                break;
-            case "policy":
-                Insert("application_activation_policy_observations", Id("instance"), Text("policy"));
-                break;
-            case "window":
-                var windowKind = Text("kind");
-                if (windowKind != "title_changed")
-                {
-                    var hasWindow = Flag("hasWindow");
-                    focus = hasWindow == true ? $"{run}:{order}" : null;
-                    if (focus is not null)
-                        command.Execute("INSERT INTO window_focus_instances VALUES($p0,$p1,$p2)", focus, run, Id("instance"));
-                    Insert("focused_window_events", windowKind, hasWindow, focus);
-                }
-                if (focus is not null)
-                    Insert("window_title_observations", focus, Text("title"));
-                break;
-            case "channel":
-                Insert("capture_channel_events", Text("channel"), Flag("available"), Text("reason"));
-                break;
-            case "method":
-                Insert("capture_method_events", Text("channel"), Text("mode"));
-                break;
-            case "permission":
-                Insert("capture_permission_events", Text("permission"), Text("kind"));
-                break;
-            case "clock":
-                Insert("clock_events", Text("kind"), Number("monotonic"));
-                break;
-            case "time_zone":
-                Insert("time_zone_events", Text("zone"));
+            case "screen_lock" or "display_sleep":
+                Set("system", "", new() { [type == "screen_lock" ? "locked" : "display_asleep"] = Flag("value") });
                 break;
             case "afk":
-                Insert("afk_events", Text("kind"), Text("state"), Number("idle"));
+                Set("system", "", new() { ["afk_state"] = Text("state"), ["idle_ms"] = Number("idle") });
+                break;
+            case "time_zone":
+                var zone = Text("zone");
+                var fields = new Dictionary<string, object?> { ["time_zone"] = zone };
+                if (zone != null) fields["tz_kind"] = "iana";
+                Set("system", "", fields);
+                break;
+            case "window" when kind == "title_changed":
+                if (focus != null) Set("window", focus, new() { ["title"] = Text("title") });
+                break;
+            case "window":
+                EndFocus();
+                var hasWindow = Flag("hasWindow");
+                if (hasWindow == true)
+                {
+                    focus = $"{round.RunId}:{++windowSequence}";
+                    Set("window", focus, new() { ["process"] = Id("instance") ?? "", ["title"] = Text("title") });
+                }
+                Set("focus", "", new() { ["window"] = hasWindow == false ? "" : focus });
+                break;
+            case "channel":
+                var channel = Text("channel")!;
+                var available = Flag("available") == true;
+                if (available) unavailableChannels.Remove(channel);
+                else unavailableChannels.Add(channel);
+                round.WriteChannel(at, channel, available ? 1 : 0, reason: Text("reason"));
+                if (!available && channel == "input")
+                {
+                    FlushMouse(round);
+                    inputEpoch++;
+                }
+                if (!available && channel == "windows") EndFocus();
+                if (!available && channel == "applications")
+                    foreach (var key in round.GetStates("process").Keys)
+                        round.WriteState("process", key, "gone", at, Text("reason") ?? "interrupted");
+                if (!available && channel is "microphone" or "audio_output" && Text("reason") != "listener_unavailable")
+                    foreach (var key in round.GetStates("audio_session").Keys)
+                        round.WriteState("audio_session", key, "gone", at, Text("reason") ?? "interrupted");
+                break;
+            case "method": round.WriteChannel(at, Text("channel")!, mode: Text("mode")); break;
+            case "permission": round.WriteCoverage(Text("permission")!, "permission", at, at, kind!); break;
+            case "read_failure": round.WriteCoverage(Text("scope") ?? "macos", "read", at, at, "read_failed", Text("error")); break;
+            case "clock":
+                round.WriteEvent("clock", at, new Dictionary<string, object?> { ["event_kind"] = kind, ["monotonic_ns"] = Number("monotonic") });
+                break;
+            case "input_start":
+                if (!pendingInput.TryAdd(e.GetProperty("input").GetInt64(), inputEpoch)) throw new InvalidDataException("duplicate input start");
                 break;
             case "keyboard":
-                command.Execute("""
-                    INSERT INTO keyboard_presses(run_id,run_sequence,pressed_at_utc_ms,released_at_utc_ms,key_code,modifiers_at_press)
-                    VALUES($p0,$p1,$p2,$p3,$p4,$p5)
-                    """, run, order, at, e.TryGetProperty("released", out _) ? Number("released") : null, Number("key"), Number("modifiers"));
+                round.WriteEvent("key_press", at, new Dictionary<string, object?> { ["code"] = Number("key"), ["mods"] = Number("modifiers"),
+                    ["held_ms"] = e.TryGetProperty("released", out _) && Number("released") is long r ? Math.Max(0, r - at) : null }, eventAtUtcMs: at);
                 break;
             case "mouse":
-                Insert("mouse_button_events", Text("kind"), e.GetProperty("x").GetDouble(), e.GetProperty("y").GetDouble(), Number("button"));
+                var button = e.GetProperty("button").GetInt64();
+                var x = e.GetProperty("x").GetDouble();
+                var y = e.GetProperty("y").GetDouble();
+                if (mouseDown.Remove(button, out var down))
+                    WriteMouse(round, button, down, kind == "button_up" && down.Epoch == tokenEpoch ? (at, x, y) : null);
+                if (kind == "button_down")
+                {
+                    // A button_down buffered from before an input interruption must not pair with a post-recovery up.
+                    if (tokenEpoch != inputEpoch) WriteMouse(round, button, (at, x, y, tokenEpoch), null);
+                    else mouseDown.Add(button, (at, x, y, tokenEpoch));
+                }
+                break;
+            case "audio_link":
+                round.WriteState("audio_session", Id("instance")!, "set", at, "link",
+                    new Dictionary<string, object?> { ["process"] = Id("application") });
+                break;
+            case "camera_reset":
+                foreach (var key in round.GetStates("camera").Keys)
+                    round.WriteState("camera", key, "gone", at, "camera_reset");
+                cameras.Clear();
                 break;
             case "media_presence":
-                var media = Text("media");
+                var camera = Text("media") switch
+                {
+                    "camera_device" => true, "audio_process" => false,
+                    var other => throw new InvalidDataException($"Unknown media type: {other}")
+                };
                 var handle = Id("instance")!;
-                var presence = Text("kind");
-                var objectId = Number("object");
-                if (media == "camera_device")
+                var table = camera ? "camera" : "audio_session";
+                if (kind == "disappeared")
                 {
-                    if (presence != "disappeared")
-                    {
-                        cameras[handle] = (string)command.Scalar("""
-                            INSERT INTO camera_devices VALUES($p0,$p1,$p2)
-                            ON CONFLICT(device_uid) DO UPDATE SET device_name=COALESCE(camera_devices.device_name,excluded.device_name)
-                            RETURNING camera_device_id
-                            """, handle, Text("uid"), Text("name"))!;
-                    }
-                    Insert("camera_device_presence_events", cameras[handle], presence, objectId);
+                    round.WriteState(table, camera ? cameras[handle] : handle, "gone", at, kind);
+                    if (camera) cameras.Remove(handle);
+                    break;
                 }
-                else if (media == "audio_process")
-                {
-                    if (presence != "disappeared")
-                        command.Execute("INSERT INTO audio_process_instances VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6)",
-                            handle, run, objectId, Number("pid"), Text("bundle"), Id("application"), Text("path"));
-                    Insert("audio_process_presence_events", handle, presence);
-                }
-                else throw new InvalidDataException($"Unknown macOS media type: {media}");
-
-                foreach (var state in e.GetProperty("values").EnumerateObject())
-                    WriteMediaState(command, run, order, at, state.Name, handle, Boolean(state.Value));
-                if (media == "camera_device" && presence == "disappeared") cameras.Remove(handle);
+                var mediaFields = camera
+                    ? new Dictionary<string, object?> { ["uid"] = Text("uid"), ["object_id"] = Number("object"), ["name"] = Text("name") }
+                    : new Dictionary<string, object?> { ["direction"] = "both", ["object_id"] = Number("object"), ["pid"] = Number("pid"),
+                        ["app_id"] = Text("bundle"), ["process"] = Id("application") ?? "", ["executable_path"] = Text("path") };
+                if (camera) cameras[handle] = Text("uid") is { Length: > 0 } uid ? uid : handle;
+                foreach (var p in e.GetProperty("values").EnumerateObject())
+                    mediaFields[MediaField(p.Name)] = p.Value.ValueKind == JsonValueKind.Null ? null : p.Value.GetBoolean();
+                Set(table, camera ? cameras[handle] : handle, mediaFields);
                 break;
             case "media_state":
-                WriteMediaState(command, run, order, at, Text("channel"), Id("instance")!, Flag("value"));
+                var ch = Text("channel")!;
+                var id = Id("instance")!;
+                Set(ch == "camera" ? "camera" : "audio_session", ch == "camera" ? cameras[id] : id,
+                    new() { [MediaField(ch)] = Flag("value") });
                 break;
             default: throw new InvalidDataException($"Unknown macOS observation: {type}");
         }
     }
 
-    private long TakeInput(long token)
+    private static string MediaField(string channel) => channel switch
     {
-        if (!pendingInput.Remove(token, out var order))
-            throw new InvalidDataException($"macOS input event {token} has no start");
-        return order;
+        "camera" => "running", "microphone" => "input_active", "audio_output" => "output_active",
+        _ => throw new InvalidDataException($"Unknown media channel: {channel}")
+    };
+
+    private void FlushMouse(SegmentRound round)
+    {
+        foreach (var (button, down) in mouseDown) WriteMouse(round, button, down, null);
+        mouseDown.Clear();
     }
 
-    private void WriteMediaState(SqliteCommand command, long run, long order, long at, string? channel, string id, bool? value)
-    {
-        var table = channel switch
-        {
-            "microphone" => "audio_input_observations",
-            "audio_output" => "audio_output_observations",
-            "camera" => "camera_running_observations",
-            _ => throw new InvalidDataException($"Unknown macOS media channel: {channel}"),
-        };
-        WriteRow(command, table, run, order, at, channel == "camera" ? cameras[id] : id, value);
-    }
-
-    private static bool? Boolean(JsonElement value) => value.ValueKind == JsonValueKind.Null ? null : value.GetBoolean();
-
-    private static void WriteRow(SqliteCommand command, string table, long run, long order, long at, params object?[] fields)
-    {
-        object?[] values = [run, order, at, .. fields];
-        command.InsertRow(table, values);
-    }
+    private static void WriteMouse(SegmentRound round, long button, (long At, double X, double Y, long Epoch) down, (long At, double X, double Y)? up) =>
+        round.WriteEvent("mouse_press", down.At, new Dictionary<string, object?> { ["button"] = button, ["x"] = down.X, ["y"] = down.Y,
+            ["held_ms"] = up is { } release ? Math.Max(0, release.At - down.At) : null, ["up_x"] = up?.X, ["up_y"] = up?.Y }, eventAtUtcMs: down.At);
 }

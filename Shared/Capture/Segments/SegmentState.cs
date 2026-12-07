@@ -13,6 +13,15 @@ public sealed record SegmentState(long Run, long At, IReadOnlyDictionary<string,
 
 internal static class StatePatch
 {
+    internal static SegmentState Clone(SegmentState state)
+    {
+        if (!state.Values.Values.Any(v => v is byte[])) return state;
+        var values = new Dictionary<string, object?>(state.Values.Count);
+        foreach (var (name, value) in state.Values)
+            values[name] = value is byte[] bytes ? (byte[])bytes.Clone() : value;
+        return state with { Values = values };
+    }
+
     internal static SegmentState Apply(SegmentState? previous, long run, long at, long seq, IReadOnlyDictionary<string, object?> values,
         IEnumerable<string> unknown, IEnumerable<string> cleared)
     {

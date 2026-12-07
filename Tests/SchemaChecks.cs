@@ -9,6 +9,8 @@ using System.Xml.Linq;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Storage;
+using Orisumi.Capture.Segments;
+using Orisumi.Capture.Schemas;
 using Orisumi.Cli;
 using Orisumi.Core;
 
@@ -54,6 +56,19 @@ try
         Check(solution.Count(path => path == $"Collectors/{project}/{prefix}{project}.csproj") == 1,
             project + " appears in Orisumi.slnx once");
         var name = source.ToLowerInvariant();
+        var segmented = name is "browser" or "macos" or "windows";
+        if (segmented)
+        {
+            Check(!Directory.Exists(Path.Combine(root, "Collectors", project, "Schema")), project + " legacy schema directory");
+            var schema = name == "browser" ? BrowserSchema.Schema : DesktopSchema.For(name);
+            using var writer = new SegmentStreamWriter(temporary.FullName, schema, "schema-check");
+            writer.Stop();
+            var check = SegmentChecker.Check(writer.CurrentPath);
+            Check(check.Valid && check.Segment is { Category: "facts" } segment && segment.Source == name &&
+                segment.SchemaHash == schema.SchemaHash, $"{name} segment: {string.Join(", ", check.Errors)}");
+            using var db = Open(writer.CurrentPath);
+            Check(Number(db, "SELECT count(*) FROM _kinds") == (name == "browser" ? 8 : 10), name + " fact kinds");
+        }
         if (!Platforms.Runs(name, Platforms.CurrentRid)) continue;
         var projectDirectory = Path.Combine(root, "Collectors", project) + Path.DirectorySeparatorChar;
         var program = programs.Single(program => program.Path.StartsWith(projectDirectory, StringComparison.Ordinal));
@@ -61,6 +76,14 @@ try
         if (expectedArguments.TryGetValue(name, out var arguments))
             Check(program.Description.Arguments!.SequenceEqual(arguments), project + " describe arguments");
         await DescriptionShape(program.Path, "arguments", "name", "version");
+        var assembly = Assembly.LoadFrom(program.Path);
+        Check(program.Description.Version == assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion &&
+            System.Text.RegularExpressions.Regex.IsMatch(program.Description.Version, @"^0\.1\.0\+[0-9a-f]{40}$"),
+            source + " describe reports the informational version with commit");
+        Console.WriteLine($"PASS: describe {name} {program.Description.Version} [{string.Join(", ", program.Description.Arguments!)}]");
+        Check(assembly.GetReferencedAssemblies().Any(reference => reference.Name == "ZstdSharp") == (source == "Codex"),
+            source + " Zstandard assembly dependency");
+        if (segmented) continue;
         // Each database has the shared Shared/Capture/Schema tables; loaders order both sets by file name.
         string[] schemas = [
             Path.Combine(root, "Collectors", project, "Schema"),
@@ -73,18 +96,10 @@ try
                 Execute(expected, File.ReadAllText(file).ReplaceLineEndings("\n").Replace("'{platform}'", $"'{Platforms.Current}'", StringComparison.Ordinal));
         Check(TextRows(expected, "SELECT name FROM pragma_table_info('capture_coverage') ORDER BY cid").Take(coverageColumns.Length)
             .SequenceEqual(coverageColumns), source + " capture_coverage columns");
-        var assembly = Assembly.LoadFrom(program.Path);
-        Check(program.Description.Version == assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion &&
-            System.Text.RegularExpressions.Regex.IsMatch(program.Description.Version, @"^0\.1\.0\+[0-9a-f]{40}$"),
-            source + " describe reports the informational version with commit");
-        Console.WriteLine($"PASS: describe {name} {program.Description.Version} [{string.Join(", ", program.Description.Arguments!)}]");
-        Check(assembly.GetReferencedAssemblies().Any(reference => reference.Name == "ZstdSharp") == (source == "Codex"),
-            source + " Zstandard assembly dependency");
         Check(TextRows(expected, "SELECT name FROM pragma_table_info('capture_coverage')")
             .Contains("confirmed_until_utc_ms"), source + " capture_coverage includes run confirmation");
         foreach (var view in TextRows(expected, "SELECT name FROM sqlite_schema WHERE type='view'"))
             Execute(expected, $"SELECT * FROM \"{view}\" LIMIT 0");
-        if (name == "browser") SchemaUpgrade(temporary.FullName, assembly, expected);
 
         var ensureCreated = (SqliteConnection connection, string id, string platform, string? hardware) =>
             SqliteSchema.EnsureCreated(connection, assembly, id, platform, hardware);
@@ -123,125 +138,6 @@ try
     }
 }
 finally { temporary.Delete(recursive: true); }
-
-static void SchemaUpgrade(string temporary, Assembly assembly, SqliteConnection expected)
-{
-    var collector = new Orisumi.Capture.Hosting.Collector("browser", assembly);
-    var expectedObjects = TextRows(expected, "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND tbl_name <> 'capture_read_failures' ORDER BY rowid");
-    const string columns = """
-        SELECT t.name || ':' || quote(c.name) || ':' || quote(c.type) || ':' || c."notnull" || ':' || quote(c.dflt_value) || ':' || c.pk
-        FROM sqlite_schema AS t, pragma_table_info(t.name) AS c
-        WHERE t.type='table' AND t.name <> 'local_data' ORDER BY t.name,c.cid
-        """;
-    const string queries = """
-        SELECT sql FROM sqlite_schema WHERE type IN ('index','view') AND sql IS NOT NULL ORDER BY type,name
-        """;
-    var upgrade = Instance.Create(Path.Combine(temporary, "upgrade"), "dev").Store;
-    var (path, id, _, _, _) = upgrade.WritableDatabase(collector.Source);
-    using (var old = Open(path))
-    {
-        PrepareOld(old, sql => sql.Replace("    collector_version TEXT,\n", "", StringComparison.Ordinal)
-            .Replace(",\n    machine_guid TEXT", "", StringComparison.Ordinal)
-            .Replace(",\n    user_sid TEXT", "", StringComparison.Ordinal));
-        Execute(old, $"""
-            INSERT INTO host_observations(observation_id,observed_at_utc_ms,platform,store_path) VALUES(1,1,'{Platforms.Current}','test');
-            INSERT INTO capture_runs(started_at_utc_ms,host_observation_id) VALUES(42,1);
-            CREATE TABLE local_data(value TEXT UNIQUE);
-            INSERT INTO local_data VALUES('keep');
-            """);
-        using var identity = old.CreateCommand();
-        identity.Execute("INSERT INTO database_identity VALUES(1,$p0,1,$p1,NULL)", id, Platforms.Current);
-    }
-    using (var upgraded = CollectorDatabase.Open(upgrade.Root, collector))
-    {
-        Check(TextRows(upgraded, columns).SequenceEqual(TextRows(expected, columns)), "upgraded tables have the fresh schema's columns");
-        Check(TextRows(upgraded, queries).SequenceEqual(TextRows(expected, queries)), "upgraded views and named indexes match a fresh schema");
-        Check(Number(upgraded, "SELECT started_at_utc_ms FROM capture_runs WHERE collector_version IS NULL") == 42, "existing run survives the upgrade");
-        Check(TextRows(upgraded, "SELECT database_id || ':' || created_at_utc_ms FROM database_identity").SequenceEqual([$"{id}:1"]),
-            "existing database identity survives the upgrade");
-        Check(TextRows(upgraded, "SELECT value FROM local_data").SequenceEqual(["keep"]), "extra table survives the upgrade");
-        Check(Number(upgraded, "SELECT count(*) FROM sqlite_schema WHERE tbl_name='local_data' AND type='index'") == 1,
-            "SQLite auto-index survives the upgrade");
-    }
-    Check(upgrade.CurrentDatabase(collector.Source) == path && Path.GetFileNameWithoutExtension(path) == id, "upgrade keeps the current database");
-    using (var reopened = Open(path))
-    {
-        var schemaVersion = Number(reopened, "PRAGMA schema_version");
-        using var matching = CollectorDatabase.Open(upgrade.Root, collector);
-        Check(Number(matching, "PRAGMA schema_version") == schemaVersion, "upgraded schema is not written on reopen");
-    }
-    Console.WriteLine("PASS: additive upgrade preserves rows, identity and extra tables, replaces views and indexes, and is idempotent");
-
-    (string Before, string After, string[] Differences)[] refusals =
-    [
-        ("browser TEXT NOT NULL", "browser TEXT NOT NULL, removed TEXT", ["browser_runs.removed: column removed"]),
-        ("browser TEXT NOT NULL", "old_browser TEXT NOT NULL", ["browser_runs.old_browser: column removed", "browser_runs.browser: new NOT NULL column has no default"]),
-        ("browser TEXT NOT NULL", "browser INTEGER NOT NULL", ["browser_runs.browser: type changed"]),
-        ("browser TEXT NOT NULL", "browser TEXT", ["browser_runs.browser: notnull changed"]),
-        ("browser TEXT NOT NULL", "browser TEXT NOT NULL DEFAULT 'old'", ["browser_runs.browser: default changed"]),
-        ("INTEGER PRIMARY KEY REFERENCES", "INTEGER REFERENCES", ["browser_runs.run_id: pk changed"]),
-        ("    browser TEXT NOT NULL,\n", "", ["browser_runs.browser: new NOT NULL column has no default"]),
-        (" REFERENCES capture_runs(run_id)", "", ["browser_runs.run_id: column definition changed"]),
-        ("browser TEXT NOT NULL", "browser INTEGER DEFAULT 1", ["browser_runs.browser: type changed", "browser_runs.browser: notnull changed", "browser_runs.browser: default changed"]),
-        ("extension_version TEXT", "extension_version TEXT, CHECK(length(browser) > 0)", ["browser_runs: table constraints changed"]),
-        // The same columns in another order.
-        ("    profile_id TEXT NOT NULL,\n    browser_session TEXT NOT NULL,\n", "    browser_session TEXT NOT NULL,\n    profile_id TEXT NOT NULL,\n",
-            ["browser_runs: existing columns must keep their order, and new columns must come last"]),
-    ];
-    for (var i = 0; i < refusals.Length; i++)
-    {
-        var (before, after, differences) = refusals[i];
-        var instance = Instance.Create(Path.Combine(temporary, $"refuse-{i}"), i == 0 ? "prod" : "dev");
-        var (oldPath, _, _, _, _) = instance.Store.WritableDatabase(collector.Source);
-        using (var old = Open(oldPath))
-        {
-            PrepareOld(old, sql => sql.StartsWith("CREATE TABLE browser_runs ", StringComparison.Ordinal)
-                ? sql.Replace(before, after, StringComparison.Ordinal) : sql);
-            Execute(old, $"INSERT INTO database_identity VALUES(1,'00000000000000000000000000000001',1,'{Platforms.Current}',NULL,NULL)");
-        }
-        var original = File.ReadAllBytes(oldPath);
-        try
-        {
-            using var unexpected = CollectorDatabase.Open(instance.Store.Root, collector);
-            throw new Exception("accepted an incompatible schema: " + after);
-        }
-        catch (IOException error)
-        {
-            foreach (var difference in differences)
-                Check(error.Message.Contains(difference, StringComparison.Ordinal), "missing schema diagnostic: " + error.Message);
-            Check(error.Message.Contains("orisumi-dev reset", StringComparison.Ordinal) == (instance.Name == "dev"),
-                "only dev instances suggest reset");
-        }
-        Check(File.ReadAllBytes(oldPath).SequenceEqual(original), "refused schema leaves database bytes unchanged");
-    }
-    Console.WriteLine("PASS: incompatible table changes report each difference and leave the database unchanged");
-
-    // The release check runs the same comparison and then the upgrade, which refuses columns SQLite cannot add.
-    (string, string)[] released = [("Schema.Tables.t.sql", "CREATE TABLE t(a TEXT);")];
-    IReadOnlyList<string> Release(string sql) => SqliteSchema.Differences(released, [("Schema.Tables.t.sql", sql)]);
-    Check(Release("CREATE TABLE t(a TEXT, b TEXT); CREATE TABLE u(c TEXT);").Count == 0, "release accepts appended columns and tables");
-    Check(Release("CREATE TABLE t(a TEXT, b TEXT UNIQUE);") is [var unique] && unique.Contains("UNIQUE", StringComparison.Ordinal),
-        "release refuses a column ALTER TABLE cannot add: " + string.Join("; ", Release("CREATE TABLE t(a TEXT, b TEXT UNIQUE);")));
-    Check(Release("CREATE TABLE u(c TEXT);").SequenceEqual(["t: table removed"]), "release reports a removed table");
-    Console.WriteLine("PASS: the release check also runs the upgrade");
-
-    void PrepareOld(SqliteConnection old, Func<string, string> tableSql)
-    {
-        foreach (var sql in expectedObjects)
-        {
-            if (sql.StartsWith("CREATE INDEX visits_by_time ", StringComparison.Ordinal) ||
-                sql.StartsWith("CREATE INDEX browser_runs_by_profile ", StringComparison.Ordinal) ||
-                sql.StartsWith("CREATE VIEW capture_coverage ", StringComparison.Ordinal)) continue;
-            Execute(old, sql.StartsWith("CREATE TABLE ", StringComparison.Ordinal) ? tableSql(sql) : sql);
-        }
-        Execute(old, """
-            CREATE INDEX browser_runs_by_profile ON browser_runs(run_id);
-            CREATE INDEX obsolete_index ON browser_runs(browser_session);
-            CREATE VIEW capture_coverage AS SELECT value FROM missing_view_source;
-            CREATE VIEW obsolete_view AS SELECT 1;
-            """);
-    }
-}
 
 static async Task DescriptionShape(string executable, params string[] fields)
 {

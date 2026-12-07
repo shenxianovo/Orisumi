@@ -1,113 +1,78 @@
+#!/usr/bin/env dotnet
 #:project ../Collectors/Browser/Orisumi.Collectors.Browser.csproj
 #:include Fixtures/TerminationSignal.cs
 #:property AssemblyName=BrowserIntegrationChecks
 #:property PublishAot=false
-#:property JsonSerializerIsReflectionEnabledByDefault=true
 
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
-using System.Runtime.InteropServices;
+using System.Text.Json.Serialization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Orisumi.Collectors.Browser;
-using Orisumi.Capture.Storage;
+using Orisumi.Capture.Segments;
+using Orisumi.Capture.Schemas;
 using Orisumi.Core;
 
 if (args.Length > 1) throw new ArgumentException("Provide at most one Native AOT browser executable.");
 if (args.Length == 1) Fixture.Executable = Path.GetFullPath(args[0]);
 
-FocusQueryPlan();
 WriterFailure();
-WriterConnection();
 WriterCancellation();
 await ExtensionVersion();
-await UpgradePreviousBrowserSchema();
 await RejectedDelivery();
 await TabFocus();
 await Tabs();
 await BookmarksAndDownloads();
 await History();
+await HistoryRollover();
 await Timeout();
 await CorruptDatabase();
 await WebSockets();
 await Termination();
 Console.WriteLine("Browser capture integration checks passed.");
 
-static void FocusQueryPlan()
-{
-    using var fixture = new Fixture();
-    using var writer = new CaptureWriter(fixture.Store, BrowserDatabase.Collector);
-    using var db = fixture.Database();
-    using var query = db.CreateCommand();
-    query.CommandText = "EXPLAIN QUERY PLAN " + TabDatabase.LastWindowFocusSql;
-    query.Parameters.AddWithValue("$p0", "profile");
-    query.Parameters.AddWithValue("$p1", "session");
-    using var rows = query.ExecuteReader();
-    while (rows.Read())
-        if (rows.GetString(3).Contains("TEMP B-TREE", StringComparison.Ordinal))
-            throw new Exception("latest window focus sorts the whole session");
-}
-
 static void WriterFailure()
 {
     using var fixture = new Fixture();
-    using var writer = new CaptureWriter(fixture.Store, BrowserDatabase.Collector);
+    using var writer = new SegmentStreamWriter(fixture.Store, BrowserSchema.Schema, "fixture");
     using var db = fixture.Database();
     Execute(db, """
-        CREATE TRIGGER fail_diagnostic BEFORE INSERT ON capture_read_failures
+        CREATE TRIGGER fail_diagnostic BEFORE INSERT ON _coverage
         BEGIN SELECT RAISE(ABORT,'diagnostic write failed'); END
         """);
     try
     {
-        writer.Run((command, _) => command.Execute("INSERT INTO missing_source VALUES(1)"));
+        writer.Run(r => r.WriteEvent("visit", 1, new Dictionary<string, object?>()));
         throw new Exception("The failed round returned success");
     }
-    catch (IOException error) when (error.InnerException is SqliteException sqlite &&
-        sqlite.Message.Contains("no such table: missing_source")) { }
-    Equal(1L, writer.Run((command, _) => command.Scalar("SELECT 1")), "the next round can succeed");
-    Console.WriteLine("PASS: a failed diagnostic write preserves the original SQLite error and allows another round");
-}
-
-static void WriterConnection()
-{
-    using var fixture = new Fixture();
-    using var writer = new CaptureWriter(fixture.Store, BrowserDatabase.Collector);
-    writer.Run((command, _) => command.Execute("CREATE TEMP TABLE resident_marker(id); INSERT INTO resident_marker VALUES(1)"));
-    writer.Run((command, _) => command.Execute("CREATE TEMP TABLE round_marker(id)"), readOnlySources: []);
-    var count = writer.Run((command, _) => command.Scalar("SELECT COUNT(*) FROM resident_marker"));
-    Equal(1L, count, "ordinary rounds reuse the resident connection");
-    Equal(0L, writer.Run((command, _) => command.Scalar("SELECT COUNT(*) FROM sqlite_temp_schema WHERE name='round_marker'")),
-        "attachment rounds have their own connection");
-    Console.WriteLine("PASS: ordinary rounds reuse the resident connection and attachment rounds are isolated");
+    catch (SqliteException error) when (error.Message.Contains("NOT NULL constraint failed: visit.browser")) { }
+    Equal(null, writer.Run(r => r.GetProgress("marker")), "the next round can succeed");
+    Execute(db, "DROP TRIGGER fail_diagnostic");
 }
 
 static void WriterCancellation()
 {
     using var fixture = new Fixture();
-    using (var writer = new CaptureWriter(fixture.Store, BrowserDatabase.Collector))
-    using (var stop = new CancellationTokenSource())
+    using (var writer = new SegmentStreamWriter(fixture.Store, BrowserSchema.Schema, "fixture"))
     {
         try
         {
-            writer.Run<int>((command, run) =>
+            writer.Run<int>(r =>
             {
-                command.Execute("CREATE TABLE cancelled_work(value)");
-                stop.Cancel();
-                stop.Token.ThrowIfCancellationRequested();
-                return 0;
+                r.SetProgress("cancelled", "1");
+                throw new OperationCanceledException();
             });
-            throw new Exception("The cancelled round returned success");
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (OperationCanceledException) { }
     }
     using var db = fixture.Database();
-    Equal(0L, Value(db, "SELECT COUNT(*) FROM sqlite_schema WHERE name='cancelled_work'"), "cancelled work rolls back");
-    Equal(0L, Value(db, "SELECT COUNT(*) FROM capture_read_failures"), "shutdown is not a read failure");
-    Equal("completed", Value(db, "SELECT stop_reason FROM capture_runs"), "shutdown closes the run");
-    Console.WriteLine("PASS: cancellation rolls back the round and closes the run as completed without a read failure");
+    Equal(0L, Value(db, "SELECT count(*) FROM _progress"), "cancelled work rolls back");
+    Equal(0L, Value(db, "SELECT count(*) FROM _coverage"), "cancellation records no read failure");
+    Equal("completed", Value(db, "SELECT stop_reason FROM _runs"), "shutdown closes the run");
 }
 
 static async Task ExtensionVersion()
@@ -122,40 +87,15 @@ static async Task ExtensionVersion()
         Equal(reload, port.OpenReply["reload"]?.GetValue<bool>(), "open requests reload only for a known mismatch");
     }
     using var db = fixture.Database();
-    Equal(receiverVersion, Value(db, "SELECT extension_version FROM browser_runs WHERE run_id=1"), "matching version is recorded");
-    Equal(oldVersion, Value(db, "SELECT extension_version FROM browser_runs WHERE run_id=2"), "mismatched version is recorded");
-    Equal(null, Value(db, "SELECT extension_version FROM browser_runs WHERE run_id=3"), "unlabelled extension is recorded as unknown");
-    Equal(1L, Value(db, "SELECT COUNT(*) FROM capture_coverage WHERE evidence='extension_version_mismatch'"),
+    Equal(receiverVersion, Value(db, "SELECT json_extract(config_json,'$.extensionVersion') FROM _runs WHERE run=1"), "matching version is recorded");
+    Equal(oldVersion, Value(db, "SELECT json_extract(config_json,'$.extensionVersion') FROM _runs WHERE run=2"), "mismatched version is recorded");
+    Equal(null, Value(db, "SELECT json_extract(config_json,'$.extensionVersion') FROM _runs WHERE run=3"), "unlabelled extension is recorded as unknown");
+    Equal(1L, Value(db, "SELECT COUNT(*) FROM _coverage WHERE evidence='extension_version_mismatch'"),
         "only the mismatched run has a coverage gap");
-    Equal(2L, Value(db, "SELECT run_id FROM capture_coverage WHERE evidence='extension_version_mismatch'"), "gap identifies the run");
+    Equal(2L, Value(db, "SELECT run FROM _coverage WHERE evidence='extension_version_mismatch'"), "gap identifies the run");
     Equal($"extension={oldVersion}, receiver={receiverVersion}",
-        Value(db, "SELECT detail FROM capture_coverage WHERE evidence='extension_version_mismatch'"), "gap explains both versions");
+        Value(db, "SELECT detail FROM _coverage WHERE evidence='extension_version_mismatch'"), "gap explains both versions");
     Console.WriteLine("PASS: extension version negotiation, run identity and mismatch coverage");
-}
-
-static async Task UpgradePreviousBrowserSchema()
-{
-    using var fixture = new Fixture();
-    using (var previous = CollectorDatabase.Open(fixture.Store, BrowserDatabase.Collector))
-    {
-        var coverage = (string)Value(previous, "SELECT sql FROM sqlite_schema WHERE name='capture_coverage'")!;
-        var start = coverage.IndexOf("SELECT 'browser','notification'", StringComparison.Ordinal);
-        var end = coverage.IndexOf("SELECT e.scope", start, StringComparison.Ordinal);
-        Execute(previous, "DROP VIEW capture_coverage; ALTER TABLE browser_runs DROP COLUMN extension_version;");
-        Execute(previous, coverage.Remove(start, end - start));
-        Execute(previous, $"""
-            INSERT INTO host_observations(observation_id,observed_at_utc_ms,platform,store_path) VALUES(1,1,'{Platforms.Current}','test');
-            INSERT INTO capture_runs(run_id,started_at_utc_ms,host_observation_id) VALUES(1,1,1);
-            INSERT INTO browser_runs VALUES(1,'chrome','old-profile','old-session');
-            """);
-    }
-    var version = BrowserDatabase.Collector.Version;
-    await using (await fixture.Connect(extensionVersion: version)) { }
-    using var db = fixture.Database();
-    Equal("old-profile", Value(db, "SELECT profile_id FROM browser_runs WHERE run_id=1"), "previous browser run survives");
-    Equal(null, Value(db, "SELECT extension_version FROM browser_runs WHERE run_id=1"), "previous run has unknown extension version");
-    Equal(version, Value(db, "SELECT extension_version FROM browser_runs WHERE run_id=2"), "upgraded browser records the extension version");
-    Console.WriteLine("PASS: previous browser schema accepts a new run with an extension version");
 }
 
 static async Task RejectedDelivery()
@@ -172,6 +112,7 @@ static async Task RejectedDelivery()
         var replay = await port.Deliver(1, "tabs", "unknown_event", malformed, fragmented: true);
         Equal(true, replay["rejected"]?.GetValue<bool>(), "lost rejection ACK can be replayed");
         using var db = fixture.Database();
+        Equal(null, Value(db, "SELECT confirmed_until_at FROM _runs WHERE run=2"), "replaying a rejected delivery does not advance confirmed_until_at");
         using (var busy = db.BeginTransaction())
         {
             var retry = await port.Deliver(2, "tabs", "snapshot", JsonNode.Parse("""{"tabs":[],"windows":[]}""")!, expectedOk: false);
@@ -179,30 +120,30 @@ static async Task RejectedDelivery()
             busy.Rollback();
         }
         await port.Deliver(2, "tabs", "snapshot", JsonNode.Parse("""{"tabs":[],"windows":[]}""")!);
-        Equal(1L, Value(db, "SELECT COUNT(*) FROM browser_rejected_deliveries"), "rejection is idempotent across reconnects");
-        Equal("discard me", Value(db, "SELECT json_extract(payload_json,'$.data.change.title') FROM browser_rejected_deliveries"),
+        Equal(1L, Value(db, "SELECT COUNT(*) FROM rejected_delivery"), "rejection is idempotent across reconnects");
+        Equal("discard me", Value(db, "SELECT json_extract(payload_json,'$.data.change.title') FROM rejected_delivery"),
             "original delivery remains available");
-        Equal("invalid tab event", Value(db, "SELECT error FROM browser_rejected_deliveries"), "original error is recorded");
-        Equal(1L, Value(db, "SELECT COUNT(*) FROM capture_coverage WHERE scope='tabs' AND evidence='delivery_rejected'"),
+        Equal("invalid tab event", Value(db, "SELECT error FROM rejected_delivery"), "original error is recorded");
+        Equal(1L, Value(db, "SELECT COUNT(*) FROM _coverage WHERE scope='tabs' AND evidence='delivery_rejected'"),
             "rejection is visible as a gap");
-        Equal(2L, Value(db, "SELECT sequence FROM _browser_deliveries"), "valid delivery after rejection commits");
+        Equal(2L, Value(db, "SELECT json_extract(value_json,'$.sequence') FROM _progress WHERE scope LIKE 'delivery:%'"), "valid delivery after rejection commits");
         Execute(db, """
-            CREATE TRIGGER fail_reject BEFORE INSERT ON browser_rejected_deliveries
+            CREATE TRIGGER fail_reject BEFORE INSERT ON rejected_delivery
             BEGIN SELECT RAISE(ABORT,'fixture cannot persist the rejection'); END
             """);
         await port.Deliver(3, "tabs", "unknown_event", malformed, expectedOk: false);
-        Equal(2L, Value(db, "SELECT sequence FROM _browser_deliveries"), "rejection is not confirmed until its evidence commits");
+        Equal(2L, Value(db, "SELECT json_extract(value_json,'$.sequence') FROM _progress WHERE scope LIKE 'delivery:%'"), "rejection is not confirmed until its evidence commits");
         Execute(db, "DROP TRIGGER fail_reject");
 
         var format = await port.Deliver(3, "tabs", "tab_updated", JsonNode.Parse("""{"tabId":4.5,"change":{}}""")!);
         Equal(true, format["rejected"]?.GetValue<bool>(), "invalid Chrome integer is permanently rejected");
-        var json = await port.Exchange(new { type = "delivery", sequence = 4, scope = "tabs", browserSession = 123 });
+        var json = await port.Exchange(new JsonObject { ["type"] = "delivery", ["sequence"] = 4, ["scope"] = "tabs", ["browserSession"] = 123 });
         Equal(true, json["rejected"]?.GetValue<bool>(), "invalid envelope field type is permanently rejected");
         Equal(4L, json["sequence"]?.GetValue<long>(), "JSON deserialization failure acknowledges the exact sequence");
         await port.Deliver(5, "downloads", "read_failed", JsonValue.Create("fixture search failed"));
-        Equal("downloads:fixture search failed", Value(db, "SELECT scope || ':' || error FROM capture_read_failures ORDER BY event_id DESC LIMIT 1"),
+        Equal("downloads:fixture search failed", Value(db, "SELECT scope || ':' || detail FROM _coverage WHERE mode='read' ORDER BY seq DESC LIMIT 1"),
             "an extension read failure keeps its scope apart from the error");
-        Equal(1L, Value(db, "SELECT COUNT(*) FROM capture_coverage WHERE scope='downloads' AND evidence='read_failed'"),
+        Equal(1L, Value(db, "SELECT COUNT(*) FROM _coverage WHERE scope='downloads' AND evidence='read_failed'"),
             "the read failure shows on its scope's coverage");
     }
     Console.WriteLine("PASS: permanent delivery rejection is durable, duplicate-safe and unblocks later deliveries; busy is retryable");
@@ -226,10 +167,14 @@ static async Task Tabs()
         await port.Deliver(2, "tabs", "tab_updated", toB);
     }
     using var db = fixture.Database();
-    Equal("completed", Value(db, "SELECT stop_reason FROM capture_runs"), "WebSocket close confirms the stop");
+    Equal(1L, Value(db, "SELECT count(DISTINCT obs) FROM (SELECT obs FROM browser WHERE at=1001 UNION ALL SELECT obs FROM window WHERE at=1001 UNION ALL SELECT obs FROM tab WHERE at=1001)"),
+        "tabs snapshot shares one obs across browser, window and tab");
+    Equal(1L, Value(db, "SELECT count(*) FROM _coverage WHERE scope='tabs' AND evidence='complete' AND start_at=1001"),
+        "tabs snapshot emits one coverage completion row");
+    Equal("completed", Value(db, "SELECT stop_reason FROM _runs"), "WebSocket close confirms the stop");
     Equal(1L, Value(db, """
-        SELECT COUNT(*) FROM capture_runs WHERE stopped_at_utc_ms >= confirmed_until_utc_ms
-        AND confirmed_until_utc_ms >= started_at_utc_ms AND error IS NULL
+        SELECT COUNT(*) FROM _runs WHERE stopped_at >= confirmed_until_at
+        AND confirmed_until_at >= started_at AND error IS NULL
         """), "run start, progress and end");
     await using (var port = await fixture.Connect())
     {
@@ -237,20 +182,19 @@ static async Task Tabs()
         await port.Deliver(3, "tabs", "tab_updated", toA);
         await port.Deliver(2, "tabs", "tab_updated", toB);
         Equal("A,B,A", Value(db, """
-            SELECT group_concat(title,',') FROM (SELECT title FROM tab_title_observations WHERE tab_key=
-                (SELECT tab_key FROM tabs WHERE tab_id=4) ORDER BY observation_id)
+            SELECT group_concat(title,',' ORDER BY seq) FROM tab WHERE key LIKE '%/t/4'
             """), "transitions survive, even when a committed ACK was lost");
 
         await port.Deliver(4, "tabs", "snapshot", initial);
         await port.Deliver(5, "tabs", "snapshot", initial);
         await port.Deliver(6, "tabs", "tab_updated", toA);
-        Equal(4L, Value(db, "SELECT COUNT(*) FROM tab_observations"), "new run baseline, then stationary snapshots and events do not write");
-        Equal(0L, Value(db, "SELECT COUNT(*) FROM capture_channel_events"), "identical snapshot does not create a gap");
+        Equal(0L, Value(db, "SELECT COUNT(*) FROM tab WHERE at IN (1005,1006)"), "new run baseline, then stationary snapshots and events do not write");
+        Equal(0L, Value(db, "SELECT COUNT(*) FROM _coverage WHERE evidence='reconciliation_changed'"), "identical snapshot does not create a gap");
 
         await port.Deliver(7, "tabs", "window_focus_changed", JsonNode.Parse("""{"windowId":2}""")!);
-        Equal(5L, Value(db, "SELECT tab_id FROM current_tabs WHERE is_focused=1"), "switching windows uses that window's last active tab");
+        Equal(fixture.Tab(5), fixture.FocusedTab(), "switching windows uses that window's last active tab");
         await port.Deliver(8, "tabs", "tab_detached", JsonNode.Parse("""{"tabId":4,"oldWindowId":1,"oldPosition":0}""")!);
-        Equal(0L, Value(db, "SELECT has_window FROM current_tabs WHERE tab_id=4"), "detached tab has no window");
+        Equal("", fixture.Latest("tab")[fixture.Tab(4)].Values["window"], "detached tab has no window");
         await port.Deliver(9, "tabs", "tab_attached", JsonNode.Parse("""{"tabId":4,"newWindowId":1,"newPosition":0}""")!);
         await port.Deliver(10, "tabs", "tab_activated", JsonNode.Parse("""{"tabId":4,"windowId":1}""")!);
         var corrected = initial.DeepClone();
@@ -258,22 +202,26 @@ static async Task Tabs()
         corrected["focusedWindowId"] = 2;
         await port.Deliver(11, "tabs", "snapshot", corrected, fragmented: true);
         await port.Deliver(12, "tabs", "snapshot", corrected);
-        Equal("Missed title", Value(db, "SELECT title FROM current_tabs WHERE tab_id=4"), "corrects the missed title event");
-        Equal(1L, Value(db, "SELECT COUNT(*) FROM capture_channel_events WHERE evidence='reconciliation_changed'"), "one gap per inconsistent snapshot");
-        Equal(2L, Value(db, """
-            SELECT COUNT(*) FROM tab_history WHERE run_sequence=11 AND is_present=1 AND event_kind='snapshot'
-            """), "reconciliation starts both tabs from the snapshot");
-        Equal(1005L, Value(db, """
-            SELECT valid_until_utc_ms FROM tab_history WHERE run_sequence=4 AND tab_id=4
-            """), "the previous known interval ends at the last matching snapshot");
-        Equal(0L, Value(db, "SELECT COUNT(*) FROM history_page_title_observations"), "tab updates do not write history titles");
-        Equal(1L, Value(db, "SELECT COUNT(*) FROM capture_runs WHERE stopped_at_utc_ms IS NULL"), "one open run regardless of message count");
+        Equal("Missed title", fixture.Latest("tab")[fixture.Tab(4)].Values["title"], "corrects the missed title event");
+        Equal(1L, Value(db, "SELECT COUNT(*) FROM _coverage WHERE evidence='reconciliation_changed'"), "one gap per inconsistent snapshot");
+        Equal(1L, Value(db, "SELECT count(*) FROM tab WHERE at=1011 AND title='Missed title' AND window IS NULL"),
+            "reconciliation corrects the changed field only");
+        Equal(2L, Value(db, "SELECT count(*) FROM tab WHERE at=1004 AND run=2"), "fresh initial values for both tabs after reconnect");
+        Equal(1005L, Value(db, "SELECT start_at FROM _coverage WHERE evidence='reconciliation_changed' AND end_at=1011"),
+            "the gap starts at the last matching snapshot");
+        Equal(0L, Value(db, "SELECT COUNT(*) FROM page"), "tab updates do not write history titles");
+        Equal(1L, Value(db, "SELECT COUNT(*) FROM _runs WHERE stopped_at IS NULL"), "one open run regardless of message count");
     }
-    Equal(2L, Value(db, "SELECT COUNT(*) FROM capture_runs WHERE stop_reason='completed'"), "two connections produce two ended runs");
-    Equal(1L, Value(db, "SELECT COUNT(*) FROM tabs WHERE tab_id=4"), "reconnect keeps the Chrome session identity");
+    Equal(2L, Value(db, "SELECT COUNT(*) FROM _runs WHERE stop_reason='completed'"), "two connections produce two ended runs");
+    Equal(1L, Value(db, "SELECT COUNT(DISTINCT key) FROM tab WHERE key LIKE '%/t/4'"), "reconnect keeps the Chrome session identity");
     Equal(0L, Value(db, "SELECT COUNT(*) FROM pragma_foreign_key_check"), "all browser facts reference existing identities");
-    Equal(0L, Value(db, "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='active_tab_focus_events'"),
-        "foreground focus is derived from the two source facts");
+    await using (var next = await fixture.Connect(sessionId: Guid.NewGuid()))
+    {
+        await next.Deliver(13, "tabs", "snapshot", initial);
+        foreach (var kind in new[] { "browser", "window", "tab" })
+            Equal(0, fixture.Latest(kind).Keys.Count(k => k.StartsWith(fixture.SessionKey + "/", StringComparison.Ordinal) || k == fixture.SessionKey),
+                $"new session closes previous {kind} identities");
+    }
     Console.WriteLine("PASS: tab A→B→A, stationary observations, replay across connections, focus, reconciliation and WebSocket close");
 }
 
@@ -292,102 +240,109 @@ static async Task TabFocus()
     snapshot["tabs"]![1]!["active"] = false;
     snapshot["tabs"]![2]!["active"] = true;
     await port.Deliver(2, "tabs", "snapshot", snapshot);
-    Equal(21L, Value(db, "SELECT tab_id FROM current_tabs WHERE is_focused=1"), "focus and active tab both use the new snapshot");
-    Equal(21L, Value(db, "SELECT tab_id FROM tab_history WHERE run_sequence=2 AND is_focused=1"),
-        "history has one foreground tab after the combined observation");
-    Equal(0L, Value(db, "SELECT is_focused FROM tab_history WHERE run_sequence=2 AND tab_id=20"),
-        "history never foregrounds the previously active tab of the newly focused window");
+    Equal(fixture.Tab(21), fixture.FocusedTab(), "focus follows the newly active tab in the newly focused window");
+    Equal(1L, Value(db, "SELECT count(*) FROM window WHERE at=1002 AND active_tab LIKE '%/t/21'"),
+        "the same snapshot records the active-tab transition");
 
     await port.Deliver(3, "tabs", "window_focus_changed", JsonNode.Parse("""{"windowId":3}""")!);
-    Equal(3L, Value(db, "SELECT COUNT(*) FROM current_tabs WHERE is_focused IS NULL"), "focused window's active tab is unknown");
-    Equal(3L, Value(db, "SELECT COUNT(*) FROM tab_history WHERE run_sequence=3 AND is_focused IS NULL"),
-        "the loss of focus knowledge ends all previous focus states");
+    Equal(null, fixture.FocusedTab(), "focused window's active tab is unknown");
     snapshot["focusedWindowId"] = 3;
     snapshot["windows"]!.AsArray().Add(JsonNode.Parse("""{"id":3}"""));
     await port.Deliver(4, "tabs", "snapshot", snapshot);
-    Equal(0L, Value(db, "SELECT has_tab FROM window_active_tab_events JOIN browser_windows USING(window_key) WHERE window_id=3"),
-        "complete snapshot of a window without tabs records known empty");
-    Equal(3L, Value(db, "SELECT COUNT(*) FROM current_tabs WHERE is_focused=0"), "no tab is focused when the focused window is empty");
-
+    Equal("", fixture.FocusedTab(), "complete snapshot of a window without tabs records known empty");
     await port.Deliver(5, "tabs", "window_focus_changed", new JsonObject());
-    Equal(null, Value(db, "SELECT has_window FROM browser_window_focus_events ORDER BY observation_id DESC LIMIT 1"),
-        "a failed focus lookup records unknown");
-    Equal(3L, Value(db, "SELECT COUNT(*) FROM current_tabs WHERE is_focused IS NULL"), "unknown window yields unknown foreground tab");
+    Equal(true, fixture.Latest("browser").Single().Value.Unknown.Contains("focused_window"), "missing focus field records unknown");
+    Equal(null, fixture.FocusedTab(), "unknown window yields unknown foreground tab");
     await port.Deliver(6, "tabs", "window_focus_changed", JsonNode.Parse("""{"windowId":null}""")!);
-    Equal(0L, Value(db, "SELECT has_window FROM browser_window_focus_events ORDER BY observation_id DESC LIMIT 1"),
-        "an explicit no-window notification records known empty");
-    Equal(3L, Value(db, "SELECT COUNT(*) FROM current_tabs WHERE is_focused=0"), "no focused window means no focused tab");
-    Equal(3L, Value(db, "SELECT COUNT(*) FROM tab_history WHERE run_sequence=6 AND is_focused=0"),
-        "the return of focus knowledge ends all previous unknown states");
+    Equal("", fixture.FocusedTab(), "explicit no-window notification records known empty");
 
     await port.Deliver(7, "tabs", "window_focus_changed", JsonNode.Parse("""{"windowId":2}""")!);
     await port.Deliver(8, "tabs", "tab_detached", JsonNode.Parse("""{"tabId":21,"oldWindowId":2}""")!);
-    Equal(1L, Value(db, """
-        SELECT COUNT(*) FROM window_active_tab_events JOIN tab_observations USING(observation_id)
-        WHERE run_sequence=8 AND has_tab IS NULL AND tab_key IS NULL
-        """), "detaching the active tab leaves its replacement unknown");
-    Equal(3L, Value(db, "SELECT COUNT(*) FROM current_tabs WHERE is_focused IS NULL"), "active tab detachment clears stale focus");
+    Equal(null, fixture.FocusedTab(), "detaching the active tab makes its replacement unknown");
     Console.WriteLine("PASS: foreground focus is derived at observation boundaries with distinct unknown and empty states");
 }
 
 static async Task BookmarksAndDownloads()
 {
     using var fixture = new Fixture();
-    await using var port = await fixture.Connect();
-    using var db = fixture.Database();
+    JsonNode tree;
+    JsonArray full;
+    await using (var port = await fixture.Connect())
+    {
+        using var db = fixture.Database();
+        tree = JsonNode.Parse("""
+            [{"id":"0","title":""},{"id":"1","parentId":"0","title":"Bookmarks bar"},
+             {"id":"2","parentId":"0","title":"Other bookmarks"},
+             {"id":"3","parentId":"1","title":"A","url":"https://example.test","dateAdded":1770000000000}]
+            """)!;
+        await port.Deliver(1, "bookmarks", "snapshot", tree);
+        await port.Deliver(2, "bookmarks", "changed", JsonNode.Parse("""{"id":"3","change":{"title":"B"}}""")!);
+        await port.Deliver(3, "bookmarks", "changed", JsonNode.Parse("""{"id":"3","change":{"title":"A"}}""")!);
+        await port.Deliver(4, "bookmarks", "moved", JsonNode.Parse("""{"id":"3","parentId":"1","index":2}""")!);
+        await port.Deliver(5, "bookmarks", "moved", JsonNode.Parse("""{"id":"3","parentId":"2","index":0}""")!);
+        tree[3]!["parentId"] = "2";
+        await port.Deliver(6, "bookmarks", "snapshot", tree);
+        Equal(7L, Value(db, "SELECT COUNT(*) FROM bookmark"), "unchanged tree and same-parent move do not create facts");
+        Equal("A,B,A", Value(db, """
+            SELECT group_concat(title,',' ORDER BY seq) FROM bookmark WHERE key LIKE '%/3'
+            """), "bookmark title A→B→A");
+        tree[3]!["dateLastUsed"] = 1770000060000L;
+        await port.Deliver(7, "bookmarks", "snapshot", tree);
+        Equal(0L, Value(db, "SELECT COUNT(*) FROM _coverage WHERE evidence='reconciliation_changed'"), "last-use information is expected from polling");
+        Equal(fixture.Item("2"), fixture.Latest("bookmark")[fixture.Item("3")].Values["parent"], "bookmark location stores only the parent");
+        await port.Deliver(8, "bookmarks", "removed", JsonNode.Parse("""{"id":"2"}""")!);
+        Equal(2, fixture.Latest("bookmark").Count, "folder removal applies to known descendants");
 
-    var tree = JsonNode.Parse("""
-        [{"id":"0","title":""},{"id":"1","parentId":"0","title":"Bookmarks bar"},
-         {"id":"2","parentId":"0","title":"Other bookmarks"},
-         {"id":"3","parentId":"1","title":"A","url":"https://example.test","dateAdded":1770000000000}]
-        """)!;
-    await port.Deliver(1, "bookmarks", "snapshot", tree);
-    await port.Deliver(2, "bookmarks", "changed", JsonNode.Parse("""{"id":"3","change":{"title":"B"}}""")!);
-    await port.Deliver(3, "bookmarks", "changed", JsonNode.Parse("""{"id":"3","change":{"title":"A"}}""")!);
-    await port.Deliver(4, "bookmarks", "moved", JsonNode.Parse("""{"id":"3","parentId":"1","index":2}""")!);
-    await port.Deliver(5, "bookmarks", "moved", JsonNode.Parse("""{"id":"3","parentId":"2","index":0}""")!);
-    tree[3]!["parentId"] = "2";
-    await port.Deliver(6, "bookmarks", "snapshot", tree);
-    Equal(4L, Value(db, "SELECT COUNT(*) FROM bookmark_observations"), "unchanged tree and same-parent move do not create facts");
-    Equal("A,B,A", Value(db, """
-        SELECT group_concat(title,',') FROM (SELECT title FROM bookmark_title_events f
-        JOIN bookmarks USING(bookmark_key) WHERE bookmark_id='3' ORDER BY observation_id)
-        """), "bookmark title A→B→A");
-    tree[3]!["dateLastUsed"] = 1770000060000L;
-    await port.Deliver(7, "bookmarks", "snapshot", tree);
-    Equal(0L, Value(db, "SELECT COUNT(*) FROM capture_channel_events"), "last-use information is expected from polling");
-    Equal("2", Value(db, "SELECT parent_id FROM current_bookmarks WHERE bookmark_id='3'"), "bookmark location stores only the parent");
-    await port.Deliver(8, "bookmarks", "removed", JsonNode.Parse("""{"id":"2"}""")!);
-    Equal(2L, Value(db, "SELECT COUNT(*) FROM current_bookmarks"), "folder removal applies to known descendants");
-
-    var item = JsonNode.Parse("""
-        {"id":12,"incognito":false,"url":"https://example.test/file","finalUrl":"https://example.test/file",
-         "startTime":"2026-02-02T02:40:00.000Z","filename":"/tmp/A","mime":"text/plain","totalBytes":100,"state":"in_progress"}
-        """)!;
-    await port.Deliver(9, "downloads", "created", item);
-    await port.Deliver(10, "downloads", "changed", JsonNode.Parse("""{"id":12,"filename":{"previous":"/tmp/A","current":"/tmp/B"}}""")!);
-    await port.Deliver(11, "downloads", "changed", JsonNode.Parse("""{"id":12,"filename":{"previous":"/tmp/B","current":"/tmp/A"}}""")!);
-    var done = JsonNode.Parse("""
-        {"id":12,"state":{"previous":"in_progress","current":"complete"},
-         "endTime":{"current":"2026-02-02T02:40:05.000Z"}}
-        """)!;
-    await port.Deliver(12, "downloads", "changed", done);
-    await port.Deliver(13, "downloads", "changed", done);
-    Equal("complete:/tmp/A:100", Value(db, "SELECT state||':'||local_path||':'||total_bytes FROM current_downloads"), "delta keeps unrelated fields");
-    Equal(3L, Value(db, "SELECT COUNT(*) FROM download_path_observations"), "download path A→B→A");
-    Equal(2L, Value(db, "SELECT COUNT(*) FROM download_state_observations"), "state only changes on completion");
-    Equal(1L, Value(db, "SELECT COUNT(*) FROM download_response_observations"), "response fields stay independent");
-    var full = new JsonArray(item.DeepClone());
-    full[0]!["state"] = "complete";
-    full[0]!["endTime"] = "2026-02-02T02:40:05.000Z";
-    await port.Deliver(14, "downloads", "snapshot", full);
-    await port.Deliver(15, "downloads", "snapshot", full);
-    Equal(5L, Value(db, "SELECT COUNT(*) FROM download_observations"), "steady full download list does not duplicate observations");
-    await port.Deliver(16, "downloads", "snapshot", new JsonArray());
-    await port.Deliver(17, "downloads", "snapshot", new JsonArray());
-    Equal(1L, Value(db, "SELECT COUNT(*) FROM capture_channel_events WHERE scope='downloads' AND evidence='reconciliation_changed'"),
-        "a missed removal is reconciled once");
-    Equal("complete:/tmp/A", Value(db, "SELECT state||':'||local_path FROM current_downloads"), "erasure preserves the last download facts");
+        var item = JsonNode.Parse("""
+            {"id":12,"incognito":false,"url":"https://example.test/file","finalUrl":"https://example.test/file",
+             "startTime":"2026-02-02T02:40:00.000Z","filename":"/tmp/A","mime":"text/plain","totalBytes":100,"state":"in_progress"}
+            """)!;
+        await port.Deliver(9, "downloads", "created", item);
+        await port.Deliver(10, "downloads", "changed", JsonNode.Parse("""{"id":12,"filename":{"previous":"/tmp/A","current":"/tmp/B"}}""")!);
+        await port.Deliver(11, "downloads", "changed", JsonNode.Parse("""{"id":12,"filename":{"previous":"/tmp/B","current":"/tmp/A"}}""")!);
+        var done = JsonNode.Parse("""
+            {"id":12,"state":{"previous":"in_progress","current":"complete"},
+             "endTime":{"current":"2026-02-02T02:40:05.000Z"}}
+            """)!;
+        await port.Deliver(12, "downloads", "changed", done);
+        await port.Deliver(13, "downloads", "changed", done);
+        var download = fixture.Latest("download").Single().Value.Values;
+        Equal("complete", download["state"], "completion state");
+        Equal("/tmp/A", download["local_path"], "delta keeps filename");
+        Equal(100L, download["total_bytes"], "delta keeps byte count");
+        Equal(1L, Value(db, "SELECT count(*) FROM download WHERE state='in_progress' AND cleared='ended_at'"), "pending download has a cleared end time");
+        Equal(3L, Value(db, "SELECT COUNT(*) FROM download WHERE local_path IS NOT NULL"), "download path A→B→A");
+        Equal(2L, Value(db, "SELECT COUNT(*) FROM download WHERE state IS NOT NULL"), "state only changes on completion");
+        Equal(1L, Value(db, "SELECT COUNT(*) FROM download WHERE mime_type IS NOT NULL"), "response fields stay independent");
+        full = new JsonArray(item.DeepClone());
+        full[0]!["state"] = "complete";
+        full[0]!["endTime"] = "2026-02-02T02:40:05.000Z";
+        await port.Deliver(14, "downloads", "snapshot", full);
+        await port.Deliver(15, "downloads", "snapshot", full);
+        Equal(4L, Value(db, "SELECT COUNT(*) FROM download"), "steady full download list does not duplicate observations");
+        await port.Deliver(16, "downloads", "snapshot", new JsonArray());
+        await port.Deliver(17, "downloads", "snapshot", new JsonArray());
+        Equal(1L, Value(db, "SELECT COUNT(*) FROM _coverage WHERE scope='downloads' AND evidence='reconciliation_changed'"),
+            "a missed removal is reconciled once");
+        Equal(0, fixture.Latest("download").Count, "missing download is gone");
+        Equal(1L, Value(db, "SELECT count(*) FROM download WHERE state='complete'"), "erasure preserves earlier facts");
+        await port.Deliver(18, "downloads", "snapshot", full);
+        tree.AsArray().RemoveAt(3);
+        tree.AsArray().RemoveAt(2);
+        await port.Deliver(19, "bookmarks", "snapshot", tree);
+    }
+    for (var reconnect = 0; reconnect < 2; reconnect++)
+    {
+        await using var next = await fixture.Connect();
+        await next.Deliver(20 + reconnect * 2, "downloads", "snapshot", full);
+        await next.Deliver(21 + reconnect * 2, "bookmarks", "snapshot", tree);
+        using var db = fixture.Database();
+        var run = 2 + reconnect;
+        Equal(0L, Value(db, $"SELECT count(*) FROM download WHERE run={run}"), "unchanged downloads on reconnect");
+        Equal(0L, Value(db, $"SELECT count(*) FROM bookmark WHERE run={run}"), "unchanged bookmarks on reconnect");
+        Equal("bookmarks:complete,downloads:complete", Value(db, $"SELECT group_concat(scope||':'||evidence,',' ORDER BY scope) FROM _coverage WHERE run={run}"),
+            "only snapshot completion is recorded for each scope on each reconnect");
+    }
     Console.WriteLine("PASS: bookmark parent-only changes, download field groups and full-list reconciliation");
 }
 
@@ -396,7 +351,7 @@ static async Task History()
     using var fixture = new Fixture();
     await using var port = await fixture.Connect();
     using var db = fixture.Database();
-    var next = (await port.Exchange(new { type = "history_poll" }))["history"]!;
+    var next = (await port.Exchange(new JsonObject { ["type"] = "history_poll" }))["history"]!;
     Equal("backfill", next["direction"]!.GetValue<string>(), "receiver chooses the history range");
     var previous = next["cursor"]!.GetValue<long>();
     var range = next.DeepClone();
@@ -408,29 +363,79 @@ static async Task History()
         ]}]
         """);
     Execute(db, """
-        CREATE TRIGGER fail_second_visit BEFORE INSERT ON visits WHEN NEW.visit_id='156'
+        CREATE TRIGGER fail_second_visit BEFORE INSERT ON visit WHEN NEW.visit_id='156'
         BEGIN SELECT RAISE(ABORT,'fixture rejects the second visit'); END;
         """);
     await port.Deliver(1, "history", "range", range, expectedOk: false);
-    Equal(0L, Value(db, "SELECT COUNT(*) FROM visits"), "failed range rolls back earlier visits");
-    Equal(0L, Value(db, "SELECT COUNT(*) FROM history_pages"), "failed range rolls back its page title");
-    Equal(previous, Value(db, "SELECT backfill_before_utc_ms FROM _history_cursors"), "failed visits do not advance the cursor");
-    Equal(0L, Value(db, "SELECT COUNT(*) FROM _browser_deliveries"), "failed range is not acknowledged");
-    Equal(1L, Value(db, "SELECT COUNT(*) FROM capture_read_failures WHERE scope='history'"), "failed round records one read failure in its scope");
-    Equal(null, Value(db, "SELECT stopped_at_utc_ms FROM capture_runs"), "failed round keeps the run open");
+    Equal(0L, Value(db, "SELECT COUNT(*) FROM visit"), "failed range rolls back earlier visits");
+    Equal(0L, Value(db, "SELECT COUNT(*) FROM page"), "failed range rolls back its page title");
+    Equal(previous, Value(db, "SELECT json_extract(value_json,'$.backfill') FROM _progress WHERE scope LIKE 'history:%'"), "failed visits do not advance the cursor");
+    Equal(0L, Value(db, "SELECT COUNT(*) FROM _progress WHERE scope LIKE 'delivery:%'"), "failed range is not acknowledged");
+    Equal(1L, Value(db, "SELECT COUNT(*) FROM _coverage WHERE evidence='read_failed' AND scope='history'"), "failed round records one read failure in its scope");
+    Equal(null, Value(db, "SELECT stopped_at FROM _runs"), "failed round keeps the run open");
 
     Execute(db, "DROP TRIGGER fail_second_visit");
     var reply = await port.Deliver(1, "history", "range", range);
     Equal(previous - 600_000, reply["history"]!["cursor"]!.GetValue<long>(), "host asks for the next range after commit");
-    Equal(previous - 600_000, Value(db, "SELECT backfill_before_utc_ms FROM _history_cursors"), "cursor commits with successful visits");
-    Equal(2L, Value(db, "SELECT COUNT(*) FROM visits"), "retry commits both visits");
-    Equal("", Value(db, "SELECT referring_visit_id FROM visits WHERE visit_id='155'"), "Chrome no-referrer sentinel");
-    Equal("Chrome history title", Value(db, "SELECT title FROM history_pages"), "history ranges still capture page titles");
+    Equal(previous - 600_000, Value(db, "SELECT json_extract(value_json,'$.backfill') FROM _progress WHERE scope LIKE 'history:%'"), "cursor commits with successful visits");
+    Equal(2L, Value(db, "SELECT COUNT(*) FROM visit"), "retry commits both visits");
+    Equal("", Value(db, "SELECT referring_visit_id FROM visit WHERE visit_id='155'"), "Chrome no-referrer sentinel");
+    Equal("Chrome history title", Value(db, "SELECT title FROM page"), "history ranges still capture page titles");
     await port.Deliver(1, "history", "range", range);
-    Equal(2L, Value(db, "SELECT COUNT(*) FROM visits"), "repeat range does not duplicate visits");
-    Equal(1L, Value(db, "SELECT COUNT(*) FROM history_page_title_observations"), "repeat range does not duplicate titles");
-    Equal(1L, Value(db, "SELECT COUNT(*) FROM capture_coverage WHERE evidence='range_read'"), "history coverage comes from the committed cursor");
+    Equal(2L, Value(db, "SELECT COUNT(*) FROM visit"), "repeat range does not duplicate visits");
+    Equal(1L, Value(db, "SELECT COUNT(*) FROM page"), "repeat range does not duplicate titles");
+    Equal(1L, Value(db, "SELECT COUNT(*) FROM _coverage WHERE evidence='range_read'"), "history coverage comes from the committed cursor");
     Console.WriteLine("PASS: history receiver range, retained visits and titles, atomic failure and retry");
+}
+
+static async Task HistoryRollover()
+{
+    using var fixture = new Fixture();
+    var origin = DateTimeOffset.UtcNow.AddMinutes(-4).ToUnixTimeMilliseconds();
+    // Seed a disconnected profile so that two forward polls are already due.
+    using (var seed = new BrowserDatabase(fixture.Store, fixture.Hello, origin)) seed.Stop(origin, null);
+    var pages = new JsonArray(new JsonObject
+    {
+        ["url"] = "https://example.test/history",
+        ["title"] = "First",
+        ["visits"] = new JsonArray(Visit("old", origin - 120_000), Visit("overlap", origin + 20_000))
+    });
+    await using (var first = await fixture.Connect())
+    {
+        var range = (await first.Exchange(new JsonObject { ["type"] = "history_poll" }))["history"]!;
+        Equal("forward", range["direction"]!.GetValue<string>(), "forward poll after a disconnect");
+        Equal(origin - 60_000, range["startTime"]!.GetValue<long>(), "first poll includes one minute of overlap");
+        range["endTime"] = origin + 60_000;
+        range["pages"] = pages.DeepClone();
+        await first.Deliver(1, "history", "range", range);
+    }
+    using (var old = fixture.Database())
+        Equal("old,overlap", Value(old, "SELECT group_concat(visit_id,',' ORDER BY seq) FROM visit"), "full Chrome page includes the older visit");
+
+    var future = DateTimeOffset.UtcNow.AddMonths(1).ToUnixTimeMilliseconds();
+    using (var rotate = new SegmentStreamWriter(fixture.Store, BrowserSchema.Schema, "fixture", clockUtcMs: () => future))
+        rotate.Stop();
+    Equal(2, fixture.Paths.Length, "month change sealed the segment");
+    await using var second = await fixture.Connect();
+    var next = (await second.Exchange(new JsonObject { ["type"] = "history_poll" }))["history"]!;
+    Equal(origin + 60_000, next["cursor"]!.GetValue<long>(), "next segment retained the forward cursor");
+    Equal(origin, next["startTime"]!.GetValue<long>(), "successor polls the overlapping minute");
+    pages[0]!["title"] = "Second";
+    pages[0]!["visits"]!.AsArray().Add(Visit("new", origin + 20_000));
+    pages[0]!["visits"]!.AsArray().Add(Visit("500001", origin - 30_000));
+    next["pages"] = pages;
+    await second.Deliver(2, "history", "range", next);
+    await second.Deliver(3, "history", "range", next);
+    await second.Deliver(4, "history", "removed", new JsonObject());
+    using var db = fixture.Database();
+    Equal("new,500001", Value(db, "SELECT group_concat(visit_id,',' ORDER BY seq) FROM visit"),
+        "both retained old IDs deduplicate while new and late-synced IDs survive and deduplicate on replay");
+    Equal(origin + 20_000, Value(db, "SELECT visited_at FROM visit WHERE visit_id='new'"), "visit retains its source timestamp");
+    Equal("Second", Value(db, "SELECT title FROM page"), "changed history title");
+    Equal(1L, Value(db, "SELECT count(*) FROM _coverage WHERE scope='history' AND evidence='source_records_removed'"), "history removal evidence");
+    Console.WriteLine("PASS: history cursor, overlapping visits and backfill IDs across physical segments");
+
+    static JsonObject Visit(string id, long at) => new() { ["visitId"] = id, ["visitTime"] = at };
 }
 
 static async Task Timeout()
@@ -441,26 +446,51 @@ static async Task Timeout()
     var empty = JsonNode.Parse("""{"windows":[],"tabs":[],"focusedWindowId":null}""")!;
     var observedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     await port.Deliver(1, "tabs", "snapshot", empty, observedAt: observedAt);
-    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-    while (!Equals(1L, Value(db, "SELECT COUNT(*) FROM capture_channel_events WHERE evidence='snapshot_timeout'")))
-        await Task.Delay(10, deadline.Token);
-    Equal(null, Value(db, "SELECT stopped_at_utc_ms FROM capture_channel_events"), "timeout opens a gap while the pipe is still open");
+    using var deadline = new CancellationTokenSource(Fixture.Executable == null ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(135));
+    while (!Equals(1L, Value(db, "SELECT count(*) FROM channel WHERE name='tabs' AND reason='snapshot_timeout' AND available=0 AND mode='snapshot'")))
+        await Task.Delay(100, deadline.Token);
+    Equal(0L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='snapshot_timeout'"), "outage interval remains open");
     await port.Deliver(2, "bookmarks", "snapshot", new JsonArray());
     await Task.Delay(300, deadline.Token);
-    Equal(1L, Value(db, "SELECT COUNT(*) FROM capture_channel_events"), "continued silence records one gap even with other messages");
-    await port.Deliver(3, "tabs", "snapshot", empty, observedAt: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-    Equal(1L, Value(db, "SELECT COUNT(*) FROM capture_channel_events WHERE stopped_at_utc_ms > started_at_utc_ms"), "fresh snapshot closes the gap");
-    Equal(2L, Value(db, "SELECT COUNT(*) FROM tab_observations"), "recovery reestablishes the initial state");
+    Equal(1L, Value(db, "SELECT count(*) FROM channel WHERE reason='snapshot_timeout'"), "other scopes do not close or duplicate the outage");
+    await port.Deliver(3, "tabs", "snapshot", empty, observedAt: observedAt - 5000);
+    Equal(0L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='snapshot_timeout'"),
+        "backlogged tabs snapshot older than timeout start does not close snapshot_timeout");
+    await port.Deliver(4, "tabs", "snapshot", empty, observedAt: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    Equal(1L, Value(db, """
+        SELECT count(*) FROM _coverage c JOIN channel down ON down.at=c.start_at AND down.available=0
+          JOIN channel up ON up.at=c.end_at AND up.available=1
+        WHERE c.evidence='snapshot_timeout' AND c.scope='tabs' AND c.end_at>c.start_at
+        """), "recovery appends a closed interval matching both channel transitions");
+    Equal(1L, Value(db, """
+        SELECT count(*) FROM browser b JOIN _coverage c ON c.evidence='snapshot_timeout' AND c.scope='tabs'
+        WHERE b.focused_window='' AND b.at=c.end_at
+        """), "recovery reestablishes the initial state");
+
+    using (var disconnected = new BrowserDatabase(fixture.Store, fixture.Hello with { ProfileId = Guid.NewGuid() }, observedAt))
+    {
+        disconnected.SnapshotTimeout(observedAt);
+        disconnected.Stop(observedAt - 100, null);
+    }
+    Equal(1L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='snapshot_timeout' AND start_at=end_at"),
+        "shutdown closes an outstanding timeout even after a wall-clock rollback");
     Console.WriteLine("PASS: snapshot deadline, one gap during silence, and recovery on the same connection");
 }
 
 static async Task CorruptDatabase()
 {
     using var fixture = new Fixture();
-    var path = new Store(fixture.Store).WritableDatabase("browser").Path;
-    File.WriteAllText(path, "invalid database contents");
-    await using var port = await fixture.Connect(expectedOk: false);
-    Equal("invalid database contents", File.ReadAllText(path), "host does not modify a corrupt database");
+    await using (await fixture.Connect()) { }
+    var path = fixture.Paths.Single();
+    var original = File.ReadAllBytes(path);
+    try
+    {
+        File.WriteAllText(path, "invalid database contents");
+        await using var port = await fixture.Connect(expectedOk: false);
+        Equal("invalid database contents", File.ReadAllText(path), "host preserves the corrupt segment");
+        Equal(1, fixture.Paths.Length, "corruption does not fork a replacement stream");
+    }
+    finally { File.WriteAllBytes(path, original); }
     Console.WriteLine("PASS: opening an invalid database returns a failure without modifying it");
 }
 
@@ -468,7 +498,8 @@ static async Task WebSockets()
 {
     using var fixture = new Fixture();
     var endpoint = fixture.Start(TimeSpan.FromMinutes(2), TimeSpan.FromMilliseconds(100));
-    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    await using var first = await fixture.Connect();
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(Fixture.Executable == null ? 10 : 30));
     foreach (var origin in new[] { null, "chrome-extension://wrong" })
     {
         using var socket = new ClientWebSocket();
@@ -477,27 +508,42 @@ static async Task WebSockets()
         try { await socket.ConnectAsync(endpoint, deadline.Token); throw new Exception("unexpected WebSocket upgrade"); }
         catch (WebSocketException) when (socket.HttpStatusCode == HttpStatusCode.Forbidden) { }
     }
-    await using var first = await fixture.Connect();
     await using (var duplicate = await fixture.Connect(expectedOk: false))
     {
         Equal(WebSocketMessageType.Close, (await duplicate.Receive(deadline.Token)).Type, "duplicate profile gets an error and then closes");
     }
     await using (var second = await fixture.Connect(profile: Guid.NewGuid()))
     {
-        var snapshot = JsonNode.Parse("""{"tabs":[],"windows":[]}""")!;
+        var snapshot = JsonNode.Parse("""{"tabs":[{"id":1,"windowId":1,"active":true}],"windows":[{"id":1}],"focusedWindowId":1}""")!;
         var large = snapshot.DeepClone();
         large["padding"] = new string('x', 2 * 1024 * 1024);
         await Task.WhenAll(first.Deliver(1, "tabs", "snapshot", large, fragmented: true),
             second.Deliver(1, "tabs", "snapshot", snapshot.DeepClone()));
-        var history = await second.Exchange(new { type = "history_poll" });
+        var download = JsonNode.Parse("""[{"id":1,"state":"in_progress","totalBytes":-1}]""")!;
+        var bookmark = JsonNode.Parse("""[{"id":"1","title":"one"}]""")!;
+        foreach (var connection in new[] { first, second })
+        {
+            await connection.Deliver(2, "downloads", "snapshot", download);
+            await connection.Deliver(3, "bookmarks", "snapshot", bookmark);
+        }
+        foreach (var kind in new[] { "browser", "window", "tab", "download", "bookmark" })
+            Equal(2, fixture.Latest(kind).Count, $"{kind} keys are independent for identical Chrome IDs");
+        Equal(true, fixture.Latest("download").Values.All(d => d.Unknown.Contains("total_bytes")), "unknown Chrome byte counts");
+        await second.Deliver(4, "tabs", "snapshot", JsonNode.Parse("""{"tabs":[],"windows":[]}""")!);
+        await second.Deliver(5, "downloads", "snapshot", new JsonArray());
+        await second.Deliver(6, "bookmarks", "snapshot", new JsonArray());
+        Equal(fixture.Tab(1), fixture.Latest("tab").Keys.Single(), "other profile cannot remove the first tab");
+        Equal(fixture.Item("1"), fixture.Latest("download").Keys.Single(), "other profile cannot erase the first download");
+        Equal(fixture.Item("1"), fixture.Latest("bookmark").Keys.Single(), "other profile cannot remove the first bookmark");
+        var history = await second.Exchange(new JsonObject { ["type"] = "history_poll" });
         Equal(true, history["history"] is not null, "history poll returns a range");
         await first.Heartbeat(deadline.Token);
         await second.Heartbeat(deadline.Token);
         using var database = fixture.Database();
-        Equal(2L, Value(database, "SELECT COUNT(*) FROM capture_runs WHERE stop_reason IS NULL"), "two profile runs are active concurrently");
+        Equal(2L, Value(database, "SELECT COUNT(*) FROM _runs WHERE stop_reason IS NULL"), "two profile runs are active concurrently");
     }
     using var remaining = fixture.Database();
-    Equal(1L, Value(remaining, "SELECT COUNT(*) FROM capture_runs WHERE stop_reason='completed'"), "closing one socket completes only its run");
+    Equal(1L, Value(remaining, "SELECT COUNT(*) FROM _runs WHERE stop_reason='completed'"), "closing one socket completes only its run");
     Console.WriteLine("PASS: loopback WebSocket Origin rejects missing and wrong origins; concurrent profiles, duplicate lock, fragmented delivery, history and heartbeats");
 }
 
@@ -539,7 +585,7 @@ static async Task Termination()
         Equal(0, process.ExitCode, "SIGTERM exits successfully");
     }
     using var database = fixture.Database();
-    Equal(2L, Value(database, "SELECT COUNT(*) FROM capture_runs WHERE stop_reason='completed' AND error IS NULL"), "shutdown completes all runs");
+    Equal(2L, Value(database, "SELECT COUNT(*) FROM _runs WHERE stop_reason='completed' AND error IS NULL"), "shutdown completes all runs");
     Console.WriteLine($"PASS: bind diagnostics and shutdown closed both sockets and completed both runs in {elapsed.ElapsedMilliseconds} ms");
 }
 
@@ -577,11 +623,34 @@ sealed class Fixture(bool instancePort = false) : IDisposable
     internal string Store => directory.FullName;
 
 
+    private bool UseProcess => instancePort || Executable != null;
+    internal BrowserDatabase.Hello Hello => new(profileId, queueId, browserSession, null);
+    internal string SessionKey => $"{profileId}/{browserSession}";
+    internal string Tab(int id) => $"{SessionKey}/t/{id}";
+    internal string Item(string id) => $"chrome/{profileId}/{id}";
+    internal string[] Paths
+    {
+        get
+        {
+            var layout = new Store(Store);
+            return layout.FactStreams("browser").SelectMany(stream => layout.Segments("facts", "browser", stream))
+                .Select(s => s.Path).ToArray();
+        }
+    }
+
+    internal IReadOnlyDictionary<string, SegmentState> Latest(string kind) => SegmentFolder.FoldLatest(Paths, kind);
+
+    internal string? FocusedTab()
+    {
+        var window = Latest("browser")[SessionKey].Values.GetValueOrDefault("focused_window") as string;
+        return string.IsNullOrEmpty(window) ? window : Latest("window").GetValueOrDefault(window)?.Values.GetValueOrDefault("active_tab") as string;
+    }
+
     internal Uri Start(TimeSpan? interval = null, TimeSpan? heartbeat = null)
     {
         if (endpoint is not null) return endpoint;
         var name = "test_browser";
-        if (instancePort)
+        if (UseProcess)
         {
             // The CLI uses its instance's fixed port. Find an unused test name for that port.
             var probes = Directory.CreateDirectory(Path.Combine(Store, "probes"));
@@ -593,9 +662,9 @@ sealed class Fixture(bool instancePort = false) : IDisposable
             } while (true);
         }
         Instance = Instance.Create(Store, name);
-        var port = instancePort ? Instance.BrowserPort : FreePort();
+        var port = UseProcess ? Instance.BrowserPort : FreePort();
         endpoint = new Uri($"ws://127.0.0.1:{port}/");
-        if (instancePort)
+        if (UseProcess)
         {
             Process = StartProcess();
             diagnostics = Process.StandardError.ReadToEndAsync();
@@ -619,12 +688,12 @@ sealed class Fixture(bool instancePort = false) : IDisposable
     }
 
     internal async Task<Connection> Connect(TimeSpan? interval = null, bool expectedOk = true, Guid? profile = null,
-        string? extensionVersion = null)
+        string? extensionVersion = null, Guid? sessionId = null)
     {
         var address = Start(interval);
         if (server?.IsCompleted == true) await server;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        if (instancePort)
+        if (UseProcess)
             while (true)
             {
                 if (Process!.HasExited) throw new IOException(await diagnostics!);
@@ -638,14 +707,14 @@ sealed class Fixture(bool instancePort = false) : IDisposable
         socket.Options.SetRequestHeader("Origin", origin);
         try { await socket.ConnectAsync(address, deadline.Token); }
         catch { socket.Dispose(); throw; }
-        var session = profile.HasValue ? Guid.NewGuid() : browserSession;
+        var session = sessionId ?? (profile.HasValue ? Guid.NewGuid() : browserSession);
         var queue = profile.HasValue ? Guid.NewGuid() : queueId;
         var connection = new Connection(socket, session);
         try
         {
-            connection.OpenReply = await connection.Exchange(new
+            connection.OpenReply = await connection.Exchange(new JsonObject
             {
-                type = "open", profileId = profile ?? profileId, queueId = queue, browserSession = session, extensionVersion,
+                ["type"] = "open", ["profileId"] = profile ?? profileId, ["queueId"] = queue, ["browserSession"] = session, ["extensionVersion"] = extensionVersion,
             }, expectedOk);
             return connection;
         }
@@ -660,7 +729,7 @@ sealed class Fixture(bool instancePort = false) : IDisposable
     {
         var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = new Store(Store).CurrentDatabase("browser"), Pooling = false, DefaultTimeout = 3,
+            DataSource = Paths.Last(), Pooling = false, DefaultTimeout = 3,
         }.ToString());
         db.Open();
         return db;
@@ -676,6 +745,11 @@ sealed class Fixture(bool instancePort = false) : IDisposable
             {
                 TerminationSignal.Send(Process);
                 if (!Process.WaitForExit(5000)) { Process.Kill(); Process.WaitForExit(); }
+            }
+            foreach (var path in Paths)
+            {
+                var check = SegmentChecker.Check(path);
+                if (!check.Valid) throw new InvalidDataException($"{path}: {string.Join(", ", check.Errors)}");
             }
             if (diagnostics?.GetAwaiter().GetResult() is { Length: > 0 } error) Console.Error.Write(error);
         }
@@ -709,18 +783,19 @@ sealed class Connection(ClientWebSocket socket, Guid browserSession) : IAsyncDis
     internal async Task<JsonNode> Deliver(long sequence, string scope, string kind, JsonNode data, bool expectedOk = true,
         bool fragmented = false, long? observedAt = null)
     {
-        var payload = new { type = "delivery", sequence, scope, kind, data, browserSession, observedAtUtcMs = observedAt ?? 1000 + sequence };
+        var payload = new JsonObject { ["type"] = "delivery", ["sequence"] = sequence, ["scope"] = scope, ["kind"] = kind,
+            ["data"] = data.DeepClone(), ["browserSession"] = browserSession, ["observedAtUtcMs"] = observedAt ?? 1000 + sequence };
         var reply = await Exchange(payload, expectedOk, fragmented);
         if (expectedOk && reply["sequence"]?.GetValue<long>() != sequence)
             throw new Exception("The collector must acknowledge the exact sequence");
         return reply;
     }
 
-    internal async Task<JsonNode> Exchange(object value, bool expectedOk = true, bool fragmented = false)
+    internal async Task<JsonNode> Exchange(JsonObject value, bool expectedOk = true, bool fragmented = false)
     {
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var token = cancellation.Token;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(value);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, FixtureJson.Default.JsonObject);
         var offset = 0;
         if (fragmented)
         {
@@ -782,3 +857,6 @@ sealed class Connection(ClientWebSocket socket, Guid browserSession) : IAsyncDis
         }
     }
 }
+
+[JsonSerializable(typeof(JsonObject))]
+internal sealed partial class FixtureJson : JsonSerializerContext;

@@ -808,6 +808,39 @@ try
                 Check(cow.CurrentPath != before, "channel-only stream still triggers size rollover");
                 Valid(before); Valid(cow.CurrentPath);
             }
+
+            // GetState/GetStates must return defensive copies of BLOB fields so mutation + rollback cannot corrupt state.
+            var blobSchema = new StreamSchema("facts", "blobtest", [
+                new("item", KindShape.State, 1, true, "poll", "id", "Blob state", "Test", [
+                    new("raw", "BLOB", "Payload bytes")])]);
+            var blobStore = new Store(Path.Combine(temp.FullName, "blob-copy"));
+            var blNow = start;
+            using (var blw = new SegmentStreamWriter(blobStore.Root, blobSchema, "bl", clockUtcMs: () => blNow))
+            {
+                blw.Run(r => r.WriteState("item", "k1", "set", blNow, "init", V(("raw", new byte[] { 1, 2, 3 }))));
+                Throws<InvalidOperationException>(() => blw.Run<int>(r =>
+                {
+                    var s = (byte[])r.GetState("item", "k1")!.Values["raw"]!;
+                    s[0] = 9;
+                    var all = (byte[])r.GetStates("item")["k1"].Values["raw"]!;
+                    all[1] = 8;
+                    throw new InvalidOperationException("rollback");
+                }));
+                blNow = december;
+                blw.Run(r => { r.SuppressConfirm(); return 0; }, observedThrough: blNow + 10);
+                var carried = (byte[])SegmentFolder.FoldLatest([blw.CurrentPath], "item")["k1"].Values["raw"]!;
+                Check(carried.SequenceEqual(new byte[] { 1, 2, 3 }), "mutating GetState/GetStates BLOB after rollback does not corrupt carry");
+                Check((long)Sql(blw.CurrentPath, "SELECT confirmed_until_at FROM _runs")! == start,
+                    "SuppressConfirm does not advance confirmed_until_at");
+                Valid(blw.CurrentPath);
+            }
+            using (var blw2 = new SegmentStreamWriter(blobStore.Root, blobSchema, "bl2", clockUtcMs: () => blNow))
+            {
+                blw2.Run(r => { r.SuppressConfirm(); return 0; }, observedThrough: blNow + 20);
+                Check((long)Sql(blw2.CurrentPath, "SELECT count(*) FROM _runs WHERE run=2 AND confirmed_until_at IS NULL")! == 1,
+                    "SuppressConfirm on first round keeps confirmed_until_at NULL");
+                Valid(blw2.CurrentPath);
+            }
         }
     }
 

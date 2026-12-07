@@ -87,7 +87,7 @@ internal static class BrowserConnection
                         else throw new InvalidDataException("invalid browser message type");
                     }
                     catch (Exception error) when (error is IOException or InvalidDataException or JsonException or InvalidOperationException
-                        or KeyNotFoundException or FormatException or OverflowException)
+                        or Microsoft.Data.Sqlite.SqliteException or KeyNotFoundException or FormatException or OverflowException)
                     {
                         await Report(error);
                     }

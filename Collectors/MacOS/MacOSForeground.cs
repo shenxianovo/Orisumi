@@ -2,7 +2,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Orisumi.Capture.Hosting;
-using Orisumi.Capture.Storage;
+using Orisumi.Capture.Segments;
+using Orisumi.Capture.Schemas;
+using System.Text.Json.Serialization;
 
 namespace Orisumi.Collectors.MacOS;
 
@@ -50,10 +52,10 @@ public static class MacOSForeground
         Console.CancelKeyPress += onInterrupt;
         try
         {
-            using var writer = new CaptureWriter(store, Collector, (command, run) => command.Execute("""
-                INSERT INTO capture_run_configuration VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6)
-                """, run, (afkThresholdSeconds ?? 300) * 1000L, captureWindows, captureInput,
-                captureMicrophone, captureAudioOutput, captureCamera));
+            var config = new CaptureConfig((afkThresholdSeconds ?? 300) * 1000L, captureWindows, captureInput,
+                captureMicrophone, captureAudioOutput, captureCamera);
+            using var writer = new SegmentStreamWriter(store, DesktopSchema.For("macos"), Collector.Version,
+                configJson: JsonSerializer.Serialize(config, CaptureJson.Default.CaptureConfig));
             try
             {
                 using var process = Process.Start(start) ?? throw new IOException("could not start the macOS observer");
@@ -102,7 +104,7 @@ public static class MacOSForeground
         catch (IOException) { } // The observer can finish while the stop command is in flight.
     }
 
-    private static async Task<bool> Receive(Stream output, CaptureWriter writer)
+    private static async Task<bool> Receive(Stream output, SegmentStreamWriter writer)
     {
         const int maximumLine = 4 * 1024 * 1024;
         var observations = new MacOSObservations();
@@ -146,10 +148,10 @@ public static class MacOSForeground
                         writer.RecordReadFailure(error);
                         throw;
                     }
-                    writer.Run((command, run) =>
+                    writer.Run(round =>
                     {
-                        observations.Write(command, run, batch.GetProperty("events"));
-                        if (stopped) observations.Finish();
+                        observations.Write(round, batch.GetProperty("events"));
+                        if (stopped) observations.Finish(round, through);
                         return 0;
                     }, observedThrough: through);
                 }
@@ -166,3 +168,9 @@ public static class MacOSForeground
         }
     }
 }
+
+internal sealed record CaptureConfig(long AfkThresholdMs, bool Windows, bool Input, bool Microphone, bool AudioOutput, bool Camera);
+
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+[JsonSerializable(typeof(CaptureConfig))]
+internal sealed partial class CaptureJson : JsonSerializerContext;

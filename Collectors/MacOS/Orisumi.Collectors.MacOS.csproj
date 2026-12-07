@@ -4,6 +4,10 @@
     <RuntimeIdentifiers>osx-arm64</RuntimeIdentifiers>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="MacOSObservationChecks" />
+  </ItemGroup>
+
   <Target Name="CheckMacOSCollectorTarget" BeforeTargets="PrepareForBuild" Condition="'$(OrisumiPlatform)' != 'MacOS'">
     <Error Text="The macOS collector requires the osx-arm64 target." />
   </Target>

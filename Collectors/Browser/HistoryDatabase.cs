@@ -1,6 +1,6 @@
+using System.Globalization;
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
-using Orisumi.Capture.Storage;
+using Orisumi.Capture.Segments;
 using Observation = Orisumi.Collectors.Browser.BrowserDatabase.Observation;
 
 namespace Orisumi.Collectors.Browser;
@@ -9,80 +9,102 @@ internal static class HistoryDatabase
 {
     private const long Minute = 60_000;
     internal sealed record Range(string Direction, long Cursor, long StartTime, long EndTime);
+    internal sealed record Progress(long Forward, long Backfill, List<long[]> SeenRanges, HashSet<string> SeenOtherIds);
 
-    internal static Range? Next(SqliteCommand command, string profile, long now)
+    internal static void Initialize(SegmentRound round, string profile, long now)
     {
-        var forward = Cursor(command, profile, "forward_until_utc_ms");
-        if (now - forward >= Minute / 2) return new("forward", forward, Math.Max(0, forward - Minute), Math.Min(now, forward + 60 * Minute));
-        var before = Cursor(command, profile, "backfill_before_utc_ms");
-        return before > 0 ? new("backfill", before, 0, before) : null;
+        if (round.GetProgress("history:" + profile) == null) Save(round, profile, new(now, now, [], []));
     }
 
-    internal static void Capture(Observation observation)
+    private static Progress Read(SegmentRound round, string profile) =>
+        JsonSerializer.Deserialize(round.GetProgress("history:" + profile)!, BrowserJson.Default.Progress)!;
+
+    private static void Save(SegmentRound round, string profile, Progress progress) =>
+        round.SetProgress("history:" + profile, JsonSerializer.Serialize(progress, BrowserJson.Default.Progress));
+
+    internal static Range? Next(SegmentRound round, string profile, long now)
     {
-        if (observation.Kind == "removed")
+        var progress = Read(round, profile);
+        if (now - progress.Forward >= Minute / 2)
+            return new("forward", progress.Forward, Math.Max(0, progress.Forward - Minute), Math.Min(now, progress.Forward + 60 * Minute));
+        return progress.Backfill > 0 ? new("backfill", progress.Backfill, 0, progress.Backfill) : null;
+    }
+
+    internal static void Capture(Observation o)
+    {
+        if (o.Kind == "removed")
         {
-            observation.Gap("history", "replay", "source_records_removed", observation.Time);
+            o.Round.WriteCoverage("history", "replay", o.Time, o.Time, "source_records_removed");
             return;
         }
-        if (observation.Kind != "range") throw new InvalidDataException("invalid history delivery");
-        var data = observation.Data;
-        var direction = data.Text("direction");
-        var column = direction switch
-        {
-            "forward" => "forward_until_utc_ms",
-            "backfill" => "backfill_before_utc_ms",
-            _ => throw new InvalidDataException("invalid history range direction"),
-        };
-        var command = observation.Command;
-        var profile = observation.Profile;
-        var expected = data.RequiredInteger("cursor");
+        if (o.Kind != "range") throw new InvalidDataException("invalid history delivery");
+        var data = o.Data;
+        var forward = data.Text("direction") switch { "forward" => true, "backfill" => false,
+            _ => throw new InvalidDataException("invalid history range direction") };
+        var cursor = data.RequiredInteger("cursor");
         var start = data.RequiredInteger("startTime");
         var end = data.RequiredInteger("endTime");
-        var current = Cursor(command, profile, column);
-        // A queued range from a replaced store can still contribute retained facts, but cannot
-        // advance a cursor from a different position.
-        var forward = direction == "forward";
-        if (start < 0 || end < start || expected <= 0 ||
-            (forward ? start != Math.Max(0, expected - Minute) || end <= expected : end != expected || start >= expected))
+        if (start < 0 || end < start || cursor <= 0 ||
+            (forward ? start != Math.Max(0, cursor - Minute) || end <= cursor : end != cursor || start >= cursor))
             throw new InvalidDataException("invalid history range boundaries");
 
+        var progress = Read(o.Round, o.Profile);
         foreach (var page in data.Field("pages").Elements())
         {
-            var url = page.Text("url");
-            if (string.IsNullOrEmpty(url)) throw new InvalidDataException("missing history URL");
-            var title = page.Text("title");
-            if (!string.IsNullOrWhiteSpace(title))
-                command.Execute("""
-                    INSERT INTO history_page_title_observations(browser,profile_id,url,title,observed_at_utc_ms)
-                    SELECT 'chrome',$p0,$p1,$p2,$p3
-                    WHERE NOT EXISTS (SELECT 1 FROM history_pages WHERE browser='chrome' AND profile_id=$p0 AND url=$p1
-                        AND (title=$p2 OR observed_at_utc_ms>$p3))
-                    """, profile, url, title, observation.Time);
+            if (page.Text("url") is not { Length: > 0 } url) throw new InvalidDataException("missing history URL");
+            var key = $"chrome/{o.Profile}/{url}";
+            if (page.Text("title") is { } title && !string.IsNullOrWhiteSpace(title) && !(o.Round.GetState("page", key)?.At > o.Time))
+                o.Patch("page", key, Observation.Fields(new() { ["browser"] = "chrome", ["profile_id"] = o.Profile, ["url"] = url, ["title"] = title }));
             foreach (var visit in page.Field("visits").Elements())
             {
-                var visitId = visit.Text("visitId");
-                if (string.IsNullOrEmpty(visitId) || visit.Field("visitTime") is not { ValueKind: JsonValueKind.Number } time || time.GetDouble() < 1)
+                if (visit.Text("visitId") is not { Length: > 0 } id || visit.Field("visitTime") is not { ValueKind: JsonValueKind.Number } t || t.GetDouble() < 1)
                     throw new InvalidDataException("invalid Chrome visit");
-                var referrer = visit.Text("referringVisitId");
-                command.Execute("""
-                    INSERT INTO visits(browser,profile_id,visit_id,visited_at_utc_ms,url,transition,referring_visit_id,is_local)
-                    VALUES('chrome',$p0,$p1,$p2,$p3,$p4,$p5,$p6)
-                    ON CONFLICT(browser,profile_id,visit_id) DO UPDATE SET
-                        transition=COALESCE(visits.transition,excluded.transition),
-                        referring_visit_id=COALESCE(visits.referring_visit_id,excluded.referring_visit_id),
-                        is_local=COALESCE(visits.is_local,excluded.is_local)
-                    WHERE (visits.transition IS NULL AND excluded.transition IS NOT NULL)
-                       OR (visits.referring_visit_id IS NULL AND excluded.referring_visit_id IS NOT NULL)
-                       OR (visits.is_local IS NULL AND excluded.is_local IS NOT NULL)
-                    """, profile, visitId, (long)time.GetDouble(), url, visit.Text("transition"),
-                    referrer switch { "0" => "", "" => null, _ => referrer }, visit.Flag("isLocal"));
+                var at = (long)t.GetDouble();
+                // Deduplicate strictly by visitId identity (interval-compressed numeric IDs + fallback string set),
+                // so late-synced visits with older timestamps are never dropped.
+                if (!MarkSeen(progress, id)) continue;
+                o.Round.WriteEvent("visit", o.Time, new Dictionary<string, object?> { ["browser"] = "chrome", ["profile_id"] = o.Profile,
+                    ["visit_id"] = id, ["visited_at"] = at, ["url"] = url, ["transition"] = visit.Text("transition"),
+                    ["referring_visit_id"] = visit.Text("referringVisitId") switch { "0" => "", "" => null, var referrer => referrer },
+                    ["is_local"] = visit.Flag("isLocal") }, eventAtUtcMs: at);
             }
         }
-        if (current == expected)
-            command.Execute($"UPDATE _history_cursors SET {column}=$p0 WHERE profile_id=$p1", forward ? end : start, profile);
+        if (cursor == (forward ? progress.Forward : progress.Backfill))
+        {
+            progress = forward ? progress with { Forward = end } : progress with { Backfill = start };
+            o.Round.WriteCoverage("history", "replay", start, end, "range_read");
+        }
+        Save(o.Round, o.Profile, progress);
     }
 
-    private static long Cursor(SqliteCommand command, string profile, string column) =>
-        (long)command.Scalar($"SELECT {column} FROM _history_cursors WHERE profile_id=$p0", profile)!;
+    private static bool MarkSeen(Progress progress, string id)
+    {
+        if (long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var numeric) &&
+            numeric.ToString(CultureInfo.InvariantCulture) == id)
+            return TryAddNumeric(progress.SeenRanges, numeric);
+        return progress.SeenOtherIds.Add(id);
+    }
+
+    private static bool TryAddNumeric(List<long[]> ranges, long value)
+    {
+        int lo = 0, hi = ranges.Count;
+        while (lo < hi)
+        {
+            var mid = lo + (hi - lo) / 2;
+            if (ranges[mid][1] < value) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo < ranges.Count && ranges[lo][0] <= value) return false;
+        var mergePrev = lo > 0 && ranges[lo - 1][1] + 1 == value;
+        var mergeNext = lo < ranges.Count && value + 1 == ranges[lo][0];
+        if (mergePrev && mergeNext)
+        {
+            ranges[lo - 1][1] = ranges[lo][1];
+            ranges.RemoveAt(lo);
+        }
+        else if (mergePrev) ranges[lo - 1][1] = value;
+        else if (mergeNext) ranges[lo][0] = value;
+        else ranges.Insert(lo, [value, value]);
+        return true;
+    }
 }

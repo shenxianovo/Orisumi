@@ -1,1 +1,0 @@
-CREATE INDEX screen_lock_events_by_time ON screen_lock_events(observed_at_utc_ms);

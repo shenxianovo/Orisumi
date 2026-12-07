@@ -7,4 +7,8 @@ namespace Orisumi.Collectors.Browser;
 [JsonSerializable(typeof(BrowserDatabase.Hello))]
 [JsonSerializable(typeof(BrowserDatabase.Delivery))]
 [JsonSerializable(typeof(BrowserDatabase.Reply))]
+[JsonSerializable(typeof(BrowserDatabase.Config))]
+[JsonSerializable(typeof(BrowserDatabase.DeliveryProgress))]
+[JsonSerializable(typeof(BrowserDatabase.SnapshotProgress))]
+[JsonSerializable(typeof(HistoryDatabase.Progress))]
 internal sealed partial class BrowserJson : JsonSerializerContext;

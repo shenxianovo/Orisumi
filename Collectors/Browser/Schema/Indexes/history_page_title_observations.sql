@@ -1,1 +1,0 @@
-CREATE INDEX history_page_titles_by_url ON history_page_title_observations(browser,profile_id,url,observed_at_utc_ms,observation_id);

@@ -92,6 +92,16 @@ public sealed class SegmentStreamWriter : IDisposable
         }
     }
 
+    public void RecordReadFailure(Exception error, string? scope = null)
+    {
+        try
+        {
+            var at = clock();
+            Run(r => r.WriteCoverage(scope ?? schema.Source, "read", at, at, "read_failed", error.Message), confirm: false);
+        }
+        catch (Exception) { /* Preserve the original read failure. */ }
+    }
+
     private void Write(SqliteConnection db, Action<SegmentRound> capture, bool confirm, long? observedThrough)
     {
         SegmentRound? round = null;
@@ -100,7 +110,7 @@ public sealed class SegmentStreamWriter : IDisposable
             round = new(cmd, kinds, RunId, cachedSeq, live, unavailableChannels, scopedWriter);
             capture(round);
             round.SaveBounds();
-            if (confirm) cmd.Execute("UPDATE _runs SET confirmed_until_at=$p0 WHERE run=$p1", observedThrough ?? clock(), RunId);
+            if (confirm && !round.ConfirmSuppressed) cmd.Execute("UPDATE _runs SET confirmed_until_at=$p0 WHERE run=$p1", observedThrough ?? clock(), RunId);
         });
         round!.Publish();
         cachedSeq = round.LastWritten ?? cachedSeq;

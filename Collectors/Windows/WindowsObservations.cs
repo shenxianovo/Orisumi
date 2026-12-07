@@ -1,5 +1,4 @@
-using Microsoft.Data.Sqlite;
-using Orisumi.Capture.Storage;
+using Orisumi.Capture.Segments;
 
 namespace Orisumi.Collectors.Windows;
 
@@ -21,12 +20,11 @@ internal interface IDesktopSource
     long MonotonicNanoseconds();
 }
 
-internal delegate void WriteFact(SqliteCommand command, long run);
-internal sealed record Batch(long Through, List<WriteFact> Facts)
+internal sealed record Batch(long Through, List<Action<SegmentRound>> Facts)
 {
-    internal void Commit(CaptureWriter writer) => writer.Run((command, run) =>
+    internal void Commit(SegmentStreamWriter writer) => writer.Run(round =>
     {
-        foreach (var write in Facts) write(command, run);
+        foreach (var write in Facts) write(round);
         return 0;
     }, observedThrough: Through);
 }
@@ -35,7 +33,7 @@ internal sealed record Batch(long Through, List<WriteFact> Facts)
 internal sealed partial class WindowsObservations(IDesktopSource source, bool windows, long threshold, bool input = false,
     IMediaSource? media = null, MediaOptions options = default)
 {
-    private List<WriteFact> pending = [];
+    private List<Action<SegmentRound>> pending = [];
     private long sequence;
     private readonly Dictionary<string, object?> last = [];
     private readonly Dictionary<string, ProcessFacts> identities = [];
@@ -62,6 +60,13 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
 
     internal void Start()
     {
+        var started = Now;
+        pending.Add(round =>
+        {
+            foreach (var table in new[] { "window", "focus", "process", "audio_session", "camera", "capability_access" })
+                foreach (var key in round.GetStates(table).Keys)
+                    round.WriteState(table, key, "gone", started, "interrupted");
+        });
         var session = source.Session();
         Lock(session.Locked);
         SessionChanged(session.Active);
@@ -74,7 +79,7 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         sessionActive = active;
         if (!Changed("session", active)) return;
         Channel("user_session", active.HasValue);
-        Event("user_session_events", active switch { true => "session_active", false => "session_inactive", null => null });
+        Set("system", "", "session", new() { ["user_active"] = active });
         UpdateObservation();
     }
 
@@ -83,7 +88,7 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         sleeping = asleep;
         if (!Changed("sleep", asleep)) return;
         Channel("system_sleep", true);
-        Event("system_sleep_events", asleep ? "sleep" : "wake");
+        Set("system", "", asleep ? "sleep" : "wake", new() { ["asleep"] = asleep });
         UpdateObservation();
     }
 
@@ -102,14 +107,17 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         Observing = active;
         if (!active)
         {
-            InterruptMedia(sleeping ? "system_sleep" : "session_inactive");
+            var reason = sleeping ? "system_sleep" : "session_inactive";
+            InterruptMedia(reason);
             ReleaseKeys();
+            foreach (var id in running.Keys.ToArray()) Gone("process", id, reason);
             foreach (var channel in (windows
                 ? new[] { "applications", "windows", "window_title", "afk", "time_zone", "clock" }
                 : ["applications", "afk", "time_zone", "clock"]).Concat(input ? ["input"] : []))
-                Channel(channel, false, sleeping ? "system_sleep" : "session_inactive");
+                Channel(channel, false, reason);
             foreach (var key in new[] { "foreground", "focus", "title", "afk", "zone" }) last.Remove(key);
             running.Clear();
+            identities.Clear();
             focusId = null;
             focused = 0;
             return;
@@ -137,14 +145,14 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         RefreshMedia(includeAccess: true);
     }
 
-    internal void Lock(bool? locked) => State("screen_lock", "screen_lock_events", locked);
-    internal void Display(bool? asleep) => State("display_sleep", "display_sleep_events", asleep);
+    internal void Lock(bool? locked) => State("screen_lock", "locked", locked);
+    internal void Display(bool? asleep) => State("display_sleep", "display_asleep", asleep);
 
     private void State(string channel, string table, bool? state)
     {
         var initial = !last.ContainsKey(channel);
         Channel(channel, state.HasValue);
-        if (Changed(channel, state)) Event(table, initial ? "snapshot" : "transition", state);
+        if (Changed(channel, state)) Set("system", "", initial ? "snapshot" : "transition", new() { [table] = state });
     }
 
     internal void Applications(bool initial = false)
@@ -156,16 +164,14 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         {
             present.Add(app.Process.Id);
             var exists = running.TryGetValue(app.Process.Id, out var taskbar);
-            var seq = ++sequence;
-            var at = Now;
             Identity(app.Process);
-            if (!exists) Row("running_app_observations", seq, at, initial ? "snapshot" : "appeared", app.Process.Id);
-            if (!exists || app.Taskbar != taskbar) Row("taskbar_window_observations", seq, at, app.Process.Id, app.Taskbar);
+            if (!exists || app.Taskbar != taskbar)
+                Set("process", app.Process.Id, initial ? "snapshot" : exists ? "changed" : "appeared", new() { ["on_taskbar"] = app.Taskbar });
             running[app.Process.Id] = app.Taskbar;
         }
         foreach (var id in running.Keys.Where(id => !present.Contains(id)).ToArray())
         {
-            Event("running_app_observations", "disappeared", id);
+            Gone("process", id, "disappeared");
             running.Remove(id);
             if (identities.Remove(id, out var retired) && !current.Any(app => app.Process.Pid == retired.Pid))
                 ForgetProcessFailures(retired.Pid);
@@ -185,30 +191,31 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
             LinkApplications();
         }
         var initial = !last.ContainsKey("foreground");
-        var seq = ++sequence;
         var at = Now;
         if (Changed("foreground", (exists, process?.Id)))
-            Row("foreground_app_events", seq, at, initial ? "snapshot" : "activated", exists, process?.Id);
+            Set("focus", "", initial ? "snapshot" : "activated", new() { ["process"] = exists ? process?.Id : "" }, at);
         if (!windows) return;
         var initialFocus = !last.ContainsKey("focus");
         if (!Changed("focus", (hwnd, exists, process?.Id))) return;
+        var via = initialFocus ? "snapshot" : "focus_changed";
+        if (focusId != null) Gone("window", focusId, via, at);
         focused = hwnd;
         focusId = exists ? Guid.NewGuid().ToString("N") : null;
-        if (focusId is { } id)
-        {
-            var owner = process?.Id;
-            pending.Add((command, run) => command.Execute("INSERT INTO window_focus_instances VALUES($p0,$p1,$p2,$p3)",
-                id, run, owner, (long)hwnd));
-        }
         Channel("windows", true);
-        var title = focusId != null ? source.Title(focused) : null;
-        var gone = focusId != null && title == null && !source.WindowExists(focused);
-        if (!gone) Channel("window_title", title != null, exists ? null : "no_focused_window");
-        // Availability must precede the first value at the same observation time in run sequence.
-        seq = ++sequence;
-        Row("focused_window_events", seq, at, initialFocus ? "snapshot" : "focus_changed", exists, focusId);
+        var title = exists ? source.Title(hwnd) : null;
+        var vanished = exists && title == null && !source.WindowExists(hwnd);
+        if (!vanished) Channel("window_title", title != null, exists ? null : "no_focused_window");
+        if (vanished) focusId = null;
+        var id = focusId;
+        var owner = process?.Id;
+        if (!vanished)
+            pending.Add(round =>
+            {
+                long? obs = id == null ? null : Put(round, "window", id, via, at,
+                    new() { ["process"] = owner, ["hwnd"] = (long)hwnd, ["title"] = title });
+                Put(round, "focus", "", via, at, new() { ["window"] = id ?? "" }, obs);
+            });
         last["title"] = title;
-        if (focusId != null && !gone) Row("window_title_observations", seq, at, focusId, title);
     }
 
     // A window can be destroyed before its notification is handled or between reads: the foreground has moved on,
@@ -226,16 +233,16 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
 
     internal void Title(nint hwnd)
     {
-        if (Observing && focusId != null && hwnd == focused) ReadTitle(++sequence, Now);
+        if (Observing && focusId != null && hwnd == focused) ReadTitle(Now);
     }
 
-    private void ReadTitle(long seq, long at)
+    private void ReadTitle(long at)
     {
         var title = source.Title(focused);
         // A destroyed window is not a failed read; its notification or the next reconcile reads the new foreground.
         if (title == null && !source.WindowExists(focused)) return;
-        if (Channel("window_title", title != null)) seq = ++sequence;
-        if (Changed("title", title)) Row("window_title_observations", seq, at, focusId, title);
+        Channel("window_title", title != null);
+        if (Changed("title", title)) Set("window", focusId!, "title_changed", new() { ["title"] = title }, at);
     }
 
     internal void Reconcile(bool checkTitle)
@@ -284,7 +291,7 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         string? state = idle is null ? null : idle >= threshold ? "idle" : "active";
         var initial = !last.ContainsKey("afk");
         Channel("afk", state != null);
-        if (Changed("afk", state)) Event("afk_events", initial ? "snapshot" : "transition", state, idle);
+        if (Changed("afk", state)) Set("system", "", initial ? "snapshot" : "transition", new() { ["afk_state"] = state, ["idle_ms"] = idle });
     }
 
     internal void InputRegistered(bool registered) => inputRegistered = registered;
@@ -305,10 +312,15 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         Activity();
     }
 
+    private readonly Dictionary<int, (long At, (int X, int Y)? Cursor)> mouseDown = [];
+
     internal void MouseButton(int button, bool pressed, (int X, int Y)? cursor)
     {
         if (!Observing || !input) return;
-        Event("mouse_button_events", pressed ? "button_down" : "button_up", cursor?.X, cursor?.Y, button);
+        var at = Now;
+        if (mouseDown.Remove(button, out var down))
+            WriteMouse(button, down, pressed ? null : at, pressed ? null : cursor);
+        if (pressed) mouseDown[button] = (at, cursor);
         Activity();
     }
 
@@ -322,15 +334,31 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
     internal void ReleaseKeys()
     {
         foreach (var (key, press) in keysDown.OrderBy(pair => pair.Value.Sequence)) WritePress(key, press, null);
+        foreach (var (button, down) in mouseDown) WriteMouse(button, down, null, null);
+        mouseDown.Clear();
+        if (focusId != null)
+        {
+            Gone("window", focusId, "interrupted");
+            Set("focus", "", "interrupted", new() { ["window"] = null });
+            focusId = null;
+        }
         keysDown.Clear();
         seenUp.Clear();
     }
 
     private void WritePress((ushort Vk, ushort Scan, bool Extended) key, Press press, long? released) =>
-        pending.Add((command, run) => command.Execute("""
-            INSERT INTO keyboard_presses(run_id,run_sequence,vk_code,scan_code,is_extended,pressed_at_utc_ms,released_at_utc_ms,modifiers_at_press)
-            VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7)
-            """, run, press.Sequence, (long)key.Vk, (long)key.Scan, key.Extended, press.At, released, (long)press.Modifiers));
+        pending.Add(round => round.WriteEvent("key_press", press.At, new Dictionary<string, object?>
+        {
+            ["code"] = (long)key.Vk, ["scan_code"] = (long)key.Scan, ["is_extended"] = key.Extended, ["mods"] = press.Modifiers,
+            ["held_ms"] = released is long at ? Math.Max(0, at - press.At) : null
+        }, eventAtUtcMs: press.At));
+
+    private void WriteMouse(int button, (long At, (int X, int Y)? Cursor) down, long? released, (int X, int Y)? up) =>
+        pending.Add(round => round.WriteEvent("mouse_press", down.At, new Dictionary<string, object?>
+        {
+            ["button"] = button, ["x"] = down.Cursor?.X, ["y"] = down.Cursor?.Y, ["up_x"] = up?.X, ["up_y"] = up?.Y,
+            ["held_ms"] = released is long at ? Math.Max(0, at - down.At) : null
+        }, eventAtUtcMs: down.At));
 
     private static int Modifier(ushort vk) => vk switch
     {
@@ -346,14 +374,16 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         if (!Observing) return;
         var zone = source.TimeZone();
         Channel("time_zone", zone != null);
-        if (Changed("zone", zone)) Event("time_zone_events", zone?.Id, zone?.Kind);
+        if (Changed("zone", zone)) Set("system", "", "time_zone", new() { ["time_zone"] = zone?.Id, ["tz_kind"] = zone?.Kind });
     }
 
     internal void Clock(bool initial = false)
     {
         if (!Observing) return;
         Channel("clock", true);
-        Event("clock_events", initial ? "snapshot" : "changed", source.MonotonicNanoseconds());
+        var monotonic = source.MonotonicNanoseconds();
+        var at = Now;
+        pending.Add(r => r.WriteEvent("clock", at, new Dictionary<string, object?> { ["event_kind"] = initial ? "snapshot" : "changed", ["monotonic_ns"] = monotonic }));
     }
 
     private void Identity(ProcessFacts p)
@@ -365,11 +395,9 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
             if (p == previous) return;
         }
         identities[p.Id] = p;
-        pending.Add((command, run) => command.Execute("""
-            INSERT INTO process_instances VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7)
-            ON CONFLICT(process_instance_id) DO UPDATE SET created_at_filetime=excluded.created_at_filetime,
-                executable_path=excluded.executable_path, aumid=excluded.aumid, app_name=excluded.app_name, is_elevated=excluded.is_elevated
-            """, p.Id, run, (long)p.Pid, p.Created, p.Path, p.Aumid, p.Name, p.Elevated));
+        Set("process", p.Id, "process", new() { ["pid"] = (long)p.Pid, ["app_id"] = p.Aumid, ["app_name"] = p.Name,
+            ["executable_path"] = p.Path, ["elevated"] = p.Elevated,
+            ["launched_at"] = p.Created is long created ? DateTimeOffset.FromFileTime(created).ToUnixTimeMilliseconds() : null });
         RememberApplication(p);
     }
 
@@ -391,9 +419,7 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         var code = error < 0 ? $"status=0x{(uint)error:X8}" : operation == "CM_Register_Notification" ? $"CONFIGRET={error}" : $"win32={error}";
         var detail = pid is null ? $"{operation}: {code}" : $"{operation} pid={pid}: {code}";
         var at = Now;
-        pending.Add((command, run) => command.Execute("""
-            INSERT INTO capture_read_failures(run_id,observed_at_utc_ms,error,scope) VALUES($p0,$p1,$p2,$p3)
-            """, run, at, detail, scope));
+        pending.Add(round => round.WriteCoverage(scope, "read", at, at, "read_failed", detail));
     }
 
     private bool Channel(string channel, bool available, string? reason = null)
@@ -401,11 +427,16 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         reason ??= available ? "sample_received" : "read_failed";
         if (availability.TryGetValue(channel, out var old) && old == (available, reason)) return false;
         availability[channel] = (available, reason);
-        Event("capture_channel_events", channel, available, reason);
+        var at = Now;
+        pending.Add(round => round.WriteChannel(at, channel, available ? 1 : 0, reason: reason));
         return true;
     }
 
-    private void Method(string channel, string mode) => Event("capture_method_events", channel, mode);
+    private void Method(string channel, string mode)
+    {
+        var at = Now;
+        pending.Add(round => round.WriteChannel(at, channel, mode: mode));
+    }
 
     private bool Changed(string key, object? value)
     {
@@ -414,14 +445,19 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         return true;
     }
 
-    private void Event(string table, params object?[] values) => Row(table, ++sequence, Now, values);
+    private static long Put(SegmentRound round, string kind, string key, string via, long at,
+        Dictionary<string, object?> values, long? obs = null) =>
+        round.WriteState(kind, key, "set", at, via, values, values.Where(p => p.Value == null).Select(p => p.Key), obsSeq: obs);
 
-    private void Row(string table, long seq, long at, params object?[] fields)
+    private void Set(string kind, string key, string via, Dictionary<string, object?> values, long? observed = null)
     {
-        pending.Add((command, run) =>
-        {
-            object?[] values = [run, seq, at, .. fields];
-            command.InsertRow(table, values);
-        });
+        var at = observed ?? Now;
+        pending.Add(round => Put(round, kind, key, via, at, values));
+    }
+
+    private void Gone(string kind, string key, string via, long? observed = null)
+    {
+        var at = observed ?? Now;
+        pending.Add(round => round.WriteState(kind, key, "gone", at, via));
     }
 }
