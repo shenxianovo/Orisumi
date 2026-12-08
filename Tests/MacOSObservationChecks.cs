@@ -344,7 +344,7 @@ try
     long Number(string sql, string? storePath = null) => NumberOn(connection, sql, storePath);
     string Values(string sql) => ValuesOn(connection, sql);
 }
-finally { temp.Delete(true); }
+finally { DirectoryPaths.DeleteTreeWithSegments(temp); }
 
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
 

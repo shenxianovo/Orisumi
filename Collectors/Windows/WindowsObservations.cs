@@ -37,6 +37,7 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
     private long sequence;
     private readonly Dictionary<string, object?> last = [];
     private readonly Dictionary<string, ProcessFacts> identities = [];
+    private readonly HashSet<string> publishedIdentities = [];
     private readonly Dictionary<string, bool?> running = [];
     private readonly Dictionary<string, (bool Available, string Reason)> availability = [];
     private readonly Dictionary<(string Scope, uint? Pid, string Operation), int> failures = [];
@@ -117,7 +118,7 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
                 Channel(channel, false, reason);
             foreach (var key in new[] { "foreground", "focus", "title", "afk", "zone" }) last.Remove(key);
             running.Clear();
-            identities.Clear();
+            publishedIdentities.Clear();
             focusId = null;
             focused = 0;
             return;
@@ -138,6 +139,10 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         }
         Applications(initial: true);
         Foreground(source.Foreground());
+        var activePids = publishedIdentities.Select(id => identities[id].Pid).ToHashSet();
+        foreach (var id in identities.Keys.Where(id => !publishedIdentities.Contains(id)).ToArray())
+            if (identities.Remove(id, out var retired) && !activePids.Contains(retired.Pid))
+                ForgetProcessFailures(retired.Pid);
         Idle();
         TimeZone();
         Clock(initial: true);
@@ -173,6 +178,7 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         {
             Gone("process", id, "disappeared");
             running.Remove(id);
+            publishedIdentities.Remove(id);
             if (identities.Remove(id, out var retired) && !current.Any(app => app.Process.Pid == retired.Pid))
                 ForgetProcessFailures(retired.Pid);
         }
@@ -392,9 +398,10 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         {
             p = previous with { Created = previous.Created ?? p.Created, Path = previous.Path ?? p.Path,
                 Aumid = previous.Aumid ?? p.Aumid, Name = previous.Name ?? p.Name, Elevated = previous.Elevated ?? p.Elevated };
-            if (p == previous) return;
+            if (p == previous && publishedIdentities.Contains(p.Id)) return;
         }
         identities[p.Id] = p;
+        publishedIdentities.Add(p.Id);
         Set("process", p.Id, "process", new() { ["pid"] = (long)p.Pid, ["app_id"] = p.Aumid, ["app_name"] = p.Name,
             ["executable_path"] = p.Path, ["elevated"] = p.Elevated,
             ["launched_at"] = p.Created is long created ? DateTimeOffset.FromFileTime(created).ToUnixTimeMilliseconds() : null });

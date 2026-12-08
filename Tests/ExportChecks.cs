@@ -160,5 +160,9 @@ static object? Sql(SqliteConnection db, string sql)
     cmd.CommandText = sql;
     return cmd.ExecuteScalar();
 }
-static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+static string Hash(string path)
+{
+    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+    return Convert.ToHexString(SHA256.HashData(stream));
+}
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }

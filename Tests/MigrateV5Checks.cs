@@ -17,12 +17,15 @@ var boundary = DateTimeOffset.Parse("2026-12-01T00:00:00Z").ToUnixTimeMillisecon
 var ids = new Dictionary<string, string>();
 try
 {
+    var localHost = HostIdentity.Read();
+    var foreignSource = localHost.Platform == "windows" ? "macos" : "windows";
     foreach (var source in new[] { "macos", "windows", "browser", "claude", "codex", "sync" })
     {
         var id = ids[source] = Guid.NewGuid().ToString("N");
         var dir = Directory.CreateDirectory(Path.Combine(store.Root, "observations", source));
         using var db = DatabaseSnapshot.Open(Path.Combine(dir.FullName, id + ".sqlite"), SqliteOpenMode.ReadWriteCreate);
         using var cmd = db.CreateCommand();
+        var foreign = source == foreignSource;
         cmd.Execute("""
             CREATE TABLE database_identity(database_id,platform,hardware_uuid,machine_guid);
             INSERT INTO database_identity VALUES($p0,$p1,$p4,$p5);
@@ -32,9 +35,9 @@ try
             INSERT INTO capture_runs VALUES(1,$p2,$p3,$p3,'completed',1);
             CREATE TABLE capture_read_failures(run_id,observed_at_utc_ms,scope,error);
             INSERT INTO capture_read_failures VALUES(1,$p2,'fixture','failed read');
-            """, id, source == "windows" ? "windows" : "macos", boundary - 1000, boundary + 1000,
-            source == "windows" ? "foreign-win-device" : HostIdentity.Read().HardwareUuid ?? "test-device",
-            source == "windows" ? "foreign-win-guid" : HostIdentity.Read().MachineGuid);
+            """, id, foreign ? foreignSource : localHost.Platform, boundary - 1000, boundary + 1000,
+            foreign ? "foreign-device" : localHost.HardwareUuid ?? "test-device",
+            foreign ? "foreign-guid" : localHost.MachineGuid);
         cmd.Execute(source switch
         {
             "macos" => """

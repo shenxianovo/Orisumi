@@ -139,6 +139,6 @@ try
         return cmd.ExecuteScalar();
     }
 }
-finally { Console.SetIn(stdin); temp.Delete(true); }
+finally { Console.SetIn(stdin); DirectoryPaths.DeleteTreeWithSegments(temp); }
 
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }

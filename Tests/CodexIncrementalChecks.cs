@@ -12,6 +12,7 @@ using Microsoft.Data.Sqlite;
 using Orisumi.Collectors.Codex;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Schemas;
+using Orisumi.Core;
 
 var root = Directory.CreateTempSubdirectory("orisumi-codex-incremental-").FullName;
 var previousHome = Environment.GetEnvironmentVariable("CODEX_HOME");
@@ -425,7 +426,7 @@ try
 finally
 {
     Environment.SetEnvironmentVariable("CODEX_HOME", previousHome);
-    Directory.Delete(root, true);
+    DirectoryPaths.DeleteTreeWithSegments(new DirectoryInfo(root));
 }
 
 static string Usage(string response, int output) => JsonSerializer.Serialize(new {

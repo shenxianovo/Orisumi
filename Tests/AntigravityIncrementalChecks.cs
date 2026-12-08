@@ -7,6 +7,7 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Orisumi.Collectors.Antigravity;
+using Orisumi.Core;
 
 var root = Directory.CreateTempSubdirectory("orisumi-antigravity-");
 var home = Path.Combine(root.FullName, "source");
@@ -198,7 +199,7 @@ try
 finally
 {
     Environment.SetEnvironmentVariable("ANTIGRAVITY_HOME", oldHome);
-    root.Delete(true);
+    DirectoryPaths.DeleteTreeWithSegments(root);
 }
 
 static SqliteConnection Open(string path)

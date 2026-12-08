@@ -132,7 +132,7 @@ finally
     if (host is { HasExited: false }) { host.Kill(); await host.WaitForExitAsync(); }
     host?.Dispose();
     SqliteConnection.ClearAllPools();
-    temp.Delete(true);
+    DirectoryPaths.DeleteTreeWithSegments(temp);
 }
 
 // windows-pc's %TEMP% sits under a directory symlink, and tar.exe refuses to extract through one.

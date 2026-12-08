@@ -162,7 +162,7 @@ try
     Check(Number("SELECT count(*) FROM channel") > initial, "channel transitions persisted");
     observe.ReadProcessStatus(10, "QueryFullProcessImageName", 5);
     source.WithEditor = false; observe.Applications(); observe.Applications(); Save();
-    Check(Number("SELECT COUNT(*) FROM process WHERE op='gone' AND key='one'") == 1, "process exit recorded once");
+    Check(Number("SELECT COUNT(*) FROM process WHERE op='gone' AND via='disappeared' AND key='one'") == 1, "process exit recorded once");
     source.WithEditor = true;
     source.Editor = editor with { Id = "three", Created = 999 };
     observe.Applications(); Save();
@@ -236,7 +236,7 @@ try
     long Number(string sql) => (long)Scalar(sql)!;
     string Text(string sql) => (string)Scalar(sql)!;
 }
-finally { temp.Delete(true); }
+finally { DirectoryPaths.DeleteTreeWithSegments(temp); }
 
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
 

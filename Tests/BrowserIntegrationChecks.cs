@@ -757,7 +757,7 @@ sealed class Fixture(bool instancePort = false) : IDisposable
         {
             Process?.Dispose();
             stop.Dispose();
-            directory.Delete(recursive: true);
+            DirectoryPaths.DeleteTreeWithSegments(directory);
         }
     }
 

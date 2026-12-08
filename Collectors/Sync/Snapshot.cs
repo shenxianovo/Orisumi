@@ -62,7 +62,7 @@ internal sealed unsafe class Snapshot : IDisposable
             // author's canonical bytes so its next sealed offer has the same digest.
             if (Sealed)
             {
-                using var canonical = File.OpenRead(path);
+                using var canonical = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 if (canonical.Length != Size) throw new IOException("Sealed segment changed size during snapshot");
                 for (long offset = 0; offset < Size; offset += BlockSize)
                     canonical.ReadExactly(new Span<byte>((byte*)buffer + offset, (int)Math.Min(BlockSize, Size - offset)));

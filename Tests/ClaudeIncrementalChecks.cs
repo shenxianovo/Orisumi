@@ -101,7 +101,7 @@ try
     Equal(fixture.Number("SELECT COUNT(*) FROM source_file WHERE kind='rewritten'"), 1L, "Rewrite records discontinuity");
 
     TranscriptSegments.Validate(fixture.Store, "claude");
-    Directory.Delete(Path.GetDirectoryName(TranscriptSegments.Latest(fixture.Store, "claude")!)!, true);
+    DirectoryPaths.DeleteTreeWithSegments(new DirectoryInfo(Path.GetDirectoryName(TranscriptSegments.Latest(fixture.Store, "claude")!)!));
     ClaudeCollector.Capture(fixture.Store);
     Equal(fixture.Number("SELECT COUNT(*) FROM _progress WHERE scope LIKE 'cursor:%'"), 2L, "Output database replacement establishes new cursors");
     Equal(fixture.Number("SELECT COUNT(*) FROM _runs"), 1L, "Rebuilt output records fresh import");
@@ -251,5 +251,5 @@ sealed class Fixture : IDisposable
         connection.Open();
         using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
     }
-    public void Dispose() => Directory.Delete(root, true);
+    public void Dispose() => DirectoryPaths.DeleteTreeWithSegments(new DirectoryInfo(root));
 }
