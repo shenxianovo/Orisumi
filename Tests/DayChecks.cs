@@ -235,6 +235,10 @@ try
     SegmentStreamWriter RegWriter(StreamSchema schema) => new(regStore.Root, schema, "fixture", clockUtcMs: () => rNow);
     long RSet(SegmentRound r, string table, string key, params (string, object?)[] values) =>
         r.WriteState(table, key, "set", rNow, null, Fields(values));
+    long Visit(SegmentRound r, string profile, string id, string transition) =>
+        r.WriteEvent("visit", rNow, Fields(("browser", "chrome"), ("profile_id", profile), ("visit_id", id),
+            ("url", "https://cross.test"), ("visited_at", rFrom), ("is_local", 1), ("transition", transition)));
+    const string downloadKey = "chrome/p1/42";
 
     // P1-1: reconciliation_changed followed by diff-only title update retains focused tab;
     // P1-2: clock rollback unfocus revokes earlier focus instead of resurrecting it.
@@ -262,8 +266,12 @@ try
             var obs = RSet(r, "browser", "b", ("focused_window", "w"));
             r.WriteState("window", "w", "set", rNow, null, Fields(("active_tab", "t")), obsSeq: obs);
             r.WriteState("tab", "t", "set", rNow, null, Fields(("url", "https://r.test"), ("title", "Title A")), obsSeq: obs);
-            r.WriteEvent("visit", rNow, Fields(("browser", "chrome"), ("profile_id", "p1"), ("visit_id", "1"),
-                ("url", "https://cross.test"), ("visited_at", rNow), ("is_local", 1), ("transition", "link")));
+            Visit(r, "p1", "1", "link");
+            Visit(r, "p1", "2", "reload");
+            Visit(r, "p2", "1", "link");
+            Visit(r, "p1", "", "link");
+            RSet(r, "page", "pg", ("browser", "chrome"), ("profile_id", "p1"), ("url", "https://cross.test"), ("title", "Old"));
+            RSet(r, "download", downloadKey, ("started_at", rFrom), ("state", "in_progress"), ("local_path", "/partial"));
             return RSet(r, "download", "dl", ("url", "https://dl.old"), ("local_path", "/old"), ("started_at", rNow));
         });
         rNow = rFrom + 30;
@@ -285,11 +293,23 @@ try
         rNow = rFrom + 200;
         b.Stop();
     }
-    // Cross-stream browser page title resolves visit on older stream.
+    // A fresh stream backfills the same visit and download.
     File.Delete(regStore.SegmentPointerFile("facts", "browser"));
     rNow = rFrom + 100;
     using (var b2 = RegWriter(BrowserSchema.Schema))
-        b2.Run(r => RSet(r, "page", "pg", ("browser", "chrome"), ("profile_id", "p1"), ("url", "https://cross.test"), ("title", "Cross Stream Title")));
+        b2.Run(r =>
+        {
+            r.WriteState("download", "dl", "set", rFrom + 65, null,
+                Fields(("started_at", rFrom), ("url", "https://dl.old"), ("local_path", "/old")));
+            Visit(r, "p1", "1", "link");
+            Visit(r, "p1", "1", "typed");
+            Visit(r, "p1", "", "link");
+            RSet(r, "page", "pg", ("browser", "chrome"), ("profile_id", "p1"), ("url", "https://cross.test"), ("title", "Cross Stream Title"));
+            RSet(r, "download", downloadKey, ("started_at", rFrom), ("url", "original"));
+            RSet(r, "download", downloadKey, ("state", "complete"), ("final_url", "redirect"), ("local_path", "/complete"));
+            r.WriteState("download", downloadKey, "gone", rNow, null);
+            return RSet(r, "download", downloadKey, ("started_at", rFrom + 1), ("state", "in_progress"));
+        });
 
     // P1-11 & P2 Agents: cross-stream Claude/Codex prompt dedup, empty custom_title fallback,
     // Antigravity deleted conversation lineage + malformed workspace_uris + next-day sparse step revision.
@@ -342,8 +362,18 @@ try
             .GetProperty("tab").GetProperty("title").GetString(), "reconciliation_changed retains unchanged browser/window after diff-only title update");
         Check(attn.Single(a => At(a, "start") <= rFrom + 50 && At(a, "end") > rFrom + 50)
             .GetProperty("tab").ValueKind == JsonValueKind.Null, "clock rollback unfocus overrides earlier focus");
-        Check(Text(Rows(dev, "visits").Single(), "title") == "Cross Stream Title", "cross-stream browser page title");
-        Check(Rows(dev, "downloads").Single().GetProperty("path").ValueKind == JsonValueKind.Null, "download unknown field clears stale value");
+        var visits = Rows(dev, "visits");
+        Equal(5, visits.Length, "backfilled visits deduplicate by profile and visit ID, preserving visits without IDs");
+        Equal("Cross Stream Title", Text(visits.Single(v => Text(v, "transition") == "typed"), "title"), "latest visit observation and page title");
+        Equal("Cross Stream Title", Text(visits.Single(v => Text(v, "transition") == "reload"), "title"), "older stream visit resolves device-wide title");
+        Equal(1, visits.Count(v => Text(v, "title") == null), "same visit ID in a different profile stays separate");
+        var downloads = Rows(dev, "downloads");
+        Equal(3, downloads.Length, "backfilled downloads deduplicate by key and start");
+        var completed = downloads.Single(d => Text(d, "state") == "complete");
+        Check(Text(completed, "url") == "redirect" && Text(completed, "path") == "/complete", "erased backfilled download retains latest folded state");
+        Equal(rFrom + 1, At(downloads.Single(d => Text(d, "state") == "in_progress"), "start"), "reused download key retains distinct start");
+        Check(downloads.Single(d => Text(d, "url") == "https://dl.old").GetProperty("path").ValueKind == JsonValueKind.Null,
+            "latest unknown path clears stale values in both streams");
         var sMap = Rows(dev, "agent_sessions").ToDictionary(a => Text(a, "source")!);
         Check(Text(sMap["claude"], "title") == "AI Fallback" && sMap["claude"].GetProperty("prompts").GetInt32() == 1,
             "Claude empty custom_title fallback and cross-stream uuid dedup");

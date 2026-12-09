@@ -13,7 +13,8 @@ internal static class DayBrowser
 {
     internal static void ReadInto(IEnumerable<string[]> streamGroups, DayRange day, DayTitles titles, DayDevice device)
     {
-        var groups = streamGroups.ToArray();
+        // Stream directories are named by ID. On equal (at, seq), the greater stream ID wins.
+        var groups = streamGroups.OrderBy(paths => Path.GetDirectoryName(paths[0]), StringComparer.Ordinal).ToArray();
         // Build device-wide page title index across all browser streams so visits on older streams see later titles.
         var pageTitles = new Dictionary<(string? Browser, string? Profile, string? Url), (long At, long Seq, string? Title)>();
         foreach (var paths in groups)
@@ -49,52 +50,86 @@ internal static class DayBrowser
             }
         }
 
+        var visits = new Dictionary<(string? Browser, string? Profile, string Id), ((long At, long Seq) Observed, DayVisit Visit)>();
+        var downloads = new Dictionary<(string Key, long Start), DownloadState>();
         foreach (var paths in groups)
         {
             var selected = SegmentFolder.SelectSegments(paths, day.From, day.To);
             if (selected.Count > 0) ReadTabs(selected, day, titles, device);
 
             foreach (var r in SegmentRows.Read(selected, """
-                SELECT browser,profile_id,url,visited_at,transition FROM visit WHERE is_local=1 AND visited_at >= $from AND visited_at < $to
+                SELECT browser,profile_id,visit_id,url,visited_at,transition,at,seq FROM visit
+                WHERE is_local=1 AND visited_at >= $from AND visited_at < $to
                 """, day.From, day.To))
             {
-                var url = r.Text(2);
-                var title = pageTitles.TryGetValue((r.Text(0), r.Text(1), url), out var entry) ? entry.Title : null;
-                device.Visits.Add(new(r.GetInt64(3), url, title, r.Text(4)));
-            }
-
-            var activeDownloads = new Dictionary<string, (long? Start, string? Url, string? Final, string? Path, string? State)>(StringComparer.Ordinal);
-            var completedDownloads = new List<(long? Start, string? Url, string? Final, string? Path, string? State)>();
-            long? prevDlSeg = null;
-            foreach (var path in paths)
-            {
-                var segNo = SegmentNumber(path);
-                var contiguous = prevDlSeg == null || segNo == prevDlSeg.Value + 1;
-                prevDlSeg = segNo;
-                var prior = contiguous ? activeDownloads.Keys.ToHashSet(StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
-                foreach (var r in SegmentRows.Read([path], "SELECT key,started_at,url,final_url,local_path,state,unknown,op FROM download ORDER BY seq"))
+                var browser = r.Text(0);
+                var profile = r.Text(1);
+                var url = r.Text(3);
+                var title = pageTitles.GetValueOrDefault((browser, profile, url)).Title;
+                var visit = new DayVisit(r.GetInt64(4), url, title, r.Text(5));
+                if (r.Text(2) is not { Length: > 0 } id)
                 {
-                    var key = r.GetString(0);
-                    var op = r.GetString(7);
-                    if (op == "carry" && prior.Contains(key)) continue;
-                    if (op == "gone")
-                    {
-                        if (activeDownloads.Remove(key, out var ended)) completedDownloads.Add(ended);
-                        continue;
-                    }
-                    var prev = activeDownloads.GetValueOrDefault(key);
-                    var unknown = SegmentDb.Names(r.Text(6));
-                    activeDownloads[key] = (
-                        unknown.Contains("started_at") ? null : r.Number(1) ?? prev.Start,
-                        unknown.Contains("url") ? null : r.Text(2) ?? prev.Url,
-                        unknown.Contains("final_url") ? null : r.Text(3) ?? prev.Final,
-                        unknown.Contains("local_path") ? null : r.Text(4) ?? prev.Path,
-                        unknown.Contains("state") ? null : r.Text(5) ?? prev.State);
+                    device.Visits.Add(visit);
+                    continue;
                 }
+                var key = (browser, profile, id);
+                var observed = (r.GetInt64(6), r.GetInt64(7));
+                if (!visits.TryGetValue(key, out var existing) || observed.CompareTo(existing.Observed) >= 0)
+                    visits[key] = (observed, visit);
             }
-            foreach (var d in completedDownloads.Concat(activeDownloads.Values))
-                if (d.Start is long start && start >= day.From && start < day.To)
-                    device.Downloads.Add(new(start, d.Final ?? d.Url, d.Path, d.State));
+            ReadDownloads(paths, day, downloads);
+        }
+        device.Visits.AddRange(visits.Values.Select(v => v.Visit));
+        foreach (var ((_, start), d) in downloads)
+            device.Downloads.Add(new(start, d.Final ?? d.Url, d.Path, d.State));
+    }
+
+    private readonly record struct DownloadState(long? Start, string? Url, string? Final, string? Path, string? State,
+        (long At, long Seq) Observed);
+
+    private static void ReadDownloads(string[] paths, DayRange day, Dictionary<(string Key, long Start), DownloadState> downloads)
+    {
+        var active = new Dictionary<string, DownloadState>(StringComparer.Ordinal);
+        long? previousSegment = null;
+        foreach (var path in paths)
+        {
+            var segment = SegmentNumber(path);
+            if (previousSegment.HasValue && segment != previousSegment + 1)
+            {
+                foreach (var (key, d) in active) Keep(key, d);
+                active.Clear();
+            }
+            previousSegment = segment;
+            var prior = active.Keys.ToHashSet(StringComparer.Ordinal);
+            foreach (var r in SegmentRows.Read([path], "SELECT key,started_at,url,final_url,local_path,state,unknown,op,at,seq FROM download ORDER BY seq"))
+            {
+                var key = r.GetString(0);
+                var op = r.GetString(7);
+                if (op == "carry" && prior.Contains(key)) continue;
+                if (op == "gone")
+                {
+                    if (active.Remove(key, out var ended)) Keep(key, ended);
+                    continue;
+                }
+                var prev = active.GetValueOrDefault(key);
+                var unknown = SegmentDb.Names(r.Text(6));
+                active[key] = new(
+                    unknown.Contains("started_at") ? null : r.Number(1) ?? prev.Start,
+                    unknown.Contains("url") ? null : r.Text(2) ?? prev.Url,
+                    unknown.Contains("final_url") ? null : r.Text(3) ?? prev.Final,
+                    unknown.Contains("local_path") ? null : r.Text(4) ?? prev.Path,
+                    unknown.Contains("state") ? null : r.Text(5) ?? prev.State,
+                    (r.GetInt64(8), r.GetInt64(9)));
+            }
+        }
+        foreach (var (key, d) in active) Keep(key, d);
+
+        void Keep(string key, DownloadState d)
+        {
+            if (d.Start is not long start || start < day.From || start >= day.To) return;
+            var identity = (key, start);
+            if (!downloads.TryGetValue(identity, out var existing) || d.Observed.CompareTo(existing.Observed) >= 0)
+                downloads[identity] = d;
         }
     }
 
