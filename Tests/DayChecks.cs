@@ -35,34 +35,6 @@ Check(titleTotals is [{ Title: "a", Foreground: 70_000, Active: 50_000 }], "titl
 var skippedMidnight = DayRange.Create("2024-03-10", "America/Havana");
 Equal("2024-03-10T01:00:00-04:00", skippedMidnight.Format(skippedMidnight.From), "skipped midnight starts at first valid local time");
 
-var runs = new Dictionary<long, DaySpan<long>>
-{
-    [1] = new(day.From - 40, day.From + 100, 1),
-    [2] = new(day.To - 100, day.To + 40, 2),
-};
-var spans = DayTimeline.Values(day, runs, new DayChange<string>[]
-{
-    new(new(1, 2, day.From + 20), "next"),
-    new(new(1, 1, day.From - 20), "initial"),
-    new(new(2, 1, day.To - 200), "late"),
-    new(new(3, 1, day.From), "no run"),
-}).ToArray();
-Check(spans.SequenceEqual([
-    new(day.From, day.From + 20, "initial"),
-    new(day.From + 20, day.From + 100, "next"),
-    new(day.To - 100, day.To, "late"),
-]), "intervals follow run sequence and clip to both day and run");
-var interrupted = DayTimeline.Values(day, runs, new DayChange<string>[]
-{
-    new(new(1, 1, day.From - 20), "initial"),
-    new(new(1, 3, day.From + 40), "during interruption"),
-    new(new(1, 5, day.From + 80), "fresh initial"),
-}, position => position.Sequence switch { 1 => day.From + 30, 3 => null, _ => long.MaxValue });
-Check(interrupted.SequenceEqual([
-    new(day.From, day.From + 30, "initial"),
-    new(day.From + 80, day.From + 100, "fresh initial"),
-]), "channel cutoff ends a value and requires a fresh initial row");
-
 var temp = Directory.CreateTempSubdirectory("orisumi-day-");
 try
 {

@@ -125,14 +125,18 @@ try
         Check(StoreExport.Write(liveInOuter.Root, parentOut, symOut) == 1 && Hash(liveSeg) == liveSegHash,
             "symlinked target directory pointing into source store is refused");
 
-    // Unmigrated v5 observations/ database must be refused rather than silently exporting 0 segments.
-    var v5Store = new Store(Path.Combine(temp.FullName, "v5-legacy"));
-    Directory.CreateDirectory(Path.Combine(v5Store.Root, "observations", "macos"));
-    File.WriteAllText(Path.Combine(v5Store.Root, "observations", "macos", "old.sqlite"), "v5");
-    try { StoreExport.Write(v5Store.Root, Path.Combine(temp.FullName, "v5-out"), TextWriter.Null); throw new Exception("accepted unmigrated v5 store"); }
-    catch (InvalidDataException) { }
+    // Exporting a snapshot back into a live store must not replace the streams that store is writing.
+    Sql(live, "UPDATE _progress SET value_json='789' WHERE scope='in-wal'");
+    using (var back = new StringWriter())
+    {
+        Check(StoreExport.Write(target.Root, store.Root, back) == 1, back.ToString());
+        using var report = JsonDocument.Parse(back.ToString());
+        var refused = report.RootElement.GetProperty("segments").EnumerateArray().Where(r => Text(r, "status") == "failed").ToArray();
+        Check(refused.Length > 0 && refused.All(r => Text(r, "detail")!.Contains("正在写入")), back.ToString());
+    }
+    using (var db = Open(hotPath)) Check(Sql(db, "SELECT value_json FROM _progress WHERE scope='in-wal'") is "789", "live hot segment kept");
 
-    Console.WriteLine("PASS: v6 hot WAL, sealed bytes, all categories, atomic refresh, backup, contract/symlink/v5 refusals");
+    Console.WriteLine("PASS: v6 hot WAL, sealed bytes, all categories, atomic refresh, backup, contract/symlink/live-store refusals");
 
     JsonElement[] Export(int expected)
     {

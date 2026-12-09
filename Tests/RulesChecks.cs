@@ -108,6 +108,11 @@ try
     Check(await cli.Parse(["--store", conflictStore.Root, "rules", "delete", "future"]).InvokeAsync(
         new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0 &&
         !RulesCommand.Active(conflictStore).ContainsKey("future"), "local delete supersedes future-timestamped peer rule");
+    // Re-creating that key must outrank the future-timestamped delete, or it is saved but never listed.
+    File.WriteAllText(file, "\"G\"");
+    Check(await cli.Parse(["--store", conflictStore.Root, "rules", "edit", "--kind", "note", "--key", "future", "--file", file]).InvokeAsync(
+        new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0 &&
+        RulesCommand.Active(conflictStore).GetValueOrDefault("future")?.BodyJson == "\"G\"", "re-created key outranks its future delete");
 
     Console.WriteLine("PASS: statements CLI, day integration, validation, no-op edits, rollback conflict, editor parsing and cross-stream deletes");
 

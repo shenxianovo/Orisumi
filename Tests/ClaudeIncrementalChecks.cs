@@ -183,6 +183,12 @@ try
         Equal(blocks.GetArrayLength(), 1, "Private thinking block removed");
         Equal(blocks[0].GetProperty("text").GetString(), "Read.", "Visible text retained");
     }
+    // A tool result row can carry a trailing text block, as a fork's boilerplate does; its output must stay out of raw_zstd.
+    File.AppendAllText(large.Log, """
+        {"type":"user","sessionId":"usage-only","uuid":"result-with-text","parentUuid":"agent-reply","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-3","is_error":false,"content":"secret output"},{"type":"text","text":"Continue."}]}}
+        """ + "\n");
+    ClaudeCollector.Capture(large.Store);
+    Equal(large.Number("SELECT COUNT(*) FROM event WHERE uuid='result-with-text' AND block_type='tool_result'"), 1L, "Mixed row is a tool result");
     Equal(large.Number("SELECT COUNT(*) FROM event WHERE block_type IN ('tool_use','tool_result') AND raw_zstd IS NOT NULL"), 0L, "No raw tool payloads");
 
     // [thinking, text] block order, assistant isMeta, and cross-file old usage chunk replay.

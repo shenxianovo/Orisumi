@@ -13,7 +13,6 @@ internal static partial class StoreExport
     {
         var source = new Store(store);
         var target = new Store(destination);
-        EnsureMigrated(source);
         if (DirectoryPaths.Contains(DirectoryPaths.Resolve(source.Root), DirectoryPaths.Resolve(target.Root)))
             throw new ArgumentException("导出目标必须位于存储目录之外。");
         var results = new List<SegmentResult>();
@@ -32,19 +31,11 @@ internal static partial class StoreExport
     internal static void Backup(Store source, Store destination, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        EnsureMigrated(source);
         foreach (var item in Segments(source, destination))
         {
             token.ThrowIfCancellationRequested();
             Copy(item);
         }
-    }
-
-    private static void EnsureMigrated(Store source)
-    {
-        var legacy = Path.Combine(source.Root, "observations");
-        if (Directory.Exists(legacy) && Directory.EnumerateFiles(legacy, "*.sqlite", SearchOption.AllDirectories).Any())
-            throw new InvalidDataException("存储目录仍包含未迁移的 v5 observations/ 数据库，请先迁移到 v6。");
     }
 
     private sealed record Segment(string Category, string Source, string StreamId, SegmentFileName File,
@@ -74,6 +65,9 @@ internal static partial class StoreExport
         // Protect live source segments from symlinked target directories pointing back into the source store.
         if (DirectoryPaths.Contains(segment.SourceRoot, resolvedDir) && !DirectoryPaths.Contains(segment.SourceRoot, segment.Destination))
             throw new IOException($"目标分段目录指向源存储目录之内：{directory}");
+        // A live store's current streams hold facts written after any snapshot of them.
+        if (new Store(segment.Destination).IsSegmentStreamPointedTo(segment.Category, segment.Source, segment.StreamId))
+            throw new IOException($"目标存储正在写入这条流，不覆盖：{directory}");
         Directory.CreateDirectory(directory);
         DatabaseSnapshot.CheckDestination(final);
         if (File.Exists(final))

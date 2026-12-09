@@ -61,7 +61,7 @@ internal static class DevInstance
         var store = instance.Store;
         using var guard = Store.WaitLock(store.AppLock);
         await jobs(instance).StopAll(token);
-        // Preserve statements/ (rules) and archive/ (archived v5 originals or superseded revisions).
+        // Preserve statements/ (rules) and archive/ (superseded revisions).
         foreach (var directory in new[] { store.FactsRoot, store.ReadingsRoot, store.DerivedRoot, store.State, store.Logs })
             if (Directory.Exists(directory)) DirectoryPaths.DeleteTreeWithSegments(new DirectoryInfo(directory));
     }

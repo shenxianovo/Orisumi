@@ -18,7 +18,11 @@ internal static partial class RulesCommand
     [JsonSerializable(typeof(Statement[]))]
     private sealed partial class RulesJson : JsonSerializerContext;
 
-    internal static Dictionary<string, Statement> Active(Store store)
+    internal static Dictionary<string, Statement> Active(Store store) =>
+        Latest(store).Where(pair => !pair.Value.Gone).ToDictionary(pair => pair.Key, pair => pair.Value.Row);
+
+    // The winning row of each key across streams, deletions included.
+    private static Dictionary<string, (Statement Row, bool Gone)> Latest(Store store)
     {
         var winners = new Dictionary<string, (Statement Row, bool Gone)>(StringComparer.Ordinal);
         foreach (var stream in store.StatementStreams())
@@ -50,7 +54,7 @@ internal static partial class RulesCommand
                 }
             }
         }
-        return winners.Where(pair => !pair.Value.Gone).ToDictionary(pair => pair.Key, pair => pair.Value.Row);
+        return winners;
 
         static int Compare(Statement a, Statement b)
         {
@@ -82,7 +86,8 @@ internal static partial class RulesCommand
             var category = result.GetRequiredValue(kind);
             if (id == "rule/titles" && category != "title_rules")
                 throw new ArgumentException("rule/titles 的 --kind 必须为 title_rules。");
-            var current = Active(location).GetValueOrDefault(id);
+            var latest = Latest(location).GetValueOrDefault(id);
+            var current = latest.Gone ? null : latest.Row;
             var initial = current?.BodyJson ?? (category == "title_rules" ? "{\n  \"rules\": []\n}\n" : "{}\n");
             var input = result.GetValue(file) is { } path ? File.ReadAllText(path, Encoding.UTF8)
                 : result.GetValue(stdin) ? Console.In.ReadToEnd() : FromEditor(initial);
@@ -105,7 +110,8 @@ internal static partial class RulesCommand
                 return;
             }
 
-            var writeAt = current != null ? Math.Max(Now(), current.At + 1) : Now();
+            // Outrank the latest row even when it is a deletion stamped by a device with a faster clock.
+            var writeAt = latest.Row != null ? Math.Max(Now(), latest.Row.At + 1) : Now();
             using var writer = new SegmentStreamWriter(location.Root, StatementsSchema.Schema, Commands.HostVersion);
             writer.Run(round =>
             {

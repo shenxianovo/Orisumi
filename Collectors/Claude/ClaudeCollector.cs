@@ -168,7 +168,8 @@ public static partial class ClaudeCollector
             humanPrompt && !slashCommand ? ReadString(row, "promptSource") : null,
             humanPrompt ? ReadString(row, "permissionMode") : null, toolUseId,
             IsTrue(row, "isSidechain") || agentSource.AgentId is not null, ReadString(row, "agentId") ?? agentSource.AgentId, payload,
-            visible && hasVisibleBlock);
+            // A tool event keeps only its metadata, even when the row also carries visible text.
+            visible && hasVisibleBlock && blockType is not ("tool_use" or "tool_result"));
         return new(sessionId, parentSession, Event: entry, Usage: usage);
     }
 

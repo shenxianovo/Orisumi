@@ -92,7 +92,7 @@ try
         current => new StatusJobs(current.Name == "test_status"),
         _ => throw new Exception("Status requested installation services")), output, baseDirectory);
     var queries = Commands.Create(null, output, baseDirectory);
-    Check(queries.Subcommands.Select(c => c.Name).Order().SequenceEqual(["capture", "check", "day", "describe", "export", "migrate", "rules"]) &&
+    Check(queries.Subcommands.Select(c => c.Name).Order().SequenceEqual(["capture", "check", "day", "describe", "export", "rules"]) &&
         queries.Subcommands.Single(c => c.Name == "capture").Subcommands.Select(c => c.Name).SequenceEqual(["coverage"]),
         "a desktop without supervision exposes the available query commands");
     var before = Entries(store.Root);

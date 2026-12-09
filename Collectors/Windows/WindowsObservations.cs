@@ -198,13 +198,21 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         }
         var initial = !last.ContainsKey("foreground");
         var at = Now;
+        // Rows of one foreground change share the first row's observation, so a reader never pairs the new
+        // process with the old window. The writes keep their order relative to the channel rows in between.
+        long? obs = null;
+        void Shared(long seq) => obs ??= seq;
         if (Changed("foreground", (exists, process?.Id)))
-            Set("focus", "", initial ? "snapshot" : "activated", new() { ["process"] = exists ? process?.Id : "" }, at);
+        {
+            var processVia = initial ? "snapshot" : "activated";
+            var foreground = exists ? process?.Id : "";
+            pending.Add(round => Shared(Put(round, "focus", "", processVia, at, new() { ["process"] = foreground }, obs)));
+        }
         if (!windows) return;
         var initialFocus = !last.ContainsKey("focus");
         if (!Changed("focus", (hwnd, exists, process?.Id))) return;
         var via = initialFocus ? "snapshot" : "focus_changed";
-        if (focusId != null) Gone("window", focusId, via, at);
+        if (focusId is { } ended) pending.Add(round => Shared(round.WriteState("window", ended, "gone", at, via, obsSeq: obs)));
         focused = hwnd;
         focusId = exists ? Guid.NewGuid().ToString("N") : null;
         Channel("windows", true);
@@ -217,9 +225,9 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         if (!vanished)
             pending.Add(round =>
             {
-                long? obs = id == null ? null : Put(round, "window", id, via, at,
-                    new() { ["process"] = owner, ["hwnd"] = (long)hwnd, ["title"] = title });
-                Put(round, "focus", "", via, at, new() { ["window"] = id ?? "" }, obs);
+                if (id != null) Shared(Put(round, "window", id, via, at,
+                    new() { ["process"] = owner, ["hwnd"] = (long)hwnd, ["title"] = title }, obs));
+                Shared(Put(round, "focus", "", via, at, new() { ["window"] = id ?? "" }, obs));
             });
         last["title"] = title;
     }
@@ -342,10 +350,14 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         foreach (var (key, press) in keysDown.OrderBy(pair => pair.Value.Sequence)) WritePress(key, press, null);
         foreach (var (button, down) in mouseDown) WriteMouse(button, down, null, null);
         mouseDown.Clear();
-        if (focusId != null)
+        if (focusId is { } ended)
         {
-            Gone("window", focusId, "interrupted");
-            Set("focus", "", "interrupted", new() { ["window"] = null });
+            var at = Now;
+            pending.Add(round =>
+            {
+                var obs = round.WriteState("window", ended, "gone", at, "interrupted");
+                Put(round, "focus", "", "interrupted", at, new() { ["window"] = null }, obs);
+            });
             focusId = null;
         }
         keysDown.Clear();

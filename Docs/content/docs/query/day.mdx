@@ -15,7 +15,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | --- | --- |
 | `device` / `name` / `this_host` | 设备键、主机名、是否本机 |
 | `time_zones` | 这天设备上生效过的时区；可能和查询时区不同 |
-| `databases` | 读了哪些库，各自缺哪些表或列 |
+| `databases` | 读了哪些来源的哪条流，`missing` 列出这条流缺的分段，如 `segment 000002` |
 | `summary` | `observed_ms`、`active_ms`；`apps` 按活跃时长排的应用；`titles` 按应用和标题汇总，只列前台满 1 分钟的 |
 | `presence` | 在不在，见下 |
 | `attention` | 前台在看什么，见下 |

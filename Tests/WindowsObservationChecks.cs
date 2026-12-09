@@ -85,6 +85,12 @@ try
         "1,1,1,0,1,0,1,1,1", "foreground A B A, empty and destroyed windows");
     Check(Number("SELECT count(*) FROM window WHERE hwnd=10") == 4 &&
         SegmentFolder.FoldLatest([writer.CurrentPath], "window").Count == 1, "each interval retires its previous focused window");
+    Check(Number("""
+        SELECT count(*) FROM focus a WHERE a.via='activated'
+          AND NOT EXISTS (SELECT 1 FROM focus b WHERE b.obs=a.obs AND b.via='focus_changed')
+          AND NOT EXISTS (SELECT 1 FROM window w WHERE w.obs=a.obs)
+        """) == 0 && Number("SELECT count(*) FROM focus WHERE via='activated'") > 0,
+        "a foreground change shares one observation across process, window and focus rows");
     Check(Number("SELECT count(*) FROM window WHERE title=''") == 1 && Number("SELECT count(*) FROM window WHERE unknown='title'") == 1,
         "unknown and empty titles differ");
     Check(Number("SELECT count(*) FROM process WHERE app_name='Editor' AND elevated=1") == 1 &&
@@ -149,6 +155,13 @@ try
     Save();
     var before = Number("SELECT count(*) FROM focus WHERE process IS NOT NULL");
     Check(SegmentFolder.FoldLatest([writer.CurrentPath], "window").Count == 0, "interruption retires focus");
+    Check(Number("""
+        SELECT count(*) FROM window w WHERE w.via='interrupted' AND w.op='gone'
+          AND EXISTS (SELECT 1 FROM focus f WHERE f.obs=w.obs AND f.via='interrupted')
+        """) > 0 && Number("""
+        SELECT count(*) FROM window w WHERE w.via='interrupted' AND w.op='gone'
+          AND NOT EXISTS (SELECT 1 FROM focus f WHERE f.obs=w.obs AND f.via='interrupted')
+        """) == 0, "an interruption retires the window and clears focus in one observation");
     observe.SessionChanged(true);
     Save();
     Check(Number("SELECT count(*) FROM focus WHERE process IS NOT NULL") == before + 1 &&

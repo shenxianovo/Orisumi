@@ -1,31 +1,9 @@
 namespace Orisumi.Cli.Day;
 
 internal sealed record DaySpan<T>(long Start, long End, T Value);
-internal readonly record struct DayPosition(long Run, long Sequence, long At);
-internal readonly record struct DayChange<T>(DayPosition Position, T Value);
 
 internal static class DayTimeline
 {
-    internal static IEnumerable<DaySpan<T>> Values<T>(DayRange day, IReadOnlyDictionary<long, DaySpan<long>> runs,
-        IEnumerable<DayChange<T>> changes, Func<DayPosition, long?>? channelEnd = null)
-    {
-        foreach (var group in changes.GroupBy(change => change.Position.Run).OrderBy(group => group.Key))
-        {
-            if (!runs.TryGetValue(group.Key, out var run)) continue;
-            var rows = group.OrderBy(change => change.Position.Sequence).ToArray();
-            for (var i = 0; i < rows.Length; i++)
-            {
-                var (position, value) = rows[i];
-                var limit = channelEnd is null ? long.MaxValue : channelEnd(position);
-                if (limit is null) continue;
-                var start = Math.Max(day.From, Math.Max(run.Start, position.At));
-                var next = i + 1 < rows.Length ? rows[i + 1].Position.At : long.MaxValue;
-                var end = Math.Min(day.To, Math.Min(run.End, Math.Min(next, limit.Value)));
-                if (start < end) yield return new(start, end, value);
-            }
-        }
-    }
-
     internal static List<DaySpan<T>> Overlay<T>(IEnumerable<DaySpan<T>> spans, Func<DaySpan<T>, long>? rank = null)
     {
         var ordered = spans.OrderBy(span => span.Start).ToArray();
