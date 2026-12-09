@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 移除一次性迁移命令 `orisumi migrate v5`。
+
 ## [6.0.0] - 2026-12-09
 
 - 存储底层重写为 v6 分段 SQLite 契约：按 UTC 月与大小切分、封存段只读自描述、跨段自动 `carry`；新增 `orisumi check segment <path> [--json]` 校验工具。

@@ -14,7 +14,7 @@ description: 存储目录的位置与结构，以及每个来源写哪个库。
 | `facts/<来源>/<stream_id>/` | 采集事实 | 补不回来 | 要 |
 | `statements/<stream_id>/` | 人或 Agent 写的声明和规则 | 补不回来 | 要 |
 | `readings/<管线>/<stream_id>/` | 管线生成的读出 | 可能无法重建 | 要 |
-| `archive/` | v5 原始文件、被更高修订取代的分段 | 旧版本丢失 | 否 |
+| `archive/` | 被更高修订取代的分段 | 旧版本丢失 | 否 |
 | `derived/` | 确定性派生的缓存，能从权威流原样重建（未实现，[查询](../query/index.mdx)现在直接读各库） | 重建 | 不 |
 | `sync.json` | 本机的同步监听地址和对端，见[同步](./devices.mdx#配置与拓扑) | 重新配置 | 不 |
 | `instance.json` | 实例名，见[实例](../development/release.mdx#实例) | 程序找不到所属实例 | 不 |
@@ -30,9 +30,3 @@ description: 存储目录的位置与结构，以及每个来源写哪个库。
 ## 每个来源写哪个库
 
 `state/current/v6.<类别>.<来源或管线>.json` 记录写入流、当前分段和绑定的主机。首次打开、硬件改变或原流已丢失时，写入方创建新流。跨 UTC 月、大小达到上限或结构发生变化时封段，后继段以 carry 保留仍然有效的状态。分段文件名形如 `000001-2026-12.r1.sqlite`。
-
-## 迁移 v5
-
-1. 停止旧版写入进程，或使用 v5 导出的副本。运行 `orisumi migrate v5 --store <目录> --dry-run`，查看每个来源生成的分段数、字节数与归档路径。
-2. 去掉 `--dry-run` 执行迁移。导入器校验所有暂存段后安装封存副本，将原观测目录、标题规则与旧指针移入 `archive/v5/`。已有非空同名目标流会使迁移停止。
-3. 用 `orisumi day`、`orisumi rules list` 或 `orisumi capture coverage` 查询。之后启动的采集器使用本机的 v6 指针。

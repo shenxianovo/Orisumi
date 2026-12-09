@@ -35,7 +35,6 @@ dotnet run --project Tools/Dev -- dev setup
 | `rules [list \| edit \| delete]` | 列出、编辑或删除 `statements/` 中的规则声明，见[规则](../query/index.mdx#规则) |
 | `check segment <路径> [--json]` | 校验一个 v6 SQLite 段，可直接指定实例外的文件。通过返回 0，失败返回 1 |
 | `export <目标目录>` | 导出三类权威流的最新分段快照，见[导出](../overview/storage.mdx#导出) |
-| `migrate v5 [--dry-run] [--include-foreign]` | 一次性将 v5 `observations/` 和 `rules/titles.json` 转换为封存分段，并将原文件归档至 `archive/v5/` |
 | `install <发布目录>` | 把发布装进本实例，只替换变了的组件，见[安装与启停](./release.mdx#安装与启停) |
 | `update [版本] [--from <目录>]` | 只用于生产：更新到正式发布，见[更新](./release.mdx#更新) |
 | `<来源> …` | 转给采集器 `orisumi-<来源>`，参数、标准输入输出、退出码和 SIGTERM 原样传递 |
@@ -86,7 +85,6 @@ orisumi-dev check
 | Day、Rules | 时间段的运行结束和通道中断、夏令时、今天截到现在、presence 优先级、attention 与声明标题规则、Chrome 标签与断链/回拨、设备分组、缺段、子会话折叠；声明编辑、校验与跨流删除 |
 | CaptureCoverage、Export | 覆盖查询区间与模式传播；三类权威流导出（热段 WAL、封存段只读副本、修订优先级、契约校验与符号链接防护） |
 | Sync | 协议 v2 经 127.0.0.1 的两个临时存储：封存段 zstd 整传、修订升级归档至 `archive/superseded/`、摘要冲突、热段 WAL 增量与热转封、`statements/` 与 `readings/` 同步、`sources`/`since_days` 订阅过滤、本机流与指针保护、中断清理、busy 锁、时钟采样与限速 |
-| MigrateV5 | `--dry-run`、默认跳过外机副本与 `--include-foreign`、六类 v5 来源与标题规则转换、全段封存校验、原文件归档至 `archive/v5/` 与下游查询验证 |
 | Instance | 实例与组件标识（两个平台各自排除对方的实现）、选择性重启、部署、转发、重置、发布、更新与备份；用内存托管实现在第二个组件登记后注入失败，核对两个组件的文件、登记和原清单；发布用临时裸仓库充当 `origin`，只替身 `gh` |
 | SourceLauncher、Loc | 在临时仓库里测开发入口的构建、参数、退出码、二进制输入输出、信号，以及行数统计 |
 
