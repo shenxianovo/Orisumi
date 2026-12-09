@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [6.0.0] - 2026-12-09
+
 - 存储底层重写为 v6 分段 SQLite 契约：按 UTC 月与大小切分、封存段只读自描述、跨段自动 `carry`；新增 `orisumi check segment <path> [--json]` 校验工具。
 - macOS、Windows、浏览器、Claude、Codex 与 Sync 全部迁移到 v6 分段流，新增 Antigravity 会话摘要与对话步骤采集；浏览器重连对下载和书签改为差异记录，人机对话保留脱敏后的 zstd 精简原件保险。
 - `day`、`capture status`、`capture coverage` 与 `export` 全面切换到 v6 分段读取与导出；新增 `orisumi rules` 管理 `statements/` 中的声明与标题规则。
