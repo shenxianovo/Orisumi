@@ -15,6 +15,7 @@ flowchart LR
     CH["Chrome"]
     OS["macOS 系统 API"]
     WS["Windows 系统 API"]
+    VL["VRChat 输出日志"]
   end
   subgraph 采集进程
     AGC["orisumi-antigravity capture"]
@@ -25,6 +26,7 @@ flowchart LR
     SW["Swift 观测助手"]
     FG["orisumi-macos foreground"]
     WF["orisumi-windows foreground"]
+    VR["orisumi-vrchat capture"]
   end
   W[["SegmentStreamWriter"]]
   DB[("facts/来源/流 ID/分段.sqlite")]
@@ -36,7 +38,8 @@ flowchart LR
   CH --> EXT -- WebSocket --> NH
   OS --> SW -- JSONL --> FG
   WS --> WF
-  AGC & CL & CX & NH & FG & WF --> W --> DB --> Q
+  VL --> VR
+  AGC & CL & CX & NH & FG & WF & VR --> W --> DB --> Q
 ```
 
 ## 进程
@@ -49,6 +52,7 @@ flowchart LR
 | `orisumi-browser capture` | 一条扩展连接，每个 Chrome 配置一条 | 通知加定时快照；历史回放 |
 | `orisumi-macos foreground` 与 Swift 助手 | 进程生命期 | 通知加读现值 |
 | `orisumi-windows foreground` | 进程生命期 | 通知加读现值 |
+| `orisumi-vrchat capture` | 进程生命期，仅 Windows | 轮询回放 VRChat 输出日志 |
 | `orisumi-sync capture` | 进程生命期 | 和其他设备交换三类权威分段，见[同步](./devices.mdx#同步) |
 
 `capture start` 在 macOS 上把各采集器装成 LaunchAgent，在 Windows 上交给实例的托管进程，`orisumi <来源> …` 把命令转给对应程序。GUI 也通过 CLI 查询和启停采集。见[安装与启停](../development/release.mdx#安装与启停)和 [GUI](../development/release.mdx#gui)。
@@ -64,6 +68,8 @@ flowchart LR
 进程正常退出时写运行的结束；崩溃时结束留空，`confirmed_until_at` 说明至少确认到了哪。写什么事实、何时算一轮，各来源自己定，规则见[采集开发](../capture/index.mdx)。
 
 ## 各来源怎么走
+
+**VRChat**：同样按游标读日志，但 VRChat 开着文件时 Windows 不更新目录里的大小和修改时间，所以轮询，不靠文件通知，见 [VRChat](../capture/sources/vrchat.mdx)。
 
 **Claude、Codex**：监听来源目录，`JsonlReader` 从游标读新增的完整行，来源代码挑出事件和内容，与游标一起提交。通知只触发读取；Claude 每五分钟、Codex 每 60 秒再核对一次。
 

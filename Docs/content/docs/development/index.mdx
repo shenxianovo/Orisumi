@@ -44,6 +44,7 @@ dotnet run --project Tools/Dev -- dev setup
 | 命令 | 用途 |
 | --- | --- |
 | `antigravity capture` / `claude capture` / `codex capture` | 常驻监听并增量导入；由 `capture start` 装成 LaunchAgent，没有一次性导入 |
+| `vrchat capture` | 仅 Windows，常驻轮询 VRChat 输出日志 |
 | `macos foreground [秒数] --windows --input --microphone --audio-output --camera` | 采集 macOS，每个选项开一个通道；不给秒数就一直运行，Ctrl+C 正常停止 |
 | `macos timeline --from … --to …` | 活动时间线；时间要带 UTC 偏移或 `Z` |
 | `browser capture` | 常驻接收扩展的 WebSocket 连接；由 `capture start` 装成 LaunchAgent |

@@ -32,6 +32,7 @@ var expectedArguments = new Dictionary<string, string[]>
     ["sync"] = ["capture"],
     ["codex"] = ["capture"],
     ["macos"] = ["foreground", "--windows", "--input", "--microphone", "--audio-output", "--camera"],
+    ["vrchat"] = ["capture"],
     ["windows"] = ["foreground", "--windows", "--input", "--microphone", "--audio-output", "--camera"],
 };
 Check(!typeof(CollectorPrograms).Assembly.GetReferencedAssemblies().Any(reference => reference.Name!.StartsWith("orisumi-", StringComparison.Ordinal)),
@@ -62,6 +63,7 @@ try
                 "antigravity" => (AntigravitySchema.Schema, 3),
                 "claude" => (ClaudeSchema.Schema, 4),
                 "codex" => (CodexSchema.Schema, 5),
+                "vrchat" => (VRChatSchema.Schema, 3),
                 "sync" => (SyncSchema.Schema, 3),
                 "browser" => (BrowserSchema.Schema, 8),
                 _ => (DesktopSchema.For(name), 10),

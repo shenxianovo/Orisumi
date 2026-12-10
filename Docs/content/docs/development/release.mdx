@@ -43,7 +43,7 @@ flowchart TD
 
 根目录的 `Directory.Build.props` 按目标运行时标识（RID）选择源文件。例如 `dotnet build Host/Cli -r win-x64` 编入各项目的 `Platforms/Windows/`，而 `-r osx-arm64` 编入 `Platforms/MacOS/`。省略 `-r` 时取本机 SDK 的 RID。CA1416 按目标平台检查 API，用错平台会构建失败。只属于一个平台的整个程序也按这条规则放：`Host/Platforms/<平台>/`。
 
-主机标识和存储路径在 `Shared/Core`，打开文件的身份在 `Shared/Capture`。安装、启停和部署通过 `Shared/Desktop` 的 `ICollectorJobs` 查询和修改托管状态：macOS 实现读写 plist、调用 launchd，Windows 实现见 [Windows 托管](#windows-托管)。`Shared/Core/Platforms.cs` 决定哪些采集器属于构建目标：`macos`、`windows` 只属于同名平台，其余来源两边都编译。查询其他设备的库不受这条规则限制。
+主机标识和存储路径在 `Shared/Core`，打开文件的身份在 `Shared/Capture`。安装、启停和部署通过 `Shared/Desktop` 的 `ICollectorJobs` 查询和修改托管状态：macOS 实现读写 plist、调用 launchd，Windows 实现见 [Windows 托管](#windows-托管)。`Shared/Core/Platforms.cs` 决定哪些采集器属于构建目标、在哪安装和启动：`macos`、`windows` 只属于同名平台，`vrchat` 只属于 Windows，其余来源两边都编译。查询其他设备的库不受这条规则限制。
 
 ## 组件与版本
 

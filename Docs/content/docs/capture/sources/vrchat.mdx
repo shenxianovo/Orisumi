@@ -1,0 +1,34 @@
+---
+title: VRChat
+description: VRChat 输出日志里的启动、位置、同场玩家、模型、媒体和通知。
+---
+
+只在 Windows 上运行，读 VRChat 写的输出日志，不调用 VRChat API。目录取 `VRCHAT_LOG_DIR`，默认 `%LocalAppData%Low\VRChat\VRChat`。例如接受邀请后去另一个世界，日志依次给出 `destination`、`left_room`、`joining`、`entered`，同场的人随后各记一条 `player_joined`。
+
+| 分段表 | 含义 |
+| --- | --- |
+| `launch` | 每个 `output_log_*.txt` 是一次启动，key 是不带扩展名的文件名。记录开始时间与换算用的 UTC 偏移、登录的账号、环境信息和用户设置（JSON）、VR 或桌面模式、头显型号和正常退出时间。 |
+| `event` | 日志里的一次发生。`kind` 区分种类，`player_id`、`player_name` 是涉及的玩家，`location` 是当时所在或要去的实例，其余字段在 `content`。`line` 是条目首行的行号。 |
+| `source_file` | 按启动记录日志文件的位置和生命周期。 |
+
+| `kind` | 含义 |
+| --- | --- |
+| `destination`、`joining`、`entered`、`left_room`、`join_failed` | 我的位置：请求和设定目标、进入实例（含世界名）、进入完成、离开、加入失败 |
+| `player_joined`、`player_left` | 同场玩家进出，包括我自己。我离开房间后，日志给每个人各记一次离开，`location` 是刚离开的实例 |
+| `avatar_changed`、`avatar_pedestal` | 玩家换模型、通过模型展台换模型 |
+| `video`、`video_error`、`screenshot`、`sticker`、`portal_spawned` | 视频播放器加载的 URL 与报错、截图路径、贴纸、传送门 |
+| `notification` | 收到、接受或回复的通知，含类型、发送者、详情和正文。系统通知的发送者不是账号，记在 `content.sender_id` |
+| `microphone` | 换了麦克风。每次进世界日志都会重复当前设备，同一设备不重复记 |
+| `moderation` | 投票踢人、实例重置警告和系统消息 |
+
+同场时长和停留时长不在采集时计算，读取时用进出事件配对。
+
+## 限制
+
+- 日志时间是本地时间，只精确到秒。按读取时的系统时区换成 UTC，所用偏移记在 `launch.utc_offset_min`。同一秒内的先后看 `line`。
+- VRChat 启动时删除 24 小时前的日志。采集器恢复时已被删掉的日志补不回来，也没有缺口记录。
+- 开着的日志在 Windows 目录里不更新大小和修改时间，文件通知不可靠。所以改为轮询：VRChat 运行时每 5 秒一轮，否则每 60 秒一轮。
+- 退出游戏时 VRChat 不记离开房间和玩家离开，最后一个实例和其中玩家的结束时间按 `launch.quit_at` 算。崩溃或强退没有 `quit_at`，只能用这次启动最后一条事件的时间估计。
+- `avatar_changed` 和 `avatar_pedestal` 只有显示名，没有账号 ID。显示名可以改，也可能重名。
+- `sticker`、`portal_spawned`、`moderation` 和 VR 模式按 VRCX 解析器的格式识别，本机日志里还没有出现过。
+- 头显独立运行（Quest）时日志在头显上，不采。

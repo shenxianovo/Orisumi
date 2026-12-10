@@ -5,6 +5,7 @@
   <Project Path="Collectors/Codex/Orisumi.Collectors.Codex.csproj" />
   <Project Path="Collectors/MacOS/Orisumi.Collectors.MacOS.csproj" />
   <Project Path="Collectors/Sync/Orisumi.Collectors.Sync.csproj" />
+  <Project Path="Collectors/VRChat/Orisumi.Collectors.VRChat.csproj" />
   <Project Path="Collectors/Windows/Orisumi.Collectors.Windows.csproj">
     <Build Project="false" />
   </Project>

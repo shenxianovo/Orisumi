@@ -48,6 +48,7 @@ internal static class CheckCommand
                 FileCheck("AntigravityIncremental"),
                 FileCheck("ClaudeIncremental"),
                 FileCheck("CodexIncremental"),
+                FileCheck("VRChatIncremental"),
                 FileCheck("Instance"),
                 .. DevPlatform.NativeChecks(),
                 ("SourceLauncher", [Dotnet("pack", Repository.DevProject, "-c", "Release", "-o", packages),
