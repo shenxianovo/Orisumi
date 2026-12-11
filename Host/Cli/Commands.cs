@@ -35,6 +35,8 @@ internal static partial class Commands
         root.Add(Capture.CaptureCommand.Create(store, desktop, output, baseDirectory));
         root.Add(CheckCommand.Create(output));
         root.Add(Day.DayCommand.Create(store, output));
+        root.Add(SaidCommand.Create(store, output));
+        root.Add(ShowCommand.Create(store, output));
 
         root.Add(RulesCommand.Create(store, output));
 

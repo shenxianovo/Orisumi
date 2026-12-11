@@ -42,6 +42,7 @@ internal static class CheckCommand
                 FileCheck("BrowserIntegration"),
                 FileCheck("CaptureCoverage"),
                 FileCheck("Day"),
+                FileCheck("Said"),
                 FileCheck("Rules"),
                 FileCheck("Export"),
                 FileCheck("Sync"),

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 新增 `orisumi said`：按时间读出人对 Claude、Codex、Antigravity 说的话（可带助手回复），同一设备重放的流去重，每条附原始行定位；新增 `orisumi show` 按定位取回任一来源的原始行和压缩原行。
+- 修复：`day` 的 Claude 提示数漏算旧版 Claude Code（无 `promptSource`）日志里人打的字。
 - 新增 VRChat 采集（仅 Windows）：读取 VRChat 输出日志，记录每次启动的环境与设置、位置变化、同场玩家进出、换模型、视频、截图、贴纸、传送门、通知和审核消息。
 - 移除一次性迁移命令 `orisumi migrate v5`。
 - 修复：`export` 的目标是正在写入的存储时，覆盖当前流会丢掉快照之后写入的数据；现在拒绝写入这条流。

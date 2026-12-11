@@ -3,5 +3,9 @@
   "description": "从观测库派生出能读的结果",
   "icon": "Telescope",
   "root": true,
-  "pages": ["index", "day"]
+  "pages": [
+    "index",
+    "day",
+    "said"
+  ]
 }

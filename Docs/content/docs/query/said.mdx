@@ -1,0 +1,28 @@
+---
+title: 人说的话
+description: orisumi said 按时间读出人对 Claude、Codex、Antigravity 说的话；orisumi show 按定位取回原始行。
+---
+
+```sh
+orisumi said [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--time-zone <IANA 时区>] [--replies] [--agents] …
+orisumi said --around <ref> [--context N] [--replies]
+orisumi show <ref>…
+```
+
+问「为什么这么决定」「什么改变了方向」时，理由多在人自己说过的话里。`said` 把所有设备上三家助手里人说的话按时间排开，一行一条 JSON，每条带 `ref`（`<来源>/<流 ID>/<seq>`），`show` 用它取回那一行的全部列和压缩原行；任何来源的行都能取，包括通道和覆盖记录。选项见 `Host/Cli/Query/SaidCommand.cs`。
+
+## 哪些算人说的
+
+| 来源 | 算 | 不算 |
+| --- | --- | --- |
+| Claude | 主会话里有 `prompt_source` 的输入 | 子 Agent（sidechain）、斜杠命令、中断提示、注入的上下文 |
+| Codex | 根线程里的 `UserMessage` | 子线程（开头复制了父线程的消息，有的如 guardian 审查不记父线程，只在 `source` 里标 `subagent`）、`source = exec` 的线程（其他 Agent 用 `codex exec` 派的活） |
+| Antigravity | 根会话里 `USER_INPUT` 步的 `<USER_REQUEST>` 部分 | 附加的元数据（如本地时间） |
+
+`--agents` 把子 Agent、子线程和派发任务里的输入也列出来，`via` 标成 `agent:sidechain`、`agent:subagent`、`agent:exec`、`agent:automation`（Codex Desktop 定时唤醒的 `<heartbeat>`）；子线程复制来的父线程消息不重复列。`--replies` 加上助手的非空回复。`day` 的 `prompts` 对 Claude 用同样的判断，Codex 和 Antigravity 不排除子线程和派发任务。
+
+- **旧版 Claude Code 没有 `promptSource`**：2.1.132 等版本的日志里，人打的字、斜杠命令和中断提示长得一样。这类日志只把交互入口（`cli`、`claude-vscode`）写下的可见文本算作人说的，去掉 `<command-`、`<local-command-`、`[Request interrupted` 开头的包装，`via` 为 `null`。`sdk-cli` 是别的程序在驱动 Claude（如收件箱通知），不算。
+- **Claude 一条消息有多块时**：`event.content` 只存首块（见 [Claude](../capture/sources/claude.mdx)），IDE 插件插在前面的 `<ide_opened_file>` 会挤掉后面人打的字。`said` 有原行就从原行取全部文本块；同一条消息在两条流里各有一份时，取文本更全的那份。
+- **Codex Desktop 的包装**：语音交给 Agent 的一轮是 `<realtime_delegation>`，人说的话在 `<input>` 里，旁边是整段转写；提到的文件、内置浏览器状态等上下文写在 `## My request:` 之前。`said` 只输出 `<input>` 和 `## My request:` 之后的部分。
+- **`ref` 指向消息第一次入库的那一行**：Antigravity 的步骤会被后续修订补全，`said` 输出折叠后的正文，`show` 那一行可能只有其中一部分。包装和上下文也只在 `show` 里看得到。
+- **同一设备的多条流**：采集器重建流时会重放来源里还在的日志，同一条消息会出现在两条流里。同一设备内按根会话和消息 ID 去重，`ref` 指向保留的那份；不同设备上的同一会话各列各的。

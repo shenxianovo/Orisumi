@@ -9,6 +9,17 @@ internal sealed record FactStream(string Id, string[] Paths, DatabaseHost Host, 
 {
     internal sealed record Run(long Id, long Start, string? Version, long? Confirmed, long? Stop, string? Reason, string? Error, string? Config);
 
+    internal string? SegmentFor(long seq)
+    {
+        foreach (var path in Paths)
+        {
+            using var db = SegmentDb.Open(path);
+            using var cmd = db.CreateCommand();
+            if (cmd.Scalar("SELECT 1 FROM _segment WHERE $p0 BETWEEN seq_min AND seq_max", seq) != null) return path;
+        }
+        return null;
+    }
+
     internal Dictionary<long, Run> Runs()
     {
         var runs = new Dictionary<long, Run>();

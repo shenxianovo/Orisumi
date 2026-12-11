@@ -13,7 +13,6 @@ internal sealed class DayDevice(string key, bool thisHost, string platform)
     internal string Key { get; } = key;
     internal bool ThisHost { get; } = thisHost;
     internal string? Name { get; set; }
-    internal long NameAt { get; set; } = long.MinValue;
     internal SortedSet<string> TimeZones { get; } = new(StringComparer.Ordinal);
     internal List<DayDatabaseInfo> Databases { get; } = [];
     internal List<DaySpan<string>> Presence { get; } = [];

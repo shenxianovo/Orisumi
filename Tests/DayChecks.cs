@@ -116,6 +116,10 @@ try
         claude.Run(r =>
         {
             Set(r, "session", "c", ("ai_title", "Claude"), ("custom_title", "Task"));
+            // Logs without promptSource: plain text is typed; a slash command is not a prompt.
+            foreach (var (uuid, text) in new[] { ("legacy", "typed long ago"), ("command", "<command-name>/model</command-name>") })
+                r.WriteEvent("event", now, Fields(("session", "c"), ("uuid", uuid), ("row_type", "user"), ("block_type", "text"), ("entrypoint", "cli"),
+                    ("content", JsonSerializer.Serialize(new { text })), ("created_at", now), ("is_sidechain", 0)));
             return r.WriteEvent("event", now, Fields(("session", "c"), ("uuid", "1"), ("row_type", "user"),
                 ("prompt_source", "human"), ("cwd", "/c"), ("git_branch", "main"), ("created_at", now), ("is_sidechain", 0)));
         });
@@ -192,7 +196,7 @@ try
     Check(Text(download, "url") == "redirect" && Text(download, "state") == "complete" && Text(download, "path") == "/tmp/file",
         "erased download retains its final metadata");
     var sessions = Rows(localDevice, "agent_sessions").ToDictionary(a => Text(a, "source")!);
-    Check(Text(sessions["claude"], "title") == "Task" && Text(sessions["claude"], "cwd") == "/c" && sessions["claude"].GetProperty("prompts").GetInt32() == 1,
+    Check(Text(sessions["claude"], "title") == "Task" && Text(sessions["claude"], "cwd") == "/c" && sessions["claude"].GetProperty("prompts").GetInt32() == 2,
         "Claude prompt and metadata");
     Check(Text(sessions["codex"], "id") == "parent" && Text(sessions["codex"], "title") == "Parent" &&
         Text(sessions["codex"], "git_branch") == "dev" && sessions["codex"].GetProperty("subagents").GetInt32() == 1, "cross-stream ancestor");

@@ -23,39 +23,27 @@ internal static class DayCommand
 
     private static IEnumerable<DayDevice> ReadDevices(Store store, DayRange day, DayTitles titles, HostIdentity host)
     {
-        var devices = new Dictionary<string, DayDevice>(StringComparer.Ordinal);
-        foreach (var source in store.FactSources())
+        var devices = new List<DayDevice>();
+        foreach (var facts in FactDevice.Read(store))
         {
-            var metadata = new List<(DayDevice Device, string[] Paths)>();
-            var browserStreams = new List<(DayDevice Device, string[] Paths)>();
-            foreach (var stream in FactStream.Read(store, source))
+            var device = new DayDevice(facts.Key, facts.Host.IsThisHost(host), facts.Platform) { Name = facts.Name };
+            devices.Add(device);
+            foreach (var (source, streams) in facts.Sources)
             {
-                var key = stream.Host.DeviceKey(stream.Id);
-                if (!devices.TryGetValue(key, out var device))
-                    devices.Add(key, device = new(key, stream.Host.IsThisHost(host), stream.Host.Platform ?? source));
-                device.Databases.Add(new(source, stream.Id, stream.Missing));
-                foreach (var r in SegmentRows.Read(stream.Paths, "SELECT started_at,host_json FROM _runs WHERE host_json IS NOT NULL"))
-                    if (SegmentFolder.ObservedHostName(r.Text(1), r.GetInt64(0)) is { } observation && observation.At > device.NameAt)
-                        (device.NameAt, device.Name) = observation;
-
-                switch (source)
+                foreach (var stream in streams)
                 {
-                    case "macos" or "windows": DaySystem.ReadInto(stream.Paths, day, titles, source, device); break;
-                    case "browser": browserStreams.Add((device, stream.Paths)); break;
-                    case "claude" or "codex" or "antigravity":
-                        var eventPaths = source == "antigravity"
-                            ? stream.Paths
-                            : SegmentFolder.SelectSegments(stream.Paths, day.From, day.To);
-                        device.Agents.ReadEvents(source, eventPaths, day);
-                        metadata.Add((device, stream.Paths));
-                        break;
+                    device.Databases.Add(new(source, stream.Id, stream.Missing));
+                    if (source is "macos" or "windows") DaySystem.ReadInto(stream.Paths, day, titles, source, device);
+                    if (source is "claude" or "codex" or "antigravity")
+                    {
+                        var paths = source == "antigravity" ? stream.Paths : SegmentFolder.SelectSegments(stream.Paths, day.From, day.To);
+                        device.Agents.ReadEvents(source, paths, day);
+                    }
                 }
+                if (source == "browser") DayBrowser.ReadInto(streams.Select(s => s.Paths), day, titles, device);
+                if (source is "claude" or "codex" or "antigravity") device.Agents.ReadMetadata(source, streams.Select(s => s.Paths));
             }
-            foreach (var group in browserStreams.GroupBy(item => item.Device))
-                DayBrowser.ReadInto(group.Select(item => item.Paths), day, titles, group.Key);
-            foreach (var group in metadata.GroupBy(item => item.Device))
-                group.Key.Agents.ReadMetadata(source, group.Select(item => item.Paths));
         }
-        return devices.Values.OrderByDescending(device => device.ThisHost).ThenBy(device => device.Key, StringComparer.Ordinal);
+        return devices.OrderByDescending(device => device.ThisHost).ThenBy(device => device.Key, StringComparer.Ordinal);
     }
 }

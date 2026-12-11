@@ -6,6 +6,11 @@ internal sealed record DayRange(DateOnly Date, TimeZoneInfo Zone, long From, lon
 {
     internal static DayRange Create(string? date, string? zoneId)
     {
+        return Create(date, date, zoneId, "--date", "--date");
+    }
+
+    internal static DayRange Create(string? first, string? last, string? zoneId, string firstOption = "--from", string lastOption = "--to")
+    {
         TimeZoneInfo zone;
         try { zone = zoneId is null ? TimeZoneInfo.Local : TimeZoneInfo.FindSystemTimeZoneById(zoneId); }
         catch (Exception error) when (error is TimeZoneNotFoundException or InvalidTimeZoneException)
@@ -17,13 +22,18 @@ internal sealed record DayRange(DateOnly Date, TimeZoneInfo Zone, long From, lon
         if (!zone.HasIanaId && TimeZoneInfo.TryConvertWindowsIdToIanaId(zone.Id, out var iana))
             zone = TimeZoneInfo.FindSystemTimeZoneById(iana);
 
-        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zone).DateTime);
-        var day = today;
-        if (date is not null && !DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day))
-            throw new ArgumentException("--date 需要 YYYY-MM-DD 格式。");
-        // Today ends now: the rest of the day hasn't happened, so it isn't unobserved.
-        var from = Midnight(day, zone);
-        return new(day, zone, from, Math.Max(from, Math.Min(Midnight(day.AddDays(1), zone), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())));
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
+        var start = Parse(first, firstOption);
+        var end = Parse(last, lastOption);
+        if (start > end) throw new ArgumentException("--from 不能晚于 --to。");
+        var from = Midnight(start, zone);
+        var to = end >= today ? now.ToUnixTimeMilliseconds() : Midnight(end.AddDays(1), zone);
+        return new(start, zone, from, Math.Max(from, to));
+
+        DateOnly Parse(string? value, string option) => value is null ? today :
+            DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
+            ? date : throw new ArgumentException($"{option} 需要 YYYY-MM-DD 格式。");
     }
 
     internal string Format(long milliseconds) =>
