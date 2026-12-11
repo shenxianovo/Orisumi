@@ -3,13 +3,10 @@ title: Claude
 description: Claude Code 会话日志里的提问、回答、工具调用和用量。
 ---
 
-只读 `CLAUDE_CONFIG_DIR`（默认 `~/.claude`）的 `projects/` 会话 JSONL，含子 Agent。Claude Code 默认保留 30 天会话，过期前没读到的日志无法回填。
+只读 `CLAUDE_CONFIG_DIR`（默认 `~/.claude`）的 `projects/` 会话 JSONL，含子 Agent。Claude Code 默认保留 30 天会话，过期前没读到的日志无法回填。字段见 `Shared/Capture/Schemas/ClaudeSchema.cs`。
 
-| 分段表 | 含义 |
-| --- | --- |
-| `session` | 会话的父会话、自定义标题和 AI 标题。两种标题独立记录变化。 |
-| `event` | 每个会话内的 UUID 对应一个节点，`parent_uuid` 连接父节点，链首为 `''`。保留行类型、首块类型、来源时间、工作目录和工具调用 ID 等上下文。`src` 给出文件路径和行号。 |
-| `usage` | 响应的模型和用量。流式响应更新总量时追加一行，按会话和响应汇总时取最后一行。 |
-| `source_file` | 按日志身份记录文件位置和生命周期。 |
-
-`event.content` 按首块提取可见文本、图像或文档，工具调用保留工具名和输入，工具结果保留权限决定、内容长度和错误文本。可见对话另存压缩 JSONL 原行 `raw_zstd`，剔除思考和签名。工具事件的 `raw_zstd` 为空。
+- 每个会话内的 UUID 是一个节点，`parent_uuid` 连到父节点，链首为 `''`。`src` 是文件路径和行号，可以回原日志核对。
+- `event.content` 按首块提取：可见文本、图像或文档；工具调用保留工具名和输入；工具结果只留权限决定、内容长度和错误文本。思考内容大多加密，不采。
+- 可见对话另存压缩的 JSONL 原行 `raw_zstd`（剔除思考和签名）：原日志过期后若发现漏抽了字段，还能从这里补。工具事件不存。
+- 流式响应更新用量时追加一行 `usage`，按会话和响应汇总时取最后一行。
+- 自定义标题和 AI 标题独立记录变化。

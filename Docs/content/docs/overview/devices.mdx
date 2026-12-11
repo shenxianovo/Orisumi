@@ -13,7 +13,7 @@ Orisumi 要在 macOS、Windows、Android 等多台设备上采集，再合到一
 | --- | --- | --- |
 | 库实例 | `_segment.stream_id`，建库时生成，即流目录名 | 已实现，见[存储](./storage.mdx) |
 | 建库主机 | `_segment` 的平台和原始主机标识随库保留 | macOS、Windows 已在真机验证 |
-| 主机观测 | 每次运行开始时，通过 `_runs.host_json` 记录主机、系统和用户的变化 | 字段按[数据库结构](../capture/index.mdx#数据库结构)记录 |
+| 主机观测 | 每次运行开始时，在 `_runs.host_json` 记录主机、系统和用户 | 已实现 |
 | 设备 | 主机键加 `statements/` 里 `rule/devices` 的合并和命名 | 未实现，做法见下 |
 | 来源实例 | 浏览器扩展安装（`profile_id`）、`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 等 | 已由各来源记录；浏览器是哪个 Chrome 配置在派生层判断 |
 
@@ -42,11 +42,10 @@ Windows 设备键中的 GUID 统一转成大写。Android 计划使用 `android:
 
 ## 合并
 
-未实现。
+其他设备的流作为只读副本放进同一个 `facts/<来源>/<stream_id>/`，[查询](../query/index.mdx#设备)按设备键归组读出。本地 ID 只在流内有效，跨流用流 ID 加本地 ID。
 
-- 其他设备的库作为只读副本放进同一个 `facts/<来源>/<stream_id>/`，见[存储](./storage.mdx)。本地 ID 只在库内有效，跨库用库实例加本地 ID。
-- 只读保留的旧库同样参与汇总，按它自己的结构读。
-- 观测设备不等于事情发生的设备。浏览器同步会带来其他设备的访问和书签，访问用 `visit.is_local` 区分。同一对象被多台设备观测到时，在派生层按来源自己的身份去重，例如书签 GUID。
+- 观测设备不等于事情发生的设备。浏览器同步会带来其他设备的访问和书签，访问用 `visit.is_local` 区分。
+- 同一对象被多个流观测到时，在读取时按来源自己的身份去重：例如 v5 迁来的旧流和新流重叠的访问按 `(browser, profile_id, visit_id)` 去重。书签 GUID 去重还没做。
 
 ## 同步
 
@@ -88,7 +87,7 @@ Windows 设备键中的 GUID 统一转成大写。Android 计划使用 `android:
 - 每台设备用自己的时钟记 UTC 毫秒，含义见[时间分两种](../capture/index.mdx#时间分两种)。采集时不做跨设备校正。
 - 时区不逐行记。每台设备记时区的初值和变化，其他来源按同一设备、同一时刻对照。
 - 启动 ID 随主机观测每次运行记一次，不逐行记。
-- macOS 已记录墙钟和单调时钟的初值，以及时钟调整后的变化，见[屏幕、会话和时间](../capture/sources/macos.mdx#屏幕会话和时间)。Windows 的 `WM_TIMECHANGE` 和 Android 的 `ACTION_TIME_CHANGED` 属于后续采集计划。
+- macOS、Windows 记录墙钟和单调时钟的初值，以及时钟调整后的变化，见[屏幕、会话和时间](../capture/sources/macos.mdx#屏幕会话和时间)。Android 的 `ACTION_TIME_CHANGED` 属于后续计划。
 - 时钟偏差由[同步](#时钟偏差)另记；校正只在派生层做（未实现）：`corrected_at` 为原始时间加该设备当时的偏差，偏差未知时按 0；原始时间不改。
 
 ## 查询与可视化

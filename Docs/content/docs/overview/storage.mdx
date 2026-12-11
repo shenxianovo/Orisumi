@@ -1,6 +1,6 @@
 ---
 title: 存储
-description: 存储目录的位置与结构，以及每个来源写哪个库。
+description: 存储目录的位置与结构，以及每个来源写哪个流。
 ---
 
 每个存储目录是一个实例。生产目录名为 `Orisumi`，开发目录名为 `Orisumi-dev`；macOS 放在 `~/Library/Application Support/` 下，Windows 放在 `%LOCALAPPDATA%` 下。`--store` 可指定其他目录，测试用临时目录。Android 计划使用应用私有目录。各平台的运行状态见[平台](../development/release.mdx#平台)。
@@ -27,6 +27,6 @@ description: 存储目录的位置与结构，以及每个来源写哪个库。
 
 `orisumi export <目标目录>` 按原布局导出三个类别每个段号的最高修订。热段快照包含 WAL 中已提交的内容，封存段保留完整文件字节。目标位于存储目录之外。命令输出逐段 JSON 报告，失败时退出码为 1。
 
-## 每个来源写哪个库
+## 每个来源写哪个流
 
 `state/current/v6.<类别>.<来源或管线>.json` 记录写入流、当前分段和绑定的主机。首次打开、硬件改变或原流已丢失时，写入方创建新流。跨 UTC 月、大小达到上限或结构发生变化时封段，后继段以 carry 保留仍然有效的状态。分段文件名形如 `000001-2026-12.r1.sqlite`。

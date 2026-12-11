@@ -3,12 +3,9 @@ title: Antigravity
 description: 本地会话摘要、对话步骤和工具调用名称。
 ---
 
-采集器读取 `ANTIGRAVITY_HOME`（默认 `~/.gemini/antigravity`）。例如同一会话的第 7 步先记录为运行中，随后追加完成状态，两次观测使用相同的 `step.key`，第二行只记录变化。
+读取 `ANTIGRAVITY_HOME`（默认 `~/.gemini/antigravity`）：会话摘要从 `conversation_summaries.db` 读现值，步骤从 `brain/<conversation_id>/.system_generated/logs/transcript_full.jsonl` 回放，不用解会话库里的 protobuf。字段见 `Shared/Capture/Schemas/AntigravitySchema.cs`。
 
-| 分段表 | 来源与含义 |
-| --- | --- |
-| `conversation` | 从 `conversation_summaries.db` 读取会话关系、标题、预览、工作区、状态、步数及来源时间。Go 零时间记为未知。 |
-| `step` | 从 `brain/<conversation_id>/.system_generated/logs/transcript_full.jsonl` 读取步骤。保留用户输入、助手回答、错误和检查点正文，`tool_calls_json` 只列工具名。 |
-| `source_file` | 按会话记录 transcript 文件的位置和生命周期。 |
-
-用户输入和助手回答另有 `raw_zstd`，可解压为 JSON，已剔除思考和签名字段及内容块。摘要与步骤独立提交，摘要读取失败记在 `_coverage` 的 `summaries` 范围。
+- 同一步会先记为运行中、再追加完成状态，所以 `step` 是状态表，key 为 `<conversation_id>/<step_index>`，后来的行只记变化。
+- 保留用户输入、助手回答、错误和检查点正文；`tool_calls_json` 只列工具名，思考和工具输出不采。用户输入和助手回答另存 `raw_zstd`，理由同 [Claude](./claude.mdx)。
+- 摘要里的 Go 零时间记为未知。
+- 摘要与步骤独立提交，摘要读取失败记在 `_coverage` 的 `summaries` 范围。

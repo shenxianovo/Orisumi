@@ -3,50 +3,39 @@ title: Windows
 description: 前台应用、窗口、输入、离开、屏幕与会话、音频和摄像头。
 ---
 
-`orisumi-windows foreground` 是一个 C# 进程：一条线程跑隐藏顶层窗口的消息循环，WinEvent 钩子、Raw Input、会话和电源通知都在这条线程上，比较也在这里做，变化按批交给 `SegmentStreamWriter` 入库。流程见[架构](../../overview/architecture.mdx#各来源怎么走)。语义和 [macOS](./macos.mdx) 相同的表和通道沿用 `DesktopSchema` 的同一套定义，`day` 用同一套读法；下面只写 Windows 的不同。不需要授权。
+`orisumi-windows foreground` 是一个 C# 进程：一条线程跑隐藏顶层窗口的消息循环，WinEvent 钩子、Raw Input、会话和电源通知都在这条线程上，比较也在这里做，变化按批入库。表和读法与 [macOS](./macos.mdx) 共用 `DesktopSchema`，下面只写 Windows 的不同。不需要授权。
 
 ## 应用和窗口
 
-| 分段表 | 含义 |
-| --- | --- |
-| `process` | 进程：`pid`、创建时间 `launched_at`（和 pid 一起区分 pid 复用）、`executable_path`、`app_id`（打包应用的 AppUserModelID，没有为 `''`）、`app_name`（文件版本信息）、`elevated`。这些都不会变，读不到列入 `unknown`，之后可以补上。`on_taskbar` 记是否有任务栏式窗口，对应 macOS 的激活策略。纳入时记初值，退出时 `gone` |
-| `window` / `focus` | 同 macOS。焦点是前台顶层窗口；`window` 另记 `hwnd`，在窗口生命期内稳定，销毁后可能被复用；每次重新获得焦点是新的一段 |
-
-只记人摆出来的应用：进程第一次被看到时有任务栏式顶层窗口（可见、非工具窗口、未被 DWM 隐藏、无所有者或带 `WS_EX_APPWINDOW`），或进入过前台。前台取 `EVENT_SYSTEM_FOREGROUND`，窗口在读到之前或读的途中已销毁时重读一次前台，仍是已销毁的窗口就记没有前台窗口，不算读取失败；前台是 `ApplicationFrameHost.exe` 时归到它子窗口 `Windows.UI.Core.CoreWindow` 的进程；商店应用刚启动时这个子窗口还没挂上，先记成 `ApplicationFrameHost.exe`，下一次每秒核对时改正。标题取 `EVENT_OBJECT_NAMECHANGE`，每 60 秒核对，用 `InternalGetWindowText` 读：它不向目标进程发消息，目标卡死时不会卡住采集。任务栏状态在窗口显示、隐藏、销毁时和每秒核对。
+- 只记人摆出来的应用：进程第一次被看到时有任务栏式顶层窗口（可见、非工具窗口、未被 DWM 隐藏、无所有者或带 `WS_EX_APPWINDOW`），或进入过前台。`on_taskbar` 对应 macOS 的激活策略。
+- 进程身份（`pid` 加创建时间防 PID 复用、路径、AUMID、文件版本里的名称、是否提权）都不会变；读不到列入 `unknown`，之后可以补上。
+- 前台取 `EVENT_SYSTEM_FOREGROUND`。窗口在读到之前或读的途中已销毁时重读一次前台，仍是已销毁的窗口就记没有前台窗口，不算读取失败。前台是 `ApplicationFrameHost.exe` 时归到它子窗口 `Windows.UI.Core.CoreWindow` 的进程；商店应用刚启动时子窗口还没挂上，先记成 `ApplicationFrameHost.exe`，下一次每秒核对时改正。
+- 标题取 `EVENT_OBJECT_NAMECHANGE`，每 60 秒核对，用 `InternalGetWindowText` 读：它不向目标进程发消息，目标卡死时不会卡住采集。`hwnd` 在窗口生命期内稳定，销毁后可能被复用。
 
 ## 输入和离开
 
-| 分段表 | 含义 |
-| --- | --- |
-| `key_press` | 一次按键，记在按下时：`code`（虚拟键码）、`scan_code`、`is_extended`（E0、E1 前缀，区分左右 Ctrl 这类键）、按下时的修饰键 `mods`（1 Shift、2 Ctrl、4 Alt、8 Win）、按住时长 `held_ms`；自动重复不另计，没看到松开时 `held_ms` 为空 |
-| `mouse_press` | 一次按下：按钮（0 左、1 右、2 中、3 X1、4 X2）、读到时的光标位置 `x`、`y`（虚拟屏幕的物理像素），看到松开时另记 `held_ms` 和松开位置。没看到松开时这几项为空，没有按下的松开不记 |
-| `system` 的 `afk_state`、`idle_ms` | active、idle 的初值和变化 |
-
-输入用 Raw Input（`RIDEV_INPUTSINK`，前台是别的窗口时也收得到），只记键码和按钮，不记输入的文字。采集器提权运行（见 [Windows 托管](../../development/release.mdx#windows-托管)），提权窗口在前台时也收得到输入：带反作弊的 VALORANT 在前台时照常记到按键和点击，采集也没被打断（2026-12-02）。不提权的运行（`_runs.config_json` 的 `elevated` 为 `false`）在提权窗口前台的时段没有按键，不代表没打字。按住的键没收到松开，而系统按键状态（`GetAsyncKeyState`）连续两次每秒核对都说已松开，就结束这次按键，`held_ms` 为空。别的程序用低级键盘钩子吞掉的松开（如远程桌面客户端），系统状态也认为键还按着，这种按键会一直延续到下次看到该键松开。离开读 `GetLastInputInfo`（整个会话的最后输入，每秒一次），离开状态下一有输入立即重读。`GetLastInputInfo` 和 WinEvent 的时间按 `GetTickCount64` 对齐：.NET 11 的 `Environment.TickCount64` 在 Windows 上不含睡眠时间。
+- 输入用 Raw Input（`RIDEV_INPUTSINK`，前台是别的窗口时也收得到），只记键码和按钮，不记输入的文字。鼠标位置是读到时的光标位置（虚拟屏幕的物理像素）。
+- 采集器提权运行（见 [Windows 托管](../../development/release.mdx#windows-托管)），提权窗口在前台时也收得到输入：带反作弊的 VALORANT 在前台时照常记到按键和点击（2026-12-02）。不提权的运行（`_runs.config_json` 的 `elevated` 为 `false`）在提权窗口前台的时段没有按键，不代表没打字。
+- 按住的键没收到松开，而 `GetAsyncKeyState` 连续两次每秒核对都说已松开，就结束这次按键，`held_ms` 为空。别的程序用低级键盘钩子吞掉的松开（如远程桌面客户端），系统也认为键还按着，这种按键会延续到下次看到该键松开。
+- 离开读 `GetLastInputInfo`（整个会话的最后输入，每秒一次），离开状态下一有输入立即重读。它和 WinEvent 的时间按 `GetTickCount64` 对齐：.NET 11 的 `Environment.TickCount64` 在 Windows 上不含睡眠时间。
 
 ## 屏幕、会话和时间
 
-| 字段或表 | Windows 来源 |
+| 字段 | Windows 来源 |
 | --- | --- |
-| `system.locked` | `WTS_SESSION_LOCK` / `UNLOCK`；初值读 `WTSSessionInfoEx` 的 `SessionFlags` |
-| `system.user_active` | 控制台和远程连接、断开；读不到列入 `unknown` |
-| `system.display_asleep` | `GUID_CONSOLE_DISPLAY_STATE`，注册时即给初值；变暗算未休眠 |
-| `system.asleep` | `WM_POWERBROADCAST` 和 `PowerRegisterSuspendResumeNotification` |
-| `system.time_zone` | `WM_SETTINGCHANGE`、`WM_TIMECHANGE`；`tz_kind` 标明是 IANA ID 还是转换不了的 Windows ID |
-| `clock` | 墙钟和 `QueryInterruptTime`（含睡眠）同时读的初值，以及 `WM_TIMECHANGE` 后的变化 |
+| `locked` | `WTS_SESSION_LOCK` / `UNLOCK`；初值读 `WTSSessionInfoEx` 的 `SessionFlags` |
+| `user_active` | 控制台和远程连接、断开 |
+| `display_asleep` | `GUID_CONSOLE_DISPLAY_STATE`，注册时即给初值；变暗算未休眠 |
+| `asleep` | `WM_POWERBROADCAST` 和 `PowerRegisterSuspendResumeNotification` |
+| `time_zone` | `WM_SETTINGCHANGE`、`WM_TIMECHANGE`；转换不了 IANA 时 `tz_kind` 标为 Windows ID |
+| `clock` | 墙钟和 `QueryInterruptTime`（含睡眠），启动和 `WM_TIMECHANGE` 后各记一次 |
 
-中断和恢复同 macOS：系统睡眠和会话切出中断应用、窗口、输入、离开、时区、时钟和音视频通道，恢复后各自重新记初值，还按着的键以没看到松开记下；锁屏和显示器休眠不中断其他通道。`_runs.config_json` 记离开阈值，窗口、输入、麦克风、出声、摄像头开关，以及采集器是否提权 `elevated`。
+中断和恢复同 macOS；中断时还按着的键以没看到松开记下。
 
 ## 音频和摄像头
 
-| 分段表 | 含义 | 和 macOS |
-| --- | --- | --- |
-| `audio_session` | WASAPI 会话：方向 `direction`（`input` 采集端、`output` 播放端）、端点 `endpoint` 和名称 `endpoint_name`、会话标识 `session_identifier` 和实例标识 `session_instance`、会话进程的身份（列同 `process`）、归属的应用进程 `process`，以及是否在用 `input_active`、`output_active`（状态 Active 为 1，没出声也算）。出现时记初值，消失时 `gone` | macOS 一个进程对象一行，这里一个端点上的一个会话一行，同一进程在两个设备上是两行：采集时按进程合并会丢掉从哪个设备出声，读时合并不丢 |
-| `camera` | 视频采集设备接口（`KSCATEGORY_VIDEO_CAMERA`）：接口路径 `uid`、设备实例 ID `instance_id`、名称 `name`。接入时记初值，移除时 `gone` | 身份字段不同；没有 `running`，系统不提供哪个设备在用 |
-| `capability_access` | `CapabilityAccessManager\ConsentStore` 的 `webcam`、`microphone` 下每个应用的键 `entry_key`（打包应用是包家族名，`NonPackaged` 下是 `#` 分隔的 exe 路径）、`is_packaged`，以及系统记的最近一次开始、结束时间 `started_ft`、`stopped_ft`（FILETIME 原值）和是否标为正在用 `in_use` | Windows 独有：知道哪个应用在用摄像头或麦克风 |
-
-不记系统提示音会话（PID 0，每个端点一个），和 macOS 不记归不到应用的输出一致。会话的 PID 常是辅助进程，例如 Chrome、Edge 的声音和麦克风落在 `--utility-sub-type=audio.mojom.AudioService` 子进程上：沿父进程链往上找第一个已记录的应用进程，只走可执行文件相同、并且比子进程先创建（防 PID 复用）的父进程；应用后来才被记录时补上归属。从资源管理器或启动器打开的托盘程序（如 ShareX）父进程是启动器，不归给它，只记自己的身份；可执行文件不同的辅助进程（如 WebView2 的 `msedgewebview2.exe`）也归不到宿主应用。会话进程的身份读不到记 NULL 和读取失败；父进程打不开就停在那里，不算失败。会话结束（Expired、断开、端点移除或枚举里没有了）记消失，之前在用的先记 0。会话结束后，WASAPI 会把同一个实例标识给新会话，所以按出现和消失区分会话，不按标识。
-
-ConsentStore 每个应用只留最近一次使用，新的一次覆盖旧的：采集期间每次变化都记下，停止期间的多次使用只剩最后一次。系统在用时把结束时间写成 0，这时记 `in_use = 1`，`stopped_ft` 列入 `cleared`；应用异常退出会留下陈旧的正在用，开始时间早于本次开机的未结束记录是这种残留。每段连续观测重新记全部键的初值。
-
-音频、摄像头设备和 ConsentStore 都是读现值：WASAPI 会话和端点通知、设备通知、`RegNotifyChangeKeyValue` 只触发读取；音频和设备每秒核对，ConsentStore 每 60 秒核对，两次读取之间的往返会丢。新会话通知直接带着会话对象交给观测线程，所以枚举里还没出现的会话也能记下。非提权的采集器能看到提权进程的会话。
+- 音频一个端点上的一个 WASAPI 会话一行，同一进程在两个设备上是两行：采集时按进程合并会丢掉从哪个设备出声，读时合并不丢。状态 Active 就算在用，没出声也算。不记系统提示音会话（PID 0）。
+- 会话的 PID 常是辅助进程，例如 Chrome、Edge 的声音落在 `--utility-sub-type=audio.mojom.AudioService` 子进程上：沿父进程链往上找第一个已记录的应用进程，只走可执行文件相同、并且比子进程先创建（防 PID 复用）的父进程；应用后来才被记录时补上归属。从启动器打开的托盘程序（如 ShareX）不归给启动器；可执行文件不同的辅助进程（如 `msedgewebview2.exe`）也归不到宿主应用。父进程打不开就停在那里，不算失败。
+- 会话结束（Expired、断开、端点移除或枚举里没有了）记消失，之前在用的先记 0。WASAPI 会把同一个实例标识给新会话，所以按出现和消失区分会话，不按标识。
+- 摄像头只知道设备在不在，系统不提供哪个设备在用。谁在用摄像头或麦克风从 `capability_access`（`CapabilityAccessManager\ConsentStore`）看：每个应用只留最近一次使用，停止期间的多次使用只剩最后一次。系统在用时把结束时间写成 0，这时记 `in_use = 1`、`stopped_ft` 列入 `cleared`；开始时间早于本次开机的未结束记录是应用异常退出留下的残留。每段连续观测重新记全部键的初值。
+- 音频、设备和 ConsentStore 都是读现值：通知只触发读取；音频和设备每秒核对，ConsentStore 每 60 秒核对，两次读取之间的往返会丢。新会话通知直接带着会话对象交给观测线程，枚举里还没出现的会话也能记下。非提权的采集器能看到提权进程的会话。

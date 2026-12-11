@@ -11,14 +11,6 @@ orisumi capture coverage --from 2026-11-13T00:00:00+08:00 --to 2026-11-14T00:00:
 
 命令读每个来源所有流的 `_runs`、`channel` 和 `_coverage` 表，返回与半开区间 `[from,to)` 相交的记录，保留原区间，不裁剪；加 `--this-host` 只查本机。没有流返回 `no_database`。每个流另给出建流主机的 `platform`、`hardware_uuid`，以及是否[本机建的流](../overview/storage.mdx#每个来源写哪个流)（`this_host`）。
 
-| 字段 | 含义 |
-| --- | --- |
-| `scope` | 事实或通道范围 |
-| `mode` | `replay` 日志或历史补读，`notification` 通知，`snapshot` 读当前值 |
-| `started_at_utc_ms` / `stopped_at_utc_ms` | 这条依据的时间范围；同值是一个时点，空结束表示未确认 |
-| `evidence` / `detail` | 运行状态、读取结果、可用性或缺口，及上下文 |
-| 来源附加列 | 运行 ID、`confirmed_until_utc_ms`、浏览器配置等 |
-
 记录分几类：
 
 - **运行**：进程或浏览器连接的起止。结束未确认时 `evidence` 为 `unconfirmed`，`confirmed_until_utc_ms` 说明至少确认到了哪。

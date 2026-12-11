@@ -3,47 +3,30 @@ title: 浏览器
 description: Chrome 的访问记录、标签和窗口、下载和书签。
 ---
 
-扩展转发 Chrome 的通知和定时快照，接收端与库里的最后已知状态比较后写入，流程见[架构](../../overview/architecture.mdx#各来源怎么走)。标签和窗口每分钟一次快照，下载和书签每五分钟一次，历史每分钟补读一段。只采普通窗口：隐身窗口、标签和下载在扩展里就过滤掉，聚焦到隐身窗口时普通标签的焦点结束。
+扩展转发 Chrome 的通知和定时快照，接收端与库里的最后已知状态比较后写入，流程见[架构](../../overview/architecture.mdx#各来源怎么走)。字段见 `Shared/Capture/Schemas/BrowserSchema.cs`。
 
-`profile_id` 是这次扩展安装生成的随机 ID，卸载重装会变。扩展拿不到 Chrome 配置本身的身份，是不是同一个配置在派生层判断。`browser_session` 区分 Chrome 的一次启动，标签和窗口 ID 只在其中有效。
-
-扩展和接收端是同一个组件，构建时把组件版本写进扩展的 `version_name`。扩展连上时在 `open` 里报告它，接收端记进 `_runs.config_json` 的 `extensionVersion`，并回复自己的版本；两者不同时让扩展 `chrome.runtime.reload()`，Chrome 从磁盘重新加载新文件。扩展在 `chrome.storage.local` 里记下已为哪个接收端版本重载过，同一版本只重载一次；仍不一致就照常连接，覆盖里记为 `extension_version_mismatch`。没有 `version_name` 的构建（测试）不报版本，也不会被要求重载。
-
-## 访问记录
-
-| 分段表 | 含义 |
+| 内容 | 怎么取 |
 | --- | --- |
-| `visit` | Chrome 保留的访问：`visit_id`、时间 `visited_at`、`url`、跳转类型 `transition`、引荐访问 `referring_visit_id`（`''` 表示没有）、是否本机产生 `is_local` |
-| `page` | 每个 URL 读取时看到的标题的初值和变化；不是访问当时的标题 |
+| 标签、窗口、焦点 | 通知，加每分钟一次快照 |
+| 下载、书签 | 通知，加每五分钟一次快照 |
+| 历史访问 | 每分钟按 URL 的最近访问时间补读一段，每个 URL 读出 Chrome 还保留的全部访问；读到哪和访问记录同一事务提交 |
 
-历史按 URL 的最近访问时间分段读，每个 URL 读出 Chrome 还保留的全部访问。读到哪和访问记录在同一事务提交。Chrome 已经清掉的历史补不回来。
+只采普通窗口：隐身窗口、标签和下载在扩展里就过滤掉，聚焦到隐身窗口时普通标签的焦点结束。
 
-## 标签和窗口
+## 身份
 
-| 分段表 | 含义 |
-| --- | --- |
-| `browser` | Chrome 的一次启动，key 为 `<profile_id>/<browser_session>`：聚焦的 Chrome 窗口 `focused_window`，`''` 表示没有聚焦 Chrome 窗口 |
-| `window` | 窗口：`window_id`、当前标签 `active_tab`，`''` 表示没有。打开时记初值，关闭时 `gone` |
-| `tab` | 标签：所在窗口 `window`（拖出窗口还没放下时为 `''`）、`url`、`title`。空为 `''`，读不到列入 `unknown`。不记标签条里的位置。打开时记初值，关闭时 `gone` |
+`profile_id` 是这次扩展安装生成的随机 ID，卸载重装会变。扩展拿不到 Chrome 配置本身的身份，是不是同一个配置在派生层判断。`browser_session` 区分 Chrome 的一次启动，标签和窗口 ID 只在其中有效，所以它们的 key 都带着它。
 
-同一次通知或快照写的行共享 `obs`。`day` 按 `obs` 合并窗口焦点和当前标签，推导观测后的前台标签。每次完整快照另记一条覆盖 `complete`，`day` 用它在通道中断或快照超时后重新确认标签状态。
+## 读法上要注意
 
-## 下载
+- `page.title` 是补读历史时看到的标题，不是访问当时的标题。
+- 同一次通知或快照写的行共享 `obs`。`day` 按 `obs` 合并窗口焦点和当前标签，推导前台标签。每次完整快照另记一条覆盖 `complete`，`day` 用它在通道中断或快照超时后重新确认标签状态。
+- 快照核对只写和最后已知值不同的对象，其余维持原值；断开期间仍算未观测。
+- 不记标签条里的位置、书签在文件夹里的顺序、下载进度。从下载列表移除（`gone`）不代表文件被删。删除书签文件夹时，已知的子孙节点一起记消失。
+- 书签的 `last_used_at` 来自快照，列不出每次使用。
 
-| 分段表 | 含义 |
-| --- | --- |
-| `download` | 下载：`url`、开始时间 `started_at`、最终 URL `final_url`、总大小 `total_bytes`、`mime_type`、状态 `state` 和结束时间 `ended_at`、本地路径 `local_path`。不记进度。从下载列表移除时 `gone` |
-
-通知没带的字段沿用上次的值。从下载列表移除不代表文件被删。
-
-## 书签
-
-| 分段表 | 含义 |
-| --- | --- |
-| `bookmark` | 节点：种类 `node_kind`、创建时间 `added_at`、所在文件夹 `parent`、名称 `title`、目标 `url`（文件夹为 `''`），以及 Chrome 记的最后使用时间 `last_used_at`（来自快照，列不出每次使用）。不记文件夹里的顺序。删除时 `gone` |
-
-删除文件夹时，已知的子孙节点一起记消失。
-
-## 投递
+## 投递与版本
 
 扩展的待发队列按序号投递，接收端提交后才确认，重发不会重复入库。格式不对、永远写不进去的投递连同原文和错误存进 `rejected_delivery` 后确认出队，覆盖里记为 `delivery_rejected`；暂时的失败留在队列里退避重试。
+
+扩展和接收端是同一个组件，构建时把组件版本写进扩展的 `version_name`。两者版本不同时，接收端让扩展 `chrome.runtime.reload()`，Chrome 从磁盘重新加载新文件。同一版本只重载一次，仍不一致就照常连接，覆盖里记为 `extension_version_mismatch`。

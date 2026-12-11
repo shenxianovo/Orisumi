@@ -22,46 +22,9 @@ dotnet run --project Tools/Dev -- dev setup
 
 ## 命令
 
-宿主在 `Host/`：跨平台的 CLI 在 `Host/Cli`，只属于一个平台的程序在 `Host/Platforms/<平台>/`（macOS GUI `MacOS/App`；Windows 托管进程 `Windows/Supervisor`、托盘 `Windows/App`、窗口 `Windows/Window`，以及托盘和窗口共用的 `Windows/AppCore`）；采集器在 `Collectors/<来源>`，开发工具在 `Tools/Dev`。共享项目职责、构建目标和 Windows 命令范围见[平台](./release.mdx#平台)。下表列出 macOS 命令。完整选项见 `--help`；省略 `--store` 时用程序所在的[实例](./release.mdx#实例)。
+宿主在 `Host/`：跨平台的 CLI 在 `Host/Cli`，只属于一个平台的程序在 `Host/Platforms/<平台>/`（macOS GUI `MacOS/App`；Windows 托管进程 `Windows/Supervisor`、托盘 `Windows/App`、窗口 `Windows/Window`，以及托盘和窗口共用的 `Windows/AppCore`）；采集器在 `Collectors/<来源>`，开发工具在 `Tools/Dev`。共享项目职责、构建目标和 Windows 命令范围见[平台](./release.mdx#平台)。省略 `--store` 时用程序所在的[实例](./release.mdx#实例)。
 
-宿主命令，`orisumi` 作用于生产，`orisumi-dev` 作用于开发实例：
-
-| 命令 | 用途 |
-| --- | --- |
-| `capture start` / `capture stop` | 启动或停止本实例的采集器，保留数据，见[安装与启停](./release.mdx#安装与启停) |
-| `capture status [--json]` | 各采集器的版本、LaunchAgent 状态（pid 或上次退出码）、最近一次运行和最近一小时的读取失败；只读 |
-| `capture coverage --from … --to …` | 查询各来源的[观测依据与缺口](../capture/recovery.mdx) |
-| `day [--date …] [--time-zone …]` | 按设备读出一天，见[一天](../query/day.mdx)；只读 |
-| `rules [list \| edit \| delete]` | 列出、编辑或删除 `statements/` 中的规则声明，见[规则](../query/index.mdx#规则) |
-| `check segment <路径> [--json]` | 校验一个 v6 SQLite 段，可直接指定实例外的文件。通过返回 0，失败返回 1 |
-| `export <目标目录>` | 导出三类权威流的最新分段快照，见[导出](../overview/storage.mdx#导出) |
-| `install <发布目录>` | 把发布装进本实例，只替换变了的组件，见[安装与启停](./release.mdx#安装与启停) |
-| `update [版本] [--from <目录>]` | 只用于生产：更新到正式发布，见[更新](./release.mdx#更新) |
-| `<来源> …` | 转给采集器 `orisumi-<来源>`，参数、标准输入输出、退出码和 SIGTERM 原样传递 |
-
-经宿主转发的采集器命令：
-
-| 命令 | 用途 |
-| --- | --- |
-| `antigravity capture` / `claude capture` / `codex capture` | 常驻监听并增量导入；由 `capture start` 装成 LaunchAgent，没有一次性导入 |
-| `vrchat capture` | 仅 Windows，常驻轮询 VRChat 输出日志 |
-| `macos foreground [秒数] --windows --input --microphone --audio-output --camera` | 采集 macOS，每个选项开一个通道；不给秒数就一直运行，Ctrl+C 正常停止 |
-| `macos timeline --from … --to …` | 活动时间线；时间要带 UTC 偏移或 `Z` |
-| `browser capture` | 常驻接收扩展的 WebSocket 连接；由 `capture start` 装成 LaunchAgent |
-| `sync capture` / `sync now [--peer …]` | 常驻同步／立即同步一轮，见[同步](../overview/devices.mdx#同步) |
-| `<来源> describe` | 版本和常驻采集的参数 |
-
-开发命令：
-
-| 命令 | 用途 |
-| --- | --- |
-| `dev setup` / `dev build [-c Release]` | 安装开发入口／构建解决方案 |
-| `dev docs …` | 文档站，见[文档维护](./contributing.mdx) |
-| `dev loc [--json]` | [行数统计](#行数统计) |
-| `deploy [组件…]` | 构建工作树，装进开发实例，见[开发部署](./release.mdx#开发部署) |
-| `reset` | 停掉开发采集，删掉开发数据 |
-| `release [版本]` | 发布已在开发实例验证的版本，见[发布](./release.mdx#发布) |
-| `check` | 运行全部验证 |
+`orisumi` 作用于生产，`orisumi-dev` 作用于开发实例；`orisumi <来源> …` 转给采集器 `orisumi-<来源>`，参数、标准输入输出、退出码和 SIGTERM 原样传递。命令和选项见 `--help`，各命令的语义在对应页面：[采集启停与状态](./release.mdx#安装与启停)、[覆盖](../capture/recovery.mdx)、[一天](../query/day.mdx)、[规则](../query/index.mdx#规则)、[导出](../overview/storage.mdx#导出)、[同步](../overview/devices.mdx#同步)、[部署、发布与更新](./release.mdx)、[行数统计](#行数统计)。
 
 ## 验证
 
@@ -71,41 +34,7 @@ orisumi-dev check
 
 在检出里运行当前平台的验证，每项打印结果和耗时，失败时打印输出并以 1 退出。`Tools/Dev/CheckCommand.cs` 组合共用检查和平台检查，集成测试使用临时实例。构建警告视为错误。
 
-两个平台都跑的检查（POSIX 信号的子用例只在 macOS 跑）：
-
-| 检查 | 覆盖 |
-| --- | --- |
-| Windows compile | 按 `win-x64` 托管编译开发工具、宿主和 Windows 上的采集器；在 macOS 上跳过窗口（XAML 编译器只能在 Windows 运行），Windows 上由 Build 编译它 |
-| Platform | 主机标识、v6 分段指针与跨机换流、并发开流、文件改名和原子替换 |
-| CaptureStartup | 采集器作业参数、日志位置和启动范围 |
-| CaptureStatus | 合并已装采集器、托管状态和本机写过流的来源目录（只有其他设备副本或空目录的不列）；运行中、未加载、已退出和已停止的运行；不写存储 |
-| Segment | 分段契约、跨段折叠、快照核对、封存与崩溃恢复、CLI 退出码 |
-| Schema | 项目与解决方案一致、`describe`、全部 7 个采集器的 v6 分段契约与依赖隔离 |
-| CaptureIntegration、Antigravity/Claude/CodexIncremental | 独立变化、修订、重试、身份、中断、回放、精简原件保险和增量 |
-| BrowserIntegration、扩展测试 | 扩展的转发、入队、重连、隐身过滤、版本握手与只重载一次；接收端的 Origin 校验、并发配置、心跳、快照核对、关闭握手、超时、历史事务 |
-| Day、Rules | 时间段的运行结束和通道中断、夏令时、今天截到现在、presence 优先级、attention 与声明标题规则、Chrome 标签与断链/回拨、设备分组、缺段、子会话折叠；声明编辑、校验与跨流删除 |
-| CaptureCoverage、Export | 覆盖查询区间与模式传播；三类权威流导出（热段 WAL、封存段只读副本、修订优先级、契约校验与符号链接防护） |
-| Sync | 协议 v2 经 127.0.0.1 的两个临时存储：封存段 zstd 整传、修订升级归档至 `archive/superseded/`、摘要冲突、热段 WAL 增量与热转封、`statements/` 与 `readings/` 同步、`sources`/`since_days` 订阅过滤、本机流与指针保护、中断清理、busy 锁、时钟采样与限速 |
-| Instance | 实例与组件标识（两个平台各自排除对方的实现）、选择性重启、部署、转发、重置、发布、更新与备份；用内存托管实现在第二个组件登记后注入失败，核对两个组件的文件、登记和原清单；发布用临时裸仓库充当 `origin`，只替身 `gh` |
-| SourceLauncher、Loc | 在临时仓库里测开发入口的构建、参数、退出码、二进制输入输出、信号，以及行数统计 |
-
-只在 macOS 跑的检查：
-
-| 检查 | 覆盖 |
-| --- | --- |
-| MacOSCaptureStartup | LaunchAgent 配置；`launch` 的参数、标准输入输出、进程组、信号转发和退出码 |
-| MacOSCaptureStatus | 按实例列出 plist，解析 `launchctl print` 的状态、退出码和错误 |
-| MacOSInstance | 实例路径、launchd 标签与回滚、命令链接、app bundle、签名和证书 |
-| MacOSObservation | 用替身来源让每个通道走一遍开始、核对、中断、恢复；Swift 的 JSONL、入库、积压、回滚、两侧进程退出 |
-| `swift test`（`Host/Platforms/MacOS/App`） | GUI 解码状态和覆盖 JSON、健康与严重程度、时间线上运行和通道的分段、从 app 位置找 CLI 和实例 |
-
-只在 Windows 跑的检查：
-
-| 检查 | 覆盖 |
-| --- | --- |
-| WindowsSupervisor | 托管进程的状态、日志追加、锁、重启节流、崩溃与正常结束的运行记录、期望变化、Job Object 的生命周期；停止事件；会话结束前写完运行 |
-| WindowsObservation | 观测、焦点、任务栏、时间、中断、进程身份和批量回滚 |
-| WindowsApp | 托盘和窗口共用的部分：找 CLI 和实例、文案、状态和覆盖 JSON、严重程度、近期问题、时间线上运行和通道的分段；托盘图标 |
+每项检查覆盖什么，见 `Tools/Dev/CheckCommand.cs` 和它调用的 `Tests/` 文件。
 
 新增采集器的要求见[采集开发](../capture/index.mdx)。
 

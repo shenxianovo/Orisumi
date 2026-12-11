@@ -59,13 +59,7 @@ flowchart LR
 
 ## 一轮写入
 
-采集进程启动时创建 `SegmentStreamWriter`：拿到该来源的单写入锁，打开当前热段，记一行 `_runs`（含主机观测与运行配置）。之后每一轮都是
-
-1. 来源代码在同一个事务里写它的事实和 `_progress` 读取游标；
-2. `SegmentStreamWriter` 把 `_runs.confirmed_until_at` 与 `_segment` 边界更新到这一轮，提交；跨 UTC 月或达到大小上限时封存旧段并自动 `carry` 在场状态到新段；
-3. 失败就回滚这一轮，在 `_coverage` 记下 `read_failed`，运行继续。
-
-进程正常退出时写运行的结束；崩溃时结束留空，`confirmed_until_at` 说明至少确认到了哪。写什么事实、何时算一轮，各来源自己定，规则见[采集开发](../capture/index.mdx)。
+`SegmentStreamWriter` 持有来源的单写入锁，每次运行记一行 `_runs`。来源代码每一轮把事实和读取游标写进同一个事务，提交时一并推进 `confirmed_until_at`；失败就回滚这一轮，记一次 `read_failed`，运行继续。跨 UTC 月或段达到大小上限时封存旧段，把仍然在场的状态 `carry` 到新段。为什么这样做见[写入与恢复](../capture/index.mdx#写入与恢复)。
 
 ## 各来源怎么走
 

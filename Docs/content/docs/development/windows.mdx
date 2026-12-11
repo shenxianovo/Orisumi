@@ -1,9 +1,9 @@
 ---
 title: Windows 客户端
-description: Windows 的开发方式、已在真机核实的事实和各阶段。
+description: Windows 的开发方式和已在真机核实的事实。
 ---
 
-已实现的部分见[平台](./release.mdx#平台)、[Windows 托管](./release.mdx#windows-托管)、[托盘和窗口](./release.mdx#gui)和 [Windows 来源](../capture/sources/windows.mdx)。本页其余是计划，各阶段完成后把结论移到对应页面。
+在 Windows 上开发和验证的环境事实。实现见[平台](./release.mdx#平台)、[Windows 托管](./release.mdx#windows-托管)、[托盘和窗口](./release.mdx#gui)和 [Windows 来源](../capture/sources/windows.mdx)。
 
 ## 目标机器
 
@@ -25,19 +25,6 @@ description: Windows 的开发方式、已在真机核实的事实和各阶段�
 ## 开发循环
 
 在 Mac 上改代码，把工作树镜像到 Windows 检出 `E:\Code\Personal\Projects\Orisumi` 再跑 `orisumi-dev check`，不用为同步提交：用临时 index 对工作树 `git add -A`、`write-tree`、`commit-tree`，推到 Windows 检出的 `sync` 分支（`--receive-pack='git receive-pack'`，Windows 登录 shell 找不到 `git-receive-pack`），在那边 `checkout -f --detach sync` 和 `clean -fd`。两边 tree 哈希相同，组件标识也相同。Windows 检出是 `core.autocrlf=true`，代码按 CRLF 工作树也要正确。
-
-
-## 阶段
-
-| 阶段 | 内容 | 验收 |
-| --- | --- | --- |
-| 0（已完成） | Windows 检出、Node 升级、跨平台测试移出 macOS 检查、`orisumi-dev check` 在 Windows 跑通 | 两个平台 `check` 全部通过，NativeAOT 无警告；`HostIdentity` 读出 SMBIOS UUID `6EE135AE-06B7-11EE-8C92-088FC3FA62F2` |
-| 1（已完成） | 托管、停止事件、Windows 安装、命令转发、`deploy`；Claude、Codex、浏览器上线 | 从 SSH `deploy` 后采集器在 session 1 运行；强杀后 10 秒内恢复；中文桌面会话里不提权 `capture stop`/`start` 正常，运行以 `completed` 结束；更新一个采集器时其余 PID 不变 |
-| 2（已完成） | `Collectors/Windows`，`day` 读 Windows | 开发实例真实运行；Windows 的库导出到 Mac 后，`day` 读出两台设备 |
-| 3（已完成） | 托盘 | 从 SSH 部署后托盘出现在桌面会话；只改宿主的部署后 25 秒内换成新程序且只有一个；重复启动不多开；图标和菜单符合 [GUI](./release.mdx#gui)；从菜单停止后各运行以 `completed` 结束，再启动正常；重启 `explorer.exe` 后图标恢复 |
-| 4（已完成） | Windows 发布与生产实例 | 发布、安装、`update` 一次 |
-| 5（已完成） | 窗口（WinUI 3） | 托盘单击打开装好的 AOT 窗口，读出开发实例的真实状态和今天的时间线；再次单击不多开；读不到状态时显示错误和 CLI 路径 |
-| 6（已完成） | 音频和摄像头（[Windows 来源](../capture/sources/windows.mdx#音频和摄像头)） | 开发实例真实运行：Chrome、Edge 的播放和麦克风归到浏览器主进程，托盘程序不归给启动器；相机应用和 Chrome 麦克风的 ConsentStore 开始、结束与 WASAPI 状态相差不到 5 毫秒；内置摄像头和 77 个 ConsentStore 键记下初值 |
 
 ## 已知要改的代码与待验证
 

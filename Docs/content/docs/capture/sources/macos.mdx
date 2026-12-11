@@ -3,48 +3,34 @@ title: macOS
 description: 前台应用、窗口、输入、离开、屏幕与音视频设备。
 ---
 
-Swift 助手观测、在内存里比较，把变化连同观测时间以 JSONL 交给 `orisumi-macos foreground` 入库，流程见[架构](../../overview/architecture.mdx#各来源怎么走)。入库后按 `run`、`seq` 排序，`at` 是 Swift 读到值或收到通知的时间。窗口和输入需要辅助功能、输入监控权限；缺哪个只停用对应通道。
+Swift 助手观测、在内存里比较，把变化连同观测时间以 JSONL 交给 `orisumi-macos foreground` 入库，流程见[架构](../../overview/architecture.mdx#各来源怎么走)。`at` 是 Swift 读到值或收到通知的时间。表和字段由 macOS、Windows 共用，见 `Shared/Capture/Schemas/DesktopSchema.cs`。窗口和输入需要辅助功能权限（macOS 27 上有它就能监听键鼠，「输入监控」不需要条目）；缺哪个只停用对应通道。
 
 ## 应用和窗口
 
 只记“人摆出来”的应用：进程第一次被看到是 `regular`（有 Dock 图标），或进入过前台，才开始记录，之后跟踪它的策略和存在。
 
-| 分段表 | 含义 |
-| --- | --- |
-| `process` | 进程：`pid`、`app_id`（bundle ID）、`app_name`、启动时间 `launched_at`，以及激活策略 `policy`（`regular`、`accessory`、`prohibited`）的变化。纳入时记初值，退出时 `gone` |
-| `window` | 一段连续焦点里的窗口：所属进程 `process`、标题 `title`。无标题为 `''`，读不到列入 `unknown`。key 是焦点段 ID，不是稳定的窗口 ID |
-| `focus` | 单行：前台应用 `process` 和聚焦窗口 `window`，`''` 表示没有，读不到列入 `unknown` |
-
-窗口支持 AX 通知时监听，每 60 秒校准；不支持时每秒读一次。读不到焦点窗口时，上一条已知焦点（包括切换应用前那个应用的）立即转为 NULL，恢复后重记初值；失败记录带 AX 错误码和 PID。激活策略的 KVO 会漏变化，所以每秒再核对一次。
+- `window` 的 key 是一段连续焦点的 ID，不是稳定的窗口 ID：每次重新获得焦点是新的一段。
+- 窗口支持 AX 通知时监听，每 60 秒校准；不支持时每秒读一次。读不到焦点窗口时，上一条已知焦点（包括切换应用前那个应用的）立即转为未知，恢复后重记初值；失败记录带 AX 错误码和 PID。
+- 激活策略的 KVO 会漏变化，所以每秒再核对一次。
 
 ## 输入和离开
 
-| 分段表 | 含义 |
-| --- | --- |
-| `key_press` | 一次按键，记在按下时：键码 `code`、按下时的修饰键 `mods`、按住时长 `held_ms`；自动重复不另计，没看到松开时 `held_ms` 为空 |
-| `mouse_press` | 一次按下：按钮、按下坐标 `x`、`y`，看到松开时另记 `held_ms` 和松开坐标 `up_x`、`up_y`。松开前输入通道断了或采集停止，松开几项为空；没有按下的松开不记 |
-| `system` 的 `afk_state`、`idle_ms` | active、idle 的初值和变化 |
-
-能监听输入时（macOS 27 上有辅助功能即可），按键、鼠标移动、按钮和滚轮刷新活动时间，到期判定离开；移动和滚轮不另存。没有时每秒读系统 idle。
+- 按键记在按下时，带按下时的修饰键和按住时长；自动重复不另计，没看到松开时 `held_ms` 为空。
+- 鼠标按下和松开合成一行 `mouse_press`：松开前输入通道断了或采集停止，松开几项为空；没有按下的松开不记。
+- 键盘、鼠标移动、按钮和滚轮刷新活动时间，到期判定离开；移动和滚轮不另存。不能监听输入时每秒读系统 idle。
 
 ## 屏幕、会话和时间
 
-| 分段表 | 含义 |
-| --- | --- |
-| `system` | 单行：锁屏 `locked`、显示器休眠 `display_asleep`、系统休眠 `asleep`、用户会话 `user_active`、时区 `time_zone`。每个字段有自己的通道，各自记初值和变化 |
-| `clock` | 墙钟和 `mach_continuous_time` 同时读的初值，以及时钟被调后的变化：`at` 是墙钟，`monotonic_ns` 是单调时钟。两者之差变了说明调过时钟，NTP 微调看不出 |
-
-锁屏取分布式通知，初值读 `CGSessionCopyCurrentDictionary()` 的未公开键 `CGSSessionScreenIsLocked`：这个键只在锁屏时出现，字典读得到而没有这个键就是未锁，字典读不到记 NULL。显示器休眠取 `NSWorkspace` 通知。
-
-系统休眠和会话切出会中断应用、窗口、输入、时区、时钟和音视频通道；恢复后各自重新记初值。锁屏和显示器休眠不中断其他通道。
+- `system` 的每个字段有自己的通道，各自记初值和变化。
+- 锁屏取分布式通知，初值读 `CGSessionCopyCurrentDictionary()` 的未公开键 `CGSSessionScreenIsLocked`：这个键只在锁屏时出现，字典读得到而没有这个键就是未锁，字典读不到记未知。显示器休眠取 `NSWorkspace` 通知。
+- 系统休眠和会话切出会中断应用、窗口、输入、时区、时钟和音视频通道；恢复后各自重新记初值。锁屏和显示器休眠不中断其他通道。
+- `clock` 同时读墙钟和 `mach_continuous_time`，在启动和时钟被调后各记一次：两者之差变了说明调过时钟，NTP 微调看不出。
 
 ## 音频和摄像头
 
-| 分段表 | 含义 |
-| --- | --- |
-| `audio_session` | 一个 CoreAudio 进程对象一行：`object_id`、`pid`、`app_id`、可执行文件路径 `executable_path`（`proc_pidpath`，读完再核对 PID 仍属这个对象）、归属的应用进程 `process`。是否在用麦克风 `input_active` 所有进程都记，是否在出声 `output_active` 只记能归到应用的进程。出现时记初值，消失时 `gone` |
-| `camera` | 摄像头：`uid`、`name`、`object_id`、是否在用 `running`；系统不说是谁在用。连接时记初值，断开时 `gone` |
+- 音频一个 CoreAudio 进程对象一行。helper 进程（Chrome、QQ、WebKit 等）用系统的 responsible PID 归到所属应用，查不到时用它自己的 PID。可执行文件路径用 `proc_pidpath` 读，读完再核对 PID 仍属这个对象。
+- 麦克风在用所有进程都记；出声只记能归到应用的进程，系统提示音这类不记。“在用”指音频流在跑，静音也算。
+- 摄像头只知道在不在用，系统不说是谁在用。
+- 音频和摄像头是读现值：通知只触发读取，每秒再核对一次，一秒内的往返会丢。读属性失败时再列一次对象：对象已不在就记消失（短命的音频进程常在两次读取之间退出），还在或列不出才记未知和失败，失败记录带 selector 和 OSStatus。这几个通道不需要授权。
 
-helper 进程（Chrome、QQ、WebKit 等）用系统的 responsible PID 归到所属应用，查不到时用它自己的 PID。系统提示音这类归不到应用的输出不记。“在用”指音频流在跑，静音也算。音频和摄像头是读现值：通知只触发读取，每秒再核对一次，一秒内的往返会丢。读属性失败时再列一次对象：对象已不在就记消失（短命的音频进程常在两次读取之间退出），还在或列不出才记 NULL 和失败，失败记录带 selector 和 OSStatus。这几个通道不需要授权。
-
-`_runs.config_json` 记每次运行的离开阈值 `afkThresholdMs` 和各通道开关。`orisumi macos timeline` 把活动、屏幕状态、权限和通道合成一条时间线。
+`orisumi macos timeline` 把活动、屏幕状态、权限和通道合成一条时间线。
