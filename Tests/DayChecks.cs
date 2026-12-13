@@ -33,8 +33,12 @@ var sameMs = QueryRange.Parse("2026-12-02T23:59:59.9999Z", "2026-12-02", "UTC");
 Check(sameMs.From == sameMs.To, "bounds within one millisecond are valid and empty");
 try { QueryRange.Parse("2026-12-02T12:00:00.0009Z", "2026-12-02T12:00:00.0001Z", "UTC"); throw new Exception("accepted reversed sub-millisecond bounds"); }
 catch (ArgumentException) { }
-var skipped = QueryRange.Parse("2011-12-30", "2011-12-30", "Pacific/Apia");
-Check(skipped.From == skipped.To, "a skipped date is an empty range, not an error");
+// Windows time zone data changes Samoa's offset at the year boundary, so 2011-12-30 is not skipped there.
+if (!OperatingSystem.IsWindows())
+{
+    var skipped = QueryRange.Parse("2011-12-30", "2011-12-30", "Pacific/Apia");
+    Check(skipped.From == skipped.To, "a skipped date is an empty range, not an error");
+}
 var terminal = new DayApp("Terminal", "com.apple.Terminal");
 var titleTotals = DayDevice.TitleTotals([
     new(0, 40_000, new(terminal, "a", null), 40_000),
