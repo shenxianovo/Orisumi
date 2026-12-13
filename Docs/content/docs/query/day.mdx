@@ -21,7 +21,8 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `attention` | 前台在看什么，见下 |
 | `agent_sessions` | 这天有事件的 Claude、Codex、Antigravity 会话 |
 | `visits` / `downloads` | 本机产生的网页访问（标题是读取时的最新标题）／这天开始的下载 |
-| `rows` | 没有专用读取器的来源（如 `vrchat`、`sync`）这天每张表各时间字段的行数，见[来源读取器](./index.mdx#来源读取器) |
+| `vrchat` | 这天的 VRChat 启动、房间和同场玩家，见下；没有就省略 |
+| `rows` | 没有专用读取器的来源（如 `sync`）这天每张表各时间字段的行数，见[来源读取器](./index.mdx#来源读取器) |
 
 先读 `summary` 和 `agent_sessions`，要细节再看 `presence` 和 `attention`。`attention`、`visits`、`downloads` 的 `ref` 和 `agent_sessions` 的 `first_ref`/`last_ref` 都能交给 `orisumi show` 回查原始行。`attention` 一天能有上千段，大多是切换时几十毫秒的过渡。
 
@@ -48,6 +49,20 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `start` / `end` | 这天第一个和最后一个事件，中间可能空闲很久 |
 | `prompts` | 人输入的提示数，规则见[人说的话](./said.mdx#哪些算人说的) |
 | `subagents` | 并进来的子会话数：子 Agent 的事件计入根会话的起止，提示不计 |
+
+### vrchat
+
+| 字段 | 含义 |
+| --- | --- |
+| `launches` | 每次启动的 `start`/`end`、`mode`、`user_name`、`build` |
+| `rooms` | 待过的每个实例：`world_id`、`world_name`、`instance`；`players` 是同场的其他人和各自的 `together_ms`，按时长降序 |
+| `events` | 这天截图、视频、通知、换模型等各种事件的条数，明细用 [`events`](./events.mdx) 看 |
+
+启动和房间都有 `ref`、`end_ref` 和 `end_estimated`，跨零点切成两段，各自保留 `ref`。
+
+- 房间从开始加载（`joining`）算起，到离开房间、加载下一个或退出为止。退出时日志不记离开，最后一个房间和其中的人结束于退出时刻。
+- 没有退出记录（崩溃、强退、还在玩）时，启动和最后一个房间结束于这次启动最后一条事件，`end_estimated` 为 `true`。还在玩时这比实际短。
+- 同场玩家按账号 ID 配对，没有 ID 时按显示名；按启动记的 `user_id` 去掉自己。2026-12-10 那次启动当时还没记 `user_id`，自己也算在里面。
 
 ## 尚未做
 

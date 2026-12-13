@@ -186,7 +186,7 @@ try
 
     // Snapshot business dates predate every segment. The second month copies launch as carry.
     now = DateTimeOffset.Parse("2026-11-29T12:00:00Z").ToUnixTimeMilliseconds();
-    using (var vr = Writer(VRChatSchema.Schema))
+    using (var vr = Writer(VRChatSchema.Schema with { Source = "snapshot" }))
     {
         vr.Run(r =>
         {
@@ -195,7 +195,7 @@ try
         });
         now += 3 * 86_400_000L;
         vr.Run(r => Set(r, "source_file", "v", ("kind", "closed")));
-        Equal(2, store.LatestSegments("facts", "vrchat", vr.StreamId).Count, "rollover for generic reader");
+        Equal(2, store.LatestSegments("facts", "snapshot", vr.StreamId).Count, "rollover for generic reader");
     }
 
     async Task<JsonElement[]> Lines(Store target, params string[] args)
@@ -248,7 +248,7 @@ try
     var deviceKey = Text(localDevice, "device");
     Check(deviceKey!.StartsWith(platform + ":") && Text(localDevice, "device_name") == HostIdentity.Read().HostName &&
         !localDevice.TryGetProperty("name", out _), "day device key and observed name");
-    var generic = localDevice.GetProperty("rows").GetProperty("vrchat");
+    var generic = localDevice.GetProperty("rows").GetProperty("snapshot");
     Check(generic.GetProperty("launch.started_at").GetInt32() == 1 && generic.GetProperty("event.logged_at").GetInt32() == 1 &&
         !generic.TryGetProperty("launch.at", out _), "day counts business times outside segment bounds and excludes carry");
 
@@ -315,7 +315,7 @@ try
         if (entry.TryGetProperty("observed_at", out _)) Equal(observed, At(entry, "observed_at"), "original observation");
     }
     Equal("file", Text(localEvents.Single(e => Text(e, "kind") == "download"), "summary"), "download filename");
-    var launches = localEvents.Where(e => Text(e, "source") == "vrchat").ToArray();
+    var launches = localEvents.Where(e => Text(e, "source") == "snapshot").ToArray();
     Check(launches.Select(e => Text(e, "kind")).SequenceEqual(["launch", "event"]) &&
         At(launches[0], "at") == from && At(launches[1], "at") == from + 1 &&
         Text(launches[1], "summary") == "v · join", "generic event time outside segment, no carry, text in column order");
@@ -335,7 +335,7 @@ try
         midnight.Any(e => Text(e, "kind") == "attention" && e.GetProperty("data").GetProperty("tab").ValueKind == JsonValueKind.Object) &&
         midnight.All(e => Text(e, "source") == platform), "desktop attention reads Chrome tabs without emitting browser entries");
     var exact = await Lines(store, "events", "--from", day.Format(from + 1), "--to", day.Format(from + 10),
-        "--source", "browser", "--source", "vrchat");
+        "--source", "browser", "--source", "snapshot");
     Check(exact.Length == 1 && Text(exact[0], "kind") == "event" && !exact[0].TryGetProperty("end", out _),
         "point at inclusive lower bound, excludes earlier visits and downloads");
     var nested = await Lines(store, ["events", .. dates, "--kind", "attention", "--match", "EXAMPLE.TEST"]);
@@ -344,10 +344,10 @@ try
     var inventory = (await Lines(store, "overview", "--time-zone", "America/New_York")).Single();
     var home = Rows(inventory, "devices").Single(d => Text(d, "device") == deviceKey);
     Check(Text(home, "device_name") == Text(localDevice, "device_name") && home.GetProperty("this_host").GetBoolean(), "inventory identity");
-    var vrSource = Rows(home, "sources").Single(s => Text(s, "source") == "vrchat");
-    var launch = Rows(vrSource, "kinds").Single(k => Text(k, "kind") == "launch");
+    var snapshotSource = Rows(home, "sources").Single(s => Text(s, "source") == "snapshot");
+    var launch = Rows(snapshotSource, "kinds").Single(k => Text(k, "kind") == "launch");
     var times = Rows(launch, "times").ToDictionary(t => Text(t, "field")!);
-    Check(vrSource.GetProperty("streams").GetInt32() == 1 && vrSource.GetProperty("segments").GetInt32() == 2 &&
+    Check(snapshotSource.GetProperty("streams").GetInt32() == 1 && snapshotSource.GetProperty("segments").GetInt32() == 2 &&
         launch.GetProperty("rows").GetInt32() == 1 && times.Count == 2 && At(times["started_at"], "min") == from &&
         At(times["at"], "max") == now - 3 * 86_400_000L, "inventory skips carry and null axes");
     var clipped = await Lines(store, "overview", "--time-zone", "America/New_York",
@@ -355,7 +355,7 @@ try
     var partial = clipped.Single(d => Text(d, "device") == deviceKey);
     Check(At(partial, "from") == from + 1 && At(partial, "to") == from + 45 &&
         partial.GetProperty("desktop").GetProperty("active_ms").GetInt64() == 44 &&
-        partial.GetProperty("rows").GetProperty("vrchat").GetProperty("event.logged_at").GetInt32() == 1 &&
+        partial.GetProperty("rows").GetProperty("snapshot").GetProperty("event.logged_at").GetInt32() == 1 &&
         !partial.TryGetProperty("agents", out _) && !partial.TryGetProperty("browser", out _), "exact interval and empty blocks");
 
     // Regression checks for Slice 3A review findings (P1-1, P1-2, P1-3, P1-4, P1-5, P1-11, P2).

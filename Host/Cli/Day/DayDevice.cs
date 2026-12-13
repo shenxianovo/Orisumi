@@ -26,6 +26,7 @@ internal sealed class DayDevice(DayRange day, FactDevice facts, bool thisHost)
     internal List<DaySession> Sessions { get; } = [];
     internal List<DayVisit> Visits { get; } = [];
     internal List<DayDownload> Downloads { get; } = [];
+    internal VRChatDay VRChat { get; } = new();
 
     internal bool HasDesktop => Desktop.Presence.Count > 0 || KeyPresses > 0 || MousePresses > 0;
     internal bool HasBrowser => Visits.Count > 0 || Downloads.Count > 0 || BookmarksAdded.Count > 0 || BookmarksUsed.Count > 0;

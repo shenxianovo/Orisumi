@@ -14,7 +14,8 @@ internal static class SourceReaders
         ["browser"] = DayBrowser.Read,
         ["claude"] = DayAgents.Read,
         ["codex"] = DayAgents.Read,
-        ["antigravity"] = DayAgents.Read
+        ["antigravity"] = DayAgents.Read,
+        ["vrchat"] = DayVRChat.Read
     };
 
     private static void Scan(DeviceDays days)

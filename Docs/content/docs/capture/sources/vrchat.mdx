@@ -9,7 +9,7 @@ description: VRChat 输出日志里的启动、位置、同场玩家、模型、
 
 - 每个 `output_log_*.txt` 是一次启动（`launch`），key 是不带扩展名的文件名。
 - 日志条目写下就不变，各类事件共用一张 `event` 表，公共列是玩家和实例，其余在 `content`；`line` 是条目首行的行号。为什么这样定见[待审的建模决策](../modeling-review.mdx)。
-- 同场时长和停留时长不在采集时计算，读取时用进出事件配对。
+- 同场时长和停留时长不在采集时计算，读取时用进出事件配对，见 [`day` 的 vrchat](../../query/day.mdx#vrchat)。
 
 ## 限制
 

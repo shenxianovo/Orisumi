@@ -26,7 +26,7 @@ internal static class OverviewCommand
                 return;
             }
             foreach (var device in SourceReaders.Read(location, range)
-                .Where(d => d.HasDesktop || d.HasBrowser || d.Sessions.Count > 0 || d.Rows.Count > 0)
+                .Where(d => d.HasDesktop || d.HasBrowser || d.Sessions.Count > 0 || d.VRChat.HasData || d.Rows.Count > 0)
                 .OrderBy(d => d.Day.Date).ThenByDescending(d => d.ThisHost).ThenBy(d => d.Key, StringComparer.Ordinal))
                 JsonLine.Write(output, json => Daily(json, device));
         });
@@ -132,6 +132,17 @@ internal static class OverviewCommand
                 json.WriteNumber("prompts", group.Sum(s => s.Prompts));
                 json.WriteEndObject();
             }
+            json.WriteEndObject();
+        }
+        if (device.VRChat is { HasData: true } vrchat)
+        {
+            json.WriteStartObject("vrchat");
+            json.WriteNumber("launches", vrchat.Launches.Count);
+            json.WriteNumber("game_ms", vrchat.Launches.Sum(l => l.Span.End - l.Span.Start));
+            json.WriteNumber("rooms", vrchat.Rooms.Count);
+            json.WriteNumber("room_ms", vrchat.Rooms.Sum(r => r.Span.End - r.Span.Start));
+            json.WriteNumber("worlds", vrchat.Rooms.Select(r => r.WorldId).OfType<string>().Distinct().Count());
+            json.WriteNumber("players", vrchat.Rooms.SelectMany(r => r.Players).DistinctBy(p => p.Id ?? p.Name).Count());
             json.WriteEndObject();
         }
         DayJson.WriteRows(json, device);

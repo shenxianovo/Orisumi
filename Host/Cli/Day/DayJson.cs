@@ -105,6 +105,35 @@ internal static class DayJson
                 json.WriteString("path", download.Path);
                 json.WriteString("state", download.State);
             });
+            if (device.VRChat is { HasData: true } vrchat)
+            {
+                json.WriteStartObject("vrchat");
+                Array("launches", vrchat.Launches, launch =>
+                {
+                    Interval(launch.Span);
+                    json.WriteString("mode", launch.Mode);
+                    json.WriteString("user_name", launch.UserName);
+                    json.WriteString("build", launch.Build);
+                });
+                Array("rooms", vrchat.Rooms, room =>
+                {
+                    Interval(room.Span);
+                    json.WriteString("world_id", room.WorldId);
+                    json.WriteString("world_name", room.WorldName);
+                    json.WriteString("instance", room.Instance);
+                    Array("players", room.Players, player =>
+                    {
+                        json.WriteString("player_id", player.Id);
+                        json.WriteString("player_name", player.Name);
+                        json.WriteNumber("together_ms", player.TogetherMs);
+                        json.WriteString("ref", player.Ref.ToString());
+                    });
+                });
+                json.WriteStartObject("events");
+                foreach (var (kind, count) in vrchat.Events) json.WriteNumber(kind, count);
+                json.WriteEndObject();
+                json.WriteEndObject();
+            }
             WriteRows(json, device);
             json.WriteEndObject();
         }
@@ -114,6 +143,15 @@ internal static class DayJson
         output.WriteLine(Encoding.UTF8.GetString(bytes.GetBuffer(), 0, (int)bytes.Length));
 
         void Time(string field, long milliseconds) => json.WriteString(field, day.Format(milliseconds));
+
+        void Interval(VRChatSpan span)
+        {
+            Time("start", span.Start);
+            Time("end", span.End);
+            json.WriteString("ref", span.Ref.ToString());
+            json.WriteString("end_ref", span.EndRef?.ToString());
+            json.WriteBoolean("end_estimated", span.EndEstimated);
+        }
 
         void App(DayApp app)
         {
