@@ -8,14 +8,14 @@ namespace Orisumi.Cli;
 
 internal static class SaidCommand
 {
-    private sealed record Line(SaidMessage Message, string Device, string Root, AgentMetadata.Session Info,
+    private sealed record Line(SaidMessage Message, string Device, string? DeviceName, string Root, AgentMetadata.Session Info,
         string? Via, bool Visible);
 
     internal static Command Create(Option<string?> store, TextWriter output)
     {
-        var from = new Option<string?>("--from") { Description = "起始本地日期（YYYY-MM-DD），默认今天。" };
-        var to = new Option<string?>("--to") { Description = "结束本地日期（含），默认今天。" };
-        var zone = new Option<string?>("--time-zone") { Description = "查询所用的 IANA 时区，默认本机时区。" };
+        var from = QueryRange.FromOption();
+        var to = QueryRange.ToOption();
+        var zone = QueryRange.ZoneOption();
         var sources = new Option<string[]>("--source") { Description = "只读指定来源，可重复。" };
         sources.AcceptOnlyFromAmong("claude", "codex", "antigravity");
         var session = new Option<string?>("--session") { Description = "只读指定会话，子会话 ID 按根会话处理。" };
@@ -32,7 +32,7 @@ internal static class SaidCommand
             if (count < 0 || value == null && result.GetResult(context) is { Implicit: false })
                 throw new ArgumentException("--context 需要 --around，且条数不能为负。");
             var anchor = value == null ? null : FactRef.Parse(value);
-            var range = value == null ? DayRange.Create(result.GetValue(from), result.GetValue(to), result.GetValue(zone)) :
+            var range = value == null ? QueryRange.Parse(result.GetValue(from), result.GetValue(to), result.GetValue(zone)) :
                 DayRange.Create(null, result.GetValue(zone)) with { From = long.MinValue, To = long.MaxValue };
             var location = new Store(result.GetValue(store) ?? Instance.DefaultRoot());
             var lines = Read(location, range, result.GetValue(sources) ?? [], result.GetValue(session),
@@ -57,6 +57,7 @@ internal static class SaidCommand
                     var message = line.Message;
                     json.WriteString("at", range.Format(message.At));
                     json.WriteString("device", line.Device);
+                    json.WriteString("device_name", line.DeviceName);
                     json.WriteString("source", message.Ref.Source);
                     json.WriteString("session", line.Root);
                     json.WriteString("title", line.Info.Title);
@@ -71,7 +72,7 @@ internal static class SaidCommand
         return command;
     }
 
-    private static IEnumerable<Line> Read(Store store, DayRange range, string[] sources, string? session, bool replies, bool agents, FactRef? anchor)
+    private static IEnumerable<Line> Read(Store store, QueryRange range, string[] sources, string? session, bool replies, bool agents, FactRef? anchor)
     {
         foreach (var device in FactDevice.Read(store))
         foreach (var (source, streams) in device.Sources)
@@ -112,7 +113,7 @@ internal static class SaidCommand
                 var via = agent == null ? message.Via : "agent:" + agent;
                 var visible = (replies || !message.Reply) && (agents || agent == null);
                 if (visible || message.Anchor)
-                    yield return new(message, device.Name ?? device.Key, root, metadata.Get(root), via, visible);
+                    yield return new(message, device.Key, device.Name, root, metadata.Get(root), via, visible);
             }
         }
     }

@@ -140,6 +140,13 @@ try
         "Antigravity revision keeps first seq and created_at");
     var next = await Run(0, "said", "--from", "2026-07-01", "--to", "2026-07-01", "--time-zone", "Asia/Tokyo");
     Check(next.Length == 5 && next.All(r => Str(r, "at")!.StartsWith("2026-07-01")), "inclusive local dates across midnight");
+    var exact = await Run(0, "said", "--from", "2026-06-30T15:00:00.003Z", "--to", "2026-07-01T00:00:00.004+09:00",
+        "--time-zone", "Asia/Tokyo");
+    var host = HostIdentity.Read();
+    var key = new Orisumi.Capture.Storage.DatabaseHost(host.Platform, host.HardwareUuid, host.MachineGuid).DeviceKey(null);
+    Check(exact.Length == 1 && Str(exact[0], "at") == "2026-07-01T00:00:00.003+09:00" &&
+        Str(exact[0], "text") == "hello\n[image]", "exact half-open interval");
+    Check(Str(exact[0], "device") == key && Str(exact[0], "device_name") == host.HostName, "device key and host name");
     var withAgents = await Run(0, ["said", .. dates, "--agents"]);
     Check(withAgents.Where(r => Str(r, "via")?.StartsWith("agent:") == true).Select(r => (Str(r, "session"), Str(r, "via"))).ToHashSet()
         .SetEquals([("claude-root", "agent:sidechain"), ("root", "agent:subagent"), ("exec", "agent:exec"), ("guardian", "agent:subagent"), ("root", "agent:automation"),

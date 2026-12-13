@@ -1,6 +1,17 @@
 namespace Orisumi.Cli.Day;
 
-internal sealed record DaySpan<T>(long Start, long End, T Value);
+internal sealed record FactStamp(long At, FactRef Ref)
+{
+    internal static FactStamp? Latest(FactStamp? a, FactStamp? b)
+    {
+        if (a == null || b == null) return a ?? b;
+        if (a.Ref.Stream == b.Ref.Stream && a.Ref.Source == b.Ref.Source)
+            return a.Ref.Seq > b.Ref.Seq ? a : b;
+        return a.At > b.At ? a : b;
+    }
+}
+
+internal sealed record DaySpan<T>(long Start, long End, T Value, FactStamp? Stamp = null);
 
 internal static class DayTimeline
 {
@@ -23,7 +34,7 @@ internal static class DayTimeline
             while (active.TryPeek(out var expired, out _) && expired.End <= at) active.Dequeue();
             if (!active.TryPeek(out var current, out _)) continue;
             var end = i < ordered.Length ? Math.Min(current.End, ordered[i].Start) : current.End;
-            Append(result, new(at, end, current.Value));
+            Append(result, new(at, end, current.Value, current.Stamp));
             at = end;
         }
         return result;
@@ -52,7 +63,7 @@ internal static class DayTimeline
 
     internal static void Append<T>(List<DaySpan<T>> spans, DaySpan<T> span)
     {
-        if (spans.Count > 0 && spans[^1].End == span.Start && EqualityComparer<T>.Default.Equals(spans[^1].Value, span.Value))
+        if (spans.Count > 0 && spans[^1].End == span.Start && spans[^1].Stamp == span.Stamp && EqualityComparer<T>.Default.Equals(spans[^1].Value, span.Value))
             spans[^1] = spans[^1] with { End = span.End };
         else
             spans.Add(span);

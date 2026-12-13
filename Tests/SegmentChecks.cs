@@ -115,8 +115,11 @@ try
             "focus", "window", december, now, (r, i) => r.GetString(i), "?", "finished");
         Check(filtered.Count == 0, "filtered state ends at the last confirmed predecessor interval");
         var cold = Spans([hot], "window", december, now);
-        Check(cold.SequenceEqual(Spans([old, hot], "window", december, now)) && cold.SequenceEqual(Spans([hot, old], "window", december, now)) &&
-            cold is [{ Value: "back", End: var end }] && end == december + 10, "cold versus stitched spans, gone");
+        var stitched = Spans([old, hot], "window", december, now);
+        Check(stitched.SequenceEqual(Spans([hot, old], "window", december, now)) &&
+            cold is [{ Value: "back", End: var end }] && end == december + 10 && cold[0].At == start + 5 &&
+            cold[0].Seq == (long)Sql(hot, "SELECT seq FROM focus WHERE op='carry' AND window='back'")! &&
+            stitched.Single() == (cold[0] with { Seq = window[^1].Seq }), "same span, carry versus original provenance");
         Check(Spans([hot], "process", december, now).Count == 0 && Spans([old, hot], "process", december, now).Count == 0,
             "invalidated pre-outage field is not resurrected after rollover");
     }

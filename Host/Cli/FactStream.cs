@@ -20,6 +20,21 @@ internal sealed record FactStream(string Id, string[] Paths, DatabaseHost Host, 
         return null;
     }
 
+    // Keep the entire run for provenance across rollover, including its pre-query history.
+    internal IReadOnlyList<string> RunSegments(QueryRange range)
+    {
+        var segments = new List<(string Path, long Run)>();
+        var active = new HashSet<long>();
+        foreach (var path in Paths)
+        foreach (var row in SegmentRows.Read([path], "SELECT run,started_at,coalesce(stopped_at,confirmed_until_at) FROM _runs"))
+        {
+            var run = row.GetInt64(0);
+            segments.Add((path, run));
+            if (row.GetInt64(1) < range.To && row.Number(2) >= range.From) active.Add(run);
+        }
+        return segments.Where(s => active.Contains(s.Run)).Select(s => s.Path).Distinct().ToArray();
+    }
+
     internal Dictionary<long, Run> Runs()
     {
         var runs = new Dictionary<long, Run>();

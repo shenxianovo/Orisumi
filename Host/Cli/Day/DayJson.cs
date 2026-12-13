@@ -18,22 +18,21 @@ internal static class DayJson
         json.WriteStartArray("devices");
         foreach (var device in devices)
         {
-            var presence = device.PresenceFor(day);
-            var attention = device.AttentionFor(presence);
+            var (presence, attention, observed, active) = device.Summarize();
             json.WriteStartObject();
             json.WriteString("device", device.Key);
-            json.WriteString("name", device.Name);
+            json.WriteString("device_name", device.Name);
             json.WriteBoolean("this_host", device.ThisHost);
             Strings("time_zones", device.TimeZones);
             Array("databases", device.Databases, database =>
             {
                 json.WriteString("source", database.Source);
-                json.WriteString("database", database.Id);
-                Strings("missing", database.Missing);
+                json.WriteString("database", database.Stream.Id);
+                Strings("missing", database.Stream.Missing);
             });
             json.WriteStartObject("summary");
-            json.WriteNumber("observed_ms", presence.Where(span => span.Value != "unobserved").Sum(span => span.End - span.Start));
-            json.WriteNumber("active_ms", presence.Where(span => span.Value == "active").Sum(span => span.End - span.Start));
+            json.WriteNumber("observed_ms", observed);
+            json.WriteNumber("active_ms", active);
             Array("apps", DayDevice.AppTotals(attention), app =>
             {
                 App(app.App);
@@ -59,6 +58,7 @@ internal static class DayJson
                 Time("start", span.Start);
                 Time("end", span.End);
                 json.WriteNumber("active_ms", span.Active);
+                json.WriteString("ref", span.Ref?.ToString());
                 App(span.Value.App);
                 json.WriteString("title", span.Value.Title);
                 if (device.IsChrome(span.Value.App))
@@ -73,7 +73,7 @@ internal static class DayJson
                     }
                 }
             });
-            Array("agent_sessions", device.Agents.Fold().OrderBy(session => session.Start), session =>
+            Array("agent_sessions", device.Sessions.OrderBy(session => session.Start), session =>
             {
                 json.WriteString("source", session.Source);
                 json.WriteString("id", session.Id);
@@ -82,12 +82,17 @@ internal static class DayJson
                 json.WriteString("git_branch", session.Branch);
                 Time("start", session.Start);
                 Time("end", session.End);
+                json.WriteString("first_ref", session.First.ToString());
+                json.WriteString("last_ref", session.Last.ToString());
                 json.WriteNumber("prompts", session.Prompts);
                 json.WriteNumber("subagents", session.Subagents);
             });
             Array("visits", device.Visits.OrderBy(visit => visit.At), visit =>
             {
                 Time("at", visit.At);
+                json.WriteString("ref", visit.Ref.ToString());
+                json.WriteString("browser", visit.Browser);
+                json.WriteString("profile_id", visit.Profile);
                 json.WriteString("url", visit.Url);
                 json.WriteString("title", visit.Title);
                 json.WriteString("transition", visit.Transition);
@@ -95,10 +100,12 @@ internal static class DayJson
             Array("downloads", device.Downloads.OrderBy(download => download.Start), download =>
             {
                 Time("start", download.Start);
+                json.WriteString("ref", download.Ref.ToString());
                 json.WriteString("url", download.Url);
                 json.WriteString("path", download.Path);
                 json.WriteString("state", download.State);
             });
+            WriteRows(json, device);
             json.WriteEndObject();
         }
         json.WriteEndArray();
@@ -132,5 +139,18 @@ internal static class DayJson
             }
             json.WriteEndArray();
         }
+    }
+
+    internal static void WriteRows(Utf8JsonWriter json, DayDevice device)
+    {
+        if (device.Rows.Count == 0) return;
+        json.WriteStartObject("rows");
+        foreach (var (source, counts) in device.Rows)
+        {
+            json.WriteStartObject(source);
+            foreach (var (field, count) in counts) json.WriteNumber(field, count);
+            json.WriteEndObject();
+        }
+        json.WriteEndObject();
     }
 }

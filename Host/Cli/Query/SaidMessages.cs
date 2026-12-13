@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
 using Orisumi.Capture.Segments;
-using Orisumi.Cli.Day;
 
 namespace Orisumi.Cli;
 
@@ -11,7 +10,7 @@ internal sealed record SaidMessage(string Session, string Key, long At, bool Rep
 internal static class SaidMessages
 {
     internal static IEnumerable<SaidMessage> Read(string source, List<FactStream> streams, AgentMetadata metadata,
-        DayRange range, bool replies, bool agents, FactRef? anchor, HashSet<string>? family)
+        QueryRange range, bool replies, bool agents, FactRef? anchor, HashSet<string>? family)
     {
         if (source == "antigravity") return Antigravity(streams, range, replies, anchor, family);
         var messages = new Dictionary<(string Root, string Key, bool Reply), SaidMessage>();
@@ -35,7 +34,7 @@ internal static class SaidMessages
         return messages.Values;
     }
 
-    private static IEnumerable<SaidMessage> Claude(FactStream stream, AgentMetadata metadata, DayRange range,
+    private static IEnumerable<SaidMessage> Claude(FactStream stream, AgentMetadata metadata, QueryRange range,
         bool replies, bool agents, FactRef? anchor, HashSet<string>? family)
     {
         var blocks = new Dictionary<(string Session, string Uuid), List<SaidMessage>>();
@@ -80,7 +79,7 @@ internal static class SaidMessages
         });
     }
 
-    private static IEnumerable<SaidMessage> Codex(FactStream stream, AgentMetadata metadata, DayRange range, bool replies, FactRef? anchor, HashSet<string>? family)
+    private static IEnumerable<SaidMessage> Codex(FactStream stream, AgentMetadata metadata, QueryRange range, bool replies, FactRef? anchor, HashSet<string>? family)
     {
         var types = replies ? "('UserMessage','AgentMessage')" : "('UserMessage')";
         foreach (var r in SegmentRows.Read(stream.Paths, $"""
@@ -101,7 +100,7 @@ internal static class SaidMessages
         }
     }
 
-    private static IEnumerable<SaidMessage> Antigravity(List<FactStream> streams, DayRange range, bool replies, FactRef? anchor, HashSet<string>? family)
+    private static IEnumerable<SaidMessage> Antigravity(List<FactStream> streams, QueryRange range, bool replies, FactRef? anchor, HashSet<string>? family)
     {
         var steps = new Dictionary<(string Conversation, long Index), (AgentEvents.Step Step, string Stream, bool Anchor)>();
         foreach (var stream in streams)

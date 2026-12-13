@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- 新增 `orisumi overview`：不带时间时列出全库每台设备、来源、表的行数和各时间字段的范围；带 `--from/--to` 时按天输出每台设备的在场与活跃时长、常用应用、按键/点击/应用切换次数、访问/下载/书签和 Agent 会话。
+- 查询按来源读取器组织：没有专用读取器的来源（如 VRChat）也会在 `day` 和 `overview` 的 `rows` 里按天显示行数。
+- `day` 的前台段、访问、下载和 Agent 会话带上 `ref`，可用 `show` 回查；访问加上 `browser` 和 `profile_id`；`name` 改名为 `device_name`。
+- `said` 的 `--from/--to` 可以写带时区偏移的时刻；`device` 改为设备键，另加 `device_name`。
+- 修复：同一访问或下载在流重建后有两份时，`day` 取了后回填的那份；现在保留当场入库的那份。
+- 修复：Chrome 重用下载 ID 而中间没采到删除时，`day` 漏掉前一次下载。
+- 修复：Antigravity 的提示先入库、后补上发生时间时，按天统计可能在两天各计一次。
 - 新增 `orisumi said`：按时间读出人对 Claude、Codex、Antigravity 说的话（可带助手回复），同一设备重放的流去重，每条附原始行定位；新增 `orisumi show` 按定位取回任一来源的原始行和压缩原行。
 - 修复：`day` 的 Claude 提示数漏算旧版 Claude Code（无 `promptSource`）日志里人打的字。
 - 新增 VRChat 采集（仅 Windows）：读取 VRChat 输出日志，记录每次启动的环境与设置、位置变化、同场玩家进出、换模型、视频、截图、贴纸、传送门、通知和审核消息。

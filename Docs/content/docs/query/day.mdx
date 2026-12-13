@@ -13,7 +13,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 | 字段 | 含义 |
 | --- | --- |
-| `device` / `name` / `this_host` | 设备键、主机名、是否本机 |
+| `device` / `device_name` / `this_host` | 设备键、主机名、是否本机 |
 | `time_zones` | 这天设备上生效过的时区；可能和查询时区不同 |
 | `databases` | 读了哪些来源的哪条流，`missing` 列出这条流缺的分段，如 `segment 000002` |
 | `summary` | `observed_ms`、`active_ms`；`apps` 按活跃时长排的应用；`titles` 按应用和标题汇总，只列前台满 1 分钟的 |
@@ -21,8 +21,9 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `attention` | 前台在看什么，见下 |
 | `agent_sessions` | 这天有事件的 Claude、Codex、Antigravity 会话 |
 | `visits` / `downloads` | 本机产生的网页访问（标题是读取时的最新标题）／这天开始的下载 |
+| `rows` | 没有专用读取器的来源（如 `vrchat`、`sync`）这天每张表各时间字段的行数，见[来源读取器](./index.mdx#来源读取器) |
 
-先读 `summary` 和 `agent_sessions`，要细节再看 `presence` 和 `attention`。`attention` 一天能有上千段，大多是切换时几十毫秒的过渡。
+先读 `summary` 和 `agent_sessions`，要细节再看 `presence` 和 `attention`。`attention`、`visits`、`downloads` 的 `ref` 和 `agent_sessions` 的 `first_ref`/`last_ref` 都能交给 `orisumi show` 回查原始行。`attention` 一天能有上千段，大多是切换时几十毫秒的过渡。
 
 ### presence
 
@@ -36,6 +37,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 - 标题 `null` 是读不到，`""` 是明确没有聚焦窗口。前台切换后标题要过几十毫秒才读到，这一小段是 `null`。
 - `tab: null` 是前台标签未知，比如扩展当时没连上。
+- `ref` 指向这一段开始时生效的应用、窗口或标签里最后写入的那一行；采集器刚启动、还没有任何值时为 `null`。
 
 ### agent_sessions
 

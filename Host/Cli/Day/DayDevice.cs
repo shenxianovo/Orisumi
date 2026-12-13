@@ -1,28 +1,47 @@
 namespace Orisumi.Cli.Day;
 
 internal sealed record DayAttention(DayApp App, string? Title, DayTab? Tab);
-internal sealed record DayAttentionSpan(long Start, long End, DayAttention Value, long Active);
+internal sealed record DayAttentionSpan(long Start, long End, DayAttention Value, long Active, FactRef? Ref = null);
 internal sealed record DayAppTotal(DayApp App, long Foreground, long Active);
 internal sealed record DayTitleTotal(DayApp App, string? Title, long Foreground, long Active);
-internal sealed record DayDatabaseInfo(string Source, string Id, string[] Missing);
 
-internal sealed class DayDevice(string key, bool thisHost, string platform)
+internal sealed record DaySummary(List<DaySpan<string>> Presence, List<DayAttentionSpan> Attention, long Observed, long Active);
+
+internal sealed class DayDevice(DayRange day, FactDevice facts, bool thisHost)
 {
-    internal bool IsChrome(DayApp app) => (platform, app.Id) is ("windows", "chrome.exe") or ("macos", "com.google.Chrome");
+    internal bool IsChrome(DayApp app) => (facts.Platform, app.Id) is ("windows", "chrome.exe") or ("macos", "com.google.Chrome");
 
-    internal string Key { get; } = key;
+    internal DayRange Day { get; } = day;
+    internal string Key => facts.Key;
+    internal string? Name => facts.Name;
     internal bool ThisHost { get; } = thisHost;
-    internal string? Name { get; set; }
     internal SortedSet<string> TimeZones { get; } = new(StringComparer.Ordinal);
-    internal List<DayDatabaseInfo> Databases { get; } = [];
+    internal IEnumerable<(string Source, FactStream Stream)> Databases =>
+        facts.Sources.SelectMany(pair => pair.Value.Select(stream => (pair.Key, stream)));
+    internal long KeyPresses, MousePresses;
+    internal HashSet<string> BookmarksAdded { get; } = [];
+    internal HashSet<string> BookmarksUsed { get; } = [];
+    internal Dictionary<string, Dictionary<string, long>> Rows { get; } = [];
     internal List<DaySpan<string>> Presence { get; } = [];
     internal List<DaySpan<DayWindow>> Windows { get; } = [];
     internal List<DaySpan<DayBrowserFocus>> Tabs { get; } = [];
-    internal DayAgents Agents { get; } = new();
+    internal List<DaySession> Sessions { get; } = [];
     internal List<DayVisit> Visits { get; } = [];
     internal List<DayDownload> Downloads { get; } = [];
 
-    internal List<DaySpan<string>> PresenceFor(DayRange day) => DayTimeline.Overlay(
+    internal bool HasDesktop => Presence.Count > 0 || KeyPresses > 0 || MousePresses > 0;
+    internal bool HasBrowser => Visits.Count > 0 || Downloads.Count > 0 || BookmarksAdded.Count > 0 || BookmarksUsed.Count > 0;
+
+    internal DaySummary Summarize()
+    {
+        var presence = PresenceFor(Day);
+        var attention = AttentionFor(presence);
+        return new(presence, attention,
+            presence.Where(span => span.Value != "unobserved").Sum(span => span.End - span.Start),
+            presence.Where(span => span.Value == "active").Sum(span => span.End - span.Start));
+    }
+
+    private List<DaySpan<string>> PresenceFor(DayRange day) => DayTimeline.Overlay(
         day.From < day.To ? Presence.Append(new(day.From, day.To, "unobserved")) : Presence,
         span => span.Value switch
         {
@@ -34,7 +53,7 @@ internal sealed class DayDevice(string key, bool thisHost, string platform)
             _ => 0,
         });
 
-    internal List<DayAttentionSpan> AttentionFor(List<DaySpan<string>> presence)
+    private List<DayAttentionSpan> AttentionFor(List<DaySpan<string>> presence)
     {
         var windows = DayTimeline.Overlay(Windows);
         var tabs = DayTimeline.Overlay(Tabs, span => span.Value.FocusedAt);
@@ -43,8 +62,9 @@ internal sealed class DayDevice(string key, bool thisHost, string platform)
         {
             if (app is null) continue;
             var (identity, title) = app.Value;
-            DayTimeline.Append(contexts, new(start, end, new(identity, title,
-                IsChrome(identity) ? tab?.Value.Tab : null)));
+            var browser = IsChrome(identity) ? tab : null;
+            DayTimeline.Append(contexts, new(start, end, new(identity, title, browser?.Value.Tab),
+                FactStamp.Latest(app.Stamp, browser?.Stamp)));
         }
 
         var result = new List<DayAttentionSpan>();
@@ -56,7 +76,7 @@ internal sealed class DayDevice(string key, bool thisHost, string platform)
             if (result.Count > 0 && result[^1].End == start && result[^1].Value == value)
                 result[^1] = result[^1] with { End = end, Active = result[^1].Active + active };
             else
-                result.Add(new(start, end, value, active));
+                result.Add(new(start, end, value, active, context?.Stamp?.Ref));
         }
         return result;
     }

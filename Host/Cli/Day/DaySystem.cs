@@ -12,28 +12,49 @@ internal static class DaySystem
     private sealed record WindowTitle(Focus Focus, string? Text);
     private static readonly DayApp NoApp = new(null, null);
 
-    internal static void ReadInto(string[] paths, DayRange day, DayTitles titles, string source, DayDevice device)
+    internal static void Read(string source, IReadOnlyList<FactStream> streams, DeviceDays days)
     {
-        var selected = SegmentFolder.SelectSegments(paths, day.From, day.To);
+        foreach (var stream in streams) ReadStream(source, stream, days);
+    }
+
+    private static void ReadStream(string source, FactStream stream, DeviceDays days)
+    {
+        var day = days.Range;
+        var titles = days.Titles;
+        FactStamp Stamp(FoldedSpan<string?> span) => new(span.At, new(source, stream.Id, span.Seq));
+        void Presence(long start, long end, string value) =>
+            days.Split(new DaySpan<string>(start, end, value), static (d, s) => d.Presence.Add(s));
+
+        foreach (var r in SegmentRows.Read(stream.Paths, """
+            SELECT at,0 FROM key_press WHERE at >= $from AND at < $to
+            UNION ALL SELECT at,1 FROM mouse_press WHERE at >= $from AND at < $to
+            """, day.From, day.To))
+        {
+            var device = days.At(r.GetInt64(0));
+            if (r.GetInt64(1) == 0) device.KeyPresses++;
+            else device.MousePresses++;
+        }
+        var selected = stream.RunSegments(day);
         if (selected.Count == 0) return;
         var ctx = SegmentFolder.LoadStreamContext(selected, day.From, day.To);
         foreach (var run in ctx.Runs.Values)
         {
             var start = Math.Max(run.Start, day.From);
             var end = Math.Min(run.End ?? start, day.To);
-            if (start < end) device.Presence.Add(new(start, end, "unknown"));
+            if (start < end) Presence(start, end, "unknown");
         }
         foreach (var (field, match, label) in new[] { ("asleep", 1, "asleep"), ("user_active", 0, "session_inactive"), ("locked", 1, "locked") })
         {
             var spans = SegmentFolder.FoldField(selected, ctx, "system", field, day.From, day.To,
                 (row, i) => row.Number(i), null, "", respectChannel: true);
             foreach (var span in spans)
-                if (span.Value == match) device.Presence.Add(new(span.Start, span.End, label));
+                if (span.Value == match) Presence(span.Start, span.End, label);
         }
         foreach (var span in Text("system", "afk_state", ""))
-            device.Presence.Add(new(span.Start, span.End, span.Value ?? "unknown"));
+            Presence(span.Start, span.End, span.Value ?? "unknown");
         foreach (var span in Text("system", "time_zone", ""))
-            if (span.Value is { Length: > 0 } zone) device.TimeZones.Add(zone);
+            if (span.Value is { Length: > 0 } zone)
+                days.Split(new DaySpan<string>(span.Start, span.End, zone), static (d, s) => d.TimeZones.Add(s.Value));
 
         var processes = new Dictionary<string, (string? Name, string? Id, string? Path)>();
         foreach (var r in SegmentRows.Read(selected, """
@@ -54,34 +75,36 @@ internal static class DaySystem
         var titleChanges = Text("window", "title", null).ToLookup(s => (s.Run, s.Key));
         foreach (var run in ctx.Runs.Keys.Order())
         {
-            var apps = DayTimeline.Overlay(foreground[run].Select(s => new DaySpan<Foreground>(s.Start, s.End, App(s.Value))));
+            var apps = DayTimeline.Overlay(foreground[run].Select(s => new DaySpan<Foreground>(s.Start, s.End, App(s.Value), Stamp(s))));
             var focused = DayTimeline.Overlay(focus[run].Select(s => new DaySpan<Focus>(s.Start, s.End,
-                s.Value is { Length: > 0 } id ? new(1, id, owners.GetValueOrDefault(id)) : new(s.Value == "" ? 0 : null, null, null))));
+                s.Value is { Length: > 0 } id ? new(1, id, owners.GetValueOrDefault(id)) : new(s.Value == "" ? 0 : null, null, null), Stamp(s))));
             var windowTitles = new List<DaySpan<WindowTitle>>();
             foreach (var group in focused.GroupBy(span => span.Value))
             {
                 if (group.Key.Id is not { } id)
                 {
                     windowTitles.AddRange(group.Select(span => new DaySpan<WindowTitle>(span.Start, span.End,
-                        new(span.Value, span.Value.HasWindow == 0 ? "" : null))));
+                        new(span.Value, span.Value.HasWindow == 0 ? "" : null), span.Stamp)));
                     continue;
                 }
-                var changes = DayTimeline.Overlay(titleChanges[(run, id)].Select(t => new DaySpan<string?>(t.Start, t.End, t.Value)));
+                var changes = DayTimeline.Overlay(titleChanges[(run, id)].Select(t => new DaySpan<string?>(t.Start, t.End, t.Value, Stamp(t))));
                 foreach (var (start, end, window, title) in DayTimeline.Align(group.ToArray(), changes))
-                    if (window is not null) windowTitles.Add(new(start, end, new(window.Value, title?.Value)));
+                    if (window is not null) windowTitles.Add(new(start, end, new(window.Value, title?.Value), FactStamp.Latest(window.Stamp, title?.Stamp)));
             }
             foreach (var (start, end, app, window) in DayTimeline.Align(apps, windowTitles.OrderBy(span => span.Start).ToArray()))
             {
                 if (app is null) continue;
                 var value = app.Value.App;
                 string? title = null;
-                if (app.Value.Process is { } process && window is not null)
+                var stamp = app.Stamp;
+                if (app.Value.Process is { } process && window is not null &&
+                    (window.Value.Focus.HasWindow != 1 || process == window.Value.Focus.Process))
                 {
-                    if (window.Value.Focus.HasWindow == 0) title = "";
-                    else if (process == window.Value.Focus.Process)
-                        title = titles.Apply("window_title", window.Value.Text, value.Id);
+                    stamp = FactStamp.Latest(stamp, window.Stamp);
+                    title = window.Value.Focus.HasWindow == 0 ? "" : titles.Apply("window_title", window.Value.Text, value.Id);
                 }
-                DayTimeline.Append(device.Windows, new(start, end, new(value, title)));
+                days.Split(new DaySpan<DayWindow>(start, end, new(value, title), stamp),
+                    static (d, s) => DayTimeline.Append(d.Windows, s));
             }
         }
 

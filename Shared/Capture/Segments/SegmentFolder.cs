@@ -10,7 +10,7 @@ public sealed record StreamChannel(long Seq, long Run, long At, string Name, int
 public sealed record StreamCoverage(long Seq, long Run, string Scope, string Mode, long Start, long? End, string Evidence, string? Detail);
 public sealed record StreamContext(string? DeviceKey, string? HostName, IReadOnlyDictionary<long, RunInterval> Runs,
     IReadOnlyList<StreamChannel> Channels, IReadOnlyList<StreamCoverage> Coverage);
-public sealed record FoldedSpan<T>(long Run, string Key, long Start, long End, T Value, bool IsCleared = false);
+public sealed record FoldedSpan<T>(long Run, string Key, long Start, long End, T Value, bool IsCleared, long Seq, long At);
 
 public static class SegmentFolder
 {
@@ -143,7 +143,7 @@ public static class SegmentFolder
     }
 
     private readonly record struct FieldChange<T>(long Seq, long At, T Value, bool IsCleared, bool IsGone, string Channel, long MaxEnd);
-    private readonly record struct RawSpan<T>(long Start, long End, long Seq, T Value, bool IsCleared, bool IsGone);
+    private readonly record struct RawSpan<T>(long Start, long End, long Seq, T Value, bool IsCleared, bool IsGone, long At = 0);
 
     public static IReadOnlyList<FoldedSpan<T>> FoldField<T>(IReadOnlyList<string> segmentPaths, StreamContext context,
         string kind, string field, long fromUtcMs, long toUtcMs, Func<SqliteDataReader, int, T> readValue, T unknownValue,
@@ -252,7 +252,7 @@ public static class SegmentFolder
                 var limit = ChannelEnd(run, row.Channel, row.Seq);
                 if (limit == null) continue;
                 var spanEnd = Math.Min(Math.Min(Math.Min(nextAt, Math.Min(limit.Value, row.MaxEnd)), interval.End.Value), toUtcMs);
-                if (start < spanEnd) raw.Add(new(start, spanEnd, row.Seq, row.Value, row.IsCleared, false));
+                if (start < spanEnd) raw.Add(new(start, spanEnd, row.Seq, row.Value, row.IsCleared, false, row.At));
             }
             if (raw.Count == 0) continue;
 
@@ -289,11 +289,11 @@ public static class SegmentFolder
                 var end = idx < raw.Count ? Math.Min(current.End, raw[idx].Start) : current.End;
                 if (!current.IsGone && at < end)
                 {
-                    if (folded.Count > 0 && folded[^1].End == at && folded[^1].IsCleared == current.IsCleared &&
-                        EqualityComparer<T>.Default.Equals(folded[^1].Value, current.Value))
+                    // Equal values can have different writers. Keep those boundaries until display-time merging.
+                    if (folded.Count > 0 && folded[^1].End == at && folded[^1].Seq == current.Seq)
                         folded[^1] = folded[^1] with { End = end };
                     else
-                        folded.Add(new(run, key, at, end, current.Value, current.IsCleared));
+                        folded.Add(new(run, key, at, end, current.Value, current.IsCleared, current.Seq, current.At));
                 }
                 at = end;
             }

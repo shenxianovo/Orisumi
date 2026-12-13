@@ -3,127 +3,101 @@ using Orisumi.Capture.Segments;
 namespace Orisumi.Cli.Day;
 
 internal sealed record DaySession(string Source, string Id, string? Title, string? Cwd, string? Branch,
-    long Start, long End, long Prompts, int Subagents);
+    long Start, long End, long Prompts, int Subagents, FactRef First, FactRef Last);
 
-internal sealed class DayAgents
+internal static class DayAgents
 {
+    private sealed record Event(long At, long Observed, FactRef Ref);
+
     private sealed class Session
     {
-        internal long Start = long.MaxValue, End = long.MinValue, Prompts;
+        internal Event? First, Last;
+        internal long Prompts;
+        internal HashSet<string> Children { get; } = [];
+        internal HashSet<string> PromptIds { get; } = [];
+        internal AgentMetadata Claude { get; } = new();
+
+        internal void Include(Event item)
+        {
+            if (First == null || item.At < First.At || item.At == First.At && Prefer(item, First, true)) First = item;
+            if (Last == null || item.At > Last.At || item.At == Last.At && Prefer(item, Last, false)) Last = item;
+        }
+
+        private static bool Prefer(Event item, Event prior, bool first)
+        {
+            if (item.Ref.Stream == prior.Ref.Stream)
+                return first ? item.Ref.Seq < prior.Ref.Seq : item.Ref.Seq > prior.Ref.Seq;
+            return item.Observed < prior.Observed || item.Observed == prior.Observed &&
+                string.CompareOrdinal(item.Ref.Stream, prior.Ref.Stream) < 0;
+        }
     }
 
-    private readonly Dictionary<(string Source, string Id), Session> sessions = [];
-    private readonly HashSet<(string Session, string Uuid)> claudePrompts = [];
-    private readonly HashSet<(string Thread, string Key)> codexPrompts = [];
-    private readonly HashSet<(string Conversation, long Step)> inputSteps = [];
-
-    internal void ReadEvents(string source, IReadOnlyList<string> paths, DayRange day)
+    internal static void Read(string source, IReadOnlyList<FactStream> streams, DeviceDays days)
     {
-        if (source == "antigravity")
+        var range = days.Range;
+        var metadata = new AgentMetadata();
+        metadata.Read(source, streams.Select(s => s.Paths));
+        var sessions = new Dictionary<(DayDevice Device, string Root), Session>();
+        var roots = new Dictionary<string, string>();
+        foreach (var stream in streams)
         {
-            ReadAntigravitySteps(paths, day);
-            return;
-        }
-        var sql = source switch
-        {
-            "claude" => $"""
-                SELECT session,created_at,{AgentEvents.ClaudePromptSql},cwd,git_branch,uuid,NULL,NULL
-                FROM event WHERE created_at >= $from AND created_at < $to ORDER BY created_at,seq
-                """,
-            "codex" => """
-                SELECT thread,coalesce(completed_at,recorded_at,started_at) AS activity,item_type='UserMessage',NULL,NULL,item_id,src,turn_id
-                FROM item WHERE activity >= $from AND activity < $to ORDER BY activity,seq
-                """,
-            _ => throw new ArgumentOutOfRangeException(nameof(source))
-        };
-        foreach (var r in SegmentRows.Read(paths, sql, day.From, day.To))
-        {
-            var id = r.GetString(0);
-            var at = r.GetInt64(1);
-            var prompt = r.Number(2) == 1;
-            if (prompt)
+            if (source == "antigravity")
             {
-                if (source == "claude")
+                var inputs = new Dictionary<(string Conversation, long Index), AgentEvents.Step>();
+                foreach (var step in AgentEvents.AntigravitySteps(stream.Paths, range.To, includeContent: false))
                 {
-                    if (r.Text(5) is { Length: > 0 } uuid) prompt = claudePrompts.Add((id, uuid));
+                    if (range.Contains(step.ActivityAt))
+                        Include(step.Conversation, step.ActivityAt, step.Observed, step.Seq, null);
+                    if (step.Type == "USER_INPUT") inputs[(step.Conversation, step.Index)] = step;
                 }
-                else
-                {
-                    var key = AgentEvents.CodexKey(r.Text(5), r.Text(6), r.Text(7), at);
-                    prompt = codexPrompts.Add((id, key));
-                }
+                // A later revision can add created_at and move the prompt to an earlier day: count each prompt
+                // once, on the day of its last revision, as said does.
+                foreach (var step in inputs.Values)
+                    if (range.Contains(step.At))
+                        Include(step.Conversation, step.At, step.FirstObserved, step.FirstSeq, step.Index.ToString());
+                continue;
             }
-            var session = Get(source, id);
-            session.Start = Math.Min(session.Start, at);
-            session.End = Math.Max(session.End, at);
-            if (prompt) session.Prompts++;
-            if (source == "claude") Metadata(source).ObserveClaude(id, at, r.Text(3), r.Text(4));
-        }
-    }
-
-    // Reconstruct Antigravity steps across segments so a later sparse revision omitting created_at
-    // keeps its original prompt timestamp and never double-counts prompts across days or months.
-    private void ReadAntigravitySteps(IReadOnlyList<string> paths, DayRange day)
-    {
-        foreach (var step in AgentEvents.AntigravitySteps(paths, day.To, includeContent: false))
-        {
-            var activityAt = step.ActivityAt;
-            if (activityAt >= day.From && activityAt < day.To)
+            var sql = source switch
             {
-                var session = Get("antigravity", step.Conversation);
-                session.Start = Math.Min(session.Start, activityAt);
-                session.End = Math.Max(session.End, activityAt);
-            }
-            var promptAt = step.Created ?? step.Observed;
-            if (step.Type == "USER_INPUT" && promptAt >= day.From && promptAt < day.To && inputSteps.Add((step.Conversation, step.Index)))
+                "claude" => $"""
+                    SELECT session,created_at,{AgentEvents.ClaudePromptSql},cwd,git_branch,uuid,NULL,NULL,at,seq
+                    FROM event WHERE created_at >= $from AND created_at < $to ORDER BY created_at,seq
+                    """,
+                "codex" => """
+                    SELECT thread,coalesce(completed_at,recorded_at,started_at) AS activity,item_type='UserMessage',NULL,NULL,item_id,src,turn_id,at,seq
+                    FROM item WHERE activity >= $from AND activity < $to ORDER BY activity,seq
+                    """,
+                _ => throw new ArgumentOutOfRangeException(nameof(source))
+            };
+            var paths = SegmentFolder.SelectSegments(stream.Paths, range.From, range.To);
+            foreach (var r in SegmentRows.Read(paths, sql, range.From, range.To))
             {
-                var session = Get("antigravity", step.Conversation);
-                session.Start = Math.Min(session.Start, promptAt);
-                session.End = Math.Max(session.End, promptAt);
-                session.Prompts++;
+                var id = r.GetString(0);
+                var at = r.GetInt64(1);
+                var prompt = r.Number(2) != 1 ? null : source == "claude" ? r.Text(5) ?? "" :
+                    AgentEvents.CodexKey(r.Text(5), r.Text(6), r.Text(7), at);
+                var session = Include(id, at, r.GetInt64(8), r.GetInt64(9), prompt);
+                if (source == "claude") session.Claude.ObserveClaude(id, at, r.Text(3), r.Text(4));
+            }
+
+            Session Include(string id, long at, long observed, long seq, string? prompt)
+            {
+                if (!roots.TryGetValue(id, out var root)) roots.Add(id, root = metadata.Root(id));
+                var key = (days.At(at), root);
+                if (!sessions.TryGetValue(key, out var session)) sessions.Add(key, session = new());
+                session.Include(new(at, observed, new(source, stream.Id, seq)));
+                if (root != id) session.Children.Add(id);
+                else if (prompt != null && (prompt == "" || session.PromptIds.Add(prompt))) session.Prompts++;
+                return session;
             }
         }
-    }
 
-    internal IEnumerable<DaySession> Fold()
-    {
-        var roots = new Dictionary<(string Source, string Id), (long Start, long End, int Children)>();
-        foreach (var (key, session) in sessions)
+        foreach (var ((device, root), session) in sessions)
         {
-            if (session.Start == long.MaxValue) continue;
-            var root = (key.Source, Id: Metadata(key.Source).Root(key.Id));
-            var child = root != key ? 1 : 0;
-            roots[root] = roots.TryGetValue(root, out var span)
-                ? (Math.Min(span.Start, session.Start), Math.Max(span.End, session.End), span.Children + child)
-                : (session.Start, session.End, child);
+            var info = metadata.Get(root);
+            var location = source == "claude" ? session.Claude.Get(root) : info;
+            device.Sessions.Add(new(source, root, info.Title, location.Cwd, location.Branch,
+                session.First!.At, session.Last!.At, session.Prompts, session.Children.Count, session.First.Ref, session.Last.Ref));
         }
-
-        foreach (var (key, span) in roots)
-        {
-            var session = sessions.GetValueOrDefault(key);
-            var info = Metadata(key.Source).Get(key.Id);
-            yield return new(key.Source, key.Id, info.Title, info.Cwd, info.Branch,
-                span.Start, span.End, session?.Prompts ?? 0, span.Children);
-        }
-    }
-
-    internal void ReadMetadata(string source, IEnumerable<string[]> groups)
-    {
-        if (sessions.Keys.Any(k => k.Source == source)) Metadata(source).Read(source, groups);
-    }
-
-    private readonly Dictionary<string, AgentMetadata> metadata = [];
-
-    private AgentMetadata Metadata(string source)
-    {
-        if (!metadata.TryGetValue(source, out var value)) metadata.Add(source, value = new());
-        return value;
-    }
-
-    private Session Get(string source, string id)
-    {
-        if (!sessions.TryGetValue((source, id), out var session))
-            sessions.Add((source, id), session = new());
-        return session;
     }
 }

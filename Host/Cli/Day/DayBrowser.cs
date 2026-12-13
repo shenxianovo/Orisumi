@@ -5,19 +5,19 @@ using Orisumi.Core;
 namespace Orisumi.Cli.Day;
 
 internal sealed record DayTab(string? Url, string? Title);
-internal sealed record DayBrowserFocus(long FocusedAt, DayTab? Tab);
-internal sealed record DayVisit(long At, string? Url, string? Title, string? Transition);
-internal sealed record DayDownload(long Start, string? Url, string? Path, string? State);
+internal sealed record DayBrowserFocus(long FocusedAt, DayTab? Tab, FactStamp Stamp);
+internal sealed record DayVisit(long At, string? Url, string? Title, string? Transition, string Browser, string Profile, FactRef Ref);
+internal sealed record DayDownload(long Start, string? Url, string? Path, string? State, FactRef Ref);
 
 internal static class DayBrowser
 {
-    internal static void ReadInto(IEnumerable<string[]> streamGroups, DayRange day, DayTitles titles, DayDevice device)
+    internal static void Read(string source, IReadOnlyList<FactStream> streams, DeviceDays days)
     {
-        // Stream directories are named by ID. On equal (at, seq), the greater stream ID wins.
-        var groups = streamGroups.OrderBy(paths => Path.GetDirectoryName(paths[0]), StringComparer.Ordinal).ToArray();
+        var day = days.Range;
+        var groups = streams.OrderBy(stream => stream.Id, StringComparer.Ordinal).ToArray();
         // Build device-wide page title index across all browser streams so visits on older streams see later titles.
         var pageTitles = new Dictionary<(string? Browser, string? Profile, string? Url), (long At, long Seq, string? Title)>();
-        foreach (var paths in groups)
+        foreach (var paths in groups.Select(stream => stream.Paths))
         {
             var pages = new Dictionary<string, (string? Browser, string? Profile, string? Url, string? Title, long At, long Seq)>();
             long? prevSegNo = null;
@@ -50,45 +50,56 @@ internal static class DayBrowser
             }
         }
 
-        var visits = new Dictionary<(string? Browser, string? Profile, string Id), ((long At, long Seq) Observed, DayVisit Visit)>();
+        var visits = new Dictionary<(string Browser, string Profile, string Id), (long Observed, DayVisit Visit)>();
         var downloads = new Dictionary<(string Key, long Start), DownloadState>();
-        foreach (var paths in groups)
+        // Streams are ordered by ID, so equal observation times retain the smaller ID.
+        foreach (var stream in groups)
         {
-            var selected = SegmentFolder.SelectSegments(paths, day.From, day.To);
-            if (selected.Count > 0) ReadTabs(selected, day, titles, device);
+            var selected = stream.RunSegments(day);
+            if (selected.Count > 0) ReadTabs(selected, stream.Id, days);
 
-            foreach (var r in SegmentRows.Read(selected, """
+            foreach (var r in SegmentRows.Read(stream.Paths, """
                 SELECT browser,profile_id,visit_id,url,visited_at,transition,at,seq FROM visit
-                WHERE is_local=1 AND visited_at >= $from AND visited_at < $to
+                WHERE is_local=1 AND visited_at >= $from AND visited_at < $to ORDER BY seq
                 """, day.From, day.To))
             {
-                var browser = r.Text(0);
-                var profile = r.Text(1);
+                var browser = r.GetString(0);
+                var profile = r.GetString(1);
                 var url = r.Text(3);
                 var title = pageTitles.GetValueOrDefault((browser, profile, url)).Title;
-                var visit = new DayVisit(r.GetInt64(4), url, title, r.Text(5));
+                var visit = new DayVisit(r.GetInt64(4), url, title, r.Text(5), browser, profile, new(source, stream.Id, r.GetInt64(7)));
                 if (r.Text(2) is not { Length: > 0 } id)
                 {
-                    device.Visits.Add(visit);
+                    days.At(visit.At).Visits.Add(visit);
                     continue;
                 }
                 var key = (browser, profile, id);
-                var observed = (r.GetInt64(6), r.GetInt64(7));
-                if (!visits.TryGetValue(key, out var existing) || observed.CompareTo(existing.Observed) >= 0)
+                var observed = r.GetInt64(6);
+                if (!visits.TryGetValue(key, out var existing) || observed < existing.Observed)
                     visits[key] = (observed, visit);
             }
-            ReadDownloads(paths, day, downloads);
+            ReadDownloads(stream, day, downloads);
+            // Folders and roots carry added_at too. A sparse last_used_at patch omits node_kind, so fold it per key.
+            var kinds = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var r in SegmentRows.Read(stream.Paths, "SELECT key,node_kind,added_at,last_used_at,op FROM bookmark ORDER BY seq"))
+            {
+                var key = r.GetString(0);
+                if (r.Text(1) is { } kind) kinds[key] = kind;
+                if (r.GetString(4) == "carry" || kinds.GetValueOrDefault(key) != "bookmark") continue;
+                if (r.Number(2) is long added && day.Contains(added)) days.At(added).BookmarksAdded.Add(key);
+                if (r.Number(3) is long used && day.Contains(used)) days.At(used).BookmarksUsed.Add(key);
+            }
         }
-        device.Visits.AddRange(visits.Values.Select(v => v.Visit));
+        foreach (var (_, visit) in visits.Values) days.At(visit.At).Visits.Add(visit);
         foreach (var ((_, start), d) in downloads)
-            device.Downloads.Add(new(start, d.Final ?? d.Url, d.Path, d.State));
+            days.At(start).Downloads.Add(new(start, d.Final ?? d.Url, d.Path, d.State, d.First.Ref));
     }
 
-    private readonly record struct DownloadState(long? Start, string? Url, string? Final, string? Path, string? State,
-        (long At, long Seq) Observed);
+    private sealed record DownloadState(long? Start, string? Url, string? Final, string? Path, string? State, FactStamp First);
 
-    private static void ReadDownloads(string[] paths, DayRange day, Dictionary<(string Key, long Start), DownloadState> downloads)
+    private static void ReadDownloads(FactStream stream, QueryRange day, Dictionary<(string Key, long Start), DownloadState> downloads)
     {
+        var paths = stream.Paths;
         var active = new Dictionary<string, DownloadState>(StringComparer.Ordinal);
         long? previousSegment = null;
         foreach (var path in paths)
@@ -112,14 +123,20 @@ internal static class DayBrowser
                     continue;
                 }
                 var prev = active.GetValueOrDefault(key);
+                // Chrome reuses download IDs. A new start without an observed gone is a different download.
+                if (prev?.Start is long previous && r.Number(1) is long started && started != previous)
+                {
+                    Keep(key, prev);
+                    prev = null;
+                }
                 var unknown = SegmentDb.Names(r.Text(6));
                 active[key] = new(
-                    unknown.Contains("started_at") ? null : r.Number(1) ?? prev.Start,
-                    unknown.Contains("url") ? null : r.Text(2) ?? prev.Url,
-                    unknown.Contains("final_url") ? null : r.Text(3) ?? prev.Final,
-                    unknown.Contains("local_path") ? null : r.Text(4) ?? prev.Path,
-                    unknown.Contains("state") ? null : r.Text(5) ?? prev.State,
-                    (r.GetInt64(8), r.GetInt64(9)));
+                    unknown.Contains("started_at") ? null : r.Number(1) ?? prev?.Start,
+                    unknown.Contains("url") ? null : r.Text(2) ?? prev?.Url,
+                    unknown.Contains("final_url") ? null : r.Text(3) ?? prev?.Final,
+                    unknown.Contains("local_path") ? null : r.Text(4) ?? prev?.Path,
+                    unknown.Contains("state") ? null : r.Text(5) ?? prev?.State,
+                    prev?.First ?? new(r.GetInt64(8), new("browser", stream.Id, r.GetInt64(9))));
             }
         }
         foreach (var (key, d) in active) Keep(key, d);
@@ -128,7 +145,7 @@ internal static class DayBrowser
         {
             if (d.Start is not long start || start < day.From || start >= day.To) return;
             var identity = (key, start);
-            if (!downloads.TryGetValue(identity, out var existing) || d.Observed.CompareTo(existing.Observed) >= 0)
+            if (!downloads.TryGetValue(identity, out var existing) || d.First.At < existing.First.At)
                 downloads[identity] = d;
         }
     }
@@ -138,8 +155,13 @@ internal static class DayBrowser
 
     private readonly record struct RawSpan(long Start, long End, long Seq, DayBrowserFocus? Focus);
 
-    private static void ReadTabs(IReadOnlyList<string> paths, DayRange day, DayTitles titles, DayDevice device)
+    private static void ReadTabs(IReadOnlyList<string> paths, string stream, DeviceDays days)
     {
+        var day = days.Range;
+        var titles = days.Titles;
+        void Add(long start, long end, DayBrowserFocus focus) =>
+            days.Split(new DaySpan<DayBrowserFocus>(start, end, focus, focus.Stamp), static (d, s) => d.Tabs.Add(s));
+
         // Gaps ending before midnight can still invalidate the last known focus.
         var ctx = SegmentFolder.LoadStreamContext(paths, long.MinValue, day.To);
         var runs = ctx.Runs.Where(r => r.Value.Start < day.To && r.Value.End > day.From)
@@ -316,11 +338,11 @@ internal static class DayBrowser
                 {
                     if (ge <= cursor) continue;
                     if (gs >= span.End) break;
-                    if (gs > cursor) device.Tabs.Add(new(cursor, gs, span.Value));
+                    if (gs > cursor) Add(cursor, gs, span.Value);
                     cursor = Math.Max(cursor, ge);
                     if (cursor >= span.End) break;
                 }
-                if (cursor < span.End) device.Tabs.Add(new(cursor, span.End, span.Value));
+                if (cursor < span.End) Add(cursor, span.End, span.Value);
             }
 
             DayBrowserFocus? CurrentFocus()
@@ -328,18 +350,24 @@ internal static class DayBrowser
                 DayBrowserFocus? focus = null;
                 foreach (var browser in browsers)
                 {
+                    (long Seq, long At) latest = default;
                     if (Value(browser, "focused_window") is not { Length: > 0 } window) continue;
                     var tab = Value(window, "active_tab");
-                    focus = new(fields[(browser, "focused_window")].At, string.IsNullOrEmpty(tab) ? null :
-                        new(Value(tab, "url"), titles.Apply("tab_title", Value(tab, "title"))));
+                    var value = string.IsNullOrEmpty(tab) ? null :
+                        new DayTab(Value(tab, "url"), titles.Apply("tab_title", Value(tab, "title")));
+                    focus = new(fields[(browser, "focused_window")].At, value,
+                        new(latest.At, new("browser", stream, latest.Seq)));
+
+                    string? Value(string key, string field)
+                    {
+                        if (!fields.TryGetValue((key, field), out var stamp) ||
+                            stamp.Seq <= invalidBeforeSeq && confirmedSeq <= invalidBeforeSeq) return null;
+                        if (stamp.Seq > latest.Seq) latest = (stamp.Seq, stamp.At);
+                        return stamp.Value;
+                    }
                 }
                 return focus;
             }
-
-            string? Value(string key, string field) =>
-                fields.TryGetValue((key, field), out var stamp) &&
-                (stamp.Seq > invalidBeforeSeq || confirmedSeq > invalidBeforeSeq)
-                    ? stamp.Value : null;
 
             void Apply(Patch p, string field, string? value)
             {

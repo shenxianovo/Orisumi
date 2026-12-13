@@ -23,6 +23,18 @@ Equal(23 * 3_600_000L, spring.To - spring.From, "spring-forward date is 23 hours
 var today = DayRange.Create(null, "UTC");
 Check(DayRange.Create(null, null).Zone.HasIanaId, "local query zone uses its IANA identifier");
 Check(today.To <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() && today.To > today.From, "today ends now, not at midnight");
+var capped = QueryRange.Parse("2026-01-01", "2099-01-01T12:00:00Z", "UTC");
+Check(capped.To <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() && capped.To > today.From, "future instant ends now");
+try { QueryRange.Parse("2026-03-01T13:00", "2026-03-02", "UTC"); throw new Exception("accepted offsetless time"); }
+catch (ArgumentException) { }
+try { DayRange.Create("2026-03-01T13:00Z", "UTC"); throw new Exception("accepted timestamp as day"); }
+catch (ArgumentException) { }
+var sameMs = QueryRange.Parse("2026-12-02T23:59:59.9999Z", "2026-12-02", "UTC");
+Check(sameMs.From == sameMs.To, "bounds within one millisecond are valid and empty");
+try { QueryRange.Parse("2026-12-02T12:00:00.0009Z", "2026-12-02T12:00:00.0001Z", "UTC"); throw new Exception("accepted reversed sub-millisecond bounds"); }
+catch (ArgumentException) { }
+var skipped = QueryRange.Parse("2011-12-30", "2011-12-30", "Pacific/Apia");
+Check(skipped.From == skipped.To, "a skipped date is an empty range, not an error");
 var terminal = new DayApp("Terminal", "com.apple.Terminal");
 var titleTotals = DayDevice.TitleTotals([
     new(0, 40_000, new(terminal, "a", null), 40_000),
@@ -49,6 +61,7 @@ try
             """))));
     var platform = HostIdentity.Read().Platform;
     var chromeId = platform == "windows" ? "chrome.exe" : "com.google.Chrome";
+    string wakeTitle = "";
     using (var desktop = Writer(DesktopSchema.For(platform)))
     {
         desktop.Run(r =>
@@ -61,7 +74,12 @@ try
         now = from + 100;
         desktop.Run(r => Set(r, "system", "", ("locked", 1)));
         now += 100;
-        desktop.Run(r => Set(r, "system", "", ("asleep", 1)));
+        desktop.Run(r =>
+        {
+            var seq = Set(r, "window", "w", ("title", "Document #2"));
+            wakeTitle = $"{platform}/{desktop.StreamId}/{seq}";
+            return Set(r, "system", "", ("asleep", 1));
+        });
         now += 100;
         desktop.Run(r => Set(r, "system", "", ("asleep", 0), ("locked", 0), ("user_active", 0)));
         now += 100;
@@ -166,13 +184,37 @@ try
         cmd.ExecuteNonQuery();
     }
 
+    // Snapshot business dates predate every segment. The second month copies launch as carry.
+    now = DateTimeOffset.Parse("2026-11-29T12:00:00Z").ToUnixTimeMilliseconds();
+    using (var vr = Writer(VRChatSchema.Schema))
+    {
+        vr.Run(r =>
+        {
+            Set(r, "launch", "v", ("started_at", from));
+            return r.WriteEvent("event", now, Fields(("launch", "v"), ("line", 1), ("kind", "join"), ("logged_at", from + 1)));
+        });
+        now += 3 * 86_400_000L;
+        vr.Run(r => Set(r, "source_file", "v", ("kind", "closed")));
+        Equal(2, store.LatestSegments("facts", "vrchat", vr.StreamId).Count, "rollover for generic reader");
+    }
+
+    async Task<JsonElement[]> Lines(Store target, params string[] args)
+    {
+        using var buffer = new StringWriter();
+        var result = await Commands.Create(null, buffer).Parse(["--store", target.Root, .. args])
+            .InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false });
+        Equal(0, result, args[0]);
+        return buffer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+    }
+
     using var output = new StringWriter();
     var command = Commands.Create(null, output);
     Equal(0, await command.Parse(["day", "--store", store.Root, "--date", "2026-11-01", "--time-zone", "America/New_York"])
         .InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }), "day succeeds");
     using var doc = JsonDocument.Parse(output.ToString());
     var devices = Rows(doc.RootElement, "devices");
-    var win = devices.Single(d => Text(d, "name") == "Windows fixture");
+    var win = devices.Single(d => Text(d, "device_name") == "Windows fixture");
     var winApp = Rows(win, "attention").Single();
     Check(Text(winApp, "app") == "Chrome.EXE" && Text(winApp, "app_id") == "chrome.exe", "Windows executable fallback");
     var localDevice = devices.Single(d => Rows(d, "databases").Any(row => Text(row, "source") == "claude"));
@@ -203,6 +245,44 @@ try
     Check(Text(sessions["antigravity"], "cwd") == "/tmp/my workspace" && sessions["antigravity"].GetProperty("prompts").GetInt32() == 1 &&
         At(sessions["antigravity"], "end") == from + 45, "Antigravity workspace and sparse step revisions");
 
+    var deviceKey = Text(localDevice, "device");
+    Check(deviceKey!.StartsWith(platform + ":") && Text(localDevice, "device_name") == HostIdentity.Read().HostName &&
+        !localDevice.TryGetProperty("name", out _), "day device key and observed name");
+    var generic = localDevice.GetProperty("rows").GetProperty("vrchat");
+    Check(generic.GetProperty("launch.started_at").GetInt32() == 1 && generic.GetProperty("event.logged_at").GetInt32() == 1 &&
+        !generic.TryGetProperty("launch.at", out _), "day counts business times outside segment bounds and excludes carry");
+
+    Check(Text(visit, "browser") == "chrome" && Text(visit, "profile_id") == "a", "visit browser identity");
+    var refs = new[] { Text(visit, "ref"), Text(download, "ref"), Text(attention[0], "ref"), Text(attention[1], "ref"),
+        Text(sessions["codex"], "first_ref"), Text(sessions["antigravity"], "first_ref"), Text(sessions["antigravity"], "last_ref") };
+    var shown = await Lines(store, ["show", .. refs.Select(r => r!)]);
+    Check(shown.Select(row => Text(row, "ref")).SequenceEqual(refs), "show resolves each reference");
+    Equal("visit,download,tab,focus,item,step,step", string.Join(',', shown.Select(row => Text(row, "kind"))),
+        "show resolves every entry to its original kind");
+    var raw = shown.Select(row => row.GetProperty("row")).ToArray();
+    Check(Text(raw[0], "visit_id") == "1" && Text(raw[1], "url") == "original" && Text(raw[2], "title") == "Page 1" &&
+        Text(raw[3], "process") == "p" && Text(raw[4], "thread") == "child" && raw[5].GetProperty("created_at").GetInt64() == from &&
+        Text(raw[6], "status") == "DONE", "visit, initial download, active tab and window, child and sparse revision references");
+    Equal(wakeTitle, Text(attention[^1], "ref"), "wake-up uses the latest effective title even if its value is unchanged");
+    Equal("Document #2", Text((await Lines(store, "show", wakeTitle)).Single().GetProperty("row"), "title"), "raw window title");
+
+    var inventory = (await Lines(store, "overview", "--time-zone", "America/New_York")).Single();
+    var home = Rows(inventory, "devices").Single(d => Text(d, "device") == deviceKey);
+    Check(Text(home, "device_name") == Text(localDevice, "device_name") && home.GetProperty("this_host").GetBoolean(), "inventory identity");
+    var vrSource = Rows(home, "sources").Single(s => Text(s, "source") == "vrchat");
+    var launch = Rows(vrSource, "kinds").Single(k => Text(k, "kind") == "launch");
+    var times = Rows(launch, "times").ToDictionary(t => Text(t, "field")!);
+    Check(vrSource.GetProperty("streams").GetInt32() == 1 && vrSource.GetProperty("segments").GetInt32() == 2 &&
+        launch.GetProperty("rows").GetInt32() == 1 && times.Count == 2 && At(times["started_at"], "min") == from &&
+        At(times["at"], "max") == now - 3 * 86_400_000L, "inventory skips carry and null axes");
+    var clipped = await Lines(store, "overview", "--time-zone", "America/New_York",
+        "--from", "2026-11-01T00:00:00.001-04:00", "--to", "2026-11-01T04:00:00.045Z");
+    var partial = clipped.Single(d => Text(d, "device") == deviceKey);
+    Check(At(partial, "from") == from + 1 && At(partial, "to") == from + 45 &&
+        partial.GetProperty("desktop").GetProperty("active_ms").GetInt64() == 44 &&
+        partial.GetProperty("rows").GetProperty("vrchat").GetProperty("event.logged_at").GetInt32() == 1 &&
+        !partial.TryGetProperty("agents", out _) && !partial.TryGetProperty("browser", out _), "exact interval and empty blocks");
+
     // Regression checks for Slice 3A review findings (P1-1, P1-2, P1-3, P1-4, P1-5, P1-11, P2).
     var regStore = new Store(Path.Combine(temp.FullName, "regressions"));
     var regDay = DayRange.Create("2026-06-15", "UTC");
@@ -214,12 +294,28 @@ try
     long Visit(SegmentRound r, string profile, string id, string transition) =>
         r.WriteEvent("visit", rNow, Fields(("browser", "chrome"), ("profile_id", profile), ("visit_id", id),
             ("url", "https://cross.test"), ("visited_at", rFrom), ("is_local", 1), ("transition", transition)));
+    void TiedCopies(SegmentRound r)
+    {
+        r.WriteEvent("visit", rFrom, Fields(("browser", "chrome"), ("profile_id", "p1"), ("visit_id", "tie"),
+            ("url", "https://cross.test"), ("visited_at", rFrom), ("is_local", 1), ("transition", "tie")));
+        r.WriteState("download", "tie", "set", rFrom, null, Fields(("started_at", rFrom), ("url", "tie")));
+    }
     const string downloadKey = "chrome/p1/42";
 
     // P1-1: reconciliation_changed followed by diff-only title update retains focused tab;
     // P1-2: clock rollback unfocus revokes earlier focus instead of resurrecting it.
+    rNow = rFrom - 70;
     using (var d = RegWriter(DesktopSchema.For(platform)))
     {
+        for (var i = 0; i < 7; i++, rNow += 10)
+        {
+            d.Run(r =>
+            {
+                RSet(r, "process", $"old{i}", ("app_name", $"Previous {i}"), ("app_id", $"old{i}"));
+                RSet(r, "focus", "", ("process", $"old{i}"));
+                return RSet(r, "system", "", ("afk_state", "active"));
+            });
+        }
         d.Run(r =>
         {
             RSet(r, "process", "p", ("app_name", "Chrome"), ("app_id", chromeId));
@@ -231,6 +327,14 @@ try
         // P1-5: screen_lock channel outage terminates stale locked=1 so [rFrom+50, rFrom+200) is active.
         rNow = rFrom + 50;
         d.Run(r => r.WriteChannel(rNow, "screen_lock", available: 0, reason: "lost"));
+        rNow = rFrom + 150;
+        d.Run(r =>
+        {
+            r.WriteEvent("key_press", rNow, Fields(("code", 1), ("mods", 0)));
+            r.WriteEvent("mouse_press", rNow, Fields(("button", 0)));
+            RSet(r, "process", "other", ("app_name", "Other"), ("app_id", "other"));
+            return RSet(r, "focus", "", ("process", "other"));
+        });
         rNow = rFrom + 200;
         d.Stop();
     }
@@ -242,6 +346,12 @@ try
             var obs = RSet(r, "browser", "b", ("focused_window", "w"));
             r.WriteState("window", "w", "set", rNow, null, Fields(("active_tab", "t")), obsSeq: obs);
             r.WriteState("tab", "t", "set", rNow, null, Fields(("url", "https://r.test"), ("title", "Title A")), obsSeq: obs);
+            TiedCopies(r);
+            RSet(r, "bookmark", "repeat", ("node_kind", "bookmark"), ("added_at", rFrom - 5), ("last_used_at", rFrom));
+            // Folders carry added_at too; a later last_used_at patch omits node_kind.
+            RSet(r, "bookmark", "folder", ("node_kind", "folder"), ("added_at", rFrom - 5));
+            RSet(r, "bookmark", "sparse", ("node_kind", "bookmark"), ("added_at", rFrom - 86_400_000L * 30));
+            RSet(r, "bookmark", "sparse", ("last_used_at", rFrom + 1));
             Visit(r, "p1", "1", "link");
             Visit(r, "p1", "2", "reload");
             Visit(r, "p2", "1", "link");
@@ -277,6 +387,11 @@ try
         {
             r.WriteState("download", "dl", "set", rFrom + 65, null,
                 Fields(("started_at", rFrom), ("url", "https://dl.old"), ("local_path", "/old")));
+            TiedCopies(r);
+            RSet(r, "bookmark", "repeat", ("node_kind", "bookmark"), ("added_at", rFrom - 5), ("last_used_at", rFrom));
+            // Chrome reuses a download ID; no gone was observed between the two downloads.
+            RSet(r, "download", "reuse", ("started_at", rFrom + 2), ("url", "first"));
+            RSet(r, "download", "reuse", ("started_at", rFrom + 3), ("url", "second"));
             Visit(r, "p1", "1", "link");
             Visit(r, "p1", "1", "typed");
             Visit(r, "p1", "", "link");
@@ -321,6 +436,9 @@ try
         ag2.Run(r =>
         {
             r.WriteState("conversation", "child-ag", "gone", rNow, "poll");
+            // A prompt first seen without created_at; its next revision dates it to day 1.
+            RSet(r, "step", "root-ag/9", ("conversation", "root-ag"), ("step_index", 9), ("step_type", "USER_INPUT"));
+            RSet(r, "step", "root-ag/9", ("created_at", rFrom + 3));
             return RSet(r, "step", "child-ag/1", ("step_type", "USER_INPUT"), ("status", "DONE"));
         });
     }
@@ -339,15 +457,19 @@ try
         Check(attn.Single(a => At(a, "start") <= rFrom + 50 && At(a, "end") > rFrom + 50)
             .GetProperty("tab").ValueKind == JsonValueKind.Null, "clock rollback unfocus overrides earlier focus");
         var visits = Rows(dev, "visits");
-        Equal(5, visits.Length, "backfilled visits deduplicate by profile and visit ID, preserving visits without IDs");
-        Equal("Cross Stream Title", Text(visits.Single(v => Text(v, "transition") == "typed"), "title"), "latest visit observation and page title");
+        Equal(6, visits.Length, "backfilled visits deduplicate by profile and visit ID, preserving visits without IDs");
+        Check(visits.All(v => Text(v, "transition") != "typed"), "replayed visit cannot replace the first observation");
         Equal("Cross Stream Title", Text(visits.Single(v => Text(v, "transition") == "reload"), "title"), "older stream visit resolves device-wide title");
         Equal(1, visits.Count(v => Text(v, "title") == null), "same visit ID in a different profile stays separate");
         var downloads = Rows(dev, "downloads");
-        Equal(3, downloads.Length, "backfilled downloads deduplicate by key and start");
-        var completed = downloads.Single(d => Text(d, "state") == "complete");
-        Check(Text(completed, "url") == "redirect" && Text(completed, "path") == "/complete", "erased backfilled download retains latest folded state");
-        Equal(rFrom + 1, At(downloads.Single(d => Text(d, "state") == "in_progress"), "start"), "reused download key retains distinct start");
+        Equal(6, downloads.Length, "backfilled downloads deduplicate by key and start");
+        Check(Text(downloads.Single(x => Text(x, "url") == "second"), "ref") != Text(downloads.Single(x => Text(x, "url") == "first"), "ref"),
+            "reused download ID without gone keeps both downloads, each with its own row");
+        var smaller = regStore.FactStreams("browser").Order(StringComparer.Ordinal).First();
+        foreach (var copy in new[] { visits.Single(v => Text(v, "transition") == "tie"), downloads.Single(d => Text(d, "url") == "tie") })
+            Equal(smaller, FactRef.Parse(Text(copy, "ref")!)!.Stream, "equal observation times prefer the smaller stream ID");
+        Equal(rFrom, At(downloads.Single(d => Text(d, "path") == "/partial"), "start"), "first download stream wins over a later replay");
+        Equal(1, downloads.Count(d => At(d, "start") == rFrom + 1), "reused download key retains distinct start");
         Check(downloads.Single(d => Text(d, "url") == "https://dl.old").GetProperty("path").ValueKind == JsonValueKind.Null,
             "latest unknown path clears stale values in both streams");
         var sMap = Rows(dev, "agent_sessions").ToDictionary(a => Text(a, "source")!);
@@ -358,6 +480,7 @@ try
             sMap["antigravity"].GetProperty("cwd").ValueKind == JsonValueKind.Null &&
             sMap["antigravity"].GetProperty("subagents").GetInt32() == 1,
             "Antigravity deleted conversation preserves lineage and tolerates invalid workspace_uris");
+        Equal(1, sMap["antigravity"].GetProperty("prompts").GetInt32(), "prompt dated by a later revision counts on its own day");
     }
     // Next month day 2: sparse step revision omitting created_at must NOT recount Day 1's prompt.
     regOut.GetStringBuilder().Clear();
@@ -367,6 +490,40 @@ try
     {
         var agSession = Rows(Rows(rDoc2.RootElement, "devices").Single(), "agent_sessions").Single(a => Text(a, "source") == "antigravity");
         Equal(0, agSession.GetProperty("prompts").GetInt32(), "next-month sparse step revision does not recount earlier prompt");
+    }
+
+    var overview = await Lines(regStore, "overview", "--from", "2026-06-13", "--to", "2026-06-16", "--time-zone", "UTC");
+    Check(overview.Select(o => Text(o, "date")).SequenceEqual(["2026-06-14", "2026-06-15"]), "only days with data");
+    Equal(1, overview[0].GetProperty("browser").GetProperty("bookmarks_added").GetInt32(), "historical bookmark dedup");
+    Equal(2, overview[1].GetProperty("browser").GetProperty("bookmarks_used").GetInt32(), "last use dedup, sparse patch keeps node_kind");
+    var desktopCounts = overview[1].GetProperty("desktop");
+    Check(desktopCounts.GetProperty("key_presses").GetInt32() == 1 && desktopCounts.GetProperty("mouse_presses").GetInt32() == 1 &&
+        desktopCounts.GetProperty("app_switches").GetInt32() == 1, "input and app switch counts");
+
+    foreach (var daily in overview)
+    {
+        using var buffer = new StringWriter();
+        Equal(0, await Commands.Create(null, buffer).Parse(["day", "--store", regStore.Root, "--date", Text(daily, "date")!, "--time-zone", "UTC"])
+            .InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }), "individual day");
+        using var detail = JsonDocument.Parse(buffer.ToString());
+        var device = Rows(detail.RootElement, "devices").Single();
+        Equal(Text(device, "device"), Text(daily, "device"), "same device");
+        var summary = device.GetProperty("summary");
+        foreach (var field in new[] { "active_ms", "observed_ms" })
+            Equal(summary.GetProperty(field).GetInt64(), daily.TryGetProperty("desktop", out var totals) ? totals.GetProperty(field).GetInt64() : 0, field);
+        Check(Rows(summary, "apps").Take(5).Select(a => (Text(a, "app_id"), a.GetProperty("active_ms").GetInt64()))
+            .SequenceEqual(Rows(daily.GetProperty("desktop"), "apps").Select(a => (Text(a, "app_id"), a.GetProperty("active_ms").GetInt64()))),
+            "five most active applications across midnight");
+        foreach (var field in new[] { "visits", "downloads" })
+            Equal(Rows(device, field).Length, daily.GetProperty("browser").GetProperty(field).GetInt32(), field);
+        var bySource = Rows(device, "agent_sessions").GroupBy(x => Text(x, "source")!).ToArray();
+        Equal(bySource.Length, daily.TryGetProperty("agents", out var agents) ? agents.EnumerateObject().Count() : 0, "agent sources");
+        foreach (var group in bySource)
+        {
+            var counts = agents.GetProperty(group.Key);
+            Equal(group.Count(), counts.GetProperty("sessions").GetInt32(), "sessions");
+            Equal(group.Sum(s => s.GetProperty("prompts").GetInt64()), counts.GetProperty("prompts").GetInt64(), "prompts");
+        }
     }
 
     // P1-3: Missing middle segment (1, 3 with 2 deleted) reports missing segment and uses seg 3 carry instead of seg 1 stale value.
@@ -422,7 +579,7 @@ try
     }
     catch (InvalidDataException) { }
 
-    Console.WriteLine("PASS: v6 daily presence, attention, browser history, titles, agent sessions and all Slice 3A regressions");
+    Console.WriteLine("PASS: daily activity, fact references, source inventory and multi-day overview");
 
     long Set(SegmentRound r, string table, string key, params (string, object?)[] values) =>
         r.WriteState(table, key, "set", now, null, Fields(values));

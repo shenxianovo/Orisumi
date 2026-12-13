@@ -1,0 +1,30 @@
+---
+title: 概览
+description: orisumi overview 摸清全库有什么，或按天汇总一段时间里每台设备的活动。
+---
+
+```sh
+orisumi overview [--time-zone <IANA 时区>]
+orisumi overview --from T [--to T] [--time-zone <IANA 时区>]
+```
+
+读长时间跨度时先用它定位哪几天、哪台设备、哪个来源有数据，再用 [`day`](./day.mdx) 或 [`said`](./said.mdx) 看细节。`T` 的写法见[时间范围](./index.mdx#时间范围)。
+
+## 不给时间：全库摸底
+
+输出一个 JSON：每台设备每个来源有几条流、几个分段、缺哪些分段（`<流 ID>/segment N`），每张表的行数，以及每个时间字段的最早和最晚值。
+
+同一张表的业务时间和入库时间 `at` 分开列，回填的数据靠这个看出来：Antigravity 的步骤 `created_at` 从 11-25 起，`at` 却从 12-09 起，因为那批对话是采集器 12-09 第一次运行时补读的。
+
+## 给时间：按天汇总
+
+JSON Lines，一行一个「当地日期 × 设备」；这天没有任何数据的设备不输出。各块的口径和 `day` 同一天一致，没数据的块省略：
+
+| 块 | 内容 |
+| --- | --- |
+| `desktop` | `observed_ms`、`active_ms`、前 5 个应用；`key_presses` / `mouse_presses` 是按键、点击行数；`app_switches` 是前台应用变了几次 |
+| `browser` | 访问、下载条数；`added_at` / `last_used_at` 落在这天的书签数 |
+| `agents` | 各来源会话数和提示数 |
+| `rows` | 没有专用读取器的来源，见[来源读取器](./index.mdx#来源读取器) |
+
+一次扫完整个区间，不按天重复读：2023-05 到 2026-12 全部数据约 2 秒。
