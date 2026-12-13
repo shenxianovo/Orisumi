@@ -266,6 +266,81 @@ try
     Equal(wakeTitle, Text(attention[^1], "ref"), "wake-up uses the latest effective title even if its value is unchanged");
     Equal("Document #2", Text((await Lines(store, "show", wakeTitle)).Single().GetProperty("row"), "title"), "raw window title");
 
+    string[] dates = ["--from", "2026-11-01", "--to", "2026-11-01", "--time-zone", "America/New_York"];
+    var events = await Lines(store, ["events", .. dates]);
+    var messages = await Lines(store, ["said", .. dates, "--replies"]);
+    Check(events.SequenceEqual(events.OrderBy(e => At(e, "at")).ThenBy(e => Text(e, "device"), StringComparer.Ordinal)
+        .ThenBy(e => Text(e, "source"), StringComparer.Ordinal)
+        .ThenBy(e => e.TryGetProperty("ref", out var address) ? address.GetString() : null, StringComparer.Ordinal)),
+        "events order including ties");
+    foreach (var device in devices)
+    {
+        var local = events.Where(e => Text(e, "device") == Text(device, "device")).ToArray();
+        Check(local.All(e => Text(e, "device_name") == Text(device, "device_name")), "events device identity");
+        foreach (var (kind, list) in new[] { ("presence", "presence"), ("attention", "attention"), ("visit", "visits"),
+            ("download", "downloads"), ("session", "agent_sessions") })
+        {
+            var entries = local.Where(e => Text(e, "kind") == kind).ToArray();
+            Equal(Rows(device, list).Length, entries.Length, "events/day " + kind);
+            if (kind == "presence") continue;
+            var field = kind == "session" ? "first_ref" : "ref";
+            Check(entries.Select(e => Text(e, "ref")).Order().SequenceEqual(Rows(device, list).Select(d => Text(d, field)).Order()),
+                "events/day same refs " + kind);
+        }
+        Check(local.Where(e => Text(e, "kind") == "message").Select(e => Text(e, "ref"))
+            .SequenceEqual(messages.Where(m => Text(m, "device") == Text(device, "device")).Select(m => Text(m, "ref"))),
+            "events/said same messages per device");
+    }
+    var localEvents = events.Where(e => Text(e, "device") == deviceKey).ToArray();
+    Check(localEvents.Where(e => Text(e, "kind") == "presence").All(e =>
+        e.TryGetProperty("ref", out _) == (Text(e, "summary") != "unobserved")), "only observed presence has a ref");
+    var addressed = localEvents.Where(e => e.TryGetProperty("ref", out _)).ToArray();
+    var originals = await Lines(store, ["show", .. addressed.Select(e => Text(e, "ref")!)]);
+    foreach (var (entry, original) in addressed.Zip(originals))
+    {
+        var table = Text(original, "kind");
+        var row = original.GetProperty("row");
+        var kind = Text(entry, "kind");
+        Equal(Text(entry, "ref"), Text(original, "ref"), "show returned the requested row");
+        Check(kind switch
+        {
+            "presence" => table == "system",
+            "attention" => table is "focus" or "window" or "tab",
+            "message" or "session" => table == (Text(entry, "source") switch
+                { "claude" => "event", "codex" => "item", _ => "step" }),
+            _ => kind == table
+        }, "correct underlying event kind " + kind);
+        var observed = row.GetProperty("at").GetInt64();
+        Equal(observed > At(entry, "at") + 300_000, entry.TryGetProperty("observed_at", out _), "backfill only");
+        if (entry.TryGetProperty("observed_at", out _)) Equal(observed, At(entry, "observed_at"), "original observation");
+    }
+    Equal("file", Text(localEvents.Single(e => Text(e, "kind") == "download"), "summary"), "download filename");
+    var launches = localEvents.Where(e => Text(e, "source") == "vrchat").ToArray();
+    Check(launches.Select(e => Text(e, "kind")).SequenceEqual(["launch", "event"]) &&
+        At(launches[0], "at") == from && At(launches[1], "at") == from + 1 &&
+        Text(launches[1], "summary") == "v · join", "generic event time outside segment, no carry, text in column order");
+    var fields = launches[0].GetProperty("data");
+    Check(fields.GetProperty("started_at").GetInt64() == from && Text(fields, "key") == "v" &&
+        !fields.EnumerateObject().Any(p => p.Name is "seq" or "at" or "op" or "unknown"), "generic data columns");
+
+    var midnight = (await Lines(store, "events", "--source", platform, "--from", day.Format(from - 10),
+        "--to", day.Format(from + 50), "--time-zone", "America/New_York")).Where(e => Text(e, "device") == deviceKey).ToArray();
+    var joined = midnight.Single(e => Text(e, "kind") == "presence");
+    Check(At(joined, "at") == from - 10 && At(joined, "end") == from + 50, "clip and join presence across local midnight");
+    // The tab gains focus exactly at midnight, so attention splits there; it must match the unfiltered query.
+    var unfiltered = (await Lines(store, "events", "--kind", "attention", "--from", day.Format(from - 10),
+        "--to", day.Format(from + 50), "--time-zone", "America/New_York")).Where(e => Text(e, "device") == deviceKey);
+    Check(midnight.Where(e => Text(e, "kind") == "attention").Select(e => e.GetRawText())
+        .SequenceEqual(unfiltered.Select(e => e.GetRawText())) &&
+        midnight.Any(e => Text(e, "kind") == "attention" && e.GetProperty("data").GetProperty("tab").ValueKind == JsonValueKind.Object) &&
+        midnight.All(e => Text(e, "source") == platform), "desktop attention reads Chrome tabs without emitting browser entries");
+    var exact = await Lines(store, "events", "--from", day.Format(from + 1), "--to", day.Format(from + 10),
+        "--source", "browser", "--source", "vrchat");
+    Check(exact.Length == 1 && Text(exact[0], "kind") == "event" && !exact[0].TryGetProperty("end", out _),
+        "point at inclusive lower bound, excludes earlier visits and downloads");
+    var nested = await Lines(store, ["events", .. dates, "--kind", "attention", "--match", "EXAMPLE.TEST"]);
+    Check(nested.Length > 0 && nested.All(e => Text(e, "summary") == "Chrome — Document — Page N" &&
+        Text(e.GetProperty("data").GetProperty("tab"), "url") == "https://example.test"), "find nested tab URL");
     var inventory = (await Lines(store, "overview", "--time-zone", "America/New_York")).Single();
     var home = Rows(inventory, "devices").Single(d => Text(d, "device") == deviceKey);
     Check(Text(home, "device_name") == Text(localDevice, "device_name") && home.GetProperty("this_host").GetBoolean(), "inventory identity");
@@ -339,6 +414,7 @@ try
         d.Stop();
     }
     rNow = rFrom;
+    string firstBookmark = "";
     using (var b = RegWriter(BrowserSchema.Schema))
     {
         b.Run(r =>
@@ -347,11 +423,12 @@ try
             r.WriteState("window", "w", "set", rNow, null, Fields(("active_tab", "t")), obsSeq: obs);
             r.WriteState("tab", "t", "set", rNow, null, Fields(("url", "https://r.test"), ("title", "Title A")), obsSeq: obs);
             TiedCopies(r);
-            RSet(r, "bookmark", "repeat", ("node_kind", "bookmark"), ("added_at", rFrom - 5), ("last_used_at", rFrom));
+            var bookmarkSeq = RSet(r, "bookmark", "repeat", ("node_kind", "bookmark"), ("added_at", rFrom - 5), ("last_used_at", rFrom));
+            firstBookmark = $"browser/{b.StreamId}/{bookmarkSeq}";
             // Folders carry added_at too; a later last_used_at patch omits node_kind.
             RSet(r, "bookmark", "folder", ("node_kind", "folder"), ("added_at", rFrom - 5));
-            RSet(r, "bookmark", "sparse", ("node_kind", "bookmark"), ("added_at", rFrom - 86_400_000L * 30));
-            RSet(r, "bookmark", "sparse", ("last_used_at", rFrom + 1));
+            RSet(r, "bookmark", "chrome/p1/sparse", ("node_kind", "bookmark"), ("added_at", rFrom - 86_400_000L * 30), ("title", "Sparse"), ("url", "https://sparse"));
+            RSet(r, "bookmark", "chrome/p1/sparse", ("last_used_at", rFrom + 1));
             Visit(r, "p1", "1", "link");
             Visit(r, "p1", "2", "reload");
             Visit(r, "p2", "1", "link");
@@ -500,6 +577,27 @@ try
     Check(desktopCounts.GetProperty("key_presses").GetInt32() == 1 && desktopCounts.GetProperty("mouse_presses").GetInt32() == 1 &&
         desktopCounts.GetProperty("app_switches").GetInt32() == 1, "input and app switch counts");
 
+    string[] regDates = ["--from", "2026-06-14", "--to", "2026-06-15", "--time-zone", "UTC"];
+    var regEvents = await Lines(regStore, ["events", .. regDates]);
+    Check(!regEvents.Any(e => Text(e, "kind") is "key_press" or "mouse_press" or "process"), "desktop input opt-in");
+    var presses = await Lines(regStore, ["events", .. regDates, "--kind", "key_press", "--kind", "mouse_press"]);
+    Check(presses.Length == 2 && presses.All(e => At(e, "at") == rFrom + 150) &&
+        presses.Single(e => Text(e, "kind") == "key_press").GetProperty("data").GetProperty("code").GetInt32() == 1,
+        "explicit input kinds use generic data and observation time");
+    var bookmarks = regEvents.Where(e => Text(e, "kind") is "bookmark_added" or "bookmark_used").ToArray();
+    Check(bookmarks.Select(e => Text(e, "kind")).SequenceEqual(["bookmark_added", "bookmark_used", "bookmark_used"]) &&
+        bookmarks.Take(2).All(e => Text(e, "ref") == firstBookmark) && Text(bookmarks[2], "summary") == "Sparse" &&
+        Text(bookmarks[2].GetProperty("data"), "profile_id") == "p1", "bookmark first copy and sparse use");
+    var inputs = presses.Concat(bookmarks).ToArray();
+    var inputRows = await Lines(regStore, ["show", .. inputs.Select(e => Text(e, "ref")!)]);
+    foreach (var (e, original) in inputs.Zip(inputRows))
+    {
+        var kind = Text(e, "kind");
+        Equal(kind is "bookmark_added" or "bookmark_used" ? "bookmark" : kind, Text(original, "kind"), "input or bookmark ref");
+        var time = kind switch { "bookmark_added" => "added_at", "bookmark_used" => "last_used_at", _ => "at" };
+        Equal(At(e, "at"), original.GetProperty("row").GetProperty(time).GetInt64(), "ref carries the event time");
+    }
+
     foreach (var daily in overview)
     {
         using var buffer = new StringWriter();
@@ -545,6 +643,8 @@ try
         gNow = DateTimeOffset.Parse("2026-03-15T00:00:00Z").ToUnixTimeMilliseconds();
         gw.Run(r => r.WriteCoverage("foreground", "run", gNow, gNow, "tick"));
         gNow += 100;
+        gw.Run(r => r.WriteChannel(gNow, "afk", 0, reason: "unavailable"));
+        gNow += 50;
         gw.Stop();
     }
     var gapSegs = gapStore.LatestSegments("facts", platform, gapStreamId);
@@ -561,6 +661,41 @@ try
         Check(missing.SequenceEqual(["segment 000002"]), "missing segment reported");
         Check(Rows(dev, "attention").All(a => Text(a, "app") == "AppB"), "post-gap carry restores AppB instead of bleeding seg 1 AppA");
     }
+
+    var unavailable = (await Lines(gapStore, "events", "--kind", "presence", "--time-zone", "UTC",
+        "--from", "2026-03-15", "--to", "2026-03-15")).Single(e => Text(e, "summary") == "unknown");
+    Check(unavailable.TryGetProperty("ref", out var outage) &&
+        Text((await Lines(gapStore, "show", outage.GetString()!)).Single(), "kind") == "channel",
+        "unknown presence points to the channel outage");
+
+    // An afk outage that recovered in an earlier segment must not own the unknown span of a later missing segment.
+    var recoverStore = new Store(Path.Combine(temp.FullName, "recover-store"));
+    var rClock = DateTimeOffset.Parse("2026-01-15T00:00:00Z").ToUnixTimeMilliseconds();
+    string recoverStream;
+    using (var rw = new SegmentStreamWriter(recoverStore.Root, DesktopSchema.For(platform), "fixture", clockUtcMs: () => rClock))
+    {
+        recoverStream = rw.StreamId;
+        rw.Run(r => r.WriteState("system", "", "set", rClock, null, Fields(("afk_state", "active"))));
+        rClock += 10;
+        rw.Run(r => r.WriteChannel(rClock, "afk", 0, reason: "unavailable"));
+        rClock += 10;
+        rw.Run(r => r.WriteChannel(rClock, "afk", 1));
+        rClock += 10;
+        rw.Run(r => r.WriteState("system", "", "set", rClock, null, Fields(("afk_state", "active"))));
+        rClock = DateTimeOffset.Parse("2026-02-15T00:00:00Z").ToUnixTimeMilliseconds();
+        rw.Run(r => r.WriteState("system", "", "set", rClock, null, Fields(("afk_state", "idle"))));
+        rClock = DateTimeOffset.Parse("2026-03-15T00:00:00Z").ToUnixTimeMilliseconds();
+        rw.Run(r => r.WriteCoverage("foreground", "run", rClock, rClock, "tick"));
+        rw.Stop();
+    }
+    var recoverSegs = recoverStore.LatestSegments("facts", platform, recoverStream);
+    Equal(3, recoverSegs.Count, "recover fixture spans 3 monthly segments");
+    Store.SetReadOnly(recoverSegs[1].Path, false);
+    File.Delete(recoverSegs[1].Path);
+    var gapUnknown = (await Lines(recoverStore, "events", "--kind", "presence", "--time-zone", "UTC",
+        "--from", "2026-02-15", "--to", "2026-02-15")).Where(e => Text(e, "summary") == "unknown").ToArray();
+    Check(gapUnknown.Length > 0 && gapUnknown.All(e => !e.TryGetProperty("ref", out _)),
+        "unknown in a missing segment does not point at an outage that already recovered");
 
     // P1-4: Earlier segment with mismatched host identity is refused.
     Store.SetReadOnly(gapSegs[0].Path, false);
@@ -579,7 +714,25 @@ try
     }
     catch (InvalidDataException) { }
 
-    Console.WriteLine("PASS: daily activity, fact references, source inventory and multi-day overview");
+    // The excluded desktop source is unreadable. Time columns in this source are deliberately not alphabetical.
+    var schema = new StreamSchema("facts", "fixture", [
+        new("sample", KindShape.Event, 1, false, "notify", "", "", "", [
+            new("started_at", "INTEGER", "", "utc_ms"), new("ended_at", "INTEGER", "", "utc_ms"),
+            new("note", "TEXT", ""), new("payload", "BLOB", "")])
+    ]);
+    using (var samples = new SegmentStreamWriter(gapStore.Root, schema, "fixture", clockUtcMs: () => from))
+        samples.Run(r =>
+        {
+            r.WriteEvent("sample", from, Fields(("started_at", from + 2), ("ended_at", from + 3), ("note", "one"), ("payload", new byte[] { 1 })));
+            r.WriteEvent("sample", from, Fields(("started_at", from - 1), ("ended_at", from + 4), ("note", "two")));
+            return r.WriteEvent("sample", from, Fields(("note", "no business time")));
+        });
+    var samplesInRange = await Lines(gapStore, ["events", .. dates, "--source", "fixture"]);
+    Check(samplesInRange.Select(e => At(e, "at")).SequenceEqual([from + 2, from + 4]) &&
+        samplesInRange.All(e => !e.GetProperty("data").TryGetProperty("payload", out _)),
+        "first in-range business time per row, no at substitution, no blobs, excluded source stays closed");
+
+    Console.WriteLine("PASS: daily activity, events, fact references, source inventory and multi-day overview");
 
     long Set(SegmentRound r, string table, string key, params (string, object?)[] values) =>
         r.WriteState(table, key, "set", now, null, Fields(values));

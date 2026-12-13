@@ -14,25 +14,33 @@ internal static class DaySystem
 
     internal static void Read(string source, IReadOnlyList<FactStream> streams, DeviceDays days)
     {
+        if (days.Events is { } events)
+        {
+            if (events.Wants("key_press") || events.Wants("mouse_press"))
+                GenericReader.ReadEvents(source, streams, days.Range, events, kind => kind is "key_press" or "mouse_press");
+            if (!events.Wants("presence") && days.AttentionTitles == null) return;
+        }
         foreach (var stream in streams) ReadStream(source, stream, days);
     }
 
     private static void ReadStream(string source, FactStream stream, DeviceDays days)
     {
         var day = days.Range;
-        var titles = days.Titles;
-        FactStamp Stamp(FoldedSpan<string?> span) => new(span.At, new(source, stream.Id, span.Seq));
-        void Presence(long start, long end, string value) =>
-            days.Split(new DaySpan<string>(start, end, value), static (d, s) => d.Presence.Add(s));
+        FactStamp Stamp<T>(FoldedSpan<T> span) => new(span.At, new(source, stream.Id, span.Seq));
+        void Presence(long start, long end, string value, FactStamp? stamp = null) =>
+            days.AddSpan(new DaySpan<string>(start, end, value, stamp), static (d, s) => d.Presence.Add(s));
 
-        foreach (var r in SegmentRows.Read(stream.Paths, """
-            SELECT at,0 FROM key_press WHERE at >= $from AND at < $to
-            UNION ALL SELECT at,1 FROM mouse_press WHERE at >= $from AND at < $to
-            """, day.From, day.To))
+        if (days.Events == null)
         {
-            var device = days.At(r.GetInt64(0));
-            if (r.GetInt64(1) == 0) device.KeyPresses++;
-            else device.MousePresses++;
+            foreach (var r in SegmentRows.Read(stream.Paths, """
+                SELECT at,0 FROM key_press WHERE at >= $from AND at < $to
+                UNION ALL SELECT at,1 FROM mouse_press WHERE at >= $from AND at < $to
+                """, day.From, day.To))
+            {
+                var device = days.At(r.GetInt64(0));
+                if (r.GetInt64(1) == 0) device.KeyPresses++;
+                else device.MousePresses++;
+            }
         }
         var selected = stream.RunSegments(day);
         if (selected.Count == 0) return;
@@ -43,18 +51,32 @@ internal static class DaySystem
             var end = Math.Min(run.End ?? start, day.To);
             if (start < end) Presence(start, end, "unknown");
         }
+        // FoldField terminates the prior afk value at an outage. Retain that row for the resulting unknown span,
+        // up to the channel's next change in the same run so a later gap does not point back at a recovered outage.
+        if (days.Events != null)
+            foreach (var group in ctx.Channels.Where(ch => ch is { Name: "afk", Available: not null }).GroupBy(ch => ch.Run))
+            {
+                if (!ctx.Runs.TryGetValue(group.Key, out var run) || run.End is not long runEnd) continue;
+                var changes = group.OrderBy(ch => ch.At).ThenBy(ch => ch.Seq).ToArray();
+                for (var i = 0; i < changes.Length; i++)
+                    if (changes[i].Available == 0)
+                        Presence(Math.Max(run.Start, changes[i].At), i + 1 < changes.Length ? changes[i + 1].At : runEnd,
+                            "unknown", new(changes[i].At, new(source, stream.Id, changes[i].Seq)));
+            }
         foreach (var (field, match, label) in new[] { ("asleep", 1, "asleep"), ("user_active", 0, "session_inactive"), ("locked", 1, "locked") })
         {
             var spans = SegmentFolder.FoldField(selected, ctx, "system", field, day.From, day.To,
                 (row, i) => row.Number(i), null, "", respectChannel: true);
             foreach (var span in spans)
-                if (span.Value == match) Presence(span.Start, span.End, label);
+                if (span.Value == match) Presence(span.Start, span.End, label, Stamp(span));
         }
         foreach (var span in Text("system", "afk_state", ""))
-            Presence(span.Start, span.End, span.Value ?? "unknown");
-        foreach (var span in Text("system", "time_zone", ""))
-            if (span.Value is { Length: > 0 } zone)
-                days.Split(new DaySpan<string>(span.Start, span.End, zone), static (d, s) => d.TimeZones.Add(s.Value));
+            Presence(span.Start, span.End, span.Value ?? "unknown", Stamp(span));
+        if (days.AttentionTitles is not { } titles) return;
+        if (days.Events == null)
+            foreach (var span in Text("system", "time_zone", ""))
+                if (span.Value is { Length: > 0 } zone)
+                    days.AddSpan(new DaySpan<string>(span.Start, span.End, zone), static (d, s) => d.TimeZones.Add(s.Value));
 
         var processes = new Dictionary<string, (string? Name, string? Id, string? Path)>();
         foreach (var r in SegmentRows.Read(selected, """
@@ -103,7 +125,7 @@ internal static class DaySystem
                     stamp = FactStamp.Latest(stamp, window.Stamp);
                     title = window.Value.Focus.HasWindow == 0 ? "" : titles.Apply("window_title", window.Value.Text, value.Id);
                 }
-                days.Split(new DaySpan<DayWindow>(start, end, new(value, title), stamp),
+                days.AddSpan(new DaySpan<DayWindow>(start, end, new(value, title), stamp),
                     static (d, s) => DayTimeline.Append(d.Windows, s));
             }
         }

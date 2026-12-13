@@ -36,6 +36,7 @@ internal static partial class Commands
         root.Add(CheckCommand.Create(output));
         root.Add(Day.DayCommand.Create(store, output));
         root.Add(OverviewCommand.Create(store, output));
+        root.Add(EventsCommand.Create(store, output));
         root.Add(SaidCommand.Create(store, output));
         root.Add(ShowCommand.Create(store, output));
 

@@ -15,7 +15,7 @@ internal sealed record DaySpan<T>(long Start, long End, T Value, FactStamp? Stam
 
 internal static class DayTimeline
 {
-    internal static List<DaySpan<T>> Overlay<T>(IEnumerable<DaySpan<T>> spans, Func<DaySpan<T>, long>? rank = null)
+    internal static List<DaySpan<T>> Overlay<T>(IEnumerable<DaySpan<T>> spans, Func<DaySpan<T>, long>? rank = null, bool mergeEqualValues = false)
     {
         var ordered = spans.OrderBy(span => span.Start).ToArray();
         var active = new PriorityQueue<DaySpan<T>, (long Rank, int Index)>();
@@ -34,7 +34,7 @@ internal static class DayTimeline
             while (active.TryPeek(out var expired, out _) && expired.End <= at) active.Dequeue();
             if (!active.TryPeek(out var current, out _)) continue;
             var end = i < ordered.Length ? Math.Min(current.End, ordered[i].Start) : current.End;
-            Append(result, new(at, end, current.Value, current.Stamp));
+            Append(result, new(at, end, current.Value, current.Stamp), mergeEqualValues);
             at = end;
         }
         return result;
@@ -61,9 +61,10 @@ internal static class DayTimeline
             index < spans.Count ? spans[index].Start : long.MaxValue;
     }
 
-    internal static void Append<T>(List<DaySpan<T>> spans, DaySpan<T> span)
+    internal static void Append<T>(List<DaySpan<T>> spans, DaySpan<T> span, bool mergeEqualValues = false)
     {
-        if (spans.Count > 0 && spans[^1].End == span.Start && spans[^1].Stamp == span.Stamp && EqualityComparer<T>.Default.Equals(spans[^1].Value, span.Value))
+        if (spans.Count > 0 && spans[^1].End == span.Start &&
+            (mergeEqualValues || spans[^1].Stamp == span.Stamp) && EqualityComparer<T>.Default.Equals(spans[^1].Value, span.Value))
             spans[^1] = spans[^1] with { End = span.End };
         else
             spans.Add(span);

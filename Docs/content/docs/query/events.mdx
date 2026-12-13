@@ -1,0 +1,41 @@
+---
+title: 时间线
+description: orisumi events 把一段时间里所有设备、所有来源发生的事按时间排开。
+---
+
+```sh
+orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [--kind K]… [--match TEXT]
+```
+
+用 [`overview`](./overview.mdx) 定位到哪几天之后，用它看某段时间里先后发生了什么：助手说了什么、人看了哪些页面、又对另一个助手说了什么。也用来跨月找同一样东西，比如 `--match /video/BV1p5h1z8Eht` 找出打开过这个视频的所有日期。`T` 的写法见[时间范围](./index.mdx#时间范围)，默认今天。
+
+输出 JSON Lines，一行一个条目，按 `at` 排序：
+
+| 字段 | 含义 |
+| --- | --- |
+| `at` / `end` | 时刻；时段才有 `end`，截到查询范围 |
+| `device` / `device_name` | 设备键、主机名 |
+| `source` / `kind` | 来源和条目类型，见下 |
+| `summary` | 一行摘要，最多 200 字 |
+| `ref` | 交给 `orisumi show` 回查的原始行；没有对应的事实行时省略，比如 `unobserved`，以及采集器刚启动、第一条值还没写入的那一小段 |
+| `observed_at` | 入库比 `at` 晚 5 分钟以上才有，表示是事后补读的，比如 Antigravity 那批对话 12-09 才第一次读到 |
+| `data` | 按 `kind` 的明细 |
+
+## 条目
+
+| 来源 | `kind` | 口径 |
+| --- | --- | --- |
+| macOS、Windows | `presence`、`attention` | 同 [`day`](./day.mdx) 的同名列表，但跨零点不切开；没有系统采集器的设备不列 |
+| 浏览器 | `visit`、`download` | 同 `day` |
+| 浏览器 | `bookmark_added`、`bookmark_used` | 书签的添加时刻、最近使用时刻 |
+| Claude、Codex、Antigravity | `message` | 同 `said --replies`：人说的话和助手的回复，不含子 Agent。`data` 里没有全文，用 `said --around <ref>` 取 |
+| Claude、Codex、Antigravity | `session` | 同 `day.agent_sessions`，按天分开 |
+| 没有专用读取器的来源 | 表名 | 每行一条，`at` 取第一个落在范围内的业务时间字段，见[来源读取器](./index.mdx#来源读取器) |
+
+按键和点击（`key_press`、`mouse_press`）默认不列，用 `--kind` 点名才列，每次一条。
+
+## 筛选
+
+- `--source`、`--kind` 可重复。只要桌面来源时，attention 里的 Chrome 标签照样读，但不列浏览器的条目。
+- `--match` 不区分大小写地找子串，范围是 `summary`、`data` 里的所有文字，以及消息全文。
+- 不同来源可能有同名的 `kind`，例如 `sync` 的 `session` 表和 Agent 的 `session`，需要时加 `--source` 区分。

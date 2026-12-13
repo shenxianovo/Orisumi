@@ -17,6 +17,15 @@ internal static class SourceReaders
         ["antigravity"] = DayAgents.Read
     };
 
+    private static void Scan(DeviceDays days)
+    {
+        foreach (var (source, streams) in days.Facts.Sources)
+        {
+            SourceReader reader = Readers.TryGetValue(source, out var registered) ? registered : GenericReader.Read;
+            reader(source, streams, days);
+        }
+    }
+
     internal static IEnumerable<DayDevice> Read(Store store, QueryRange range)
     {
         var titles = DayTitles.Read(store);
@@ -24,12 +33,29 @@ internal static class SourceReaders
         foreach (var facts in FactDevice.Read(store))
         {
             var days = new DeviceDays(facts, facts.Host.IsThisHost(host), range, titles);
-            foreach (var (source, streams) in facts.Sources)
-            {
-                SourceReader reader = Readers.TryGetValue(source, out var registered) ? registered : GenericReader.Read;
-                reader(source, streams, days);
-            }
+            Scan(days);
             foreach (var day in days.Results) yield return day;
+        }
+    }
+
+    internal static IEnumerable<EventEntry> Events(Store store, QueryRange range, string[] sources, string[] kinds, string? match)
+    {
+        if (range.From >= range.To) yield break;
+        var titles = new Lazy<DayTitles>(() => DayTitles.Read(store));
+        // Desktop attention shows the focused Chrome tab, so read browser tabs even when --source leaves browser out.
+        var desktopSelected = sources.Any(s => Readers.GetValueOrDefault(s) == DaySystem.Read);
+        string[] opened = desktopSelected && (kinds.Length == 0 || kinds.Contains("attention")) ? [.. sources, "browser"] : sources;
+        foreach (var facts in FactDevice.Read(store, opened))
+        {
+            var events = new EventSink(facts, sources, kinds, match);
+            // A device without a desktop stream has no presence to report, not a range-long unobserved span.
+            var desktop = facts.Sources.ContainsKey(facts.Platform) && (sources.Length == 0 || sources.Contains(facts.Platform));
+            var attention = desktop && events.Wants("attention");
+            var days = new DeviceDays(facts, false, range, attention ? titles.Value : null, events);
+            Scan(days);
+            // Window and tab state come from different readers and must be aligned after both scans.
+            if (desktop) days.Timeline?.Emit(events, range);
+            foreach (var entry in events.Entries) yield return entry;
         }
     }
 
@@ -37,13 +63,16 @@ internal static class SourceReaders
         device.Sources.Select(pair => GenericReader.Inventory(pair.Key, pair.Value));
 }
 
-// Each reader scans the full interval once. Split spans only after reconstructing their state.
-internal sealed class DeviceDays(FactDevice facts, bool thisHost, QueryRange range, DayTitles titles)
+// Events keep a continuous desktop timeline. Sessions always group by local day.
+internal sealed class DeviceDays(FactDevice facts, bool thisHost, QueryRange range, DayTitles? titles, EventSink? events = null)
 {
     private readonly Dictionary<DateOnly, DayDevice> days = [];
     private DayDevice? current;
+    internal FactDevice Facts => facts;
     internal QueryRange Range => range;
-    internal DayTitles Titles => titles;
+    internal DayTitles? AttentionTitles => titles;
+    internal EventSink? Events => events;
+    internal DesktopTimeline? Timeline { get; } = events == null ? null : new(facts);
     internal IEnumerable<DayDevice> Results => range is DayRange day ? [Get(day)] : days.Values;
 
     internal DayDevice At(long at)
@@ -60,15 +89,20 @@ internal sealed class DeviceDays(FactDevice facts, bool thisHost, QueryRange ran
         return device;
     }
 
-    internal void Split<T>(DaySpan<T> span, Action<DayDevice, DaySpan<T>> add)
+    internal void AddSpan<T>(DaySpan<T> span, Action<DesktopTimeline, DaySpan<T>> add)
     {
         var start = Math.Max(span.Start, range.From);
         var limit = Math.Min(span.End, range.To);
+        if (Timeline != null)
+        {
+            if (start < limit) add(Timeline, span with { Start = start, End = limit });
+            return;
+        }
         while (start < limit)
         {
             var device = At(start);
             var end = Math.Min(limit, device.Day.To);
-            add(device, span with { Start = start, End = end });
+            add(device.Desktop, span with { Start = start, End = end });
             start = end;
         }
     }

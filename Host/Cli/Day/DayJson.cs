@@ -23,7 +23,7 @@ internal static class DayJson
             json.WriteString("device", device.Key);
             json.WriteString("device_name", device.Name);
             json.WriteBoolean("this_host", device.ThisHost);
-            Strings("time_zones", device.TimeZones);
+            Strings("time_zones", device.Desktop.TimeZones);
             Array("databases", device.Databases, database =>
             {
                 json.WriteString("source", database.Source);
@@ -58,10 +58,10 @@ internal static class DayJson
                 Time("start", span.Start);
                 Time("end", span.End);
                 json.WriteNumber("active_ms", span.Active);
-                json.WriteString("ref", span.Ref?.ToString());
+                json.WriteString("ref", span.Stamp?.Ref.ToString());
                 App(span.Value.App);
                 json.WriteString("title", span.Value.Title);
-                if (device.IsChrome(span.Value.App))
+                if (device.Desktop.IsChrome(span.Value.App))
                 {
                     if (span.Value.Tab is not { } tab) json.WriteNull("tab");
                     else

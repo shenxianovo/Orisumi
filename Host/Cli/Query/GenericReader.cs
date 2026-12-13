@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Segments;
 
@@ -43,6 +44,11 @@ internal static class GenericReader
 
     internal static void Read(string source, IReadOnlyList<FactStream> streams, DeviceDays days)
     {
+        if (days.Events is { } events)
+        {
+            ReadEvents(source, streams, days.Range, events);
+            return;
+        }
         foreach (var (axis, at, _) in Entries(source, streams, days.Range))
         {
             var counts = days.At(at).Rows;
@@ -73,6 +79,56 @@ internal static class GenericReader
                     var address = new FactRef(source, stream.Id, rows.GetInt64(0));
                     for (var i = 0; i < axes.Length; i++)
                         if (rows.Number(i + 1) is long at && range.Contains(at)) yield return (axes[i], at, address);
+                }
+            }
+        }
+    }
+
+    internal static void ReadEvents(string source, IReadOnlyList<FactStream> streams, QueryRange range,
+        EventSink events, Func<string, bool>? include = null)
+    {
+        foreach (var stream in streams)
+        foreach (var path in stream.Paths)
+        {
+            using var db = SegmentDb.Open(path);
+            using var cmd = db.CreateCommand();
+            cmd.Parameters.AddWithValue("$from", range.From);
+            cmd.Parameters.AddWithValue("$to", range.To);
+            foreach (var table in Tables(db))
+            {
+                if (!events.Wants(table.Kind) || include?.Invoke(table.Kind) == false) continue;
+                var names = SegmentDb.Columns(db, table.Kind)
+                    .Where(p => p.Key is not ("seq" or "at" or "op" or "unknown") &&
+                        !p.Value.Type.Equals("BLOB", StringComparison.OrdinalIgnoreCase))
+                    .Select(p => p.Key).ToArray();
+                // _fields is indexed by name. Resolve business time in physical column order instead.
+                var times = table.Fields.Length == 1 ? ["at"] : names.Where(table.Fields.Contains).ToArray();
+                var columns = times.Select(SegmentDb.Identifier).ToArray();
+                var filter = string.Join(" OR ", columns.Select(c => $"({c} >= $from AND {c} < $to)"));
+                cmd.CommandText = $"SELECT seq,at,{string.Join(',', names.Select(SegmentDb.Identifier))} {table.From} AND ({filter})";
+                using var rows = cmd.ExecuteReader();
+                var indices = times.Select(rows.GetOrdinal).ToArray();
+                while (rows.Read())
+                {
+                    var at = indices.Where(i => !rows.IsDBNull(i)).Select(rows.GetInt64).First(range.Contains);
+                    var data = new JsonObject();
+                    var summary = new List<string>();
+                    for (var i = 0; i < names.Length; i++)
+                    {
+                        var value = rows.GetValue(i + 2);
+                        if (value is string { Length: > 0 } text) summary.Add(text);
+                        if (value is byte[]) continue;
+                        data[names[i]] = value switch
+                        {
+                            string str => str,
+                            long n => n,
+                            double n => n,
+                            DBNull => null,
+                            _ => throw new InvalidDataException($"未知的 SQLite 列类型：{names[i]}")
+                        };
+                    }
+                    events.Add(source, table.Kind, at, string.Join(" · ", summary),
+                        new(rows.GetInt64(1), new(source, stream.Id, rows.GetInt64(0))), data);
                 }
             }
         }

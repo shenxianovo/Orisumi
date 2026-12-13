@@ -15,6 +15,38 @@ internal static class DayBrowser
     {
         var day = days.Range;
         var groups = streams.OrderBy(stream => stream.Id, StringComparer.Ordinal).ToArray();
+        var events = days.Events;
+        if (days.AttentionTitles is { } titles)
+            foreach (var stream in groups)
+            {
+                var selected = stream.RunSegments(day);
+                if (selected.Count > 0) ReadTabs(selected, stream.Id, days, titles);
+            }
+        bool Want(string kind) => events == null || events.Emits(source) && events.Wants(kind);
+        if (Want("visit")) ReadVisits(source, groups, days);
+        if (Want("download"))
+        {
+            var downloads = new Dictionary<(string Key, long Start), DownloadState>();
+            foreach (var stream in groups) ReadDownloads(stream, day, downloads);
+            foreach (var ((_, start), d) in downloads)
+            {
+                var url = d.Final ?? d.Url;
+                if (events == null) days.At(start).Downloads.Add(new(start, url, d.Path, d.State, d.First.Ref));
+                else
+                {
+                    var name = d.Path?[(d.Path.LastIndexOfAny(['/', '\\']) + 1)..];
+                    events.Add(source, "download", start, name is { Length: > 0 } ? name : url, d.First,
+                        new() { ["url"] = url, ["path"] = d.Path, ["state"] = d.State });
+                }
+            }
+        }
+        if (Want("bookmark_added") || Want("bookmark_used"))
+            ReadBookmarks(source, groups, days);
+    }
+
+    private static void ReadVisits(string source, FactStream[] groups, DeviceDays days)
+    {
+        var day = days.Range;
         // Build device-wide page title index across all browser streams so visits on older streams see later titles.
         var pageTitles = new Dictionary<(string? Browser, string? Profile, string? Url), (long At, long Seq, string? Title)>();
         foreach (var paths in groups.Select(stream => stream.Paths))
@@ -51,13 +83,9 @@ internal static class DayBrowser
         }
 
         var visits = new Dictionary<(string Browser, string Profile, string Id), (long Observed, DayVisit Visit)>();
-        var downloads = new Dictionary<(string Key, long Start), DownloadState>();
         // Streams are ordered by ID, so equal observation times retain the smaller ID.
         foreach (var stream in groups)
         {
-            var selected = stream.RunSegments(day);
-            if (selected.Count > 0) ReadTabs(selected, stream.Id, days);
-
             foreach (var r in SegmentRows.Read(stream.Paths, """
                 SELECT browser,profile_id,visit_id,url,visited_at,transition,at,seq FROM visit
                 WHERE is_local=1 AND visited_at >= $from AND visited_at < $to ORDER BY seq
@@ -70,7 +98,7 @@ internal static class DayBrowser
                 var visit = new DayVisit(r.GetInt64(4), url, title, r.Text(5), browser, profile, new(source, stream.Id, r.GetInt64(7)));
                 if (r.Text(2) is not { Length: > 0 } id)
                 {
-                    days.At(visit.At).Visits.Add(visit);
+                    Add(r.GetInt64(6), visit);
                     continue;
                 }
                 var key = (browser, profile, id);
@@ -78,21 +106,76 @@ internal static class DayBrowser
                 if (!visits.TryGetValue(key, out var existing) || observed < existing.Observed)
                     visits[key] = (observed, visit);
             }
-            ReadDownloads(stream, day, downloads);
-            // Folders and roots carry added_at too. A sparse last_used_at patch omits node_kind, so fold it per key.
-            var kinds = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var r in SegmentRows.Read(stream.Paths, "SELECT key,node_kind,added_at,last_used_at,op FROM bookmark ORDER BY seq"))
+        }
+        foreach (var (observed, visit) in visits.Values) Add(observed, visit);
+
+        void Add(long observed, DayVisit visit)
+        {
+            if (days.Events is not { } events) days.At(visit.At).Visits.Add(visit);
+            else events.Add(source, "visit", visit.At, visit.Title is { Length: > 0 } ? visit.Title : visit.Url,
+                new(observed, visit.Ref), new()
+                {
+                    ["browser"] = visit.Browser, ["profile_id"] = visit.Profile, ["url"] = visit.Url,
+                    ["title"] = visit.Title, ["transition"] = visit.Transition
+                });
+        }
+    }
+
+    private sealed record Bookmark(string? Kind, string? Url, string? Title);
+
+    private static void ReadBookmarks(string source, FactStream[] groups, DeviceDays days)
+    {
+        var events = days.Events;
+        var entries = new Dictionary<(string Key, string Kind, long Time), (Bookmark Node, FactStamp Stamp)>();
+        foreach (var stream in groups)
+        {
+            var seen = new HashSet<(string Key, string Kind, long Time)>();
+            var nodes = new Dictionary<string, Bookmark>(StringComparer.Ordinal);
+            foreach (var r in SegmentRows.Read(stream.Paths, """
+                SELECT key,node_kind,added_at,last_used_at,op,url,title,unknown,at,seq FROM bookmark ORDER BY seq
+                """))
             {
                 var key = r.GetString(0);
-                if (r.Text(1) is { } kind) kinds[key] = kind;
-                if (r.GetString(4) == "carry" || kinds.GetValueOrDefault(key) != "bookmark") continue;
-                if (r.Number(2) is long added && day.Contains(added)) days.At(added).BookmarksAdded.Add(key);
-                if (r.Number(3) is long used && day.Contains(used)) days.At(used).BookmarksUsed.Add(key);
+                var op = r.GetString(4);
+                if (op == "gone") { nodes.Remove(key); continue; }
+                var prev = nodes.GetValueOrDefault(key);
+                var unknown = SegmentDb.Names(r.Text(7));
+                var node = nodes[key] = new(
+                    unknown.Contains("node_kind") ? null : r.Text(1) ?? prev?.Kind,
+                    unknown.Contains("url") ? null : r.Text(5) ?? prev?.Url,
+                    unknown.Contains("title") ? null : r.Text(6) ?? prev?.Title);
+                if (op == "carry" || node.Kind != "bookmark") continue;
+                Keep("bookmark_added", r.Number(2));
+                Keep("bookmark_used", r.Number(3));
+
+                void Keep(string kind, long? time)
+                {
+                    if (time is not long at || !days.Range.Contains(at)) return;
+                    if (events == null)
+                    {
+                        var device = days.At(at);
+                        (kind == "bookmark_added" ? device.BookmarksAdded : device.BookmarksUsed).Add(key);
+                        return;
+                    }
+                    if (!events.Wants(kind)) return;
+                    var id = (key, kind, at);
+                    var observed = r.GetInt64(8);
+                    // Keep the first seq within a stream, then the earliest observation across streams.
+                    if (!seen.Add(id) || entries.TryGetValue(id, out var prior) && prior.Stamp.At <= observed) return;
+                    entries[id] = (node, new(observed, new(source, stream.Id, r.GetInt64(9))));
+                }
             }
         }
-        foreach (var (_, visit) in visits.Values) days.At(visit.At).Visits.Add(visit);
-        foreach (var ((_, start), d) in downloads)
-            days.At(start).Downloads.Add(new(start, d.Final ?? d.Url, d.Path, d.State, d.First.Ref));
+        if (events == null) return;
+        foreach (var ((key, kind, at), (node, stamp)) in entries)
+        {
+            var parts = key.Split('/', 3);
+            events.Add(source, kind, at, node.Title is { Length: > 0 } ? node.Title : node.Url, stamp, new()
+            {
+                ["browser"] = parts[0], ["profile_id"] = parts.ElementAtOrDefault(1),
+                ["url"] = node.Url, ["title"] = node.Title
+            });
+        }
     }
 
     private sealed record DownloadState(long? Start, string? Url, string? Final, string? Path, string? State, FactStamp First);
@@ -155,12 +238,11 @@ internal static class DayBrowser
 
     private readonly record struct RawSpan(long Start, long End, long Seq, DayBrowserFocus? Focus);
 
-    private static void ReadTabs(IReadOnlyList<string> paths, string stream, DeviceDays days)
+    private static void ReadTabs(IReadOnlyList<string> paths, string stream, DeviceDays days, DayTitles titles)
     {
         var day = days.Range;
-        var titles = days.Titles;
         void Add(long start, long end, DayBrowserFocus focus) =>
-            days.Split(new DaySpan<DayBrowserFocus>(start, end, focus, focus.Stamp), static (d, s) => d.Tabs.Add(s));
+            days.AddSpan(new DaySpan<DayBrowserFocus>(start, end, focus, focus.Stamp), static (d, s) => d.Tabs.Add(s));
 
         // Gaps ending before midnight can still invalidate the last known focus.
         var ctx = SegmentFolder.LoadStreamContext(paths, long.MinValue, day.To);

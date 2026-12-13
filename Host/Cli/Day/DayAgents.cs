@@ -34,9 +34,25 @@ internal static class DayAgents
 
     internal static void Read(string source, IReadOnlyList<FactStream> streams, DeviceDays days)
     {
+        var events = days.Events;
+        if (events != null && !events.Wants("message") && !events.Wants("session")) return;
         var range = days.Range;
         var metadata = new AgentMetadata();
         metadata.Read(source, streams.Select(s => s.Paths));
+        if (events != null)
+        {
+            if (events.Wants("message"))
+                foreach (var line in SaidMessages.Lines(days.Facts, source, streams, metadata, range, replies: true, agents: false))
+                {
+                    var m = line.Message;
+                    events.Add(source, "message", m.At, m.Text, new(m.Observed, m.Ref), new()
+                    {
+                        ["role"] = m.Reply ? "assistant" : "user", ["session"] = line.Root, ["title"] = line.Info.Title,
+                        ["cwd"] = line.Info.Cwd, ["via"] = line.Via
+                    }, fullText: m.Text);
+                }
+            if (!events.Wants("session")) return;
+        }
         var sessions = new Dictionary<(DayDevice Device, string Root), Session>();
         var roots = new Dictionary<string, string>();
         foreach (var stream in streams)
@@ -96,8 +112,17 @@ internal static class DayAgents
         {
             var info = metadata.Get(root);
             var location = source == "claude" ? session.Claude.Get(root) : info;
-            device.Sessions.Add(new(source, root, info.Title, location.Cwd, location.Branch,
-                session.First!.At, session.Last!.At, session.Prompts, session.Children.Count, session.First.Ref, session.Last.Ref));
+            var first = session.First!;
+            var last = session.Last!;
+            if (events == null)
+                device.Sessions.Add(new(source, root, info.Title, location.Cwd, location.Branch,
+                    first.At, last.At, session.Prompts, session.Children.Count, first.Ref, last.Ref));
+            else
+                events.Add(source, "session", first.At, info.Title ?? location.Cwd, new(first.Observed, first.Ref), new()
+                {
+                    ["id"] = root, ["title"] = info.Title, ["cwd"] = location.Cwd, ["git_branch"] = location.Branch,
+                    ["prompts"] = session.Prompts, ["subagents"] = session.Children.Count, ["last_ref"] = last.Ref.ToString()
+                }, last.At);
         }
     }
 }

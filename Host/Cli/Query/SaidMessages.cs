@@ -5,11 +5,30 @@ using Orisumi.Capture.Segments;
 namespace Orisumi.Cli;
 
 internal sealed record SaidMessage(string Session, string Key, long At, bool Reply, string? Via, string Text,
-    FactRef Ref, bool Anchor, bool Sidechain = false, bool Whole = false, bool Automation = false);
+    FactRef Ref, long Observed, bool Anchor, bool Sidechain = false, bool Whole = false, bool Automation = false);
 
 internal static class SaidMessages
 {
-    internal static IEnumerable<SaidMessage> Read(string source, List<FactStream> streams, AgentMetadata metadata,
+    internal sealed record Line(SaidMessage Message, string Device, string? DeviceName, string Root, AgentMetadata.Session Info, string? Via, bool Visible);
+
+    internal static IEnumerable<Line> Lines(FactDevice device, string source, IReadOnlyList<FactStream> streams, AgentMetadata metadata,
+        QueryRange range, bool replies, bool agents, FactRef? anchor = null, HashSet<string>? family = null)
+    {
+        foreach (var message in Read(source, streams, metadata, range, replies || anchor != null, agents || anchor != null, anchor, family))
+        {
+            var root = metadata.Root(message.Session);
+            // Codex marks some threads (e.g. the guardian reviewer) as subagents without recording a parent.
+            var agent = message.Sidechain ? "sidechain" : message.Automation ? "automation" :
+                root != message.Session || message.Via?.StartsWith("{\"subagent\"", StringComparison.Ordinal) == true ? "subagent" :
+                source == "codex" && message.Via == "exec" ? "exec" : null;
+            var via = agent == null ? message.Via : "agent:" + agent;
+            var visible = (replies || !message.Reply) && (agents || agent == null);
+            if (visible || message.Anchor)
+                yield return new(message, device.Key, device.Name, root, metadata.Get(root), message.Reply ? null : via, visible);
+        }
+    }
+
+    private static IEnumerable<SaidMessage> Read(string source, IReadOnlyList<FactStream> streams, AgentMetadata metadata,
         QueryRange range, bool replies, bool agents, FactRef? anchor, HashSet<string>? family)
     {
         if (source == "antigravity") return Antigravity(streams, range, replies, anchor, family);
@@ -40,7 +59,7 @@ internal static class SaidMessages
         var blocks = new Dictionary<(string Session, string Uuid), List<SaidMessage>>();
         foreach (var r in SegmentRows.Read(stream.Paths, $"""
             SELECT session,uuid,created_at,seq,cwd,row_type,block_type,prompt_source,is_sidechain,content,
-              {AgentEvents.ClaudePromptSql},raw_zstd
+              {AgentEvents.ClaudePromptSql},raw_zstd,at
             FROM event WHERE created_at >= $from AND created_at < $to ORDER BY seq
             """, range.From, range.To))
         {
@@ -70,7 +89,7 @@ internal static class SaidMessages
             var text = whole ? RawText(RawJson.Read((byte[])r.GetValue(11)))
                 : type is "image" or "document" ? $"[{type}]" : MessageText(r.Text(9), claude: true);
             if (!blocks.TryGetValue((session, uuid), out var group)) blocks.Add((session, uuid), group = []);
-            group.Add(new(session, uuid, at, reply, via, text, address, address == anchor, Sidechain: sidechain, Whole: whole));
+            group.Add(new(session, uuid, at, reply, via, text, address, r.GetInt64(12), address == anchor, Sidechain: sidechain, Whole: whole));
         }
         return blocks.Values.Select(group => group[0] with
         {
@@ -83,7 +102,7 @@ internal static class SaidMessages
     {
         var types = replies ? "('UserMessage','AgentMessage')" : "('UserMessage')";
         foreach (var r in SegmentRows.Read(stream.Paths, $"""
-            SELECT thread,item_id,src,turn_id,coalesce(completed_at,recorded_at,started_at) AS activity,seq,item_type,content
+            SELECT thread,item_id,src,turn_id,coalesce(completed_at,recorded_at,started_at) AS activity,seq,item_type,content,at
             FROM item WHERE item_type IN {types} AND activity >= $from AND activity < $to ORDER BY seq
             """, range.From, range.To))
         {
@@ -95,12 +114,12 @@ internal static class SaidMessages
             var via = metadata.Get(session).ThreadSource;
             var reply = r.GetString(6) == "AgentMessage";
             var text = MessageText(r.Text(7), claude: false);
-            yield return new(session, key, at, reply, via, reply ? text : CodexInput(text), address, address == anchor,
+            yield return new(session, key, at, reply, via, reply ? text : CodexInput(text), address, r.GetInt64(8), address == anchor,
                 Automation: !reply && text.TrimStart().StartsWith("<heartbeat>", StringComparison.Ordinal));
         }
     }
 
-    private static IEnumerable<SaidMessage> Antigravity(List<FactStream> streams, QueryRange range, bool replies, FactRef? anchor, HashSet<string>? family)
+    private static IEnumerable<SaidMessage> Antigravity(IReadOnlyList<FactStream> streams, QueryRange range, bool replies, FactRef? anchor, HashSet<string>? family)
     {
         var steps = new Dictionary<(string Conversation, long Index), (AgentEvents.Step Step, string Stream, bool Anchor)>();
         foreach (var stream in streams)
@@ -134,7 +153,7 @@ internal static class SaidMessages
                 if (end >= start) text = text[start..end].Trim();
             }
             yield return new(step.Conversation, step.Index.ToString(CultureInfo.InvariantCulture), step.At, reply, step.Source,
-                text, address, match);
+                text, address, step.FirstObserved, match);
         }
     }
 

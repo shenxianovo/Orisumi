@@ -8,9 +8,6 @@ namespace Orisumi.Cli;
 
 internal static class SaidCommand
 {
-    private sealed record Line(SaidMessage Message, string Device, string? DeviceName, string Root, AgentMetadata.Session Info,
-        string? Via, bool Visible);
-
     internal static Command Create(Option<string?> store, TextWriter output)
     {
         var from = QueryRange.FromOption();
@@ -39,7 +36,7 @@ internal static class SaidCommand
                 result.GetValue(replies), result.GetValue(agents), anchor)
                 .OrderBy(line => line.Message.At).ThenBy(line => line.Device, StringComparer.Ordinal)
                 .ThenBy(line => line.Message.Ref.ToString(), StringComparer.Ordinal);
-            IEnumerable<Line> selected = lines;
+            IEnumerable<SaidMessages.Line> selected = lines;
             if (value != null)
             {
                 var rows = anchor == null ? [] : lines.ToArray();
@@ -63,7 +60,7 @@ internal static class SaidCommand
                     json.WriteString("title", line.Info.Title);
                     json.WriteString("cwd", line.Info.Cwd);
                     json.WriteString("role", message.Reply ? "assistant" : "user");
-                    json.WriteString("via", message.Reply ? null : line.Via);
+                    json.WriteString("via", line.Via);
                     json.WriteString("text", message.Text);
                     json.WriteString("ref", message.Ref.ToString());
                 });
@@ -72,7 +69,7 @@ internal static class SaidCommand
         return command;
     }
 
-    private static IEnumerable<Line> Read(Store store, QueryRange range, string[] sources, string? session, bool replies, bool agents, FactRef? anchor)
+    private static IEnumerable<SaidMessages.Line> Read(Store store, QueryRange range, string[] sources, string? session, bool replies, bool agents, FactRef? anchor)
     {
         foreach (var device in FactDevice.Read(store))
         foreach (var (source, streams) in device.Sources)
@@ -103,18 +100,8 @@ internal static class SaidCommand
                 filter = root;
             }
             var family = filter == null ? null : metadata.Family(filter);
-            foreach (var message in SaidMessages.Read(source, streams, metadata, range, replies || anchor != null, agents || anchor != null, anchor, family))
-            {
-                var root = metadata.Root(message.Session);
-                // Codex marks some threads (e.g. the guardian reviewer) as subagents without recording a parent.
-                var agent = message.Sidechain ? "sidechain" : message.Automation ? "automation" :
-                    root != message.Session || message.Via?.StartsWith("{\"subagent\"", StringComparison.Ordinal) == true ? "subagent" :
-                    source == "codex" && message.Via == "exec" ? "exec" : null;
-                var via = agent == null ? message.Via : "agent:" + agent;
-                var visible = (replies || !message.Reply) && (agents || agent == null);
-                if (visible || message.Anchor)
-                    yield return new(message, device.Key, device.Name, root, metadata.Get(root), via, visible);
-            }
+            foreach (var line in SaidMessages.Lines(device, source, streams, metadata, range, replies, agents, anchor, family))
+                yield return line;
         }
     }
 }

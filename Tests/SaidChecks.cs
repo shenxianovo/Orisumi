@@ -156,6 +156,16 @@ try
     var replies = withReplies.Where(r => Str(r, "role") == "assistant").ToArray();
     Check(replies.Select(r => Str(r, "text")).Order().SequenceEqual(["answer", "planner", "reply"]) && replies.All(r => Str(r, "via") == null),
         "visible replies from all three sources");
+    var events = await Run(0, ["events", .. dates, "--kind", "message"]);
+    Check(events.Select(e => Str(e, "ref")).SequenceEqual(withReplies.Select(m => Str(m, "ref"))) &&
+        events.All(e => Str(e, "kind") == "message"), "events reuse visible replies, deduplication and agent exclusions");
+    foreach (var (entry, message) in events.Zip(withReplies))
+    {
+        Check(Str(entry, "summary") == Str(message, "text")!.ReplaceLineEndings(" ") &&
+            !entry.TryGetProperty("observed_at", out _), "folded text and original observation time");
+        foreach (var field in new[] { "session", "role", "via", "title", "cwd" })
+            Check(Str(entry.GetProperty("data"), field) == Str(message, field), "events message " + field);
+    }
     var child = await Run(0, ["said", .. dates, "--session", "child", "--source", "codex", "--source", "claude"]);
     Check(child.Length == 6 && child.All(r => Str(r, "session") == "root" && Str(r, "title") == "Root"), "child session filter resolves root");
     var around = await Run(0, "said", "--around", codexRef, "--context", "1", "--replies", "--from", "1999-01-01", "--to", "1999-01-01");
@@ -180,6 +190,20 @@ try
     await Run(1, "said", "--around", missing);
     var shared = await Run(0, "show", channelRef, coverageRef);
     Check(Str(shared[0], "kind") == "channel" && Str(shared[1], "kind") == "_coverage", "show channel and coverage rows");
+
+    now = midnight + 300_001;
+    using (var more = Writer(CodexSchema.Schema))
+        more.Run(r =>
+        {
+            Item(r, "late", "root", "UserMessage", midnight, "a\nb" + new string('x', 220) + "Needle");
+            return Item(r, "exact", "root", "UserMessage", midnight + 1, "Exactly five minutes");
+        });
+    var late = (await Run(0, ["events", .. dates, "--kind", "message", "--match", "NEEDLE"])).Single();
+    Check(Str(late, "observed_at") == "2026-07-01T00:05:00.001+09:00" &&
+        Str(late, "summary") == "a b" + new string('x', 196) + "…" &&
+        !late.GetProperty("data").GetRawText().Contains("Needle"), "search untruncated messages without exposing the body");
+    var onTime = (await Run(0, ["events", .. dates, "--kind", "message", "--match", "exactly five"])).Single();
+    Check(!onTime.TryGetProperty("observed_at", out _), "five minutes exactly is not backfill");
 
     Console.WriteLine("PASS: said transcripts, root sessions, context and raw fact addresses");
 

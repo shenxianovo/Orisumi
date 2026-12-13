@@ -13,10 +13,10 @@ internal sealed class FactDevice(string key, FactStream first, string source)
     internal Dictionary<string, List<FactStream>> Sources { get; } = [];
     private long nameAt = long.MinValue;
 
-    internal static IEnumerable<FactDevice> Read(Store store)
+    internal static IEnumerable<FactDevice> Read(Store store, string[]? sources = null)
     {
         var devices = new Dictionary<string, FactDevice>(StringComparer.Ordinal);
-        foreach (var source in store.FactSources())
+        foreach (var source in store.FactSources().Where(s => sources is not { Length: > 0 } || sources.Contains(s)))
         foreach (var stream in FactStream.Read(store, source))
         {
             var key = stream.Host.DeviceKey(stream.Id);
