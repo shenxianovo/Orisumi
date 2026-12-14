@@ -162,7 +162,9 @@ static async Task CheckVRChat(Store store)
         var vr = device.GetProperty("vrchat");
         var dayRooms = Rows(vr, "rooms");
         var sameDay = await Lines(store, "events", "--from", date, "--to", date, "--time-zone", day.Zone.Id, "--kind", "room");
-        Check(!device.TryGetProperty("rows", out _) && sameDay.Length == dayRooms.Length, "day and events room count");
+        Check(!(device.TryGetProperty("rows", out var rest) && rest.GetProperty("vrchat").EnumerateObject()
+                .Any(p => p.Name.StartsWith("launch.") || p.Name.StartsWith("event."))) && sameDay.Length == dayRooms.Length,
+            "day and events room count; tables the reader reads are not counted as rows");
         Equal(refs["a"], Text(dayRooms[0], "ref"), "room ref across midnight");
         var gameSpan = Rows(vr, "launches").Single(l => Text(l, "ref") == refs["start"]);
         Equal(2000L, Rows(dayRooms[0], "players").Single().GetProperty("together_ms").GetInt64(), "split together time");

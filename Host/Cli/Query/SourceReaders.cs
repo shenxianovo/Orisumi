@@ -7,23 +7,36 @@ internal delegate void SourceReader(string source, IReadOnlyList<FactStream> str
 
 internal static class SourceReaders
 {
-    private static readonly Dictionary<string, SourceReader> Readers = new(StringComparer.Ordinal)
+    // Reads lists the tables a reader turns into spans and entries. The rest go through the generic reader,
+    // so a table the reader does not know never disappears from the output.
+    private sealed record Registered(SourceReader Read, string[] Reads);
+
+    private static readonly string[] Desktop = ["system", "window", "focus", "process", "key_press", "mouse_press"];
+
+    private static readonly Dictionary<string, Registered> Readers = new(StringComparer.Ordinal)
     {
-        ["macos"] = DaySystem.Read,
-        ["windows"] = DaySystem.Read,
-        ["browser"] = DayBrowser.Read,
-        ["claude"] = DayAgents.Read,
-        ["codex"] = DayAgents.Read,
-        ["antigravity"] = DayAgents.Read,
-        ["vrchat"] = DayVRChat.Read
+        ["macos"] = new(DaySystem.Read, Desktop),
+        ["windows"] = new(DaySystem.Read, Desktop),
+        ["browser"] = new(DayBrowser.Read, ["visit", "page", "download", "bookmark", "tab", "window", "browser"]),
+        ["claude"] = new(DayAgents.Read, ["event", "session"]),
+        ["codex"] = new(DayAgents.Read, ["item", "thread"]),
+        ["antigravity"] = new(DayAgents.Read, ["step", "conversation"]),
+        ["vrchat"] = new(DayVRChat.Read, ["launch", "event"])
     };
 
     private static void Scan(DeviceDays days)
     {
         foreach (var (source, streams) in days.Facts.Sources)
         {
-            SourceReader reader = Readers.TryGetValue(source, out var registered) ? registered : GenericReader.Read;
-            reader(source, streams, days);
+            if (!Readers.TryGetValue(source, out var registered))
+            {
+                GenericReader.Read(source, streams, days);
+                continue;
+            }
+            registered.Read(source, streams, days);
+            // events lists these rows only when --kind names them: usage and turn rows would double the default output.
+            if (days.Events is not { } events || events.NamesAny(registered.Reads))
+                GenericReader.Read(source, streams, days, kind => !registered.Reads.Contains(kind));
         }
     }
 
@@ -44,7 +57,7 @@ internal static class SourceReaders
         if (range.From >= range.To) yield break;
         var titles = new Lazy<DayTitles>(() => DayTitles.Read(store));
         // Desktop attention shows the focused Chrome tab, so read browser tabs even when --source leaves browser out.
-        var desktopSelected = sources.Any(s => Readers.GetValueOrDefault(s) == DaySystem.Read);
+        var desktopSelected = sources.Any(s => Readers.GetValueOrDefault(s)?.Read == DaySystem.Read);
         string[] opened = desktopSelected && (kinds.Length == 0 || kinds.Contains("attention")) ? [.. sources, "browser"] : sources;
         foreach (var facts in FactDevice.Read(store, opened))
         {

@@ -22,7 +22,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `agent_sessions` | 这天有事件的 Claude、Codex、Antigravity 会话 |
 | `visits` / `downloads` | 本机产生的网页访问（标题是读取时的最新标题）／这天开始的下载 |
 | `vrchat` | 这天的 VRChat 启动、房间和同场玩家，见下；没有就省略 |
-| `rows` | 没有专用读取器的来源（如 `sync`）这天每张表各时间字段的行数，见[来源读取器](./index.mdx#来源读取器) |
+| `rows` | 没有专用读取器的来源（如 `sync`）和读取器没读的表（如 `audio_session`）这天各时间字段的行数，见[来源读取器](./index.mdx#来源读取器) |
 
 先读 `summary` 和 `agent_sessions`，要细节再看 `presence` 和 `attention`。`attention`、`visits`、`downloads` 的 `ref` 和 `agent_sessions` 的 `first_ref`/`last_ref` 都能交给 `orisumi show` 回查原始行。`attention` 一天能有上千段，大多是切换时几十毫秒的过渡。
 

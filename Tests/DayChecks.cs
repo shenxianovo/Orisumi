@@ -411,6 +411,8 @@ try
         {
             r.WriteEvent("key_press", rNow, Fields(("code", 1), ("mods", 0)));
             r.WriteEvent("mouse_press", rNow, Fields(("button", 0)));
+            // A table the desktop reader does not read.
+            RSet(r, "audio_session", "a", ("launched_at", rFrom + 100), ("app_name", "Player"));
             RSet(r, "process", "other", ("app_name", "Other"), ("app_id", "other"));
             return RSet(r, "focus", "", ("process", "other"));
         });
@@ -532,6 +534,9 @@ try
     {
         var dev = Rows(rDoc.RootElement, "devices").Single();
         Equal(150L, dev.GetProperty("summary").GetProperty("active_ms").GetInt64(), "screen_lock outage terminates stale lock");
+        var desktopRows = dev.GetProperty("rows").GetProperty(platform);
+        Check(desktopRows.GetProperty("audio_session.at").GetInt32() == 1 && desktopRows.GetProperty("audio_session.launched_at").GetInt32() == 1 &&
+            !desktopRows.TryGetProperty("process.at", out _), "day counts only tables the desktop reader does not read");
         var attn = Rows(dev, "attention");
         Equal("Title B", attn.Single(a => At(a, "start") <= rFrom + 35 && At(a, "end") > rFrom + 35)
             .GetProperty("tab").GetProperty("title").GetString(), "reconciliation_changed retains unchanged browser/window after diff-only title update");
@@ -588,6 +593,11 @@ try
     Check(presses.Length == 2 && presses.All(e => At(e, "at") == rFrom + 150) &&
         presses.Single(e => Text(e, "kind") == "key_press").GetProperty("data").GetProperty("code").GetInt32() == 1,
         "explicit input kinds use generic data and observation time");
+    Check(!regEvents.Any(e => Text(e, "kind") == "audio_session"), "unread desktop tables are opt-in");
+    var audio = await Lines(regStore, ["events", .. regDates, "--kind", "audio_session", "--kind", "attention"]);
+    Check(audio.Count(e => Text(e, "kind") == "audio_session") == 1 && audio.Any(e => Text(e, "kind") == "attention") &&
+        At(audio.Single(e => Text(e, "kind") == "audio_session"), "at") == rFrom + 100,
+        "a named table the reader does not read is listed beside the reader's entries");
     var bookmarks = regEvents.Where(e => Text(e, "kind") is "bookmark_added" or "bookmark_used").ToArray();
     Check(bookmarks.Select(e => Text(e, "kind")).SequenceEqual(["bookmark_added", "bookmark_used", "bookmark_used"]) &&
         bookmarks.Take(2).All(e => Text(e, "ref") == firstBookmark) && Text(bookmarks[2], "summary") == "Sparse" &&

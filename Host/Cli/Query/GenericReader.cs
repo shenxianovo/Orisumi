@@ -42,14 +42,15 @@ internal static class GenericReader
         }
     }
 
-    internal static void Read(string source, IReadOnlyList<FactStream> streams, DeviceDays days)
+    internal static void Read(string source, IReadOnlyList<FactStream> streams, DeviceDays days,
+        Func<string, bool>? include = null)
     {
         if (days.Events is { } events)
         {
-            ReadEvents(source, streams, days.Range, events);
+            ReadEvents(source, streams, days.Range, events, include == null ? null : kind => include(kind) && events.Names(kind));
             return;
         }
-        foreach (var (axis, at, _) in Entries(source, streams, days.Range))
+        foreach (var (axis, at, _) in Entries(source, streams, days.Range, include))
         {
             var counts = days.At(at).Rows;
             if (!counts.TryGetValue(source, out var byField)) counts.Add(source, byField = []);
@@ -58,7 +59,7 @@ internal static class GenericReader
     }
 
     internal static IEnumerable<(string Axis, long At, FactRef Ref)> Entries(string source,
-        IReadOnlyList<FactStream> streams, QueryRange range)
+        IReadOnlyList<FactStream> streams, QueryRange range, Func<string, bool>? include = null)
     {
         foreach (var stream in streams)
         foreach (var path in stream.Paths)
@@ -69,6 +70,7 @@ internal static class GenericReader
             cmd.Parameters.AddWithValue("$to", range.To);
             foreach (var table in Tables(db))
             {
+                if (include?.Invoke(table.Kind) == false) continue;
                 var columns = table.Fields.Select(SegmentDb.Identifier).ToArray();
                 var axes = table.Fields.Select(f => $"{table.Kind}.{f}").ToArray();
                 var filter = string.Join(" OR ", columns.Select(c => $"({c} >= $from AND {c} < $to)"));

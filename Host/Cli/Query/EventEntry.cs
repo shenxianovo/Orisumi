@@ -28,6 +28,9 @@ internal sealed class EventSink(FactDevice device, string[] sources, string[] ki
     // A source can be read only as input to another source's entries, e.g. Chrome tabs for desktop attention.
     internal bool Emits(string source) => sources.Length == 0 || sources.Contains(source);
     internal bool Wants(string kind) => kinds.Length == 0 ? kind is not ("key_press" or "mouse_press") : kinds.Contains(kind);
+    internal bool Names(string kind) => kinds.Contains(kind);
+    // True when --kind names something outside the given tables.
+    internal bool NamesAny(string[] covered) => kinds.Any(k => !covered.Contains(k));
 
     internal void Add(string source, string kind, long at, string? summary, FactStamp? stamp, JsonObject data,
         long? end = null, string? fullText = null)
