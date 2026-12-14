@@ -90,7 +90,7 @@ internal static class OverviewCommand
         json.WriteString("to", day.Format(day.To));
         if (device.HasDesktop)
         {
-            var summary = device.Summarize();
+            var summary = device.Summary;
             var attention = summary.Attention;
             var switches = 0;
             for (var i = 1; i < attention.Count; i++)
@@ -98,6 +98,13 @@ internal static class OverviewCommand
             json.WriteStartObject("desktop");
             json.WriteNumber("observed_ms", summary.Observed);
             json.WriteNumber("active_ms", summary.Active);
+            json.WriteNumber("remote_ms", summary.Remote);
+            var idle = summary.Presence.Where(s => s.State == "idle").ToArray();
+            json.WriteNumber("idle_ms", idle.Sum(s => s.End - s.Start));
+            json.WriteStartObject("idle_while");
+            foreach (var kind in AccompanyingFact.Kinds)
+                json.WriteNumber(kind, idle.Where(s => s.While.Any(f => f.Kind == kind)).Sum(s => s.End - s.Start));
+            json.WriteEndObject();
             json.WriteNumber("key_presses", device.KeyPresses);
             json.WriteNumber("mouse_presses", device.MousePresses);
             json.WriteNumber("app_switches", switches);

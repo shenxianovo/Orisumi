@@ -7,8 +7,8 @@ internal delegate void SourceReader(string source, IReadOnlyList<FactStream> str
 
 internal static class SourceReaders
 {
-    // Reads lists the tables a reader turns into spans and entries. The rest go through the generic reader,
-    // so a table the reader does not know never disappears from the output.
+    // Reads lists the tables replaced by derived entries. Supplemental inputs such as audio_session
+    // and turn retain their generic counts and opt-in raw events.
     private sealed record Registered(SourceReader Read, string[] Reads);
 
     private static readonly string[] Desktop = ["system", "window", "focus", "process", "key_press", "mouse_press"];
@@ -44,33 +44,47 @@ internal static class SourceReaders
     {
         var titles = DayTitles.Read(store);
         var host = HostIdentity.Read();
+        var results = new List<DayDevice>();
         foreach (var facts in FactDevice.Read(store))
         {
             var days = new DeviceDays(facts, facts.Host.IsThisHost(host), range, titles);
             Scan(days);
-            foreach (var day in days.Results) yield return day;
+            results.AddRange(days.Results);
         }
+        foreach (var day in results.Where(d => d.HasDesktop).GroupBy(d => d.Day.Date))
+            RemoteDesktop.Resolve(day.Select(d => d.Summary));
+        return results;
     }
 
     internal static IEnumerable<EventEntry> Events(Store store, QueryRange range, string[] sources, string[] kinds, string? match)
     {
         if (range.From >= range.To) yield break;
         var titles = new Lazy<DayTitles>(() => DayTitles.Read(store));
-        // Desktop attention shows the focused Chrome tab, so read browser tabs even when --source leaves browser out.
-        var desktopSelected = sources.Any(s => Readers.GetValueOrDefault(s)?.Read == DaySystem.Read);
-        string[] opened = desktopSelected && (kinds.Length == 0 || kinds.Contains("attention")) ? [.. sources, "browser"] : sources;
-        foreach (var facts in FactDevice.Read(store, opened))
+        // Source filters restrict output. Desktop entries also use tabs, local activity and peer presence.
+        var opened = sources.ToList();
+        if (sources.Any(s => Readers.GetValueOrDefault(s)?.Read == DaySystem.Read))
+        {
+            if (kinds.Length == 0 || kinds.Contains("attention")) opened.AddRange(["browser", "macos", "windows"]);
+            if (kinds.Length == 0 || kinds.Contains("presence")) opened.AddRange(["claude", "codex", "antigravity", "vrchat"]);
+        }
+        var sinks = new List<EventSink>();
+        var desktops = new List<(DesktopTimeline Timeline, EventSink Events, DaySummary Summary)>();
+        foreach (var facts in FactDevice.Read(store, [.. opened]))
         {
             var events = new EventSink(facts, sources, kinds, match);
-            // A device without a desktop stream has no presence to report, not a range-long unobserved span.
-            var desktop = facts.Sources.ContainsKey(facts.Platform) && (sources.Length == 0 || sources.Contains(facts.Platform));
-            var attention = desktop && events.Wants("attention");
+            sinks.Add(events);
+            var desktop = facts.Sources.ContainsKey(facts.Platform);
+            var attention = desktop && events.Emits(facts.Platform) && events.Wants("attention");
             var days = new DeviceDays(facts, false, range, attention ? titles.Value : null, events);
             Scan(days);
-            // Window and tab state come from different readers and must be aligned after both scans.
-            if (desktop) days.Timeline?.Emit(events, range);
-            foreach (var entry in events.Entries) yield return entry;
+            if (desktop && days.Timeline is { } timeline && (events.Wants("presence") || events.Wants("attention")))
+                desktops.Add((timeline, events, timeline.Summarize(range, attention)));
         }
+        RemoteDesktop.Resolve(desktops.Select(d => d.Summary));
+        foreach (var (timeline, events, summary) in desktops)
+            if (events.Emits(summary.Device.Platform)) timeline.Emit(events, summary);
+        foreach (var sink in sinks)
+        foreach (var entry in sink.Entries) yield return entry;
     }
 
     internal static IEnumerable<SourceInventory> Inventory(FactDevice device) =>
@@ -88,6 +102,12 @@ internal sealed class DeviceDays(FactDevice facts, bool thisHost, QueryRange ran
     internal EventSink? Events => events;
     internal DesktopTimeline? Timeline { get; } = events == null ? null : new(facts);
     internal IEnumerable<DayDevice> Results => range is DayRange day ? [Get(day)] : days.Values;
+
+    internal bool NeedsIdleFacts => facts.Sources.ContainsKey(facts.Platform) &&
+        (events == null || events.Emits(facts.Platform) && events.Wants("presence"));
+
+    internal void Accompany(long start, long end, string kind, FactRef reference, string? app = null, long? originalStart = null) =>
+        AddSpan(new DaySpan<AccompanyingFact>(start, end, new(kind, reference, originalStart ?? start, app)), static (d, s) => d.Accompanying.Add(s));
 
     internal DayDevice At(long at)
     {

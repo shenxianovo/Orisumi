@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- `day`、`events` 在 `idle` 段标出本机音频输出、Agent 回合和 VRChat 的 VR 模式，`overview` 汇总各项时长。前台远控客户端与其他设备同时活跃的时间单列为 `remote_ms`，从客户端活跃总时长中扣除。
 - 修复：有专用读取器的来源，读取器不读的表（音频会话、摄像头、权限访问、token 用量等）在 `day`、`overview` 和 `events` 里都看不到；现在 `day`、`overview` 在 `rows` 里计数，`events` 用 `--kind` 点名即可列出。
 - 查询读出 VRChat：`day` 和 `overview` 新增 `vrchat`，列出每次启动、待过的房间和同场玩家及时长；`events` 列出启动、房间、同场玩家的时段，以及截图、视频、通知等事件。
 - 新增 `orisumi events`：把一段时间里所有设备、所有来源的条目（在场、前台、访问、下载、书签、对话消息、会话，以及没有专用读取器的来源的每一行）按时间排开，能回查的条目带 `ref`；可按来源、类型和文字筛选，事后补读的条目标出 `observed_at`。

@@ -18,7 +18,7 @@ internal static class DaySystem
         {
             if (events.Wants("key_press") || events.Wants("mouse_press"))
                 GenericReader.ReadEvents(source, streams, days.Range, events, kind => kind is "key_press" or "mouse_press");
-            if (!events.Wants("presence") && days.AttentionTitles == null) return;
+            if (!events.Wants("presence") && !events.Wants("attention")) return;
         }
         foreach (var stream in streams) ReadStream(source, stream, days);
     }
@@ -72,7 +72,7 @@ internal static class DaySystem
         }
         foreach (var span in Text("system", "afk_state", ""))
             Presence(span.Start, span.End, span.Value ?? "unknown", Stamp(span));
-        if (days.AttentionTitles is not { } titles) return;
+        if (!days.NeedsIdleFacts && days.AttentionTitles == null) return;
         if (days.Events == null)
             foreach (var span in Text("system", "time_zone", ""))
                 if (span.Value is { Length: > 0 } zone)
@@ -88,6 +88,9 @@ internal static class DaySystem
             var prev = processes.GetValueOrDefault(key);
             processes[key] = (r.Text(1) ?? prev.Name, r.Text(2) ?? prev.Id, r.Text(3) ?? prev.Path);
         }
+        if (days.NeedsIdleFacts) ReadAudio();
+        if (days.AttentionTitles is not { } titles) return;
+
         var owners = new Dictionary<string, string>();
         foreach (var r in SegmentRows.Read(selected, "SELECT key,process FROM window WHERE process IS NOT NULL ORDER BY seq"))
             owners[r.GetString(0)] = r.GetString(1);
@@ -132,6 +135,38 @@ internal static class DaySystem
 
         IReadOnlyList<FoldedSpan<string?>> Text(string table, string field, string? key) =>
             SegmentFolder.FoldField(selected, ctx, table, field, day.From, day.To, (row, i) => row.Text(i), null, key);
+
+        void ReadAudio()
+        {
+            var output = SegmentFolder.FoldField(selected, ctx, "audio_session", "output_active", day.From, day.To,
+                (row, i) => row.Number(i), null);
+            if (!output.Any(s => s.Value == 1)) return;
+            // Client identity and its link to an application can arrive separately from output changes.
+            var clients = new Dictionary<(long, string), (string? Process, string? Name, string? Path, string? Id)>();
+            foreach (var r in SegmentRows.Read(selected, """
+                SELECT run,key,process,app_name,executable_path,app_id FROM audio_session
+                WHERE process IS NOT NULL OR app_name IS NOT NULL OR executable_path IS NOT NULL OR app_id IS NOT NULL ORDER BY seq
+                """))
+            {
+                var key = (r.GetInt64(0), r.GetString(1));
+                var prior = clients.GetValueOrDefault(key);
+                clients[key] = (r.Text(2) ?? prior.Process, r.Text(3) ?? prior.Name, r.Text(4) ?? prior.Path, r.Text(5) ?? prior.Id);
+            }
+            foreach (var span in output)
+            {
+                if (span.Value != 1) continue;
+                var client = clients.GetValueOrDefault((span.Run, span.Key));
+                var app = App(client.Process).App;
+                // A remote desktop client plays the controlled device's sound, which that device records itself.
+                var exe = client.Path is { Length: > 0 } file ? file[(file.LastIndexOfAny(['/', '\\']) + 1)..].ToLowerInvariant() : null;
+                if (RemoteDesktop.IsClient(app) || RemoteDesktop.IsClient(client.Id) || RemoteDesktop.IsClient(exe)) continue;
+                var name = app.Name ?? client.Name;
+                if (string.IsNullOrEmpty(name) && client.Path is { Length: > 0 } path)
+                    name = path[(path.LastIndexOfAny(['/', '\\']) + 1)..];
+                days.Accompany(span.Start, span.End, "audio_playing", Stamp(span).Ref,
+                    string.IsNullOrEmpty(name) ? null : name, span.At);
+            }
+        }
 
         Foreground App(string? key)
         {

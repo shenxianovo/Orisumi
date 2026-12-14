@@ -16,21 +16,33 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `device` / `device_name` / `this_host` | 设备键、主机名、是否本机 |
 | `time_zones` | 这天设备上生效过的时区；可能和查询时区不同 |
 | `databases` | 读了哪些来源的哪条流，`missing` 列出这条流缺的分段，如 `segment 000002` |
-| `summary` | `observed_ms`、`active_ms`；`apps` 按活跃时长排的应用；`titles` 按应用和标题汇总，只列前台满 1 分钟的 |
+| `summary` | `observed_ms`、扣除远控后的 `active_ms`、`remote_ms`；`apps` 按活跃时长排的应用；`titles` 按应用和标题汇总，只列前台满 1 分钟的 |
 | `presence` | 在不在，见下 |
 | `attention` | 前台在看什么，见下 |
 | `agent_sessions` | 这天有事件的 Claude、Codex、Antigravity 会话 |
 | `visits` / `downloads` | 本机产生的网页访问（标题是读取时的最新标题）／这天开始的下载 |
 | `vrchat` | 这天的 VRChat 启动、房间和同场玩家，见下；没有就省略 |
-| `rows` | 没有专用读取器的来源（如 `sync`）和读取器没读的表（如 `audio_session`）这天各时间字段的行数，见[来源读取器](./index.mdx#来源读取器) |
+| `rows` | 没有专用读取器的来源（如 `sync`）和保留原始计数的表（如 `audio_session`）这天各时间字段的行数，见[来源读取器](./index.mdx#来源读取器) |
 
 先读 `summary` 和 `agent_sessions`，要细节再看 `presence` 和 `attention`。`attention`、`visits`、`downloads` 的 `ref` 和 `agent_sessions` 的 `first_ref`/`last_ref` 都能交给 `orisumi show` 回查原始行。`attention` 一天能有上千段，大多是切换时几十毫秒的过渡。
 
 ### presence
 
-整天连续不重叠，相邻同状态合并。同一时刻按优先级取最高的：
+整天连续不重叠，相邻同状态合并后再细分 `idle`。同一时刻按优先级取最高的：
 
 `unobserved`（没有系统采集器运行：macOS 或 Windows）> `asleep`（系统休眠）> `session_inactive`（用户会话切出）> `locked` > `active` / `idle`（离开判定）> `unknown`（离开通道不可用）。锁屏状态未知时往下落。
+
+`idle` 只表示一段时间没有键鼠输入。按本机同时发生的事实切段，`while` 按下表顺序列出，`while_refs` 逐项对应，可用 `orisumi show` 回查。同类事实重叠时引用最近开始的一条。没有伴随事实时省略这些字段。
+
+| `while` | 口径 |
+| --- | --- |
+| `audio_playing` | `audio_session.output_active = 1`，会话消失或输出通道中断即结束。远控客户端不算：它放的是被控设备的声音，由那台自己记录。`while_apps` 列出能识别的应用名，去重 |
+| `agent_running` | Codex 取 `turn.started_at` 到 `ended_at`。Claude 和 Antigravity 按根会话分轮，系统发起的回合也算，见下 |
+| `in_vr` | [VRChat 启动](#vrchat)的 `mode = vr`，起止同启动，引用记录模式的行 |
+
+- Claude 主线的 `user` 行中，`tool_result` 算输出，其余开启新回合，包括没有 `prompt_source` 的后台通知。回合结束于 `system/turn_duration`，没有时取本轮最后一条助手消息或工具结果。时间取 `created_at`。
+- Antigravity 按步骤号分轮，`USER_INPUT` 或 `SYSTEM_MESSAGE` 开启新回合，结束于本轮最后一个 `PLANNER_RESPONSE` 或 `GENERIC` 步骤。以最终修订为准，类型未知的步骤跳过，`created_at` 未知时取首次入库时间。
+- 缺少起点或终点时不计。`while_refs` 指向回合起始行。提示数的口径见 [agent_sessions](#agent_sessions)。
 
 ### attention
 
@@ -39,6 +51,10 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 - 标题 `null` 是读不到，`""` 是明确没有聚焦窗口。前台切换后标题要过几十毫秒才读到，这一小段是 `null`。
 - `tab: null` 是前台标签未知，比如扩展当时没连上。
 - `ref` 指向这一段开始时生效的应用、窗口或标签里最后写入的那一行；采集器刚启动、还没有任何值时为 `null`。
+
+前台是远控客户端（名单见 `Host/Cli/Day/DayPresence.cs` 的 `RemoteDesktop.IsClient`）且有其他设备同时 `active` 时，`remote` 给出与这段重叠最久的设备的 `device` 和 `device_name`。这是按时间推定的目标。WSL 使用的 `msrdc.exe` 不算远控。
+
+双方同时活跃的部分在客户端计入 `summary.remote_ms`，从 `summary.active_ms` 扣除，多台重叠只扣一次。两台互相远控时，重叠部分只扣设备键按字典序排在前面的那台。前台段、应用和标题的统计不变。
 
 ### agent_sessions
 
@@ -67,5 +83,4 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 ## 尚未做
 
 - 终端窗口和 Agent 会话的对应：标题里有会话名，还没关联。
-- 屏幕共享：看的是另一台设备，这一段在本机只记成一个应用，要合并另一台设备的读出才知道在做什么。
 - GUI。

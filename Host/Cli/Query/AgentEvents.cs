@@ -39,7 +39,7 @@ internal static class AgentEvents
                   (event_time_min IS NULL OR event_time_min < $p0) OR (observed_time_min IS NULL OR observed_time_min < $p0)
                 """, to) is null) continue;
             cmd.CommandText = $"""
-                SELECT key,conversation,step_index,step_type,created_at,at,op,seq,{(includeContent ? "source,content,unknown" : "NULL,NULL,NULL")}
+                SELECT key,conversation,step_index,step_type,created_at,at,op,seq,{(includeContent ? "source,content" : "NULL,NULL")},unknown
                 FROM step WHERE op != 'gone' ORDER BY seq
                 """;
             using var r = cmd.ExecuteReader();
@@ -59,7 +59,7 @@ internal static class AgentEvents
                 var type = unknown.Contains("step_type") ? null : r.Text(3) ?? prev?.Type;
                 var source = unknown.Contains("source") ? null : r.Text(8) ?? prev?.Source;
                 var content = unknown.Contains("content") ? null : r.Text(9) ?? prev?.Content;
-                var step = new Step(conv, index, type, created ?? prev?.Created, observed, created ?? observed,
+                var step = new Step(conv, index, type, unknown.Contains("created_at") ? null : created ?? prev?.Created, observed, created ?? observed,
                     prev?.FirstObserved ?? observed, prev?.FirstSeq ?? seq, seq, source, content);
                 steps[key] = step;
                 if (r.GetString(6) != "carry") yield return step;

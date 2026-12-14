@@ -3,11 +3,25 @@ using System.Text.Json.Nodes;
 namespace Orisumi.Cli.Day;
 
 internal sealed record DayAttention(DayApp App, string? Title, DayTab? Tab);
-internal sealed record DayAttentionSpan(long Start, long End, DayAttention Value, long Active, FactStamp? Stamp = null);
+internal sealed record DayAttentionSpan(long Start, long End, DayAttention Value, long Active, FactStamp? Stamp = null,
+    FactDevice? Remote = null)
+{
+    internal JsonObject? RemoteData() => Remote == null ? null : new() { ["device"] = Remote.Key, ["device_name"] = Remote.Name };
+}
 internal sealed record DayAppTotal(DayApp App, long Foreground, long Active);
 internal sealed record DayTitleTotal(DayApp App, string? Title, long Foreground, long Active);
 
-internal sealed record DaySummary(List<DaySpan<string>> Presence, List<DayAttentionSpan> Attention, long Observed, long Active);
+internal sealed class DaySummary(FactDevice device, List<DaySpan<string>> states, List<DayAttentionSpan> attention,
+    List<DaySpan<AccompanyingFact>> facts)
+{
+    internal FactDevice Device => device;
+    internal List<DayPresence> Presence { get; } = DayPresence.Split(states, facts);
+    internal List<DayAttentionSpan> Attention => attention;
+    internal DaySpan<string>[] ActiveSpans { get; } = states.Where(s => s.Value == "active").ToArray();
+    internal long Observed { get; } = states.Where(s => s.Value != "unobserved").Sum(s => s.End - s.Start);
+    internal long Active => ActiveSpans.Sum(s => s.End - s.Start) - Remote;
+    internal long Remote;
+}
 
 internal sealed class DayDevice(DayRange day, FactDevice facts, bool thisHost)
 {
@@ -31,7 +45,7 @@ internal sealed class DayDevice(DayRange day, FactDevice facts, bool thisHost)
     internal bool HasDesktop => Desktop.Presence.Count > 0 || KeyPresses > 0 || MousePresses > 0;
     internal bool HasBrowser => Visits.Count > 0 || Downloads.Count > 0 || BookmarksAdded.Count > 0 || BookmarksUsed.Count > 0;
 
-    internal DaySummary Summarize() => Desktop.Summarize(Day);
+    internal DaySummary Summary => field ??= Desktop.Summarize(Day);
 
     internal static IEnumerable<DayAppTotal> AppTotals(IEnumerable<DayAttentionSpan> attention) =>
         attention.Where(span => span.Value.App is not { Name: null, Id: null }).GroupBy(span => span.Value.App)
@@ -55,31 +69,28 @@ internal sealed class DesktopTimeline(FactDevice facts)
     internal List<DaySpan<string>> Presence { get; } = [];
     internal List<DaySpan<DayWindow>> Windows { get; } = [];
     internal List<DaySpan<DayBrowserFocus>> Tabs { get; } = [];
+    internal List<DaySpan<AccompanyingFact>> Accompanying { get; } = [];
 
-    internal DaySummary Summarize(DayRange day)
+    internal DaySummary Summarize(QueryRange range, bool attention = true)
     {
-        var presence = PresenceFor(day);
-        return new(presence, AttentionFor(presence),
-            presence.Where(span => span.Value != "unobserved").Sum(span => span.End - span.Start),
-            presence.Where(span => span.Value == "active").Sum(span => span.End - span.Start));
+        var presence = PresenceFor(range);
+        return new(facts, presence, attention ? AttentionFor(presence) : [], Accompanying);
     }
 
-    internal void Emit(EventSink events, QueryRange range)
+    internal void Emit(EventSink events, DaySummary desktop)
     {
-        if (!events.Wants("presence") && !events.Wants("attention")) return;
-        var presence = PresenceFor(range);
         if (events.Wants("presence"))
-            foreach (var span in presence)
-                events.Add(facts.Platform, "presence", span.Start, span.Value, span.Stamp,
-                    new() { ["state"] = span.Value }, span.End);
+            foreach (var span in desktop.Presence)
+                events.Add(facts.Platform, "presence", span.Start, span.State, span.Stamp, span.Data(), span.End);
         if (!events.Wants("attention")) return;
-        foreach (var span in AttentionFor(presence))
+        foreach (var span in desktop.Attention)
         {
             var (app, title, tab) = span.Value;
             var data = new JsonObject
             {
                 ["active_ms"] = span.Active, ["app"] = app.Name, ["app_id"] = app.Id, ["title"] = title
             };
+            if (span.RemoteData() is { } remote) data["remote"] = remote;
             if (IsChrome(app))
                 data["tab"] = tab == null ? null : new JsonObject { ["url"] = tab.Url, ["title"] = tab.Title };
             var summary = string.Join(" — ", new[] { app.Name, title, tab?.Title }.Where(s => !string.IsNullOrEmpty(s)));

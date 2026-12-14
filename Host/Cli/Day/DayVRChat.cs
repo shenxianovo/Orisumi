@@ -54,6 +54,7 @@ internal static class DayVRChat
         internal long Start => start;
         internal FactStamp Stamp => stamp;
         internal string? Mode, Headset, UserId, UserName, Build;
+        internal FactRef? ModeRef;
         internal Boundary? Quit;
         internal Dictionary<long, Entry> Lines { get; } = [];
     }
@@ -132,7 +133,7 @@ internal static class DayVRChat
                 }
                 else if (r.GetString(3) == "carry") continue;
                 if (r.Number(5) is long quit) launch.Quit = new(quit, address);
-                launch.Mode = r.Text(6) ?? launch.Mode;
+                if (r.Text(6) is { } mode) (launch.Mode, launch.ModeRef) = (mode, address);
                 launch.Headset = r.Text(7) ?? launch.Headset;
                 launch.UserId = r.Text(8) ?? launch.UserId;
                 launch.UserName = r.Text(9) ?? launch.UserName;
@@ -181,6 +182,8 @@ internal static class DayVRChat
         var events = days.Events;
         if (end.From(launch.Start, launch.Stamp).Clip(days.Range) is { } span)
         {
+            if (days.NeedsIdleFacts && launch is { Mode: "vr", ModeRef: { } mode })
+                days.Accompany(launch.Start, span.End, "in_vr", mode);
             if (events == null)
                 foreach (var (day, part) in span.Split(days))
                     day.Launches.Add(new(part, launch.Mode, launch.UserName, launch.Build));

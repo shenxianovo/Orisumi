@@ -35,10 +35,13 @@ internal static class DayAgents
     internal static void Read(string source, IReadOnlyList<FactStream> streams, DeviceDays days)
     {
         var events = days.Events;
-        if (events != null && !events.Wants("message") && !events.Wants("session")) return;
+        var emit = events == null || events.Emits(source) && (events.Wants("message") || events.Wants("session"));
+        if (!emit && !days.NeedsIdleFacts) return;
         var range = days.Range;
         var metadata = new AgentMetadata();
         metadata.Read(source, streams.Select(s => s.Paths));
+        if (days.NeedsIdleFacts) DayTurns.Read(source, streams, days, metadata);
+        if (!emit) return;
         if (events != null)
         {
             if (events.Wants("message"))
@@ -65,6 +68,7 @@ internal static class DayAgents
                     if (range.Contains(step.ActivityAt))
                         Include(step.Conversation, step.ActivityAt, step.Observed, step.Seq, null);
                     if (step.Type == "USER_INPUT") inputs[(step.Conversation, step.Index)] = step;
+                    else inputs.Remove((step.Conversation, step.Index));
                 }
                 // A later revision can add created_at and move the prompt to an earlier day: count each prompt
                 // once, on the day of its last revision, as said does.

@@ -18,7 +18,8 @@ internal static class DayJson
         json.WriteStartArray("devices");
         foreach (var device in devices)
         {
-            var (presence, attention, observed, active) = device.Summarize();
+            var summary = device.Summary;
+            var attention = summary.Attention;
             json.WriteStartObject();
             json.WriteString("device", device.Key);
             json.WriteString("device_name", device.Name);
@@ -31,8 +32,9 @@ internal static class DayJson
                 Strings("missing", database.Stream.Missing);
             });
             json.WriteStartObject("summary");
-            json.WriteNumber("observed_ms", observed);
-            json.WriteNumber("active_ms", active);
+            json.WriteNumber("observed_ms", summary.Observed);
+            json.WriteNumber("active_ms", summary.Active);
+            json.WriteNumber("remote_ms", summary.Remote);
             Array("apps", DayDevice.AppTotals(attention), app =>
             {
                 App(app.App);
@@ -47,11 +49,15 @@ internal static class DayJson
                 json.WriteNumber("active_ms", title.Active);
             });
             json.WriteEndObject();
-            Array("presence", presence, span =>
+            Array("presence", summary.Presence, span =>
             {
                 Time("start", span.Start);
                 Time("end", span.End);
-                json.WriteString("state", span.Value);
+                foreach (var (field, value) in span.Data())
+                {
+                    json.WritePropertyName(field);
+                    value!.WriteTo(json);
+                }
             });
             Array("attention", attention, span =>
             {
@@ -59,6 +65,11 @@ internal static class DayJson
                 Time("end", span.End);
                 json.WriteNumber("active_ms", span.Active);
                 json.WriteString("ref", span.Stamp?.Ref.ToString());
+                if (span.RemoteData() is { } remote)
+                {
+                    json.WritePropertyName("remote");
+                    remote.WriteTo(json);
+                }
                 App(span.Value.App);
                 json.WriteString("title", span.Value.Title);
                 if (device.Desktop.IsChrome(span.Value.App))

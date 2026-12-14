@@ -746,7 +746,248 @@ try
         samplesInRange.All(e => !e.GetProperty("data").TryGetProperty("payload", out _)),
         "first in-range business time per row, no at substitution, no blobs, excluded source stays closed");
 
-    Console.WriteLine("PASS: daily activity, events, fact references, source inventory and multi-day overview");
+    await CheckPresence();
+    await CheckPresenceBoundaries();
+    Console.WriteLine("PASS: daily activity, idle facts, remote activity, events, fact references, source inventory and multi-day overview");
+
+    async Task CheckPresenceBoundaries()
+    {
+        // Only the middle 40 ms are reciprocal. The last 30 ms are a one-way connection from B.
+        DaySummary Desktop(string key, params (int Start, int End, string Id)[] apps) =>
+            new(new FactDevice(key, new("fixture", [], new(platform, key), []), platform),
+                [new(0, 100, "active")], apps.Select(a => new DayAttentionSpan(a.Start, a.End,
+                    new(new(null, a.Id), null, null), a.End - a.Start)).ToList(), []);
+        var a = Desktop("A", (0, 70, "com.apple.ScreenSharing"));
+        var b = Desktop("B", (30, 100, "rfbdesk.exe"));
+        RemoteDesktop.Resolve([b, a]);
+        Check(a.Remote == 70 && b.Remote == 30 && a.Active + b.Active == 100, "MutualRemoteCountsOnce");
+        var wsl = Desktop("W", (0, 50, "msrdc.exe"), (50, 100, "mstsc.exe"));
+        RemoteDesktop.Resolve([wsl, Desktop("M")]);
+        Check(wsl.Remote == 50 && wsl.Attention[0].Remote == null && wsl.Attention[1].Remote != null, "WslIsLocal");
+
+        var target = new Store(Path.Combine(temp.FullName, "presence-boundaries"));
+        var t = DayRange.Create("2026-07-01", "UTC").From;
+        now = t;
+        SegmentStreamWriter Write(StreamSchema schema) => new(target.Root, schema, "fixture", clockUtcMs: () => now);
+        using (var system = Write(DesktopSchema.For(platform)))
+        {
+            system.Run(r =>
+            {
+                Set(r, "system", "", ("afk_state", "idle"));
+                Set(r, "audio_session", "remote", ("app_id", "com.apple.ScreenSharing"));
+                return Set(r, "audio_session", "remote", ("output_active", 1));
+            });
+            now = t + 5;
+            system.Run(r => Set(r, "audio_session", "remote", ("output_active", 0)));
+            now = t + 300;
+        }
+        string notification = "", wake = "";
+        using (var claude = Write(ClaudeSchema.Schema))
+            claude.Run(r =>
+            {
+                long Block(int offset, string role, string type, string? via = null) => r.WriteEvent("event", now,
+                    Fields(("session", "s"), ("uuid", offset.ToString()), ("created_at", t + offset), ("row_type", role),
+                        ("block_type", type), ("is_sidechain", 0), ("prompt_source", via)));
+                Block(10, "user", "text", "typed");
+                Block(20, "assistant", "text");
+                Block(25, "system", "turn_duration");
+                Block(35, "assistant", "text");
+                Block(40, "user", "text", "typed");
+                Block(45, "assistant", "text");
+                var seq = Block(60, "user", "text");
+                notification = $"claude/{claude.StreamId}/{seq}";
+                return Block(70, "assistant", "text");
+            });
+        using (var ag = Write(AntigravitySchema.Schema))
+            ag.Run(r =>
+            {
+                long Step(int index, string type, int? at, int observed) => r.WriteState("step", $"ag/{index}", "set",
+                    t + observed, null, Fields(("step_type", type), ("created_at", t + at)));
+                Step(1, "USER_INPUT", 80, 80);
+                Step(2, "PLANNER_RESPONSE", 90, 90);
+                var seq = Step(3, "SYSTEM_MESSAGE", 110, 110);
+                wake = $"antigravity/{ag.StreamId}/{seq}";
+                Step(4, "GENERIC", 120, 120);
+                Step(5, "USER_INPUT", 130, 130);
+                Step(6, "GENERIC", null, 155);
+                Step(7, "PLANNER_RESPONSE", 140, 155);
+                Step(8, "USER_INPUT", 160, 160);
+                Step(9, "GENERIC", 170, 180);
+                r.WriteState("step", "ag/9", "set", t + 185, null, unknownFields: ["created_at"]);
+                Step(10, "USER_INPUT", 190, 190);
+                Step(11, "GENERIC", 200, 200);
+                Step(12, "PLANNER_RESPONSE", 210, 210);
+                r.WriteState("step", "ag/12", "set", t + 215, null, unknownFields: ["step_type"]);
+                Step(13, "USER_INPUT", 220, 220);
+                return r.WriteState("step", "ag/13", "set", t + 225, null, unknownFields: ["step_type"]);
+            });
+        var presence = await Lines(target, "events", "--kind", "presence", "--source", platform,
+            "--from", day.Format(t), "--to", day.Format(t + 300));
+        bool Turn(int start, int end, string? reference = null) => presence.Any(p =>
+            At(p, "at") == t + start && At(p, "end") == t + end && p.GetProperty("data").TryGetProperty("while_refs", out var refs) &&
+            (reference == null || refs[0].GetString() == reference));
+        Check(!presence[0].GetProperty("data").TryGetProperty("while", out _), "RemoteAudioSessionId");
+        Check(Turn(10, 25), "ClaudeTurnDuration");
+        Check(Turn(40, 45) && Turn(60, 70, notification), "ClaudeNotificationStartsTurn");
+        Check(Turn(80, 90) && Turn(110, 120, wake), "AntigravitySystemStartsTurn");
+        Check(Turn(130, 140), "AntigravityLastOutputByIndex");
+        Check(Turn(160, 180), "AntigravityUnknownCreatedAt");
+        Check(Turn(190, 200), "AntigravityUnknownStepType");
+        var session = (await Lines(target, "events", "--source", "antigravity", "--kind", "session",
+            "--from", day.Format(t), "--to", day.Format(t + 300))).Single();
+        Equal(4, session.GetProperty("data").GetProperty("prompts").GetInt32(), "AntigravityUnknownPromptType");
+    }
+
+    async Task CheckPresence()
+    {
+        var target = new Store(Path.Combine(temp.FullName, "presence"));
+        var t = DayRange.Create("2026-07-01", "UTC").From;
+        now = t - 100;
+        SegmentStreamWriter Write(StreamSchema schema) => new(target.Root, schema, "fixture", clockUtcMs: () => now);
+        string audioRef;
+        using (var system = Write(DesktopSchema.For(platform)))
+        {
+            system.Run(r =>
+            {
+                Set(r, "system", "", ("afk_state", "idle"));
+                Set(r, "process", "chrome", ("app_name", "Chrome"));
+                Set(r, "process", "client", ("app_id", "orchardscreen.exe"));
+                Set(r, "process", "second", ("app_id", "rfbdesk.exe"));
+                return Set(r, "audio_session", "a", ("process", "chrome"));
+            });
+            var seq = system.Run(r => Set(r, "audio_session", "a", ("output_active", 1)));
+            audioRef = $"{platform}/{system.StreamId}/{seq}";
+            now = t + 10;
+            system.Run(r =>
+            {
+                Set(r, "audio_session", "b", ("app_name", "Music"), ("output_active", 1));
+                return Set(r, "audio_session", "c", ("app_name", "Music"), ("output_active", 1));
+            });
+            now = t + 20;
+            system.Run(r => r.WriteState("audio_session", "a", "gone", now, null));
+            now = t + 30;
+            system.Run(r => r.WriteChannel(now, "audio_output", 0, reason: "unavailable"));
+            now = t + 40;
+            system.Run(r => r.WriteChannel(now, "audio_output", 1));
+            now = t + 50;
+            system.Run(r =>
+            {
+                // A remote desktop client plays the other device's sound: no fact, no split.
+                Set(r, "audio_session", "d", ("process", "client"), ("app_name", "Remote"), ("output_active", 1));
+                return Set(r, "audio_session", "b", ("output_active", 1));
+            });
+            now = t + 60;
+            system.Run(r => Set(r, "audio_session", "b", ("output_active", 0)));
+            now = t + 90;
+            system.Run(r => Set(r, "focus", "", ("process", "client")));
+            now = t + 100;
+            system.Run(r => Set(r, "system", "", ("afk_state", "active")));
+            now = t + 200;
+            system.Run(r => Set(r, "focus", "", ("process", "second")));
+            now = t + 240;
+        }
+        using (var codex = Write(CodexSchema.Schema))
+            codex.Run(r =>
+            {
+                Set(r, "turn", "thread/1", ("started_at", t - 10));
+                return Set(r, "turn", "thread/1", ("ended_at", t + 25));
+            });
+        using (var vr = Write(VRChatSchema.Schema))
+            vr.Run(r =>
+            {
+                Set(r, "launch", "desktop", ("started_at", t), ("mode", "desktop"), ("quit_at", t + 5));
+                Set(r, "launch", "game", ("started_at", t + 5));
+                Set(r, "launch", "game", ("mode", "vr"));
+                return r.WriteEvent("event", now, Fields(("launch", "game"), ("line", 1), ("kind", "video"), ("logged_at", t + 15)));
+            });
+        using (var claude = Write(ClaudeSchema.Schema))
+            claude.Run(r =>
+            {
+                long Block(int offset, string role, string type, string? via = null) => r.WriteEvent("event", now,
+                    Fields(("session", "s"), ("uuid", offset.ToString()), ("created_at", t + offset), ("row_type", role),
+                        ("block_type", type), ("is_sidechain", 0), ("prompt_source", via)));
+                Block(30, "user", "text", "typed");
+                Block(35, "assistant", "tool_use");
+                Block(45, "user", "tool_result");
+                Block(47, "attachment", "date");
+                return Block(48, "user", "text", "typed");
+            });
+        using (var ag = Write(AntigravitySchema.Schema))
+            ag.Run(r =>
+            {
+                Set(r, "step", "ag/1", ("step_type", "USER_INPUT"), ("created_at", t + 60));
+                Set(r, "step", "ag/2", ("step_type", "PLANNER_RESPONSE"), ("created_at", t + 70));
+                Set(r, "step", "ag/3", ("step_type", "GENERIC"), ("created_at", t + 80));
+                return Set(r, "step", "ag/4", ("step_type", "SYSTEM_MESSAGE"), ("created_at", t + 85));
+            });
+
+        var peer = platform == "windows" ? "macos" : "windows";
+        void Peer(string name, int start, int end)
+        {
+            File.Delete(target.SegmentPointerFile("facts", peer));
+            now = t + start;
+            string path;
+            using (var writer = Write(DesktopSchema.For(peer)))
+            {
+                writer.Run(r => Set(r, "system", "", ("afk_state", "active")));
+                path = writer.CurrentPath;
+                now = t + end;
+            }
+            using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = """
+                UPDATE _segment SET platform=$platform,hardware_uuid=$name,machine_guid=$name;
+                UPDATE _runs SET host_json=json_object('host_name',$name)
+                """;
+            cmd.Parameters.AddWithValue("$platform", peer);
+            cmd.Parameters.AddWithValue("$name", name);
+            cmd.ExecuteNonQuery();
+        }
+        Peer("short", 90, 130);
+        Peer("long", 120, 175);
+        const string date = "2026-07-01";
+        string[] bounds = ["--from", date, "--to", date, "--time-zone", "UTC"];
+        using var buffer = new StringWriter();
+        Equal(0, await Commands.Create(null, buffer).Parse(["day", "--store", target.Root, "--date", date, "--time-zone", "UTC"])
+            .InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }), "day with idle facts");
+        using var detail = JsonDocument.Parse(buffer.ToString());
+        var local = Rows(detail.RootElement, "devices").Single(d => d.GetProperty("this_host").GetBoolean());
+        var idle = Rows(local, "presence").Where(p => Text(p, "state") == "idle").ToDictionary(p => At(p, "start") - t);
+        string[] Strings(JsonElement row, string key) => Rows(row, key).Select(v => v.GetString()!).ToArray();
+        Check(idle.Keys.SequenceEqual([0L, 5, 10, 15, 20, 25, 30, 45, 50, 60, 80]), "split idle at fact and app changes");
+        Check(Strings(idle[10], "while").SequenceEqual(["audio_playing", "agent_running", "in_vr"]) &&
+            Strings(idle[10], "while_apps").SequenceEqual(["Chrome", "Music"]) &&
+            Strings(idle[20], "while_apps").SequenceEqual(["Music"]), "ordered facts, distinct apps and gone");
+        var references = Strings(idle[10], "while_refs");
+        Equal(audioRef, Strings(idle[5], "while_refs")[0], "rollover keeps the original audio change");
+        var evidence = await Lines(target, ["show", .. references]);
+        Check(evidence.Select(e => Text(e, "kind")).SequenceEqual(["audio_session", "turn", "launch"]) &&
+            Text(evidence[2].GetProperty("row"), "mode") == "vr", "while refs resolve to the supporting rows in order");
+        Check(Strings(idle[30], "while_refs").Single().StartsWith("claude/") && !idle[45].TryGetProperty("while", out _) &&
+            Strings(idle[50], "while_apps").SequenceEqual(["Music"]) &&
+            Strings(idle[60], "while_refs").Single().StartsWith("antigravity/"), "channel needs a new value after recovery, turn ends");
+        var filtered = (await Lines(target, "events", "--source", platform, "--kind", "presence",
+            "--from", day.Format(t + 11), "--to", day.Format(t + 14))).Single();
+        Check(Strings(filtered.GetProperty("data"), "while_refs").SequenceEqual(references), "clipped presence opens all dependencies");
+        var attention = await Lines(target, ["events", .. bounds, "--source", platform, "--kind", "attention"]);
+        foreach (var entries in new[] { Rows(local, "attention"), attention.Select(e => e.GetProperty("data")).ToArray() })
+        {
+            var first = entries.Single(e => Text(e, "app_id") == "orchardscreen.exe");
+            Check(Text(first.GetProperty("remote"), "device_name") == "long" && first.GetProperty("active_ms").GetInt64() == 100,
+                "longest overlapping peer, attention keeps local activity");
+            Check(!entries.Single(e => Text(e, "app_id") == "rfbdesk.exe").TryGetProperty("remote", out _), "no active peer");
+        }
+        var daily = await Lines(target, ["overview", .. bounds]);
+        var desktop = daily.Single(d => Text(d, "device") == Text(local, "device")).GetProperty("desktop");
+        foreach (var totals in new[] { desktop, local.GetProperty("summary") })
+            Check(totals.GetProperty("active_ms").GetInt64() == 65 && totals.GetProperty("remote_ms").GetInt64() == 75,
+                "deduct only simultaneous activity, union across peers");
+        var counts = desktop.GetProperty("idle_while");
+        Check(desktop.GetProperty("idle_ms").GetInt64() == 100 && counts.GetProperty("audio_playing").GetInt64() == 40 &&
+            counts.GetProperty("agent_running").GetInt64() == 60 && counts.GetProperty("in_vr").GetInt64() == 10, "overlapping idle totals");
+    }
+
 
     long Set(SegmentRound r, string table, string key, params (string, object?)[] values) =>
         r.WriteState(table, key, "set", now, null, Fields(values));
