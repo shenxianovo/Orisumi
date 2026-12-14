@@ -5,6 +5,7 @@ namespace Orisumi.Dev;
 internal static class DevCommand
 {
     internal const string DocsDirectory = "Docs";
+    internal const string VizDirectory = "Viz";
     internal const string ExtensionDirectory = "Collectors/Browser/Extension";
 
     internal static Command Create()
@@ -35,7 +36,12 @@ internal static class DevCommand
         AddNpmCommand(docs, "build", "生成文档站生产构建。", DocsDirectory, "run", "build");
         AddNpmCommand(docs, "start", "运行已构建的文档站：http://127.0.0.1:3020/docs。", DocsDirectory, "start");
 
-        return new Command("dev", "环境安装、构建、文档站与行数统计。") { SetupCommand.Create(), build, docs, Loc.LocCommand.Create() };
+        var viz = new Command("viz", "启动本机可视化页面 http://127.0.0.1:3021，或管理它的依赖。");
+        viz.SetAction((_, token) => Development.Run("npm", Path.Combine(Repository.Require(), VizDirectory), token, "run", "dev"));
+        AddNpmCommand(viz, "install", "安装锁定版本的可视化页面依赖。", VizDirectory, "ci");
+        AddNpmCommand(viz, "check", "检查可视化页面的类型。", VizDirectory, "run", "types:check");
+
+        return new Command("dev", "环境安装、构建、文档站、可视化页面与行数统计。") { SetupCommand.Create(), build, docs, viz, Loc.LocCommand.Create() };
     }
 
     private static void AddNpmCommand(Command parent, string name, string description, string directory, params string[] arguments)

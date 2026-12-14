@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 新增本机可视化页面（`orisumi-dev dev viz`，http://127.0.0.1:3021）：按年或近 30 天画年历（活跃时长、按键、对助手的提示、访问、下载和书签、VRChat），分出没采集和为 0 的日子；每天每台设备的活跃与 idle（idle 按伴随事实分色、长 idle 折叠）；选中一天看各设备明细；按键、提示、下载等统计。数据只经 CLI 读取。
 - `day`、`events` 在 `idle` 段标出本机音频输出、Agent 回合和 VRChat 的 VR 模式，`overview` 汇总各项时长。前台远控客户端与其他设备同时活跃的时间单列为 `remote_ms`，从客户端活跃总时长中扣除。
 - 修复：有专用读取器的来源，读取器不读的表（音频会话、摄像头、权限访问、token 用量等）在 `day`、`overview` 和 `events` 里都看不到；现在 `day`、`overview` 在 `rows` 里计数，`events` 用 `--kind` 点名即可列出。
 - 查询读出 VRChat：`day` 和 `overview` 新增 `vrchat`，列出每次启动、待过的房间和同场玩家及时长；`events` 列出启动、房间、同场玩家的时段，以及截图、视频、通知等事件。

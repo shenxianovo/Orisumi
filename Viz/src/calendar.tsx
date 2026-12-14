@@ -1,0 +1,168 @@
+import { byCell, createChange, createGridFocus, definePrimitive, selects, type GridCell } from "@ui-sdk/core"
+import { createParts, usePart, type PartProps } from "@ui-sdk/react/primitive"
+import { scaleQuantile } from "d3-scale"
+import { addDays, dateRange, weekday, type Cell } from "./data"
+
+type CalendarOptions = {
+  first: string
+  weeks: number
+  days: number
+  selected?: string | null
+  onSelectedChange?: (date: string | null) => void
+}
+
+type CalendarState = { active: GridCell | null; selected: string | null }
+
+// Rows are weekdays (Monday first), columns are weeks starting on the Monday on or before `first`.
+const cellOf = (first: string, date: string): GridCell => {
+  const offset = Math.round((Date.parse(date) - Date.parse(first)) / 86_400_000) + weekday(first)
+  return { row: offset % 7, col: Math.floor(offset / 7) }
+}
+
+const dateOf = (first: string, { row, col }: GridCell) => addDays(first, col * 7 + row - weekday(first))
+
+const calendar = definePrimitive({
+  name: "activity-calendar",
+  options: { first: "string", weeks: "number", days: "number", selected: "string", onSelectedChange: "callback" },
+  controlled: ["selected"],
+  state: (options: CalendarOptions): CalendarState => ({ active: null, selected: options.selected ?? null }),
+  sync: (options) => (options.selected === undefined ? {} : { selected: options.selected }),
+  api: (context) => {
+    const change = createChange(context)
+    const inRange = (cell: GridCell) => {
+      const { first, days } = context.options()
+      const offset = cell.col * 7 + cell.row - weekday(first)
+      return offset >= 0 && offset < days
+    }
+    const grid = createGridFocus<CalendarState>(context, {
+      key: "active",
+      rows: () => 7,
+      cols: () => context.options().weeks,
+      disabled: (cell) => !inRange(cell),
+    })
+    return {
+      grid,
+      dateAt: (cell: GridCell) => dateOf(context.options().first, cell),
+      // Selects a day (YYYY-MM-DD) in the shown range; null clears the selection.
+      select: (date: string | null, event?: Event) => {
+        if (date !== null && !inRange(cellOf(context.options().first, date))) return false
+        return change("selected", date, { reason: "item-press", event })
+      },
+    }
+  },
+  slots: (slot) => ({
+    root: slot({ attrs: () => ({ role: "grid" }) }),
+    row: slot<{ id: string }>({ props: { id: "string" }, attrs: () => ({ role: "row" }) }),
+    day: slot<{ id: string; row: number; col: number }>({
+      props: { row: "number", col: "number" },
+      selects: selects({ active: byCell }),
+      attrs: (state, { props, api }) => {
+        const date = api.dateAt(props)
+        return {
+          role: "gridcell",
+          tabindex: api.grid.tabIndex(state, props),
+          "aria-selected": String(state.selected === date),
+          "data-selected": state.selected === date ? "" : undefined,
+        }
+      },
+      on: {
+        keydown: (event, { api, store }) => {
+          if (api.grid.keydown(event)) return true
+          if (event.key !== "Enter" && event.key !== " ") return false
+          const active = store.get().active
+          if (active) api.select(api.dateAt(active), event)
+          return true
+        },
+        pointerdown: (event, { api, props }) => api.grid.focus(props, { reason: "item-press", event }),
+        click: (event, { api, props }) => api.select(api.dateAt(props), event),
+      },
+      bind: (el, { api, props }) => api.grid.bind(el, props),
+    }),
+  }),
+  agent: { actions: ["select"] },
+})
+
+const parts = createParts(calendar, { root: "div", row: "div" })
+
+function CalendarDay({ row, col, ...props }: { row: number; col: number } & PartProps<"div">) {
+  return usePart(calendar, "day", { id: `${row}:${col}`, row, col }, props, "div")
+}
+
+const levels = ["bg-emerald-200", "bg-emerald-300", "bg-emerald-500", "bg-emerald-700"]
+const weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+
+export function ActivityCalendar({
+  label,
+  from,
+  to,
+  values,
+  describe,
+  selected,
+  onSelectedChange,
+}: {
+  label: string
+  from: string
+  to: string
+  values: Map<string, Cell>
+  describe: (cell: Cell) => string
+  selected: string | null
+  onSelectedChange: (date: string | null) => void
+}) {
+  const days = dateRange(from, to)
+  const weeks = Math.ceil((weekday(from) + days.length) / 7)
+  const positive = [...values.values()].filter((c) => c.state === "observed" && c.value > 0).map((c) => c.value)
+  const level = scaleQuantile<string>().domain(positive.length ? positive : [1]).range(levels)
+  const months = days.filter((d) => d.endsWith("-01") || d === from)
+  return (
+    <div className="overflow-x-auto">
+      <div className="relative ml-6 h-4 text-[10px] text-stone-500" style={{ width: weeks * 14 }}>
+        {months.map((d) => (
+          <span key={d} className="absolute" style={{ left: cellOf(from, d).col * 14 }}>
+            {Number(d.slice(5, 7))}月
+          </span>
+        ))}
+      </div>
+      <div className="flex">
+        <div className="mr-1 grid w-5 grid-rows-7 gap-[2px] text-[10px] leading-3 text-stone-500">
+          {weekdays.map((w, i) => <span key={w} className={i % 2 ? "" : "invisible"}>{w}</span>)}
+        </div>
+        <parts.Root
+          aria-label={label}
+          first={from}
+          weeks={weeks}
+          days={days.length}
+          selected={selected}
+          onSelectedChange={onSelectedChange}
+          className="grid grid-rows-7 gap-[2px]"
+        >
+          {weekdays.map((_, row) => (
+            <parts.Row key={row} id={String(row)} className="flex gap-[2px]">
+              {Array.from({ length: weeks }, (_, col) => {
+                const date = dateOf(from, { row, col })
+                const cell = values.get(date)
+                if (!cell) return <span key={col} className="size-3" aria-hidden="true" />
+                const fill = cell.state === "unobserved"
+                  ? "bg-hatch"
+                  : cell.state === "clue"
+                    ? "bg-hatch clue"
+                    : cell.value > 0 ? level(cell.value) : "bg-stone-200"
+                return (
+                  <CalendarDay
+                    key={col}
+                    row={row}
+                    col={col}
+                    title={describe(cell)}
+                    aria-label={describe(cell)}
+                    className={`size-3 rounded-[2px] outline-offset-1 focus-visible:outline-2 focus-visible:outline-stone-900 data-selected:outline-2 data-selected:outline-amber-500 ${fill}`}
+                  />
+                )
+              })}
+            </parts.Row>
+          ))}
+        </parts.Root>
+      </div>
+    </div>
+  )
+}
+
+export { cellOf }

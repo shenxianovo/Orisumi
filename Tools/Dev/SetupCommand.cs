@@ -23,6 +23,7 @@ internal static class SetupCommand
         [
             .. DevPlatform.BuildTargets(root).Select(target => ("dotnet", root, new[] { "build", target })),
             ("npm", docs, ["ci"]),
+            ("npm", Path.Combine(root, DevCommand.VizDirectory), ["ci"]),
             ("npm", extension, ["ci"]),
             ("dotnet", root, ["pack", "Tools/Dev", "--configuration", "Release", "--output", "bin/packages"]),
         ];

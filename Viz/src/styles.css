@@ -1,0 +1,11 @@
+@import "tailwindcss";
+
+/* Not recorded: diagonal hatch. A clue (other records exist that day) adds a dot. */
+.bg-hatch {
+  background: repeating-linear-gradient(135deg, #e7e5e4 0 1px, transparent 1px 3px);
+}
+.bg-hatch.clue {
+  background:
+    radial-gradient(circle, #a8a29e 1.2px, transparent 1.4px),
+    repeating-linear-gradient(135deg, #e7e5e4 0 1px, transparent 1px 3px);
+}
