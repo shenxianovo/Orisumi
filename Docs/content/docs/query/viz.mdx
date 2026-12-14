@@ -18,7 +18,7 @@ orisumi-dev dev viz
 - **只放行读命令**：`overview`、`day`、`events`、`said`、`show` 和它们的部分选项，名单在 `Viz/server/api.ts`。
 - **只接受本机页面的请求**：检查 `Host`、`Origin` 和 `Sec-Fetch-Site`。页面能读到全部个人数据，别的网站或指向本机的域名不能借浏览器来读。
 - **结果按参数缓存**：全期 `overview` 要 4–5 秒，页面上的「刷新」清空缓存。
-- **年历分三种格子**：斜线是这项还没采集（桌面数据按天看有没有采集，其他来源从第一条记录起算）；斜线带点是这项没采集但那天有别的记录；灰色是采了、为 0。
-- **idle 不藏**：活跃实色在前，idle 浅色在后并按 [`while`](./day.mdx#presence) 分色，超过 2 小时折叠成「+x h idle」，可展开。idle 只按设备画，不跨设备相加。
+- **年历分三种格子**：斜线是这项还没采集（桌面数据按天看有没有采集，其他来源从全期清单里这些表最早的业务时间起算）；斜线带点是这项没采集但那天有别的记录；灰色是采了、为 0。
+- **idle 不藏**：活跃实色在前，idle 浅色在后并按 [`while`](./day.mdx#presence) 分色。折叠只截超过 2 小时的纯空闲，有伴随事实的 idle 始终画全。idle 只按设备画，不跨设备相加。
 
 UI SDK（`@ui-sdk/react`、`@ui-sdk/core`）是 beta，锁定确切版本；控件的导入集中在 `Viz/src/components/ui/`。年历是一个 primitive（`Viz/src/calendar.tsx`），选中日期和 `select` 动作经 `createAgent` 开放给 Agent，浏览器支持 WebMCP 时注册为工具。

@@ -6,6 +6,6 @@
 }
 .bg-hatch.clue {
   background:
-    radial-gradient(circle, #a8a29e 1.2px, transparent 1.4px),
+    radial-gradient(circle, #57534e 1.6px, transparent 1.9px),
     repeating-linear-gradient(135deg, #e7e5e4 0 1px, transparent 1px 3px);
 }

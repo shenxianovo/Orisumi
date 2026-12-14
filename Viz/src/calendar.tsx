@@ -1,7 +1,8 @@
 import { byCell, createChange, createGridFocus, definePrimitive, selects, type GridCell } from "@ui-sdk/core"
 import { createParts, usePart, type PartProps } from "@ui-sdk/react/primitive"
 import { scaleQuantile } from "d3-scale"
-import { addDays, dateRange, weekday, type Cell } from "./data"
+import { addDays, dateRange, formatValue, weekday, type Cell } from "./data"
+import { gutter } from "./panels"
 
 type CalendarOptions = {
   first: string
@@ -48,6 +49,9 @@ const calendar = definePrimitive({
         if (date !== null && !inRange(cellOf(context.options().first, date))) return false
         return change("selected", date, { reason: "item-press", event })
       },
+      // A second press on the selected day clears it.
+      toggle: (date: string, event?: Event) =>
+        change("selected", context.store.get().selected === date ? null : date, { reason: "item-press", event }),
     }
   },
   slots: (slot) => ({
@@ -70,11 +74,11 @@ const calendar = definePrimitive({
           if (api.grid.keydown(event)) return true
           if (event.key !== "Enter" && event.key !== " ") return false
           const active = store.get().active
-          if (active) api.select(api.dateAt(active), event)
+          if (active) api.toggle(api.dateAt(active), event)
           return true
         },
         pointerdown: (event, { api, props }) => api.grid.focus(props, { reason: "item-press", event }),
-        click: (event, { api, props }) => api.select(api.dateAt(props), event),
+        click: (event, { api, props }) => api.toggle(api.dateAt(props), event),
       },
       bind: (el, { api, props }) => api.grid.bind(el, props),
     }),
@@ -93,6 +97,7 @@ const weekdays = ["一", "二", "三", "四", "五", "六", "日"]
 
 export function ActivityCalendar({
   label,
+  unit,
   from,
   to,
   values,
@@ -101,6 +106,7 @@ export function ActivityCalendar({
   onSelectedChange,
 }: {
   label: string
+  unit: "ms" | "count"
   from: string
   to: string
   values: Map<string, Cell>
@@ -112,10 +118,12 @@ export function ActivityCalendar({
   const weeks = Math.ceil((weekday(from) + days.length) / 7)
   const positive = [...values.values()].filter((c) => c.state === "observed" && c.value > 0).map((c) => c.value)
   const level = scaleQuantile<string>().domain(positive.length ? positive : [1]).range(levels)
-  const months = days.filter((d) => d.endsWith("-01") || d === from)
+  // The first partial month is named only when it has room before the next month's label.
+  const months = days.filter((d) => d.endsWith("-01") || (d === from && cellOf(from, addDays(from.slice(0, 8) + "01", 40).slice(0, 8) + "01").col >= 3))
+  const swatch = "inline-block size-3 rounded-[2px] align-[-2px]"
   return (
-    <div className="overflow-x-auto">
-      <div className="relative ml-6 h-4 text-[10px] text-stone-500" style={{ width: weeks * 14 }}>
+    <div>
+      <div className="relative h-4 text-[10px] text-stone-500" style={{ width: weeks * 14, marginLeft: gutter }}>
         {months.map((d) => (
           <span key={d} className="absolute" style={{ left: cellOf(from, d).col * 14 }}>
             {Number(d.slice(5, 7))}月
@@ -123,8 +131,8 @@ export function ActivityCalendar({
         ))}
       </div>
       <div className="flex">
-        <div className="mr-1 grid w-5 grid-rows-7 gap-[2px] text-[10px] leading-3 text-stone-500">
-          {weekdays.map((w, i) => <span key={w} className={i % 2 ? "" : "invisible"}>{w}</span>)}
+        <div className="grid flex-none grid-rows-7 gap-[2px] pr-2 text-right text-[10px] leading-3 text-stone-500" style={{ width: gutter }}>
+          {weekdays.map((w, i) => <span key={w} className={i % 2 ? "" : "invisible"}>周{w}</span>)}
         </div>
         <parts.Root
           aria-label={label}
@@ -153,13 +161,24 @@ export function ActivityCalendar({
                     col={col}
                     title={describe(cell)}
                     aria-label={describe(cell)}
-                    className={`size-3 rounded-[2px] outline-offset-1 focus-visible:outline-2 focus-visible:outline-stone-900 data-selected:outline-2 data-selected:outline-amber-500 ${fill}`}
+                    className={`size-3 cursor-pointer rounded-[2px] outline-offset-1 hover:outline hover:outline-stone-400 focus-visible:outline-2 focus-visible:outline-stone-900 data-selected:outline-2 data-selected:outline-amber-500 ${fill}`}
                   />
                 )
               })}
             </parts.Row>
           ))}
         </parts.Root>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-stone-500" style={{ marginLeft: gutter }}>
+        <span><i className={`${swatch} bg-hatch`} /> 未采集</span>
+        <span><i className={`${swatch} bg-hatch clue`} /> 这项未采集，当天有别的记录</span>
+        <span><i className={`${swatch} bg-stone-200`} /> 采了，为 0</span>
+        {positive.length > 0 && (
+          <span>
+            少 {levels.map((l) => <i key={l} className={`${swatch} mr-0.5 ${l}`} />)} 多
+            （{formatValue(Math.min(...positive), unit)}–{formatValue(Math.max(...positive), unit)}）
+          </span>
+        )}
       </div>
     </div>
   )

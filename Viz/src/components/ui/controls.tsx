@@ -28,10 +28,12 @@ export function Choice<T extends string>({
   )
 }
 
-export function Pressable({ label, pressed, onChange }: { label: string; pressed: boolean; onChange: (pressed: boolean) => void }) {
+export function Pressable({ label, title, pressed, onChange }: {
+  label: string; title?: string; pressed: boolean; onChange: (pressed: boolean) => void
+}) {
   return (
-    <Toggle pressed={pressed} onPressedChange={onChange}
-      className="rounded-md border border-stone-200 px-2.5 py-1 text-sm text-stone-500 data-pressed:border-stone-800 data-pressed:text-stone-950">
+    <Toggle pressed={pressed} onPressedChange={onChange} title={title}
+      className="rounded-md border border-dashed border-stone-300 px-2.5 py-1 text-sm text-stone-400 data-pressed:border-solid data-pressed:border-stone-900 data-pressed:bg-stone-900 data-pressed:text-white">
       {label}
     </Toggle>
   )
