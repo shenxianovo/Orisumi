@@ -1,6 +1,6 @@
 ---
 title: 可视化页面
-description: 本机网页，把 overview 画成年历、每天的活跃与 idle 和统计。
+description: 本机网页，用 overview 和 events 画年历、每天的活跃与 idle、作息和排行。
 ---
 
 ```sh
@@ -8,7 +8,9 @@ orisumi-dev dev viz install
 orisumi-dev dev viz
 ```
 
-打开 [127.0.0.1:3021](http://127.0.0.1:3021)。页面在 `Viz/`，数据只来自 CLI：开发服务器里的 `/api/<命令>` 用子进程跑 `orisumi`，原样转发输出，页面不读存储，也不从原始表重算。缺的数字加到读取层，不在页面里算。
+打开 [127.0.0.1:3021](http://127.0.0.1:3021)。页面在 `Viz/`，数据只来自 CLI：开发服务器里的 `/api/<命令>` 用子进程跑 `orisumi`，原样转发输出。
+
+页面和 Agent 一样是读的人：对 CLI 给出的记录做分组、相加、排行，不读存储，也不自己解读原始表。一条记录的含义不对（时间、归属、状态）就改读取层；想看一个新的数，先看能不能由现有记录算出来。
 
 | 环境变量 | 作用 |
 | --- | --- |
@@ -19,6 +21,7 @@ orisumi-dev dev viz
 - **只接受本机页面的请求**：检查 `Host`、`Origin` 和 `Sec-Fetch-Site`。页面能读到全部个人数据，别的网站或指向本机的域名不能借浏览器来读。
 - **结果按参数缓存**：全期 `overview` 要 4–5 秒，页面上的「刷新」清空缓存。
 - **年历分三种格子**：斜线是这项还没采集（桌面数据按天看有没有采集，其他来源从全期清单里这些表最早的业务时间起算）；斜线带点是这项没采集但那天有别的记录；灰色是采了、为 0。
+- **作息和排行来自 `events`**：一次读完这段时间的 `presence`、`attention`、`visit`，页面边读边按设备累加，不留整份输出（一年约 130 MB）。作息热力图把几台设备同时活跃的时间只算一次；应用排行默认不算远控客户端里的时间（被控那台也记了一份），可以打开；网站按域名计访问次数。
 - **idle 不藏**：活跃实色在前，idle 浅色在后并按 [`while`](./day.mdx#presence) 分色。折叠只截超过 2 小时的纯空闲，有伴随事实的 idle 始终画全。idle 只按设备画，不跨设备相加。
 
-UI SDK（`@ui-sdk/react`、`@ui-sdk/core`）是 beta，锁定确切版本；控件的导入集中在 `Viz/src/components/ui/`。年历是一个 primitive（`Viz/src/calendar.tsx`），选中日期和 `select` 动作经 `createAgent` 开放给 Agent，浏览器支持 WebMCP 时注册为工具。
+取数和缓存用 TanStack Query，网址里的视图（`range`、`metric`、`day`）用 TanStack Router 校验。UI SDK（`@ui-sdk/react`、`@ui-sdk/core`）是 beta，锁定确切版本；控件的导入集中在 `Viz/src/components/ui/`。年历是一个 primitive（`Viz/src/calendar.tsx`），选中日期和 `select` 动作经 `createAgent` 开放给 Agent，浏览器支持 WebMCP 时注册为工具。
