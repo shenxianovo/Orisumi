@@ -143,7 +143,7 @@ try
                 r.WriteEvent("event", now, Fields(("session", "c"), ("uuid", uuid), ("row_type", "user"), ("block_type", "text"), ("entrypoint", "cli"),
                     ("content", JsonSerializer.Serialize(new { text })), ("created_at", now), ("is_sidechain", 0)));
             return r.WriteEvent("event", now, Fields(("session", "c"), ("uuid", "1"), ("row_type", "user"),
-                ("prompt_source", "human"), ("cwd", "/c"), ("git_branch", "main"), ("created_at", now), ("is_sidechain", 0)));
+                ("block_type", "text"), ("prompt_source", "human"), ("cwd", "/c"), ("git_branch", "main"), ("created_at", now), ("is_sidechain", 0)));
         });
     using (var codex = Writer(CodexSchema.Schema))
         codex.Run(r =>
@@ -237,7 +237,7 @@ try
         Equal(focused, attention.Single(a => At(a, "start") <= from + at && At(a, "end") > from + at)
             .GetProperty("tab").ValueKind == JsonValueKind.Object, $"focus at {at}");
     var visit = Rows(localDevice, "visits").Single();
-    Check(Text(visit, "title") == "Latest" && Text(visit, "transition") == "typed", "local visit with latest page title");
+    Check(Text(visit, "title") == "Old" && !visit.TryGetProperty("title_observed_at", out _) && Text(visit, "transition") == "typed", "local visit keeps page title at observation");
     var download = Rows(localDevice, "downloads").Single();
     Check(Text(download, "url") == "redirect" && Text(download, "state") == "complete" && Text(download, "path") == "/tmp/file",
         "erased download retains its final metadata");
@@ -295,6 +295,8 @@ try
             .SequenceEqual(messages.Where(m => Text(m, "device") == Text(device, "device")).Select(m => Text(m, "ref"))),
             "events/said same messages per device");
     }
+    var visitData = events.Single(e => Text(e, "kind") == "visit").GetProperty("data");
+    Check(Text(visitData, "title") == "Old" && !visitData.TryGetProperty("title_observed_at", out _), "same-time page title");
     var localEvents = events.Where(e => Text(e, "device") == deviceKey).ToArray();
     Check(localEvents.Where(e => Text(e, "kind") == "presence").All(e =>
         e.TryGetProperty("ref", out _) == (Text(e, "summary") != "unobserved")), "only observed presence has a ref");
@@ -485,6 +487,15 @@ try
             return RSet(r, "download", downloadKey, ("started_at", rFrom + 1), ("state", "in_progress"));
         });
 
+    rNow = regDay.To + 1;
+    using (var laterPage = RegWriter(BrowserSchema.Schema))
+    {
+        laterPage.Run(r => RSet(r, "page", "other", ("browser", "chrome"), ("profile_id", "p2"),
+            ("url", "https://cross.test"), ("title", "First")));
+        rNow++;
+        laterPage.Run(r => RSet(r, "page", "other", ("title", "Later")));
+    }
+
     // P1-11 & P2 Agents: cross-stream Claude/Codex prompt dedup, empty custom_title fallback,
     // Antigravity deleted conversation lineage + malformed workspace_uris + next-day sparse step revision.
     rNow = rFrom;
@@ -493,12 +504,12 @@ try
         {
             RSet(r, "session", "cs", ("ai_title", "AI Fallback"), ("custom_title", ""));
             return r.WriteEvent("event", rNow, Fields(("session", "cs"), ("uuid", "u1"), ("row_type", "user"),
-                ("prompt_source", "human"), ("created_at", rNow), ("is_sidechain", 0)));
+                ("block_type", "text"), ("prompt_source", "human"), ("created_at", rNow), ("is_sidechain", 0)));
         });
     File.Delete(regStore.SegmentPointerFile("facts", "claude"));
     using (var c2 = RegWriter(ClaudeSchema.Schema))
         c2.Run(r => r.WriteEvent("event", rNow, Fields(("session", "cs"), ("uuid", "u1"), ("row_type", "user"),
-            ("prompt_source", "human"), ("created_at", rNow), ("is_sidechain", 0))));
+            ("block_type", "text"), ("prompt_source", "human"), ("created_at", rNow), ("is_sidechain", 0))));
     using (var cx1 = RegWriter(CodexSchema.Schema))
         cx1.Run(r => r.WriteEvent("item", rNow, Fields(("thread", "tx"), ("kind", "item"), ("item_id", "m1"),
             ("item_type", "UserMessage"), ("completed_at", rNow))));
@@ -545,8 +556,10 @@ try
         var visits = Rows(dev, "visits");
         Equal(6, visits.Length, "backfilled visits deduplicate by profile and visit ID, preserving visits without IDs");
         Check(visits.All(v => Text(v, "transition") != "typed"), "replayed visit cannot replace the first observation");
-        Equal("Cross Stream Title", Text(visits.Single(v => Text(v, "transition") == "reload"), "title"), "older stream visit resolves device-wide title");
-        Equal(1, visits.Count(v => Text(v, "title") == null), "same visit ID in a different profile stays separate");
+        Equal("Old", Text(visits.Single(v => Text(v, "transition") == "reload"), "title"), "replay cannot change the original title");
+        var delayed = visits.Single(v => Text(v, "profile_id") == "p2");
+        Check(Text(delayed, "title") == "First" && At(delayed, "title_observed_at") == regDay.To + 1,
+            "first later title in the same profile, even outside the day");
         var downloads = Rows(dev, "downloads");
         Equal(6, downloads.Length, "backfilled downloads deduplicate by key and start");
         Check(Text(downloads.Single(x => Text(x, "url") == "second"), "ref") != Text(downloads.Single(x => Text(x, "url") == "first"), "ref"),
@@ -588,6 +601,9 @@ try
 
     string[] regDates = ["--from", "2026-06-14", "--to", "2026-06-15", "--time-zone", "UTC"];
     var regEvents = await Lines(regStore, ["events", .. regDates]);
+    var fallback = regEvents.Single(e => Text(e, "kind") == "visit" && Text(e.GetProperty("data"), "profile_id") == "p2");
+    Check(Text(fallback, "summary") == "First" && At(fallback.GetProperty("data"), "title_observed_at") == regDay.To + 1,
+        "visit title is independent of --to");
     Check(!regEvents.Any(e => Text(e, "kind") is "key_press" or "mouse_press" or "process"), "desktop input opt-in");
     var presses = await Lines(regStore, ["events", .. regDates, "--kind", "key_press", "--kind", "mouse_press"]);
     Check(presses.Length == 2 && presses.All(e => At(e, "at") == rFrom + 150) &&
@@ -681,6 +697,46 @@ try
     Check(unavailable.TryGetProperty("ref", out var outage) &&
         Text((await Lines(gapStore, "show", outage.GetString()!)).Single(), "kind") == "channel",
         "unknown presence points to the channel outage");
+
+    var pageStore = new Store(Path.Combine(temp.FullName, "page-gap"));
+    var pageTime = DateTimeOffset.Parse("2026-01-15T00:00:00Z").ToUnixTimeMilliseconds();
+    string pageStream;
+    using (var writer = new SegmentStreamWriter(pageStore.Root, BrowserSchema.Schema, "fixture", clockUtcMs: () => pageTime))
+    {
+        pageStream = writer.StreamId;
+        void Page(string title) => writer.Run(r => r.WriteState("page", "chrome/a/url", "set", pageTime, null,
+            Fields(("browser", "chrome"), ("profile_id", "a"), ("url", "url"), ("title", title))));
+        Page("Old");
+        writer.Run(r => r.WriteState("bookmark", "b", "set", pageTime, null, Fields(("node_kind", "bookmark"), ("title", "deleted"))));
+        pageTime += 31 * 86_400_000L;
+        Page("Missing");
+        writer.Run(r => r.WriteState("bookmark", "b", "gone", pageTime, null));
+        pageTime += 28 * 86_400_000L;
+        writer.Run(r => r.WriteEvent("visit", pageTime, Fields(("browser", "chrome"), ("profile_id", "a"),
+            ("visit_id", "v"), ("url", "url"), ("visited_at", pageTime), ("is_local", 1))));
+        writer.Run(r => r.WriteState("bookmark", "b", "set", pageTime, null,
+            Fields(("node_kind", "bookmark"), ("added_at", pageTime), ("url", "new"))));
+        pageTime++;
+        writer.Run(r => r.WriteState("page", "chrome/a/url", "set", pageTime, null, Fields(("title", "New"))));
+    }
+    var pageSegs = pageStore.LatestSegments("facts", "browser", pageStream);
+    Equal(3, pageSegs.Count, "three browser segments");
+    Store.SetReadOnly(pageSegs[1].Path, false);
+    File.Delete(pageSegs[1].Path);
+    var addedAfterGap = (await Lines(pageStore, "events", "--kind", "bookmark_added", "--time-zone", "UTC",
+        "--from", "2026-03-15", "--to", "2026-03-15")).Single();
+    Check(Text(addedAfterGap.GetProperty("data"), "title") == null, "BookmarkTitleAfterGap");
+    var afterGap = (await Lines(pageStore, "events", "--kind", "visit", "--time-zone", "UTC",
+        "--from", "2026-03-15", "--to", "2026-03-15")).Single().GetProperty("data");
+    using var pageOut = new StringWriter();
+    Equal(0, await Commands.Create(null, pageOut).Parse(["day", "--store", pageStore.Root, "--date", "2026-03-15", "--time-zone", "UTC"])
+        .InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }), "post-gap visits");
+    using (var pageDoc = JsonDocument.Parse(pageOut.ToString()))
+    {
+        var visitAfterGap = Rows(Rows(pageDoc.RootElement, "devices").Single(), "visits").Single();
+        foreach (var row in new[] { afterGap, visitAfterGap })
+            Check(Text(row, "title") == "New" && At(row, "title_observed_at") == pageTime, "PageTitleAfterGap");
+    }
 
     // An afk outage that recovered in an earlier segment must not own the unknown span of a later missing segment.
     var recoverStore = new Store(Path.Combine(temp.FullName, "recover-store"));

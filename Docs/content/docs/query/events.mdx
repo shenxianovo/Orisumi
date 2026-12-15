@@ -13,7 +13,7 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 
 | 字段 | 含义 |
 | --- | --- |
-| `at` / `end` | 时刻；时段才有 `end`，截到查询范围 |
+| `at` / `end` | 时刻。时段截到查询范围，工具调用保留实际结束时间（如有） |
 | `device` / `device_name` | 设备键、主机名 |
 | `source` / `kind` | 来源和条目类型，见下 |
 | `summary` | 一行摘要，最多 200 字 |
@@ -26,9 +26,10 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 | 来源 | `kind` | 口径 |
 | --- | --- | --- |
 | macOS、Windows | `presence`、`attention` | 同 [`day`](./day.mdx) 的同名列表，但跨零点不切开；没有系统采集器的设备不列 |
-| 浏览器 | `visit`、`download` | 同 `day` |
+| 浏览器 | `visit`、`download` | 同 [`day`](./day.mdx#visits)，访问用后补标题时附 `data.title_observed_at` |
 | 浏览器 | `bookmark_added`、`bookmark_used` | 书签的添加时刻、最近使用时刻 |
 | Claude、Codex、Antigravity | `message` | 同 `said --replies`：人说的话和助手的回复，不含子 Agent。`data` 里没有全文，用 `said --around <ref>` 取 |
+| Claude、Codex、Antigravity | `tool` | 每次[工具调用](#工具调用)一条，含派发任务和子 Agent |
 | Claude、Codex、Antigravity | `session` | 同 `day.agent_sessions`，按天分开 |
 | VRChat | `launch`、`room`、`player` | 启动、房间、同场玩家的时段，口径同 [`day.vrchat`](./day.mdx#vrchat)，但跨零点不切开；`data.end_ref` 指向结束的那一行 |
 | VRChat | 事件种类，如 `screenshot`、`video`、`notification`、`avatar_changed` | 每条一个时刻；`data.content` 是采集到的明细，`data.world_name` 是当时所在的世界。进出房间和玩家进出已并进上面的时段，不单独列 |
@@ -38,8 +39,20 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 
 按键和点击（`key_press`、`mouse_press`）默认不列，用 `--kind` 点名才列，每次一条。
 
+## 工具调用
+
+同一设备上，调用 ID 或原始条目相同的副本只列一次，包括子线程、跨会话和跨流的复制。先取最早的业务时间，再按 `at` 筛选。所有副本都缺业务时间时，取首次观测时间。
+
+`data.tool` 是工具名，`data.session` 是发起调用的会话 ID。命令（`data.command`）或参数（`data.arguments`）只显示前 200 字，原行用 `show <ref>` 查。
+
+| 来源 | 调用与时间 |
+| --- | --- |
+| Codex | `item.item_type` 为 `CommandExecution`、`FileChange`、`McpToolCall`、`WebSearch`、`Sleep`、`ImageGeneration`、`ImageView` 或 `CollabAgentToolCall`。按 `call_id` 或 `item_id` 去重。业务时间依次取 `started_at`、`recorded_at`、`completed_at`，同一时刻优先取有结束时间的行。有记录时附 `end` 和 `data.exit_code` |
+| Claude | 助手消息的每个 `tool_use` 块取 `created_at`。有压缩原行时展开全部块，`data.index` 是块序号（从 0 起）。同一调用同时出现在主线和支链且时间相同时优先取主线。`end` 取同会话、同分支、同 `tool_use_id` 的 `tool_result` 时间，沿 `parent_uuid` 无法回溯到调用时省略 |
+| Antigravity | 各流分别折叠 `step` 的修订，按会话、步骤号和调用序号（`data.index`，从 0 起）合并 `tool_calls_json`。时间取步骤的 `created_at`。`ref` 指向记录工具调用的行，参数取自该行的压缩原文，只有工具名时省略参数 |
+
 ## 筛选
 
 - `--source`、`--kind` 可重复。只选桌面来源时仍读 Chrome 标签、本机伴随事实和其他设备的在场状态，只输出选中来源的条目。
-- `--match` 不区分大小写地找子串，范围是 `summary`、`data` 里的所有文字，以及消息全文。
+- `--match` 不区分大小写地找子串，范围是 `summary`、`data` 里的所有文字，以及未截断的消息、命令和工具参数。
 - 不同来源可能有同名的 `kind`，例如 `sync` 的 `session` 表和 Agent 的 `session`，需要时加 `--source` 区分。

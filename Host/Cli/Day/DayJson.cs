@@ -106,6 +106,7 @@ internal static class DayJson
                 json.WriteString("profile_id", visit.Profile);
                 json.WriteString("url", visit.Url);
                 json.WriteString("title", visit.Title);
+                if (visit.TitleObservedAt is long observed) Time("title_observed_at", observed);
                 json.WriteString("transition", visit.Transition);
             });
             Array("downloads", device.Downloads.OrderBy(download => download.Start), download =>

@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
@@ -6,7 +7,7 @@ namespace Orisumi.Cli.Day;
 
 internal sealed record DayTab(string? Url, string? Title);
 internal sealed record DayBrowserFocus(long FocusedAt, DayTab? Tab, FactStamp Stamp);
-internal sealed record DayVisit(long At, string? Url, string? Title, string? Transition, string Browser, string Profile, FactRef Ref);
+internal sealed record DayVisit(long At, string? Url, string? Title, string? Transition, string Browser, string Profile, FactRef Ref, long? TitleObservedAt);
 internal sealed record DayDownload(long Start, string? Url, string? Path, string? State, FactRef Ref);
 
 internal static class DayBrowser
@@ -44,42 +45,82 @@ internal static class DayBrowser
             ReadBookmarks(source, groups, days);
     }
 
+    private static IEnumerable<string[]> ContiguousSegments(string[] paths)
+    {
+        var start = 0;
+        for (var i = 1; i < paths.Length; i++)
+        {
+            if (SegmentNumber(paths[i]) == SegmentNumber(paths[i - 1]) + 1) continue;
+            yield return paths[start..i];
+            start = i;
+        }
+        yield return start == 0 ? paths : paths[start..];
+    }
+
+    private readonly record struct Page(string? Browser, string? Profile, string? Url);
+    private readonly record struct TitleChange(long At, long Seq, string? Title, long Through = long.MaxValue) : IComparable<TitleChange>
+    {
+        public int CompareTo(TitleChange other) => (At, Seq).CompareTo((other.At, other.Seq));
+    }
+
+    private static Dictionary<Page, List<TitleChange>> ReadTitles(FactStream[] groups)
+    {
+        var history = new Dictionary<Page, List<TitleChange>>();
+        foreach (var stream in groups)
+        foreach (var paths in ContiguousSegments(stream.Paths))
+        {
+            // A gap ends this stream's evidence, without clearing titles observed by another stream.
+            var through = long.MaxValue;
+            if (paths[^1] != stream.Paths[^1])
+            {
+                using var db = SegmentDb.Open(paths[^1]);
+                using var cmd = db.CreateCommand();
+                through = (long)cmd.Scalar("""
+                    SELECT coalesce(observed_time_max, (SELECT max(at) FROM visit), created_at) FROM _segment
+                    """)!;
+            }
+            var pages = new Dictionary<string, Page>();
+            foreach (var r in SegmentRows.Read(paths, "SELECT key,browser,profile_id,url,title,unknown,op,at,seq FROM page ORDER BY seq"))
+            {
+                var key = r.GetString(0);
+                var op = r.GetString(6);
+                if (op == "carry" && pages.ContainsKey(key)) continue;
+                // Page identity is also in the key when the first row after a gap only patches the title.
+                if (!pages.TryGetValue(key, out var prev) && r.IsDBNull(3) && key.Split('/', 3) is [var browser, var profile, var url])
+                    prev = new(browser, profile, url);
+                var unknown = SegmentDb.Names(r.Text(5));
+                var page = new Page(unknown.Contains("browser") ? null : r.Text(1) ?? prev.Browser,
+                    unknown.Contains("profile_id") ? null : r.Text(2) ?? prev.Profile,
+                    unknown.Contains("url") ? null : r.Text(3) ?? prev.Url);
+                if (op == "gone") pages.Remove(key);
+                else pages[key] = page;
+                if (op != "gone" && r.IsDBNull(4) && !unknown.Contains("title")) continue;
+                if (!history.TryGetValue(page, out var changes)) history.Add(page, changes = []);
+                changes.Add(new(r.GetInt64(7), r.GetInt64(8), op == "gone" ? null : r.Text(4), through));
+            }
+        }
+        foreach (var changes in history.Values)
+            if (changes.Count > 1) changes.Sort();
+        return history;
+    }
+
     private static void ReadVisits(string source, FactStream[] groups, DeviceDays days)
     {
         var day = days.Range;
-        // Build device-wide page title index across all browser streams so visits on older streams see later titles.
-        var pageTitles = new Dictionary<(string? Browser, string? Profile, string? Url), (long At, long Seq, string? Title)>();
-        foreach (var paths in groups.Select(stream => stream.Paths))
+        var titles = ReadTitles(groups);
+        (string? Title, long? ObservedAt) TitleAt(Page page, long observed)
         {
-            var pages = new Dictionary<string, (string? Browser, string? Profile, string? Url, string? Title, long At, long Seq)>();
-            long? prevSegNo = null;
-            foreach (var path in paths)
-            {
-                var segNo = SegmentNumber(path);
-                var contiguous = prevSegNo == null || segNo == prevSegNo.Value + 1;
-                prevSegNo = segNo;
-                var prior = contiguous ? pages.Keys.ToHashSet(StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
-                foreach (var r in SegmentRows.Read([path], "SELECT key,browser,profile_id,url,title,unknown,op,at,seq FROM page ORDER BY seq"))
-                {
-                    var key = r.GetString(0);
-                    var op = r.GetString(6);
-                    if (op == "carry" && prior.Contains(key)) continue;
-                    if (op == "gone") { pages.Remove(key); continue; }
-                    var prev = pages.GetValueOrDefault(key);
-                    var unknown = SegmentDb.Names(r.Text(5));
-                    var browser = unknown.Contains("browser") ? null : r.Text(1) ?? prev.Browser;
-                    var profile = unknown.Contains("profile_id") ? null : r.Text(2) ?? prev.Profile;
-                    var url = unknown.Contains("url") ? null : r.Text(3) ?? prev.Url;
-                    var title = unknown.Contains("title") ? null : r.Text(4) ?? prev.Title;
-                    pages[key] = (browser, profile, url, title, r.GetInt64(7), r.GetInt64(8));
-                }
-            }
-            foreach (var p in pages.Values)
-            {
-                var k = (p.Browser, p.Profile, p.Url);
-                if (!pageTitles.TryGetValue(k, out var existing) || (p.At, p.Seq).CompareTo((existing.At, existing.Seq)) >= 0)
-                    pageTitles[k] = (p.At, p.Seq, p.Title);
-            }
+            if (!titles.TryGetValue(page, out var changes)) return default;
+            // The visit and its page can be written in either order within a single observation.
+            var index = changes.BinarySearch(new(observed, long.MaxValue, null));
+            var next = index < 0 ? ~index : index + 1;
+            var current = next - 1;
+            while (current >= 0 && changes[current].Through < observed) current--;
+            var title = current < 0 ? null : changes[current].Title;
+            if (string.IsNullOrEmpty(title))
+                for (var i = next; i < changes.Count; i++)
+                    if (changes[i].Title is { Length: > 0 } later) return (later, changes[i].At);
+            return (title, null);
         }
 
         var visits = new Dictionary<(string Browser, string Profile, string Id), (long Observed, DayVisit Visit)>();
@@ -94,15 +135,15 @@ internal static class DayBrowser
                 var browser = r.GetString(0);
                 var profile = r.GetString(1);
                 var url = r.Text(3);
-                var title = pageTitles.GetValueOrDefault((browser, profile, url)).Title;
-                var visit = new DayVisit(r.GetInt64(4), url, title, r.Text(5), browser, profile, new(source, stream.Id, r.GetInt64(7)));
+                var observed = r.GetInt64(6);
+                var (title, titleAt) = TitleAt(new(browser, profile, url), observed);
+                var visit = new DayVisit(r.GetInt64(4), url, title, r.Text(5), browser, profile, new(source, stream.Id, r.GetInt64(7)), titleAt);
                 if (r.Text(2) is not { Length: > 0 } id)
                 {
-                    Add(r.GetInt64(6), visit);
+                    Add(observed, visit);
                     continue;
                 }
                 var key = (browser, profile, id);
-                var observed = r.GetInt64(6);
                 if (!visits.TryGetValue(key, out var existing) || observed < existing.Observed)
                     visits[key] = (observed, visit);
             }
@@ -111,13 +152,19 @@ internal static class DayBrowser
 
         void Add(long observed, DayVisit visit)
         {
-            if (days.Events is not { } events) days.At(visit.At).Visits.Add(visit);
-            else events.Add(source, "visit", visit.At, visit.Title is { Length: > 0 } ? visit.Title : visit.Url,
-                new(observed, visit.Ref), new()
-                {
-                    ["browser"] = visit.Browser, ["profile_id"] = visit.Profile, ["url"] = visit.Url,
-                    ["title"] = visit.Title, ["transition"] = visit.Transition
-                });
+            if (days.Events is not { } events)
+            {
+                days.At(visit.At).Visits.Add(visit);
+                return;
+            }
+            var data = new JsonObject
+            {
+                ["browser"] = visit.Browser, ["profile_id"] = visit.Profile, ["url"] = visit.Url,
+                ["title"] = visit.Title, ["transition"] = visit.Transition
+            };
+            if (visit.TitleObservedAt is long at) data["title_observed_at"] = day.Format(at);
+            events.Add(source, "visit", visit.At, visit.Title is { Length: > 0 } ? visit.Title : visit.Url,
+                new(observed, visit.Ref), data);
         }
     }
 
@@ -130,39 +177,42 @@ internal static class DayBrowser
         foreach (var stream in groups)
         {
             var seen = new HashSet<(string Key, string Kind, long Time)>();
-            var nodes = new Dictionary<string, Bookmark>(StringComparer.Ordinal);
-            foreach (var r in SegmentRows.Read(stream.Paths, """
-                SELECT key,node_kind,added_at,last_used_at,op,url,title,unknown,at,seq FROM bookmark ORDER BY seq
-                """))
+            foreach (var paths in ContiguousSegments(stream.Paths))
             {
-                var key = r.GetString(0);
-                var op = r.GetString(4);
-                if (op == "gone") { nodes.Remove(key); continue; }
-                var prev = nodes.GetValueOrDefault(key);
-                var unknown = SegmentDb.Names(r.Text(7));
-                var node = nodes[key] = new(
-                    unknown.Contains("node_kind") ? null : r.Text(1) ?? prev?.Kind,
-                    unknown.Contains("url") ? null : r.Text(5) ?? prev?.Url,
-                    unknown.Contains("title") ? null : r.Text(6) ?? prev?.Title);
-                if (op == "carry" || node.Kind != "bookmark") continue;
-                Keep("bookmark_added", r.Number(2));
-                Keep("bookmark_used", r.Number(3));
-
-                void Keep(string kind, long? time)
+                var nodes = new Dictionary<string, Bookmark>(StringComparer.Ordinal);
+                foreach (var r in SegmentRows.Read(paths, """
+                    SELECT key,node_kind,added_at,last_used_at,op,url,title,unknown,at,seq FROM bookmark ORDER BY seq
+                    """))
                 {
-                    if (time is not long at || !days.Range.Contains(at)) return;
-                    if (events == null)
+                    var key = r.GetString(0);
+                    var op = r.GetString(4);
+                    if (op == "gone") { nodes.Remove(key); continue; }
+                    var prev = nodes.GetValueOrDefault(key);
+                    var unknown = SegmentDb.Names(r.Text(7));
+                    var node = nodes[key] = new(
+                        unknown.Contains("node_kind") ? null : r.Text(1) ?? prev?.Kind,
+                        unknown.Contains("url") ? null : r.Text(5) ?? prev?.Url,
+                        unknown.Contains("title") ? null : r.Text(6) ?? prev?.Title);
+                    if (op == "carry" || node.Kind != "bookmark") continue;
+                    Keep("bookmark_added", r.Number(2));
+                    Keep("bookmark_used", r.Number(3));
+
+                    void Keep(string kind, long? time)
                     {
-                        var device = days.At(at);
-                        (kind == "bookmark_added" ? device.BookmarksAdded : device.BookmarksUsed).Add(key);
-                        return;
+                        if (time is not long at || !days.Range.Contains(at)) return;
+                        if (events == null)
+                        {
+                            var device = days.At(at);
+                            (kind == "bookmark_added" ? device.BookmarksAdded : device.BookmarksUsed).Add(key);
+                            return;
+                        }
+                        if (!events.Wants(kind)) return;
+                        var id = (key, kind, at);
+                        var observed = r.GetInt64(8);
+                        // Keep the first seq within a stream, then the earliest observation across streams.
+                        if (!seen.Add(id) || entries.TryGetValue(id, out var prior) && prior.Stamp.At <= observed) return;
+                        entries[id] = (node, new(observed, new(source, stream.Id, r.GetInt64(9))));
                     }
-                    if (!events.Wants(kind)) return;
-                    var id = (key, kind, at);
-                    var observed = r.GetInt64(8);
-                    // Keep the first seq within a stream, then the earliest observation across streams.
-                    if (!seen.Add(id) || entries.TryGetValue(id, out var prior) && prior.Stamp.At <= observed) return;
-                    entries[id] = (node, new(observed, new(source, stream.Id, r.GetInt64(9))));
                 }
             }
         }

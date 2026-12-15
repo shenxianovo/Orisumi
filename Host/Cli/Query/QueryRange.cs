@@ -10,16 +10,17 @@ internal record QueryRange(TimeZoneInfo Zone, long From, long To)
     internal static Option<string?> ToOption() => new("--to") { Description = "结束日期（含）或带时区偏移的 ISO 8601 时刻（不含），默认今天。" };
     internal static Option<string?> ZoneOption() => new("--time-zone") { Description = "查询所用的 IANA 时区，默认本机时区。" };
 
-    internal static QueryRange Parse(string? first, string? last, string? zoneId)
+    internal static QueryRange Parse(string? first, string? last, string? zoneId, bool defaultToToday = true)
     {
         var zone = ResolveZone(zoneId);
         var now = DateTimeOffset.UtcNow;
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
-        var from = Bound(first, false);
-        var to = Bound(last, true);
+        long? from = defaultToToday || first != null ? Bound(first, false) : null;
+        long? to = defaultToToday || last != null ? Bound(last, true) : null;
         // Compare the instants as written; rounding first can reorder two bounds within the same millisecond.
         if (from > to) throw new ArgumentException("--from 不能晚于 --to。");
-        return new(zone, Milliseconds(from), Math.Min(Milliseconds(to), now.ToUnixTimeMilliseconds()));
+        return new(zone, from.HasValue ? Milliseconds(from.Value) : long.MinValue,
+            to.HasValue ? Math.Min(Milliseconds(to.Value), now.ToUnixTimeMilliseconds()) : long.MaxValue);
 
         // UTC ticks since the Unix epoch.
         long Bound(string? value, bool upper)

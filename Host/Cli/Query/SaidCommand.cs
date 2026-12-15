@@ -1,5 +1,4 @@
 using System.CommandLine;
-using Orisumi.Cli.Day;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
@@ -18,7 +17,7 @@ internal static class SaidCommand
         var session = new Option<string?>("--session") { Description = "只读指定会话，子会话 ID 按根会话处理。" };
         var replies = new Option<bool>("--replies") { Description = "包含助手的可见回复。" };
         var agents = new Option<bool>("--agents") { Description = "包含派发的任务、自动化、子会话和 sidechain 里的输入。" };
-        var around = new Option<string?>("--around") { Description = "按原始行定位上下文，忽略日期范围。" };
+        var around = new Option<string?>("--around") { Description = "按原始行定位上下文。只限制显式给出的时间边界，锚点须在范围内。" };
         var context = new Option<int>("--context") { Description = "定位消息前后各取的条数。", DefaultValueFactory = _ => 10 };
         var command = new Command("said", "按时间读取对话消息，输出 JSON Lines。")
             { from, to, zone, sources, session, replies, agents, around, context };
@@ -29,8 +28,7 @@ internal static class SaidCommand
             if (count < 0 || value == null && result.GetResult(context) is { Implicit: false })
                 throw new ArgumentException("--context 需要 --around，且条数不能为负。");
             var anchor = value == null ? null : FactRef.Parse(value);
-            var range = value == null ? QueryRange.Parse(result.GetValue(from), result.GetValue(to), result.GetValue(zone)) :
-                DayRange.Create(null, result.GetValue(zone)) with { From = long.MinValue, To = long.MaxValue };
+            var range = QueryRange.Parse(result.GetValue(from), result.GetValue(to), result.GetValue(zone), defaultToToday: value == null);
             var location = new Store(result.GetValue(store) ?? Instance.DefaultRoot());
             var lines = Read(location, range, result.GetValue(sources) ?? [], result.GetValue(session),
                 result.GetValue(replies), result.GetValue(agents), anchor)
@@ -43,7 +41,7 @@ internal static class SaidCommand
                 var index = Array.FindIndex(rows, line => line.Message.Anchor);
                 if (index < 0)
                 {
-                    Console.Error.WriteLine($"找不到对应的消息：{value}");
+                    Console.Error.WriteLine($"在查询范围内找不到对应的消息：{value}");
                     return 1;
                 }
                 selected = rows[Math.Max(0, index - count)..(int)Math.Min(rows.Length, (long)index + count + 1)];

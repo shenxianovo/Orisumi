@@ -70,15 +70,10 @@ internal static class DayTurns
 
     private static void Antigravity(IReadOnlyList<FactStream> streams, DeviceDays days, AgentMetadata metadata)
     {
-        var steps = new Dictionary<(string Conversation, long Index), (AgentEvents.Step Step, string Stream)>();
-        foreach (var stream in streams)
-        foreach (var step in AgentEvents.AntigravitySteps(stream.Paths, long.MaxValue, includeContent: false))
-        {
-            var key = (step.Conversation, step.Index);
-            if (!steps.TryGetValue(key, out var prior) || prior.Stream == stream.Id ||
-                step.FirstObserved < prior.Step.FirstObserved) steps[key] = (step, stream.Id);
-        }
-        foreach (var conversation in steps.Values.GroupBy(s => s.Step.Conversation))
+        var steps = AgentEvents.FinalSteps(streams)
+            .GroupBy(s => (s.Step.Conversation, s.Step.Index))
+            .Select(group => group.MinBy(s => s.Step.FirstObserved));
+        foreach (var conversation in steps.GroupBy(s => s.Step.Conversation))
         {
             if (metadata.Root(conversation.Key) != conversation.Key) continue;
             var turn = new Turn(days);

@@ -20,7 +20,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `presence` | 在不在，见下 |
 | `attention` | 前台在看什么，见下 |
 | `agent_sessions` | 这天有事件的 Claude、Codex、Antigravity 会话 |
-| `visits` / `downloads` | 本机产生的网页访问（标题是读取时的最新标题）／这天开始的下载 |
+| `visits` / `downloads` | 本机产生的[网页访问](#visits)／这天开始的下载 |
 | `vrchat` | 这天的 VRChat 启动、房间和同场玩家，见下；没有就省略 |
 | `rows` | 没有专用读取器的来源（如 `sync`）和保留原始计数的表（如 `audio_session`）这天各时间字段的行数，见[来源读取器](./index.mdx#来源读取器) |
 
@@ -56,6 +56,10 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 双方同时活跃的部分在客户端计入 `summary.remote_ms`，从 `summary.active_ms` 扣除，多台重叠只扣一次。两台互相远控时，重叠部分只扣设备键按字典序排在前面的那台。前台段、应用和标题的统计不变。
 
+### visits
+
+`at` 是浏览器记录的访问时间。标题按采集器观测到访问的时刻（原始 `visit.at`），取同一设备、浏览器、配置和 URL 当时的 `page` 标题。缺段前的页面和书签标题不延续到缺段后。访问当时没有标题时，用之后首次观测到的非空标题，并用 `title_observed_at` 标出它的观测时间，可能晚于查询上界。
+
 ### agent_sessions
 
 | 字段 | 含义 |
@@ -63,7 +67,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `title` | Claude 取自定义标题，没有就取 AI 标题；Codex 取会话名；Antigravity 取会话摘要标题 |
 | `cwd` / `git_branch` | 这天最后一次记录的值；Codex 用会话创建时的值 |
 | `start` / `end` | 这天第一个和最后一个事件，中间可能空闲很久 |
-| `prompts` | 人输入的提示数，规则见[人说的话](./said.mdx#哪些算人说的) |
+| `prompts` | 同一范围内[默认 `said`](./said.mdx#哪些算人说的) 列出的输入条数 |
 | `subagents` | 并进来的子会话数：子 Agent 的事件计入根会话的起止，提示不计 |
 
 ### vrchat

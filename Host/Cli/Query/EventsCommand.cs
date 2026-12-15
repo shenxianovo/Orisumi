@@ -12,7 +12,7 @@ internal static class EventsCommand
         var zone = QueryRange.ZoneOption();
         var sources = new Option<string[]>("--source") { Arity = ArgumentArity.OneOrMore, Description = "只读指定来源，可重复。" };
         var kinds = new Option<string[]>("--kind") { Arity = ArgumentArity.OneOrMore, Description = "只列指定类型，可重复。按键和点击需明确指定。" };
-        var match = new Option<string?>("--match") { Description = "在摘要、明细字符串和消息全文中查找子串，忽略大小写。" };
+        var match = new Option<string?>("--match") { Description = "在摘要、明细字符串、消息全文和工具调用参数中查找子串，忽略大小写。" };
         var command = new Command("events", "跨设备、来源按时间列出活动，输出 JSON Lines。")
             { from, to, zone, sources, kinds, match };
         command.SetAction(result =>

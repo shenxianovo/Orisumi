@@ -51,7 +51,7 @@ internal sealed class EventSink(FactDevice device, string[] sources, string[] ki
         _ => false
     };
 
-    private static string Summary(string text)
+    internal static string Summary(string text)
     {
         var line = text.ReplaceLineEndings(" ");
         if (line.Length <= 200) return line;

@@ -156,6 +156,62 @@ try
     var replies = withReplies.Where(r => Str(r, "role") == "assistant").ToArray();
     Check(replies.Select(r => Str(r, "text")).Order().SequenceEqual(["answer", "planner", "reply"]) && replies.All(r => Str(r, "via") == null),
         "visible replies from all three sources");
+    var command = JsonSerializer.Serialize(new { command = new[] { "sh", "-c", new string('x', 210) + "派活" }, exit_code = 0 });
+    string commandRef = "";
+    using (var cx = Writer(CodexSchema.Schema))
+        cx.Run(r =>
+        {
+            var seq = r.WriteEvent("item", now, Fields(("thread", "exec"), ("item_type", "CommandExecution"),
+                ("item_id", "tool"), ("kind", "item_completed"), ("started_at", midnight), ("completed_at", midnight + 6), ("content", command)));
+            commandRef = $"codex/{cx.StreamId}/{seq}";
+            const string search = """{"query":"original","queries":["expanded"]}""";
+            Item(r, "search", "exec", "WebSearch", midnight + 57, search);
+            r.WriteEvent("item", now, Fields(("thread", "exec"), ("item_type", "WebSearch"), ("item_id", "search"),
+                ("kind", "web_search_call"), ("recorded_at", midnight + 8), ("content", search)));
+            return Item(r, "image", "exec", "ImageGeneration", midnight + 59, """{"revised_prompt":"red umbrella"}""");
+        });
+    using (var claude = Writer(ClaudeSchema.Schema))
+        claude.Run(r =>
+        {
+            long Tool(string role, string type, int ms, string? content) => r.WriteEvent("event", now, Fields(
+                ("session", "claude-root"), ("uuid", type), ("created_at", midnight + ms), ("row_type", role),
+                ("block_type", type), ("tool_use_id", "use"), ("parent_uuid", role == "user" ? "tool_use" : ""),
+                ("is_sidechain", 1), ("content", content)));
+            Tool("assistant", "tool_use", 1, """{"name":"Bash","input":{"command":"echo ok"}}""");
+            return Tool("user", "tool_result", 5, null);
+        });
+    using (var ag = Writer(AntigravitySchema.Schema))
+        ag.Run(r =>
+        {
+            Set(r, "step", "ag/3", ("step_type", "PLANNER_RESPONSE"), ("created_at", midnight + 2),
+                ("tool_calls_json", """[{"name":"read_file"},{"name":"read_file"}]"""),
+                ("raw_zstd", Raw("""{"tool_calls":[{"name":"read_file","args":{"Path":"文件"}},{"name":"read_file","args":{"Path":"b"}}]}""")));
+            return Set(r, "step", "ag/3", ("status", "DONE"));
+        });
+    var tools = (await Run(0, ["events", .. dates])).Where(e => Str(e, "kind") == "tool").ToArray();
+    Check(tools.Select(e => Str(e.GetProperty("data"), "tool")).SequenceEqual(["CommandExecution", "Bash", "read_file", "read_file", "WebSearch", "ImageGeneration"]),
+        "default tool calls include delegated sessions, sidechains and repeated tools in a revised step");
+    Check(Str(tools[4], "summary")!.Contains("original") && Str(tools[4], "summary")!.Contains("expanded") &&
+        Str(tools[5], "summary")!.Contains("red umbrella"), "search query, expanded queries and revised image prompt");
+    var dispatch = (await Run(0, ["events", .. dates, "--kind", "tool", "--match", "派活"])).Single();
+    var data = dispatch.GetProperty("data");
+    Check(Str(dispatch, "ref") == commandRef && Str(dispatch, "at") == "2026-07-01T00:00:00+09:00" &&
+        Str(dispatch, "end") == "2026-07-01T00:00:00.006+09:00" && data.GetProperty("exit_code").GetInt32() == 0 &&
+        Str(data, "session") == "exec" && Str(data, "command")!.StartsWith("sh -c ") && !dispatch.GetRawText().Contains("派活"),
+        "search full decoded command, expose preview and execution times");
+    Check(Str(tools[1], "end") == "2026-07-01T00:00:00.005+09:00" && Str(tools[1], "summary")!.Contains("echo ok"),
+        "Claude result closes a call");
+    Check((await Run(0, ["events", .. dates, "--kind", "tool", "--match", "文件"])).Length == 1, "Antigravity raw arguments");
+    var until = await Run(0, "said", "--around", codexRef, "--to", "2026-06-30T15:00:00.004Z");
+    Check(until.Select(r => Str(r, "text")).SequenceEqual(["before", "hello\n[image]"]), "context respects --to alone");
+    var since = await Run(0, "said", "--around", codexRef, "--from", "2026-06-30T15:00:00.003Z");
+    Check(Str(since[0], "text") == "hello\n[image]" && since.Length == 5, "context respects --from alone");
+    await Run(1, "said", "--around", codexRef, "--to", "2026-06-30T15:00:00.003Z");
+    var overview = await Run(0, ["overview", .. dates]);
+    foreach (var day in overview.Where(d => d.TryGetProperty("agents", out _)))
+    foreach (var agent in day.GetProperty("agents").EnumerateObject())
+        Check(agent.Value.GetProperty("prompts").GetInt32() == all.Count(m =>
+            Str(m, "at")![..10] == Str(day, "date") && Str(m, "source") == agent.Name), "overview matches said for " + agent.Name);
     var events = await Run(0, ["events", .. dates, "--kind", "message"]);
     Check(events.Select(e => Str(e, "ref")).SequenceEqual(withReplies.Select(m => Str(m, "ref"))) &&
         events.All(e => Str(e, "kind") == "message"), "events reuse visible replies, deduplication and agent exclusions");
@@ -168,7 +224,7 @@ try
     }
     var child = await Run(0, ["said", .. dates, "--session", "child", "--source", "codex", "--source", "claude"]);
     Check(child.Length == 6 && child.All(r => Str(r, "session") == "root" && Str(r, "title") == "Root"), "child session filter resolves root");
-    var around = await Run(0, "said", "--around", codexRef, "--context", "1", "--replies", "--from", "1999-01-01", "--to", "1999-01-01");
+    var around = await Run(0, "said", "--around", codexRef, "--context", "1", "--replies");
     Check(around.Select(r => Str(r, "text")).SequenceEqual(["reply", "hello\n[image]", "after"]), "context counts visible messages on both sides");
     var userAround = await Run(0, "said", "--around", codexRef, "--context", "1");
     Check(Str(userAround[0], "text") == "before" && userAround.Length == 3, "context skips replies by default");
@@ -204,6 +260,100 @@ try
         !late.GetProperty("data").GetRawText().Contains("Needle"), "search untruncated messages without exposing the body");
     var onTime = (await Run(0, ["events", .. dates, "--kind", "message", "--match", "exactly five"])).Single();
     Check(!onTime.TryGetProperty("observed_at", out _), "five minutes exactly is not backfill");
+
+    await CheckToolCopies();
+
+    async Task CheckToolCopies()
+    {
+        const long day = 86_400_000;
+        var start = now = midnight + 9 * day;
+        long Command(SegmentRound r, string thread, string item, long? time, string? call = null) =>
+            r.WriteEvent("item", now, Fields(("thread", thread), ("item_type", "CommandExecution"), ("kind", "item_completed"),
+                ("turn_id", "turn"), ("item_id", item), ("call_id", call), ("started_at", time), ("content", command)));
+        using (var cx = Writer(CodexSchema.Schema))
+            cx.Run(r =>
+            {
+                Command(r, "child", "copy", start + day);
+                Command(r, "root", "copy", start);
+                // Only the last replay connects the first item ID to the shared call ID.
+                Command(r, "root", "first-id", start + 1);
+                Command(r, "child", "first-id", start + day + 2, "same-call");
+                Command(r, "child", "second-id", start + day + 1, "same-call");
+                return Command(r, "root", "no-time", null);
+            });
+        string multiRef = "", mainRef = "";
+        using (var claude = Writer(ClaudeSchema.Schema))
+            claude.Run(r =>
+            {
+                long Event(string session, string uuid, int ms, string? id, string? parent = null, int side = 0, byte[]? rawLine = null) =>
+                    r.WriteEvent("event", now, Fields(("session", session), ("uuid", uuid), ("created_at", start + ms),
+                        ("row_type", parent == null ? "assistant" : "user"), ("parent_uuid", parent), ("is_sidechain", side),
+                        ("block_type", parent != null ? "tool_result" : rawLine != null ? "text" : "tool_use"),
+                        ("tool_use_id", id), ("raw_zstd", rawLine), ("content", """{"name":"Bash","input":{"command":"test"}}""")));
+                var seq = Event("main", "multi", 2, null, rawLine: Raw("""
+                    {"message":{"content":[{"type":"text","text":"start"},
+                      {"type":"tool_use","id":"one","name":"Write","input":{"path":"hidden-path"}},
+                      {"type":"tool_use","id":"two","name":"Bash","input":{"command":"hidden-cmd"}}]}}
+                    """));
+                multiRef = $"claude/{claude.StreamId}/{seq}";
+                Event("main", "result1", 3, "one", "multi");
+                Event("main", "result2", 4, "two", "result1");
+                Event("other", "same", 8, "duplicate");
+                Event("main", "same", 5, "duplicate");
+                seq = Event("main", "original", 10, "delegated");
+                mainRef = $"claude/{claude.StreamId}/{seq}";
+                Event("main", "side", 10, "delegated", side: 1);
+                Event("main", "side-result", 11, "delegated", "side", 1);
+                Event("main", "other-branch", 12, "delegated", "unrelated");
+                r.WriteEvent("event", now, Fields(("session", "main"), ("uuid", "unlinked"), ("created_at", start + 12),
+                    ("row_type", "user"), ("block_type", "tool_result"), ("tool_use_id", "delegated"), ("is_sidechain", 0)));
+                return Event("main", "main-result", 13, "delegated", "original");
+            });
+        string argsRef = "", completedRef = "";
+        using (var ag = Writer(AntigravitySchema.Schema))
+            ag.Run(r =>
+            {
+                var seq = Set(r, "step", "c/1", ("step_type", "PLANNER_RESPONSE"), ("created_at", start),
+                    ("tool_calls_json", """[{"name":"read"}]"""), ("raw_zstd", Raw("""{"tool_calls":[{"name":"read","args":{"x":1}}]}""")));
+                argsRef = $"antigravity/{ag.StreamId}/{seq}";
+                Set(r, "step", "c/1", ("status", "ARCHIVED"), ("raw_zstd", Raw("""{"step_index":1,"status":"ARCHIVED"}""")));
+                return Set(r, "step", "c/2", ("created_at", start + 1), ("status", "RUNNING"));
+            });
+        now += day;
+        File.Delete(store.SegmentPointerFile("facts", "codex"));
+        using (var cx = Writer(CodexSchema.Schema)) cx.Run(r => Command(r, "root", "no-time", null));
+        File.Delete(store.SegmentPointerFile("facts", "antigravity"));
+        using (var ag = Writer(AntigravitySchema.Schema))
+            ag.Run(r =>
+            {
+                var seq = Set(r, "step", "c/2", ("created_at", start + 1), ("status", "DONE"),
+                    ("tool_calls_json", """[{"name":"read_file"}]"""));
+                completedRef = $"antigravity/{ag.StreamId}/{seq}";
+                return seq;
+            });
+
+        string[] query = ["events", "--kind", "tool", "--time-zone", "Asia/Tokyo"];
+        var first = await Run(0, [.. query, "--from", "2026-07-10", "--to", "2026-07-10"]);
+        var second = await Run(0, [.. query, "--from", "2026-07-11", "--to", "2026-07-11"]);
+        var both = await Run(0, [.. query, "--from", "2026-07-10", "--to", "2026-07-11"]);
+        var multi = first.Where(e => Str(e, "ref") == multiRef).ToArray();
+        var errors = new List<string>();
+        void Expect(bool ok, string name) { if (!ok) errors.Add(name); }
+        Expect(!second.Any(e => Str(e.GetProperty("data"), "session") == "child") &&
+            both.Count(e => Str(e, "source") == "codex") == 3, "CodexCopiedHistory");
+        Expect(multi.Select(e => Str(e.GetProperty("data"), "tool")).SequenceEqual(["Write", "Bash"]) &&
+            multi.Select(e => Str(e, "end")).SequenceEqual(["2026-07-10T00:00:00.003+09:00", "2026-07-10T00:00:00.004+09:00"]) &&
+            (await Run(0, [.. query, "--from", "2026-07-10", "--match", "hidden-cmd"])).Length == 1, "ClaudeMultiBlock");
+        Expect(!first.Any(e => Str(e.GetProperty("data"), "session") == "other") &&
+            first.Any(e => Str(e, "at") == "2026-07-10T00:00:00.005+09:00"), "ClaudeCopiedSession");
+        Expect(first.Any(e => Str(e, "ref") == mainRef && Str(e, "end") == "2026-07-10T00:00:00.013+09:00"), "ClaudeResultChain");
+        Expect((await Run(0, [.. query, "--from", "2026-07-10", "--match", "x=1"])).Any(e => Str(e, "ref") == argsRef),
+            "AntigravitySparseToolRef");
+        Expect(first.Any(e => Str(e, "ref") == completedRef), "AntigravityCompletedCopy");
+        Expect(!second.Any(e => Str(e.GetProperty("data"), "session") == "root") &&
+            first.Length + second.Length == both.Length, "CodexUndatedReplay");
+        Check(errors.Count == 0, string.Join(", ", errors));
+    }
 
     Console.WriteLine("PASS: said transcripts, root sessions, context and raw fact addresses");
 

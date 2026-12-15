@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `day` 和 `events` 的网页访问取观测到访问时的标题。后补的标题附 `title_observed_at`。缺段后不沿用旧的页面和书签标题。
+- `events` 默认列出 Codex、Claude、Antigravity 的工具调用，合并子线程、跨会话和跨流的重复调用，保留多块消息里的各次调用。`--match` 可搜完整命令和参数。
+- `overview`、`day` 和 `events` 的提示数与默认 `said` 统一。`said --around` 按显式给出的 `--from`、`--to` 限制上下文，锚点越界时报错。
 - 新增本机可视化页面（`orisumi-dev dev viz`，http://127.0.0.1:3021）：按年或近 30 天画年历（活跃时长、按键、助手提示、网页访问、下载和书签、VRChat），分出没采集和为 0 的日子；每天每台设备的活跃与 idle（idle 按伴随事实分色，超过 2 小时的纯空闲可折叠）；选中一天看各设备明细；按键、提示、下载等统计。数据只经 CLI 读取。
 - `day`、`events` 在 `idle` 段标出本机音频输出、Agent 回合和 VRChat 的 VR 模式，`overview` 汇总各项时长。前台远控客户端与其他设备同时活跃的时间单列为 `remote_ms`，从客户端活跃总时长中扣除。
 - 修复：有专用读取器的来源，读取器不读的表（音频会话、摄像头、权限访问、token 用量等）在 `day`、`overview` 和 `events` 里都看不到；现在 `day`、`overview` 在 `rows` 里计数，`events` 用 `--kind` 点名即可列出。

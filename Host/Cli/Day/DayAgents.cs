@@ -14,7 +14,6 @@ internal static class DayAgents
         internal Event? First, Last;
         internal long Prompts;
         internal HashSet<string> Children { get; } = [];
-        internal HashSet<string> PromptIds { get; } = [];
         internal AgentMetadata Claude { get; } = new();
 
         internal void Include(Event item)
@@ -35,56 +34,65 @@ internal static class DayAgents
     internal static void Read(string source, IReadOnlyList<FactStream> streams, DeviceDays days)
     {
         var events = days.Events;
-        var emit = events == null || events.Emits(source) && (events.Wants("message") || events.Wants("session"));
-        if (!emit && !days.NeedsIdleFacts) return;
+        var emitSessions = events == null || events.Emits(source) && events.Wants("session");
+        var emitMessages = events != null && events.Emits(source) && events.Wants("message");
+        if (events != null && events.Emits(source) && events.Wants("tool"))
+            AgentTools.Read(source, streams, days.Range, events);
+        if (!emitSessions && !emitMessages && !days.NeedsIdleFacts) return;
         var range = days.Range;
         var metadata = new AgentMetadata();
         metadata.Read(source, streams.Select(s => s.Paths));
         if (days.NeedsIdleFacts) DayTurns.Read(source, streams, days, metadata);
-        if (!emit) return;
-        if (events != null)
-        {
-            if (events.Wants("message"))
-                foreach (var line in SaidMessages.Lines(days.Facts, source, streams, metadata, range, replies: true, agents: false))
-                {
-                    var m = line.Message;
-                    events.Add(source, "message", m.At, m.Text, new(m.Observed, m.Ref), new()
-                    {
-                        ["role"] = m.Reply ? "assistant" : "user", ["session"] = line.Root, ["title"] = line.Info.Title,
-                        ["cwd"] = line.Info.Cwd, ["via"] = line.Via
-                    }, fullText: m.Text);
-                }
-            if (!events.Wants("session")) return;
-        }
+        if (!emitSessions && !emitMessages) return;
+
         var sessions = new Dictionary<(DayDevice Device, string Root), Session>();
+        Session Include(string root, Event item)
+        {
+            var key = (days.At(item.At), root);
+            if (!sessions.TryGetValue(key, out var session)) sessions.Add(key, session = new());
+            session.Include(item);
+            return session;
+        }
+
+        foreach (var line in SaidMessages.Lines(days.Facts, source, streams, metadata, range, replies: emitMessages, agents: false))
+        {
+            var m = line.Message;
+            if (emitSessions && !m.Reply) Include(line.Root, new(m.At, m.Observed, m.Ref)).Prompts++;
+            if (emitMessages)
+                events!.Add(source, "message", m.At, m.Text, new(m.Observed, m.Ref), new()
+                {
+                    ["role"] = m.Reply ? "assistant" : "user", ["session"] = line.Root, ["title"] = line.Info.Title,
+                    ["cwd"] = line.Info.Cwd, ["via"] = line.Via
+                }, fullText: m.Text);
+        }
+        if (!emitSessions) return;
+
+        // Session activity includes non-message events and child sessions, even when there are no prompts.
         var roots = new Dictionary<string, string>();
         foreach (var stream in streams)
         {
+            Session Activity(string id, long at, long observed, long seq)
+            {
+                if (!roots.TryGetValue(id, out var root)) roots.Add(id, root = metadata.Root(id));
+                var session = Include(root, new(at, observed, new(source, stream.Id, seq)));
+                if (root != id) session.Children.Add(id);
+                return session;
+            }
+
             if (source == "antigravity")
             {
-                var inputs = new Dictionary<(string Conversation, long Index), AgentEvents.Step>();
                 foreach (var step in AgentEvents.AntigravitySteps(stream.Paths, range.To, includeContent: false))
-                {
-                    if (range.Contains(step.ActivityAt))
-                        Include(step.Conversation, step.ActivityAt, step.Observed, step.Seq, null);
-                    if (step.Type == "USER_INPUT") inputs[(step.Conversation, step.Index)] = step;
-                    else inputs.Remove((step.Conversation, step.Index));
-                }
-                // A later revision can add created_at and move the prompt to an earlier day: count each prompt
-                // once, on the day of its last revision, as said does.
-                foreach (var step in inputs.Values)
-                    if (range.Contains(step.At))
-                        Include(step.Conversation, step.At, step.FirstObserved, step.FirstSeq, step.Index.ToString());
+                    if (range.Contains(step.ActivityAt)) Activity(step.Conversation, step.ActivityAt, step.Observed, step.Seq);
                 continue;
             }
             var sql = source switch
             {
-                "claude" => $"""
-                    SELECT session,created_at,{AgentEvents.ClaudePromptSql},cwd,git_branch,uuid,NULL,NULL,at,seq
+                "claude" => """
+                    SELECT session,created_at,at,seq,cwd,git_branch
                     FROM event WHERE created_at >= $from AND created_at < $to ORDER BY created_at,seq
                     """,
                 "codex" => """
-                    SELECT thread,coalesce(completed_at,recorded_at,started_at) AS activity,item_type='UserMessage',NULL,NULL,item_id,src,turn_id,at,seq
+                    SELECT thread,coalesce(completed_at,recorded_at,started_at) AS activity,at,seq
                     FROM item WHERE activity >= $from AND activity < $to ORDER BY activity,seq
                     """,
                 _ => throw new ArgumentOutOfRangeException(nameof(source))
@@ -94,21 +102,8 @@ internal static class DayAgents
             {
                 var id = r.GetString(0);
                 var at = r.GetInt64(1);
-                var prompt = r.Number(2) != 1 ? null : source == "claude" ? r.Text(5) ?? "" :
-                    AgentEvents.CodexKey(r.Text(5), r.Text(6), r.Text(7), at);
-                var session = Include(id, at, r.GetInt64(8), r.GetInt64(9), prompt);
-                if (source == "claude") session.Claude.ObserveClaude(id, at, r.Text(3), r.Text(4));
-            }
-
-            Session Include(string id, long at, long observed, long seq, string? prompt)
-            {
-                if (!roots.TryGetValue(id, out var root)) roots.Add(id, root = metadata.Root(id));
-                var key = (days.At(at), root);
-                if (!sessions.TryGetValue(key, out var session)) sessions.Add(key, session = new());
-                session.Include(new(at, observed, new(source, stream.Id, seq)));
-                if (root != id) session.Children.Add(id);
-                else if (prompt != null && (prompt == "" || session.PromptIds.Add(prompt))) session.Prompts++;
-                return session;
+                var session = Activity(id, at, r.GetInt64(2), r.GetInt64(3));
+                if (source == "claude") session.Claude.ObserveClaude(id, at, r.Text(4), r.Text(5));
             }
         }
 
