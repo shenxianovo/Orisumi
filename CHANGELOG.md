@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [6.1.0] - 2026-12-16
+
 - `day` 和 `events` 的网页访问取观测到访问时的标题。后补的标题附 `title_observed_at`。缺段后不沿用旧的页面和书签标题。
 - `events` 默认列出 Codex、Claude、Antigravity 的工具调用，合并子线程、跨会话和跨流的重复调用，保留多块消息里的各次调用。`--match` 可搜完整命令和参数。
 - `overview`、`day` 和 `events` 的提示数与默认 `said` 统一。`said --around` 按显式给出的 `--from`、`--to` 限制上下文，锚点越界时报错。
