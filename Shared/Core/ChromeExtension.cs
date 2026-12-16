@@ -27,7 +27,8 @@ internal static partial class ChromeExtension
         var manifest = Path.Combine(directory, "manifest.json");
         var content = JsonNode.Parse(File.ReadAllText(manifest)) as JsonObject ??
             throw new InvalidDataException($"无效的 Chrome 扩展清单：{manifest}");
-        content["name"] = $"Orisumi Chrome Collector ({instance.Name})";
+        // Chrome truncates long names in its extension menu. Keep the instance visible.
+        content["name"] = instance.Name switch { "prod" => "Orisumi", "dev" => "Orisumi Dev", var name => $"Orisumi ({name})" };
         File.WriteAllText(manifest, content.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         File.WriteAllText(Path.Combine(directory, "config.json"), FormattableString.Invariant($"{{\"instance\":\"{instance.Name}\",\"port\":{instance.BrowserPort}}}\n"));
     }

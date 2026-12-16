@@ -30,7 +30,7 @@ internal static class SourceReaders
         {
             if (!Readers.TryGetValue(source, out var registered))
             {
-                GenericReader.Read(source, streams, days);
+                if (days.Events?.Emits(source) != false) GenericReader.Read(source, streams, days);
                 continue;
             }
             registered.Read(source, streams, days);
@@ -60,8 +60,9 @@ internal static class SourceReaders
     {
         if (range.From >= range.To) yield break;
         var titles = new Lazy<DayTitles>(() => DayTitles.Read(store));
-        // Source filters restrict output. Desktop entries also use tabs, local activity and peer presence.
+        // Source filters restrict output. Browser visits also need X syncs, desktop entries need tabs and peer activity.
         var opened = sources.ToList();
+        if (sources.Contains("browser") && (kinds.Length == 0 || kinds.Contains("visit"))) opened.Add("x");
         if (sources.Any(s => Readers.GetValueOrDefault(s)?.Read == DaySystem.Read))
         {
             if (kinds.Length == 0 || kinds.Contains("attention")) opened.AddRange(["browser", "macos", "windows"]);

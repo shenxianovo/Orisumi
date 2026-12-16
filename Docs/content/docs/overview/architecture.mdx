@@ -3,7 +3,7 @@ title: 架构
 description: 采集进程、数据怎么流进库，以及各来源共享什么。
 ---
 
-每个来源由自己的程序 `orisumi-<来源>` 决定采集哪些事实，写进自己的 v6 分段 SQLite 流。各来源都用 C# 写库，`Shared/Capture` 的 `SegmentStreamWriter` 负责单写入、运行记录、按月切段封存、事务和进度。宿主 `orisumi` 通过 `describe` 发现采集器，直接读分段流做覆盖查询、导出、声明管理和[派生读出](../query/index.mdx)。接口约定见[新增采集器](../capture/index.mdx#新增采集器)，桌面托管的分工见[平台](../development/release.mdx#平台)。
+每个来源写进自己的 v6 分段 SQLite 流。多数由同名的 `orisumi-<来源>` 采集，[X](../capture/sources/x.mdx) 和浏览器共用 `orisumi-browser`。各来源都用 C# 写库，`Shared/Capture` 的 `SegmentStreamWriter` 负责单写入、运行记录、按月切段封存、事务和进度。宿主 `orisumi` 通过 `describe` 发现采集器，直接读分段流做覆盖查询、导出、声明管理和[派生读出](../query/index.mdx)。接口约定见[新增采集器](../capture/index.mdx#新增采集器)，桌面托管的分工见[平台](../development/release.mdx#平台)。
 
 ```mermaid
 flowchart LR

@@ -17,6 +17,16 @@ function initialize() {
   });
 }
 
+export async function readConfig() {
+  const config = await fetch(chrome.runtime.getURL("config.json"));
+  if (!config.ok) throw new Error("Missing Orisumi extension configuration");
+  const { instance, port } = await config.json();
+  if (typeof instance !== "string" || !/^[a-z0-9_]+$/.test(instance) ||
+      !Number.isInteger(port) || port < 1 || port > 65535)
+    throw new Error("Invalid Orisumi WebSocket configuration");
+  return { instance: instance as string, port: port as number };
+}
+
 export function browserConnection(onReady: () => void) {
   let identity: ReturnType<typeof initialize> | undefined;
   const loadIdentity = () => identity ??= initialize().catch(error => {
@@ -24,15 +34,7 @@ export function browserConnection(onReady: () => void) {
     throw error;
   });
   let port: number | undefined;
-  async function loadPort() {
-    const config = await fetch(chrome.runtime.getURL("config.json"));
-    if (!config.ok) throw new Error("Missing Orisumi extension configuration");
-    const { instance, port } = await config.json();
-    if (typeof instance !== "string" || !/^[a-z0-9_]+$/.test(instance) ||
-        !Number.isInteger(port) || port < 1 || port > 65535)
-      throw new Error("Invalid Orisumi WebSocket configuration");
-    return port as number;
-  }
+  let connected = false;
   let wake = () => {};
   let poll = true;
   let readingHistory = false;
@@ -51,7 +53,7 @@ export function browserConnection(onReady: () => void) {
   }
   async function connect() {
     const { outbox, browserSession, profileId, queueId } = await loadIdentity();
-    const socket = new WebSocket(`ws://127.0.0.1:${port ??= await loadPort()}/`);
+    const socket = new WebSocket(`ws://127.0.0.1:${port ??= (await readConfig()).port}/`);
     let closed = false;
     let changed = true;
     let waiting: (() => void) | undefined;
@@ -106,6 +108,7 @@ export function browserConnection(onReady: () => void) {
           return;
         }
       }
+      connected = true;
       onReady();
       poll = true;
       while (!closed) {
@@ -129,6 +132,7 @@ export function browserConnection(onReady: () => void) {
       }
     } finally {
       closed = true;
+      connected = false;
       if (socket.readyState < WebSocket.CLOSING) socket.close();
     }
   }
@@ -139,5 +143,9 @@ export function browserConnection(onReady: () => void) {
       retryDelay = Math.min(2 * retryDelay, 30_000);
     });
   }
-  return { enqueue, start, pollHistory: () => { poll = true; wake(); } };
+  async function status() {
+    const { outbox } = await loadIdentity();
+    return { connected, pending: await outbox.count() };
+  }
+  return { enqueue, start, status, pollHistory: () => { poll = true; wake(); } };
 }

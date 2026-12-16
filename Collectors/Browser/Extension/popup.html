@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; --muted: #6b7280; --line: #e5e7eb; --ok: #16a34a; --bad: #dc2626; --accent: #2563eb; --dev: #5856d6; }
+  @media (prefers-color-scheme: dark) { :root { --muted: #9ca3af; --line: #374151; --bad: #f87171; } }
+  body { width: 300px; margin: 0; font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header, section { padding: 12px 14px; }
+  section { border-top: 1px solid var(--line); }
+  header { display: flex; align-items: center; gap: 8px; }
+  header img { width: 24px; height: 24px; }
+  header strong { font-size: 14px; }
+  .tag { font-size: 11px; padding: 0 6px; border-radius: 4px; background: var(--dev); color: white; }
+  .state { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  .state.bad { color: var(--bad); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .bad .dot { background: var(--bad); }
+  .notice { margin: -4px 14px 12px; color: var(--muted); }
+  h2 { margin: 0 0 6px; font-size: 13px; display: flex; justify-content: space-between; }
+  h2 span { font-weight: normal; color: var(--muted); }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  .row { display: flex; justify-content: space-between; gap: 8px; }
+  .row > :last-child { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .muted { color: var(--muted); }
+  .bad { color: var(--bad); }
+  ul { margin: 4px 0 0 2px; padding: 0 0 0 10px; list-style: none; border-left: 2px solid var(--line); font-size: 12px; }
+  li { display: flex; justify-content: space-between; gap: 8px; }
+  .controls { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
+  label { display: flex; align-items: center; gap: 4px; }
+  button { margin-top: 10px; width: 100%; font: inherit; padding: 5px 12px; border-radius: 6px; border: 0; background: var(--accent); color: white; cursor: pointer; }
+  button:disabled { background: var(--line); color: var(--muted); cursor: default; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <img src="icons/32.png" alt="">
+  <strong>Orisumi</strong>
+  <span class="tag" id="instance" hidden></span>
+  <span class="state" id="state"><span class="dot"></span><span id="stateText">…</span></span>
+</header>
+<p class="notice" id="notice" hidden></p>
+<section>
+  <h2>X 补读 <span id="account"></span></h2>
+  <p class="muted" id="hint" hidden>在普通窗口打开并登录 <a href="https://x.com/home" target="_blank">x.com</a>，认出账号后即可补读。</p>
+  <div class="row" id="progress" hidden><span class="muted">正在补读</span><span id="current"></span></div>
+  <div id="last" hidden>
+    <div class="row"><span class="muted">上次补读</span><span id="lastText"></span></div>
+    <ul id="lists"></ul>
+  </div>
+  <div class="controls">
+    <label><input type="checkbox" id="auto">本机自动补读</label>
+    <span class="muted" id="next"></span>
+  </div>
+  <button id="run">立即补读</button>
+</section>
+<script type="module" src="popup.js"></script>
+</body>
+</html>

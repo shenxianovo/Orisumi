@@ -27,6 +27,10 @@ await RejectedDelivery();
 await TabFocus();
 await Tabs();
 await BookmarksAndDownloads();
+await XInteractions();
+await XTextRollover();
+await XLists();
+await XDiagnostics();
 await History();
 await HistoryRollover();
 await Timeout();
@@ -346,6 +350,189 @@ static async Task BookmarksAndDownloads()
     Console.WriteLine("PASS: bookmark parent-only changes, download field groups and full-list reconciliation");
 }
 
+static async Task XInteractions()
+{
+    using var fixture = new Fixture();
+    var bookmark = JsonNode.Parse("""{"account":"17","action":"bookmark","postId":"123"}""")!;
+    var page = JsonNode.Parse("""
+        {"account":"17","viewer":{"id":"17","handle":"me"},"startedAt":1000,"posts":[
+            {"id":"123","liked":true,"bookmarked":false,"content":{"author":{"id":"90","handle":"writer"},
+             "createdAt":500,"text":"full text","textComplete":true,"quotedId":"234","urls":["https://example.test/"]}},
+            {"id":"234","content":{"text":"direct quote","textComplete":true,"quotedId":"345"}},
+            {"id":"345","content":{"text":"indirect quote","textComplete":true}},
+            {"id":"456","liked":false,"bookmarked":false,"reposted":false}]}
+        """)!;
+    await using (var port = await fixture.Connect())
+    {
+        await port.Deliver(1, "tabs", "snapshot", JsonNode.Parse("""{"tabs":[],"windows":[]}""")!);
+        using var db = fixture.Database(fixture.XPath);
+        Equal(1L, Value(db, "SELECT count(*) FROM _runs WHERE stopped_at IS NULL"), "X run opens even without X traffic");
+        await port.Deliver(2, "x", "action", bookmark);
+    }
+    await using (var port = await fixture.Connect())
+    {
+        await port.Deliver(2, "x", "action", bookmark);
+        await port.Deliver(5, "x", "page", page);
+        await port.Deliver(6, "x", "page", page);
+        await port.Deliver(7, "x", "page", JsonNode.Parse("""
+            {"account":"44","posts":[{"id":"123","liked":true,"content":{"text":"full text","textComplete":true}}]}
+            """)!);
+        await port.Deliver(8, "x", "page", JsonNode.Parse("""
+            {"account":"17","posts":[{"id":"123","liked":false,"content":{"text":"full…","textComplete":false,"lang":"en"}}]}
+            """)!);
+        // A tombstone contributes at most an ID, without flags or content.
+        await port.Deliver(9, "x", "page", JsonNode.Parse("""{"account":"17","posts":[{"id":"123"}]}""")!);
+        await port.Deliver(10, "x", "action", JsonNode.Parse("""
+            {"account":"17","action":"repost","postId":"123","posts":[
+                {"id":"567","content":{"author":{"id":"17"},"createdAt":1009,"retweetOfId":"123","text":"RT","textComplete":true}}]}
+            """)!);
+        await port.Deliver(11, "x", "action", JsonNode.Parse("""{"account":"17","action":"unrepost","postId":"123"}""")!);
+        await port.Deliver(12, "x", "action", JsonNode.Parse("""
+            {"account":"17","action":"follow","user":{"id":"91","handle":"friend","name":"A friend"}}
+            """)!);
+    }
+    var path = fixture.XPath;
+    var check = SegmentChecker.Check(path);
+    Equal(true, check.Valid, string.Join(", ", check.Errors));
+    using var x = fixture.Database(path);
+    Equal(0L, Value(x, "SELECT count(*) FROM _coverage"), "valid X deliveries are accepted");
+    Equal(1L, Value(x, "SELECT count(*) FROM engagement WHERE at=1005 AND liked=1 AND bookmarked IS NULL"),
+        "a page requested at 1000 can establish a like but cannot undo the bookmark at 1002");
+    Equal(5L, Value(x, "SELECT count(*) FROM engagement WHERE key='17/123'"), "stationary pages and replays add no transitions");
+    Equal(0L, Value(x, "SELECT count(*) FROM engagement WHERE key='17/456'"), "all-negative feed entries have no history");
+    var states = SegmentFolder.FoldLatest([path], "engagement");
+    Equal(0L, states["17/123"].Values["liked"], "an explicit negative corrects a like removed on another device");
+    Equal(1L, states["17/123"].Values["bookmarked"], "other flags survive a partial page");
+    Equal(0L, states["17/123"].Values["reposted"], "unrepost clears only the repost flag");
+    Equal(1L, states["44/123"].Values["liked"], "engagement is account scoped");
+    Equal("bookmark,repost,unrepost,follow", Value(x, "SELECT group_concat(action,',' ORDER BY seq) FROM action"),
+        "confirmed operations survive reconnect once and page reads never invent actions");
+    Equal("A friend", Value(x, "SELECT name FROM user JOIN action USING(user_id) WHERE action='follow'"), "follow target recorded");
+    Equal(1L, Value(x, "SELECT count(*) FROM user WHERE key='17' AND handle='me'"), "viewer profile changes only once");
+    Equal(1L, Value(x, "SELECT count(*) FROM tweet WHERE key='123' AND author_id='90' AND created_at=500 AND quoted_id='234'"),
+        "initial content is shared between viewers");
+    Equal(2L, Value(x, "SELECT count(*) FROM tweet WHERE key='123'"), "only the initial content and the language patch are written");
+    Equal(1L, Value(x, "SELECT count(*) FROM tweet WHERE key='123' AND lang='en' AND text IS NULL AND text_complete IS NULL"),
+        "even a truncated response can add missing metadata");
+    var tweets = SegmentFolder.FoldLatest([path], "tweet");
+    Equal("full text", tweets["123"].Values["text"], "truncation and tombstones cannot erase complete text");
+    Equal("direct quote", tweets["234"].Values["text"], "direct quote preserved");
+    Equal(false, tweets.ContainsKey("345"), "nested quotes outside the direct relationship are excluded");
+    Equal("123", tweets["567"].Values["retweet_of_id"], "viewer's repost has its own publication time and identity");
+    Console.WriteLine("PASS: X field-level freshness, cross-device corrections, related content, actions and account isolation");
+}
+
+static async Task XTextRollover()
+{
+    using var fixture = new Fixture();
+    await using (var first = await fixture.Connect())
+        await first.Deliver(1, "x", "page", JsonNode.Parse("""
+            {"account":"17","posts":[{"id":"8","liked":true,"content":{"text":"complete","textComplete":true}}]}
+            """)!);
+    var future = DateTimeOffset.UtcNow.AddMonths(1).ToUnixTimeMilliseconds();
+    using (var rotate = new SegmentStreamWriter(fixture.Store, XSchema.Schema, "fixture", clockUtcMs: () => future))
+        rotate.Stop();
+    await using (var next = await fixture.Connect())
+        await next.Deliver(2, "x", "page", JsonNode.Parse("""
+            {"account":"17","posts":[{"id":"8","liked":true,"content":{"text":"com…","textComplete":false,"lang":"en"}}]}
+            """)!);
+    var store = new Store(fixture.Store);
+    var paths = store.LatestSegments("facts", "x", store.FactStreams("x").Single()).Select(s => s.Path).ToArray();
+    Equal(true, paths.Length >= 2, "closed X segment");
+    var tweet = SegmentFolder.FoldLatest(paths, "tweet")["8"];
+    Equal("complete", tweet.Values["text"], "a new segment cannot replace complete text with a preview");
+    Equal("en", tweet.Values["lang"], "other fields are still observed across segments");
+}
+
+static async Task XLists()
+{
+    using var fixture = new Fixture();
+    await using var port = await fixture.Connect();
+    long sequence = 0;
+    async Task Send(string kind, string json)
+    {
+        var reply = await port.Deliver(++sequence, "x", kind, JsonNode.Parse(json)!);
+        Equal(null, reply["rejected"], $"accepted X {kind}");
+    }
+
+    await Send("folders", """{"account":"17","folders":[{"id":"7","name":"Read"}]}""");
+    await Send("action", """{"account":"17","action":"folder_rename","folderId":"7","name":"Later"}""");
+    await Send("page", """{"account":"17","posts":[{"id":"9","inFolder":true,"content":{"text":"Saved","textComplete":true}}]}""");
+    await Send("list_read", """
+        {"account":"17","list":"folder","folderId":"7","firstPage":true,"postIds":["9","3"],"syncId":"22222222-2222-2222-2222-222222222222"}
+        """);
+    await Send("list_read", """{"account":"17","list":"folder","folderId":"7","firstPage":false,"postIds":[]}""");
+    await Send("sync", """
+        {"syncId":"22222222-2222-2222-2222-222222222222","trigger":"alarm","tabId":21,"startedAt":1001,"endedAt":1005,
+         "urls":["https://x.com/i/bookmarks/7"],"result":"anchor_missing"}
+        """);
+    await Send("action", """{"account":"17","action":"folder_remove","folderId":"7","postId":"3"}""");
+    await Send("action", """{"account":"17","action":"folder_delete","folderId":"7"}""");
+    using var db = fixture.Database(fixture.XPath);
+    Equal("Read,Later", Value(db, "SELECT group_concat(name,',' ORDER BY seq) FROM folder"), "folder names retain changes");
+    Equal("gone", Value(db, "SELECT op FROM folder WHERE key='17/7' ORDER BY seq DESC LIMIT 1"), "folder deletion is explicit");
+    Equal("Saved", Value(db, "SELECT text FROM tweet WHERE key='9'"), "folder membership alone makes a post relevant");
+    Equal(2L, Value(db, "SELECT count(*) FROM list_read"), "empty pages also produce list observations");
+    Equal("""["9","3"]""", Value(db, "SELECT post_ids FROM list_read WHERE first_page=1"), "list order is preserved");
+    Equal(fixture.Hello.BrowserSession.ToString(), Value(db, """
+        SELECT browser_session FROM sync JOIN list_read USING(sync_id)
+        WHERE tab_id=21 AND json_extract(urls_json,'$[0]')='https://x.com/i/bookmarks/7'
+        """), "list observations join their refresh and Chrome session");
+    Equal("1,0", Value(db, "SELECT group_concat(present,',' ORDER BY seq) FROM folder_item WHERE key='17/7/3'"),
+        "explicit removal clears membership");
+    Equal("1", Value(db, "SELECT group_concat(present,',' ORDER BY seq) FROM folder_item WHERE key='17/7/9'"),
+        "empty pages do not remove members");
+    Console.WriteLine("PASS: X folders, explicit membership, ordered list reads and background refresh identity");
+}
+
+static async Task XDiagnostics()
+{
+    using var fixture = new Fixture();
+    var mismatch = JsonNode.Parse("""{"evidence":"schema_mismatch","operation":"Likes","field":"favorited","bytes":3000}""")!;
+    var invalid = JsonNode.Parse("""
+        {"account":"17","posts":[{"id":"89","liked":true},
+            {"id":"90","liked":true,"content":{"text":"private","textComplete":true}}]}
+        """)!;
+    var content = invalid["posts"]![1]!["content"]!;
+    content["text"] = "private" + new string('界', 35_000);
+    await using (var port = await fixture.Connect())
+    {
+        await port.Deliver(1, "x", "diagnostic", mismatch);
+        var bad = await port.Deliver(2, "x", "page", invalid);
+        Equal(true, bad["rejected"]?.GetValue<bool>(), "oversized UTF-8 text rejects the whole batch");
+    }
+    await using (var port = await fixture.Connect())
+    {
+        var replay = await port.Deliver(2, "x", "page", invalid);
+        Equal(true, replay["rejected"]?.GetValue<bool>(), "rejection survives a lost acknowledgement");
+        content["text"] = "private";
+        content["card"] = new JsonObject { ["title"] = new string('x', 64 * 1024) };
+        var large = await port.Deliver(3, "x", "page", invalid);
+        Equal(true, large["rejected"]?.GetValue<bool>(), "JSON size includes the object structure");
+        content["card"] = new JsonObject { ["url"] = "http://example.test/private" };
+        var insecure = await port.Deliver(4, "x", "page", invalid);
+        Equal(true, insecure["rejected"]?.GetValue<bool>(), "card URLs must be HTTPS");
+        var handle = await port.Deliver(5, "x", "page", JsonNode.Parse("""{"account":"@viewer","posts":[{"id":"8","liked":true}]}""")!);
+        Equal(true, handle["rejected"]?.GetValue<bool>(), "handles cannot identify an account");
+        await port.Deliver(6, "x", "diagnostic", mismatch);
+        await port.Deliver(7, "x", "diagnostic", JsonNode.Parse("""{"evidence":"schema_mismatch","operation":"Bookmarks"}""")!);
+    }
+    await using (var next = await fixture.Connect(sessionId: Guid.NewGuid()))
+        await next.Deliver(8, "x", "diagnostic", mismatch);
+    using var db = fixture.Database(fixture.XPath);
+    Equal(0L, Value(db, "SELECT count(*) FROM engagement"), "no partial facts from a rejected batch");
+    Equal(0L, Value(db, "SELECT count(*) FROM tweet"), "rejected content is not stored");
+    Equal(1L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='delivery_rejected'"), "repeated invalid pages share one diagnostic");
+    Equal(1L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='delivery_rejected' AND detail LIKE '%page%text%'"),
+        "rejection detail identifies only the delivery kind and failed field");
+    Equal(0L, Value(db, "SELECT count(*) FROM _coverage WHERE detail LIKE '%private%'"), "coverage never contains rejected content");
+    Equal(3L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='schema_mismatch'"),
+        "one diagnostic per operation and Chrome session, even across reconnects");
+    using var browser = fixture.Database();
+    Equal(0L, Value(browser, "SELECT count(*) FROM rejected_delivery"), "X payloads do not enter browser facts");
+    Console.WriteLine("PASS: X delivery limits, whole-batch rejection, privacy and session-scoped diagnostics");
+}
+
 static async Task History()
 {
     using var fixture = new Fixture();
@@ -628,6 +815,14 @@ sealed class Fixture(bool instancePort = false) : IDisposable
     internal string SessionKey => $"{profileId}/{browserSession}";
     internal string Tab(int id) => $"{SessionKey}/t/{id}";
     internal string Item(string id) => $"chrome/{profileId}/{id}";
+    internal string XPath
+    {
+        get
+        {
+            var store = new Store(Store);
+            return store.LatestSegments("facts", "x", store.FactStreams("x").Single()).Single().Path;
+        }
+    }
     internal string[] Paths
     {
         get
@@ -725,11 +920,11 @@ sealed class Fixture(bool instancePort = false) : IDisposable
         }
     }
 
-    internal SqliteConnection Database()
+    internal SqliteConnection Database(string? path = null)
     {
         var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = Paths.Last(), Pooling = false, DefaultTimeout = 3,
+            DataSource = path ?? Paths.Last(), Pooling = false, DefaultTimeout = 3,
         }.ToString());
         db.Open();
         return db;

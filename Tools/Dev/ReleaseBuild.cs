@@ -68,7 +68,7 @@ internal static class ReleaseBuild
         {
             var extension = Path.Combine(checkout, DevCommand.ExtensionDirectory);
             if (await Development.Run("npm", extension, token, "ci") != 0 ||
-                await ExtensionBuild.Build(checkout, Path.Combine(directory, "extension"), version, token) != 0)
+                await ExtensionBuild.Build(checkout, Path.Combine(directory, "extension"), version, rid, token) != 0)
                 throw new IOException("browser: Chrome extension build failed");
         }
         await Verify(directory, component, rid, version, host, token);

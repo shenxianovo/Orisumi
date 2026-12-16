@@ -213,6 +213,10 @@ async Task<string> Identity()
         """);
     Write("Collectors/Browser/Extension/manifest.json", """{"name":"Browser"}""");
     Write("Collectors/Browser/Extension/test/test.mjs", "test");
+    Write("Collectors/Browser/Extension/popup.html", "popup");
+    foreach (var platform in new[] { "macos", "windows" })
+    foreach (var size in new[] { 16, 32, 48, 128 })
+        Write($"Collectors/Browser/Extension/icons/{platform}-{size}.png", $"{platform} {size}");
     Write("Collectors/Browser/Tests/test.cs", "test");
     Write("Shared/Core/Tests/test.cs", "test");
     Write("Collectors/Browser/Program.cs", "browser");
@@ -347,7 +351,7 @@ async Task Install()
     Check(jobs.Changes.Count == 0, "first install leaves capture stopped");
     var extension = ChromeExtension.DirectoryFor(instance);
     ChromeExtension.CheckConfiguration(extension, instance);
-    Check(File.ReadAllText(Path.Combine(extension, "manifest.json")).Contains("(dev)") &&
+    Check(File.ReadAllText(Path.Combine(extension, "manifest.json")).Contains("\"Orisumi Dev\"") &&
         !File.Exists(Path.Combine(first, "collectors/browser/extension/config.json")), "install configures only the staged extension");
     await CaptureStartup.Start(instance, jobs, TextWriter.Null, default);
     await jobs.Set("codex", null, default);
@@ -408,6 +412,9 @@ async Task Deployment(string source)
             "deploy installs the dirty working tree for dev and always includes the host");
         Check(manifest.InstalledAtUtcMs is > 0, "install records its time");
         Check(File.Exists(Path.Combine(ChromeExtension.DirectoryFor(instance), "worker.js")), "the extension was built");
+        var platformIcon = Platforms.CurrentRid.StartsWith("win", StringComparison.Ordinal) ? "windows" : "macos";
+        Check(File.ReadAllText(Path.Combine(ChromeExtension.DirectoryFor(instance), "icons", "16.png")) == $"{platformIcon} 16" &&
+            File.Exists(Path.Combine(ChromeExtension.DirectoryFor(instance), "popup.html")), "the extension carries this platform's icons and the popup");
         var extensionManifest = Path.Combine(ChromeExtension.DirectoryFor(instance), "manifest.json");
         using var builtExtension = JsonDocument.Parse(File.ReadAllText(extensionManifest));
         Check(builtExtension.RootElement.GetProperty("version_name").GetString() == manifest.Components["browser"].Version,

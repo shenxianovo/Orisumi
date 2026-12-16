@@ -15,6 +15,7 @@ function storage(saved = {}) {
     saved,
     get: async name => ({ [name]: structuredClone(saved[name]) }),
     set: async values => Object.assign(saved, structuredClone(values)),
+    remove: async name => { delete saved[name]; },
   };
 }
 const window = (id, incognito, tabs, focused = false) => ({ id, incognito, focused, tabs });
@@ -31,11 +32,12 @@ async function eventually(check) {
   assert.fail("extension did not reach the expected state");
 }
 
-async function harness(t) {
+async function harness(t, { session = {} } = {}) {
   t.mock.method(console, "error", () => {});
   globalThis.indexedDB = new IDBFactory();
   const retries = [];
   t.mock.method(globalThis, "setTimeout", (callback, delay) => retries.push({ callback, delay }));
+  t.mock.method(globalThis, "clearTimeout", id => { if (retries[id - 1]) retries[id - 1].cleared = true; });
 
   const normalTab = tab(7, 1, false, "A");
   const privateTab = tab(55, 99, true, "private title");
@@ -45,12 +47,14 @@ async function harness(t) {
   const base = {
     storage: {
       local: storage(),
-      session: storage(),
+      session: storage(session),
     },
-    alarms: { onAlarm: event(), get: async () => undefined, create: async () => {} },
+    alarms: { onAlarm: event(), get: async () => undefined, create: t.mock.fn(async () => {}), clear: t.mock.fn(async () => true) },
+    action: { badge: undefined, setBadgeText: async ({ text }) => { base.action.badge = text; }, setBadgeBackgroundColor: async () => {} },
     tabs: { onCreated: event(), onUpdated: event(), onRemoved: event(), onActivated: event(), onDetached: event(),
       onAttached: event(), onReplaced: event(), get: async id => windows.flatMap(window => window.tabs).find(tab => tab.id === id) },
     windows: { WINDOW_ID_NONE: -1, onCreated: event(), onRemoved: event(), onFocusChanged: event(),
+      getLastFocused: async () => ({ id: 1, type: "normal", incognito: false }),
       getAll: async options => { assert.equal(options.populate, true); return structuredClone(windows); },
       get: async id => windows.find(window => window.id === id) },
     downloads: { onCreated: event(), onChanged: event(), onErased: event(),
@@ -103,7 +107,7 @@ async function harness(t) {
   t.after(() => { globalThis.WebSocket = websocket; });
   const reload = t.mock.fn();
   globalThis.chrome = { ...base, runtime: { getURL: path => `chrome-extension://fixture/${path}`,
-    getManifest: () => harness.controls.manifest, reload, onInstalled: event(), onStartup: event() } };
+    getManifest: () => harness.controls.manifest, reload, onMessage: event(), onInstalled: event(), onStartup: event() } };
   harness.reload = reload;
   harness.worker = () => import(`../bin/test-extension/worker.js?worker=${++workerNumber}`);
   harness.ready = async () => {
@@ -272,7 +276,10 @@ test("incognito data is filtered before entering the queue, including focus and 
   assert.equal(manifest.incognito, "not_allowed");
   assert.ok(!("version_name" in manifest));
   assert.equal(manifest.minimum_chrome_version, "116");
-  assert.ok(!manifest.permissions.includes("nativeMessaging") && !("host_permissions" in manifest));
+  assert.equal(manifest.action.default_popup, "popup.html");
+  assert.ok(!manifest.permissions.some(name => ["nativeMessaging", "cookies", "debugger", "webRequest"].includes(name)));
+  assert.deepEqual(manifest.host_permissions, ["https://x.com/*"]);
+  for (const script of manifest.content_scripts) assert.deepEqual(script.matches, manifest.host_permissions);
 });
 
 test("a new worker replays the pending delivery with the same queue and Chrome session identity", async t => {
@@ -319,4 +326,261 @@ test("large deliveries use one WebSocket message and heartbeats leave the reques
   assert.equal((await h.outbox.first()).sequence, message.sequence);
   port.ack(message.sequence);
   await eventually(async () => !await h.outbox.first());
+});
+
+test("X messages require this extension and a normal top-level X tab", async t => {
+  const h = await harness(t);
+  const port = await h.ready();
+  chrome.runtime.id = "fixture";
+  const sender = { id: "fixture", frameId: 0, origin: "https://x.com", tab: { id: 7, incognito: false } };
+  const message = { type: "x", kind: "action", data: { account: "1", action: "like", postId: "9" } };
+  for (const other of [{ id: "other" }, { frameId: 1 }, { origin: "https://example.test" }, { tab: { id: 8, incognito: true } }, {}])
+    chrome.runtime.onMessage.emit(message, { ...sender, ...other });
+  chrome.tabs.onRemoved.emit(7, {});
+  await eventually(() => deliveries(port).some(m => m.kind === "tab_removed"));
+  const seen = deliveries(port).filter(m => m.scope === "x");
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].kind, "action");
+  assert.deepEqual(seen[0].data, message.data);
+});
+
+test("an extension update reattaches both scripts to open normal X documents", async t => {
+  const h = await harness(t);
+  await h.ready();
+  chrome.tabs.query = async filter => {
+    assert.deepEqual(filter, { url: "https://x.com/*" });
+    return [{ id: 1, incognito: true }, { id: 2, discarded: true }, { id: 3 }];
+  };
+  const injections = [];
+  chrome.scripting = { executeScript: async args => injections.push(args) };
+  chrome.runtime.onInstalled.emit();
+  await eventually(() => injections.length === 2);
+  assert.deepEqual(injections, [{ target: { tabId: 3 }, files: ["x-bridge.js"] },
+    { target: { tabId: 3 }, files: ["x-page.js"], world: "MAIN" }]);
+});
+
+test("X forwards explicit negatives without keeping an engagement index", async t => {
+  const h = await harness(t);
+  const port = await h.ready();
+  const sender = { frameId: 0, origin: "https://x.com", tab: { id: 1, incognito: false } };
+  const page = (account, posts) => chrome.runtime.onMessage.emit({ type: "x", kind: "page",
+    data: { account, posts, startedAt: Date.now() } }, sender);
+  const inactive = { id: "9", liked: false, bookmarked: false };
+  page("1", [{ id: "9", liked: true }]);
+  page("2", [inactive]);
+  page("1", [inactive, { ...inactive, id: "8" }]);
+  chrome.tabs.onRemoved.emit(7, {});
+  await eventually(() => deliveries(port).some(m => m.kind === "tab_removed"));
+  const seen = deliveries(port).filter(m => m.scope === "x");
+  assert.deepEqual(seen.map(m => m.data.posts), [[{ id: "9", liked: true }], [inactive], [inactive, { ...inactive, id: "8" }]]);
+  assert.ok(!Object.keys(h.storage.local.saved).some(key => key.startsWith("x:")));
+});
+
+async function syncHarness(t) {
+  const h = await harness(t);
+  h.storage.local.saved.xAutoSync = true;
+  const opened = [], closed = [], navigated = [], scrolled = [];
+  h.tabs.create = async options => { opened.push(options); return { id: 23 }; };
+  h.tabs.update = async (id, { url }) => { navigated.push({ id, url }); };
+  h.tabs.remove = async id => { closed.push(id); };
+  chrome.scripting = { executeScript: async ({ target, world }) => {
+    if (world === "MAIN") return result.seen ? [{ result: result.seen.join("_") }] : [];
+    scrolled.push(target.tabId);
+  } };
+  const port = await h.ready();
+  const emit = (kind, data, tabId = 23) => chrome.runtime.onMessage.emit({ type: "x", kind,
+    data: { account: "15", ...data } }, { frameId: 0, origin: "https://x.com", tab: { id: tabId, incognito: false } });
+  const list = (list, postIds, firstPage = true, extra) => emit("list_read", { list, postIds, firstPage, ...extra });
+  const messages = kind => deliveries(port).filter(m => m.scope === "x" && m.kind === kind).map(m => m.data);
+  const complete = (n = 1) => eventually(() => messages("sync")[n - 1]);
+  const viewer = () => emit("page", { viewer: { id: "15", handle: "Alice", name: "A" }, posts: [] }, 7);
+  const timeout = async delay => {
+    const timer = await eventually(() => h.retries.find(t => t.delay === delay && !t.cleared));
+    timer.callback();
+  };
+  const result = { ...h, opened, closed, navigated, scrolled, emit, list, messages, complete, viewer, timeout };
+  return result;
+}
+
+function popup(message) {
+  return new Promise(resolve => chrome.runtime.onMessage.emit(message, { url: "chrome-extension://fixture/popup.html" }, resolve));
+}
+
+test("X alarm and manual sync require a known account and a normal window", async t => {
+  const h = await syncHarness(t);
+  assert.ok(h.alarms.create.mock.calls.some(call =>
+    call.arguments[0] === "orisumi-x" && call.arguments[1].periodInMinutes === 240));
+  h.alarms.onAlarm.emit({ name: "orisumi-x" });
+  const skipped = await h.complete();
+  assert.equal(skipped.trigger, "alarm");
+  assert.equal(skipped.result, "skipped_no_account");
+  h.viewer();
+  h.windows.getLastFocused = async () => { throw new Error("no windows"); };
+  await popup({ type: "x-sync" });
+  assert.equal((await h.complete(2)).result, "skipped_no_window");
+  assert.deepEqual(h.opened, []);
+});
+
+test("X runs one background sync, reads folders in order, stops at anchors or five pages", async t => {
+  const h = await syncHarness(t);
+  h.storage.local.saved["xAnchors:15"] = { bookmarks: "1", "folder/30": "5", likes: "6", posts: "9" };
+  h.viewer();
+  await popup({ type: "x-sync" });
+  h.alarms.onAlarm.emit({ name: "orisumi-x" });
+  await eventually(() => h.opened.length);
+  h.list("bookmarks", ["2"]);
+  h.emit("folders", { folders: [{ id: "30", name: "A" }, { id: "31", name: "B" }] });
+  await eventually(() => h.scrolled.length === 1);
+  h.list("bookmarks", ["1"], false);
+  await eventually(() => h.navigated.length === 1);
+  h.list("folder", ["5"], true, { folderId: "30" });
+  await eventually(() => h.navigated.length === 2);
+  h.list("folder", [], true, { folderId: "31" });
+  await eventually(() => h.navigated.length === 3);
+  for (let i = 0; i < 5; ++i) {
+    h.list("likes", [String(i + 1)], i === 0);
+    if (i < 4) await eventually(() => h.scrolled.length === i + 2);
+  }
+  await eventually(() => h.navigated.length === 4);
+  h.list("posts", ["10", "9"]);
+  const sync = await h.complete();
+  const urls = ["i/bookmarks", "i/bookmarks/30", "i/bookmarks/31", "Alice/likes", "Alice/with_replies"]
+    .map(path => "https://x.com/" + path);
+  assert.deepEqual(h.opened, [{ windowId: 1, active: false, url: urls[0] }]);
+  assert.deepEqual(h.navigated, urls.slice(1).map(url => ({ id: 23, url })));
+  assert.deepEqual(h.scrolled, Array(5).fill(23));
+  assert.deepEqual(h.closed, [23]);
+  assert.equal(h.storage.session.saved.xSyncTab, undefined);
+  assert.equal(sync.trigger, "manual");
+  assert.equal(sync.result, "anchor_missing");
+  assert.equal(sync.tabId, 23);
+  assert.ok(sync.endedAt >= sync.startedAt);
+  assert.deepEqual(sync.urls, urls);
+  assert.ok(sync.syncId);
+  assert.equal(h.messages("list_read").length, 10);
+  assert.ok(h.messages("list_read").every(m => m.syncId === sync.syncId));
+  assert.deepEqual(h.storage.local.saved["xAnchors:15"], { bookmarks: "2", "folder/30": "5", likes: "1", posts: "10" });
+  assert.deepEqual(h.storage.local.saved.xViewer, { id: "15", handle: "Alice" });
+  assert.deepEqual(h.messages("diagnostic"), []);
+});
+
+test("X ignores other tabs, continues after a page timeout and records a stalled scroll", async t => {
+  const h = await syncHarness(t);
+  h.viewer();
+  h.alarms.onAlarm.emit({ name: "orisumi-x" });
+  await eventually(() => h.opened.length);
+  h.emit("folders", { folders: [] });
+  h.emit("list_read", { list: "bookmarks", firstPage: true, postIds: ["20"] }, 7);
+  h.seen = ["Viewer", "BookmarksV2"];
+  await h.timeout(45_000);
+  await eventually(() => h.navigated.length === 1);
+  h.list("likes", ["7"]);
+  await h.timeout(5_000);
+  await eventually(() => h.navigated.length === 2);
+  h.list("posts", []);
+  assert.equal((await h.complete()).result, "failed");
+  assert.deepEqual(h.messages("diagnostic"), [{ evidence: "sync_failed", operation: "Bookmarks", field: "seen_Viewer_BookmarksV2" }]);
+  assert.equal(h.messages("list_read")[0].syncId, undefined);
+  assert.deepEqual(h.storage.local.saved["xAnchors:15"], { likes: "7" });
+  assert.deepEqual(h.closed, [23]);
+});
+
+test("X sync loads saved configuration, recognizes a previous anchor and abandons a changed account", async t => {
+  const h = await syncHarness(t);
+  h.storage.local.saved.xViewer = { id: "15", handle: "Alice" };
+  h.storage.local.saved["xAnchors:15"] = { bookmarks: "1" };
+  await popup({ type: "x-sync" });
+  await eventually(() => h.opened.length);
+  h.emit("folders", { folders: [] });
+  h.list("bookmarks", ["2", "1"]);
+  await eventually(() => h.navigated.length === 1);
+  h.list("likes", []);
+  await eventually(() => h.navigated.length === 2);
+  h.list("posts", []);
+  assert.equal((await h.complete()).result, "anchor_reached");
+  await popup({ type: "x-sync" });
+  await eventually(() => h.opened.length === 2);
+  h.list("bookmarks", ["3"], true, { account: "16", viewer: { id: "16", handle: "Betty" } });
+  assert.equal((await h.complete(2)).result, "failed");
+  assert.deepEqual(h.storage.local.saved["xAnchors:15"], { bookmarks: "2" });
+  assert.deepEqual(h.storage.local.saved.xViewer, { id: "16", handle: "Betty" });
+  assert.deepEqual(h.closed, [23, 23]);
+});
+
+test("X rejects an oversized folder itinerary before visiting it", async t => {
+  const h = await syncHarness(t);
+  h.viewer();
+  await popup({ type: "x-sync" });
+  await eventually(() => h.opened.length);
+  h.list("bookmarks", []);
+  h.emit("folders", { folders: Array.from({ length: 2500 }, (_, i) => ({ id: String(i + 1), name: "A" })) });
+  const sync = await h.complete();
+  assert.equal(sync.result, "failed");
+  assert.deepEqual(sync.urls, ["https://x.com/i/bookmarks"]);
+  assert.deepEqual(h.messages("diagnostic"), [{ evidence: "delivery_rejected", operation: "sync", field: "urls" }]);
+  assert.deepEqual(h.navigated, []);
+  assert.deepEqual(h.closed, [23]);
+});
+
+test("X closes a sync tab left behind by a stopped worker", async t => {
+  const h = await harness(t, { session: { xSyncTab: 41 } });
+  const closed = [];
+  h.tabs.remove = async id => { closed.push(id); };
+  await h.ready();
+  await eventually(() => closed.length);
+  assert.deepEqual(closed, [41]);
+  assert.equal(h.storage.session.saved.xSyncTab, undefined);
+});
+
+test("the popup reads connection and X sync status, toggles automatic sync and the worker marks dev builds", async t => {
+  const h = await syncHarness(t);
+  assert.equal(h.action.badge, "DEV");
+  h.viewer();
+  let status = await eventually(async () => {
+    const value = await popup({ type: "status" });
+    return value?.x.viewer && value;
+  });
+  assert.equal(status.instance, "dev_fixture");
+  assert.equal(status.connected, true);
+  assert.equal(status.x.auto, true);
+  assert.deepEqual(status.x.viewer, { id: "15", handle: "Alice" });
+  assert.equal(await popup({ type: "x-auto", value: false }), true);
+  assert.ok(h.alarms.clear.mock.calls.some(call => call.arguments[0] === "orisumi-x"));
+  h.alarms.onAlarm.emit({ name: "orisumi-x" });
+  assert.equal((await popup({ type: "status" })).x.auto, false);
+  assert.deepEqual(h.opened, []);
+  // Pages of the site cannot drive the popup API.
+  let answered = false;
+  chrome.runtime.onMessage.emit({ type: "x-sync" }, { frameId: 0, origin: "https://x.com", tab: { id: 7 } }, () => { answered = true; });
+  await popup({ type: "x-sync" });
+  await eventually(() => h.opened.length);
+  h.emit("folders", { folders: [{ id: "30", name: "读书" }] });
+  h.list("bookmarks", ["2"]);
+  await eventually(() => h.scrolled.length === 1);
+  h.list("bookmarks", [], false);
+  await eventually(() => h.navigated.length === 1);
+  status = await popup({ type: "status" });
+  assert.equal(status.x.running, true);
+  assert.deepEqual(status.x.current, { list: "folder", name: "读书", pages: 0, posts: 0, ok: false });
+  h.list("folder", ["2"], true, { folderId: "30" });
+  await eventually(() => h.scrolled.length === 2);
+  h.list("folder", [], false, { folderId: "30" });
+  await eventually(() => h.navigated.length === 2);
+  h.list("likes", []);
+  await eventually(() => h.navigated.length === 3);
+  h.list("posts", []);
+  await h.complete();
+  status = await eventually(async () => { const value = await popup({ type: "status" }); return !value.x.running && value; });
+  assert.deepEqual(status.x.last.lists.map(item => [item.list, item.name, item.posts, item.ok]),
+    [["bookmarks", undefined, 1, true], ["folder", "读书", 1, true], ["likes", undefined, 0, true], ["posts", undefined, 0, true]]);
+  assert.equal(answered, false);
+  assert.equal(h.opened.length, 1);
+});
+
+test("automatic X sync is off by default outside production", async t => {
+  const h = await harness(t);
+  await h.ready();
+  const status = await popup({ type: "status" });
+  assert.equal(status.x.auto, false);
+  assert.ok(!h.alarms.create.mock.calls.some(call => call.arguments[0] === "orisumi-x"));
 });

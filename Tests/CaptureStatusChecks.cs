@@ -33,6 +33,9 @@ try
     using (var replica = OpenDatabase("replica_only", "replica"))
         Execute(replica, Remote());
     Directory.CreateDirectory(Path.Combine(store.FactsRoot, "empty_only"));
+    // X is written by the browser collector and is not a collector of its own.
+    using (var x = OpenDatabase("x", "browser_written"))
+        Execute(x, $"INSERT INTO _runs(run,started_at,collector_version) VALUES(1,{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()},'0.2.0+fixture')");
 
     var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     var started = now - 600_000;
@@ -113,6 +116,7 @@ try
         lines[2].EndsWith("failures (1h) 0"), "text reports agent details and omits empty problems");
     Check(lines[6].Contains("source_only -: not_loaded, no run") &&
         lines[7].Contains("unloaded 0.2.0+fixture: not_loaded, started"), "text reports observation-only and unloaded collectors");
+    Check(!lines.Any(line => line.StartsWith("  x ")), "sources written by another collector are not listed as collectors");
 
     var beforeJson = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     Check(await Invoke("--store", store.Root, "capture", "status", "--json") == 0, "JSON status succeeds with a recursive store option");

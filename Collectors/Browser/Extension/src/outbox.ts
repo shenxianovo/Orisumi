@@ -1,4 +1,4 @@
-export type Scope = "tabs" | "downloads" | "bookmarks" | "history";
+export type Scope = "tabs" | "downloads" | "bookmarks" | "history" | "x";
 type Delivery = { scope: Scope; kind: string; data: unknown; observedAtUtcMs: number; browserSession: string };
 
 export function openOutbox() {
@@ -25,6 +25,7 @@ export function openOutbox() {
       first: async () => (await transact<IDBCursorWithValue | null>("outbox", "readonly", store => store.openCursor()))
         ?.value as (Delivery & { sequence: number }) | undefined,
       add: (delivery: Delivery) => transact("outbox", "readwrite", store => store.add(delivery)),
+      count: () => transact<number>("outbox", "readonly", store => store.count()),
       remove: (sequence: number) => transact("outbox", "readwrite", store => store.delete(sequence), "relaxed"),
     };
   });

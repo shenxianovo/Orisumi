@@ -802,9 +802,50 @@ try
         samplesInRange.All(e => !e.GetProperty("data").TryGetProperty("payload", out _)),
         "first in-range business time per row, no at substitution, no blobs, excluded source stays closed");
 
+    await CheckXSyncVisits();
     await CheckPresence();
     await CheckPresenceBoundaries();
     Console.WriteLine("PASS: daily activity, idle facts, remote activity, events, fact references, source inventory and multi-day overview");
+
+    async Task CheckXSyncVisits()
+    {
+        var target = new Store(Path.Combine(temp.FullName, "x-sync"));
+        var profile = Guid.NewGuid().ToString();
+        var session = Guid.NewGuid().ToString();
+        var other = Guid.NewGuid().ToString();
+        const string bookmarks = "https://x.com/i/bookmarks", likes = "https://x.com/me/likes", home = "https://x.com/home";
+        var start = from + 1_000;
+        var end = start + 20_000;
+        var config = $$"""{"browser":"chrome","profileId":"{{profile}}","browserSession":"{{session}}","extensionVersion":"fixture"}""";
+        using (var x = new SegmentStreamWriter(target.Root, XSchema.Schema, "fixture", profile, config, clockUtcMs: () => end))
+            x.Run(r => r.WriteEvent("sync", end, Fields(("sync_id", Guid.NewGuid().ToString()), ("trigger", "alarm"),
+                ("browser_session", session), ("tab_id", 17), ("started_at", start), ("ended_at", end),
+                ("urls_json", $"""["{bookmarks}","{likes}"]"""), ("result", "anchor_reached"))));
+        // Chrome can return history well after the sync tab has closed.
+        var observed = end + 60_000;
+        using (var browser = new SegmentStreamWriter(target.Root, BrowserSchema.Schema, "fixture", clockUtcMs: () => observed))
+            browser.Run(r =>
+            {
+                long Visit(string id, string owner, string url, long at) => r.WriteEvent("visit", observed,
+                    Fields(("browser", "chrome"), ("profile_id", owner), ("visit_id", id), ("url", url),
+                        ("visited_at", at), ("is_local", 1), ("transition", "link")));
+                Visit("1", profile, bookmarks, start);
+                Visit("2", profile, likes, end);
+                Visit("3", other, bookmarks, start + 1);
+                Visit("4", profile, home, start + 2);
+                return Visit("5", profile, likes, end + 1);
+            });
+        var daily = SourceReaders.Read(target, day).Single().Visits;
+        var filtered = await Lines(target, ["events", .. dates, "--source", "browser"]);
+        Check(daily.Select(v => (v.Profile, v.Url)).ToHashSet().SetEquals([(other, bookmarks), (profile, home), (profile, likes)])
+            && daily.Count == 3, "exclude only matching local profile, URL and inclusive sync interval");
+        Check(filtered.All(e => Text(e, "kind") == "visit") &&
+            filtered.Select(e => At(e, "at")).SequenceEqual([start + 1, start + 2, end + 1]),
+            "browser-only events use X sync intervals without emitting X events");
+        var clippedVisits = await Lines(target, "events", "--source", "browser", "--kind", "visit",
+            "--from", day.Format(end), "--to", day.Format(end + 2));
+        Equal(end + 1, At(clippedVisits.Single(), "at"), "sync started before query and ended at its lower bound");
+    }
 
     async Task CheckPresenceBoundaries()
     {

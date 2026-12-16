@@ -7,6 +7,8 @@ internal readonly record struct FieldProvenance(long Run, long At, long Seq);
 // An explicitly cleared field is present in Values with a null value. An unmentioned field has no entry.
 public sealed record SegmentState(long Run, long At, IReadOnlyDictionary<string, object?> Values, IReadOnlySet<string> Unknown)
 {
+    public long? FieldAt(string field) => Provenance.TryGetValue(field, out var origin) ? origin.At : null;
+
     internal IReadOnlyDictionary<string, FieldProvenance> Provenance { get; init; } =
         new Dictionary<string, FieldProvenance>();
 }

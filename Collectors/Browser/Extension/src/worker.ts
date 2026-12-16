@@ -1,7 +1,10 @@
-import { browserConnection, report } from "./browser-connection.js";
+import { browserConnection, readConfig, report } from "./browser-connection.js";
 import type { Scope } from "./outbox.js";
+import { attachX, closeOrphanSync, xCapture } from "./x.js";
 
 const alarm = "orisumi-capture";
+const xAlarm = "orisumi-x";
+const x = xCapture((kind, data) => send("x", kind, data));
 const link = browserConnection(() => sample(true));
 const none = chrome.windows.WINDOW_ID_NONE;
 const windows = new Set<number>();
@@ -13,7 +16,7 @@ let ordered: Promise<unknown> = Promise.resolve();
 
 function send(scope: Scope, kind: string, data: unknown | Promise<unknown>) {
   const observedAt = Date.now();
-  if (kind !== "snapshot" && scope !== "history") generation[scope]++;
+  if (kind !== "snapshot" && scope !== "history" && scope !== "x") generation[scope]++;
   // Some ID-only callbacks need a privacy lookup. Keep their original place in the queue.
   const ready = Promise.resolve(data).catch(error => { report(error); return undefined; });
   ordered = ordered.then(async () => {
@@ -103,6 +106,12 @@ chrome.bookmarks.onMoved.addListener((id, { parentId }) => send("bookmarks", "mo
 chrome.bookmarks.onRemoved.addListener(id => send("bookmarks", "removed", { id }));
 chrome.history.onVisitRemoved.addListener(info => send("history", "removed", info));
 
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || sender.origin !== "https://x.com" ||
+      !sender.tab || !tabId(sender.tab) || message?.type !== "x") return;
+  x.observe(sender.tab.id!, message.kind, message.data);
+});
+
 const windowFilter = { populate: true, windowTypes: ["normal", "popup", "panel", "app", "devtools"] } satisfies chrome.windows.QueryOptions;
 const readers = {
   tabs: () => chrome.windows.getAll(windowFilter),
@@ -164,21 +173,65 @@ function sample(force = false) {
     void snapshot("bookmarks");
   }
 }
+// Every installation would sync the same X account. Only production syncs unless switched on.
+let config: ReturnType<typeof readConfig> | undefined;
+const loadConfig = () => config ??= readConfig().catch(error => { config = undefined; throw error; });
+const autoSync = async () => (await chrome.storage.local.get<{ xAutoSync?: boolean }>("xAutoSync")).xAutoSync ??
+  (await loadConfig()).instance === "prod";
 chrome.alarms.onAlarm.addListener(event => {
+  if (event.name === xAlarm) void autoSync().then(on => on ? x.sync("alarm") : undefined).catch(report);
   if (event.name !== alarm) return;
   sample();
   link.pollHistory();
 });
 async function alarms() {
   if (!await chrome.alarms.get(alarm)) await chrome.alarms.create(alarm, { periodInMinutes: 1 });
+  if (!await autoSync()) await chrome.alarms.clear(xAlarm);
+  else if (!await chrome.alarms.get(xAlarm)) await chrome.alarms.create(xAlarm, { periodInMinutes: 240 });
+}
+
+// The popup is the only extension page. It reads status and starts or schedules X syncs.
+async function popup(message: { type?: string; value?: unknown }) {
+  switch (message.type) {
+    case "x-sync":
+      void x.sync("manual").catch(report);
+      return true;
+    case "x-auto":
+      if (typeof message.value !== "boolean") return false;
+      await chrome.storage.local.set({ xAutoSync: message.value });
+      await alarms();
+      return true;
+    case "status": {
+      const [config, state, sync, auto, next] = await Promise.all([loadConfig().catch(() => undefined), link.status(),
+        x.status(), autoSync(), chrome.alarms.get(xAlarm)]);
+      return { instance: config?.instance, ...state, x: { ...sync, auto, nextAt: next?.scheduledTime } };
+    }
+  }
+}
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.id !== chrome.runtime.id || sender.tab || sender.url !== chrome.runtime.getURL("popup.html")) return;
+  void popup(message).then(respond, error => { report(error); respond(undefined); });
+  return true;
+});
+// The desktop apps mark development instances in indigo.
+async function badge() {
+  const { instance } = await loadConfig();
+  if (instance === "prod") return;
+  await chrome.action.setBadgeBackgroundColor({ color: "#5856d6" });
+  await chrome.action.setBadgeText({ text: "DEV" });
 }
 let started = false;
 function start() {
   if (started) return;
   started = true;
   void alarms().catch(report);
+  void badge().catch(report);
+  void closeOrphanSync().catch(report);
   link.start();
 }
-chrome.runtime.onInstalled.addListener(start);
+chrome.runtime.onInstalled.addListener(() => {
+  start();
+  void attachX().catch(report);
+});
 chrome.runtime.onStartup.addListener(start);
 start();

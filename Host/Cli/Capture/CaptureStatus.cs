@@ -2,6 +2,7 @@ using Orisumi.Desktop;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Core;
 
@@ -27,7 +28,7 @@ internal static partial class CaptureStatus
                 item => item.Key, item => item.Value.Version, StringComparer.Ordinal);
         var host = HostIdentity.Read();
         // Sync brings other devices' sources; only those this host wrote are collectors here.
-        var streams = store.FactSources().SelectMany(name => FactStream.Read(store, name)
+        var streams = store.FactSources().Where(name => SourceCollectors.Of(name) == name).SelectMany(name => FactStream.Read(store, name)
             .Where(s => s.Host.IsThisHost(host)).Select(stream => (name, stream))).ToLookup(p => p.name, p => p.stream);
         var snapshot = await jobs.Status(versions.Keys.Concat(streams.Select(group => group.Key)), token);
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

@@ -104,9 +104,30 @@ internal static class DayBrowser
         return history;
     }
 
+    private static Dictionary<Page, List<(long Start, long End)>> ReadSyncVisits(DeviceDays days)
+    {
+        var intervals = new Dictionary<Page, List<(long Start, long End)>>();
+        if (!days.Facts.Sources.TryGetValue("x", out var streams)) return intervals;
+        // History has no tab ID. Match the profile from the X run and the time Chrome visited each URL.
+        foreach (var stream in streams)
+        foreach (var r in SegmentRows.Read(stream.Paths, """
+            SELECT json_extract(config_json,'$.browser'),json_extract(config_json,'$.profileId'),
+                   url.value,s.started_at,s.ended_at
+            FROM sync s JOIN _runs USING(run) CROSS JOIN json_each(s.urls_json) url
+            WHERE s.started_at < $to AND s.ended_at >= $from
+            """, days.Range.From, days.Range.To))
+        {
+            var page = new Page(r.Text(0), r.Text(1), r.Text(2));
+            if (!intervals.TryGetValue(page, out var list)) intervals.Add(page, list = []);
+            list.Add((r.GetInt64(3), r.GetInt64(4)));
+        }
+        return intervals;
+    }
+
     private static void ReadVisits(string source, FactStream[] groups, DeviceDays days)
     {
         var day = days.Range;
+        var syncVisits = ReadSyncVisits(days);
         var titles = ReadTitles(groups);
         (string? Title, long? ObservedAt) TitleAt(Page page, long observed)
         {
@@ -135,9 +156,12 @@ internal static class DayBrowser
                 var browser = r.GetString(0);
                 var profile = r.GetString(1);
                 var url = r.Text(3);
+                var page = new Page(browser, profile, url);
+                var visited = r.GetInt64(4);
+                if (syncVisits.TryGetValue(page, out var syncs) && syncs.Any(s => s.Start <= visited && visited <= s.End)) continue;
                 var observed = r.GetInt64(6);
-                var (title, titleAt) = TitleAt(new(browser, profile, url), observed);
-                var visit = new DayVisit(r.GetInt64(4), url, title, r.Text(5), browser, profile, new(source, stream.Id, r.GetInt64(7)), titleAt);
+                var (title, titleAt) = TitleAt(page, observed);
+                var visit = new DayVisit(visited, url, title, r.Text(5), browser, profile, new(source, stream.Id, r.GetInt64(7)), titleAt);
                 if (r.Text(2) is not { Length: > 0 } id)
                 {
                     Add(observed, visit);
