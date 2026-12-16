@@ -4,6 +4,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="Extension/Build.cs" />
     <InternalsVisibleTo Include="BrowserIntegrationChecks" />
   </ItemGroup>
 </Project>

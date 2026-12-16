@@ -21,15 +21,71 @@ internal static class XDatabase
     private static bool? Flag(JsonElement data, string field) => data.Has(field) ? data.Flag(field) ?? throw Invalid(field) : null;
     private static JsonElement.ArrayEnumerator Array(JsonElement data, string field)
         => data.Field(field) is { ValueKind: JsonValueKind.Array } a ? a.EnumerateArray() : throw Invalid(field);
-    private static bool Token(string? value, int max = 80)
-        => value is { Length: > 0 } && value.Length <= max && value.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
+    private static bool IsHandle(string? value)
+        => value is { Length: > 0 and <= 15 } && value.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
     private static bool Https(string? value) => value != null && value.StartsWith("https://", StringComparison.Ordinal)
         && Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Host.Length > 0;
 
-    // Validate the entire delivery before opening the write round. Rejections contain only field names.
     internal static Action<Observation> Prepare(string kind, JsonElement data)
     {
-        if (kind == "diagnostic") return Diagnostic(data);
+        var capture = PrepareDelivery(kind, data);
+        var schema = data.Has("schema") ? Signal(data.Field("schema"), Schema) : null;
+        var issues = data.Has("issues") ? Signal(data.Field("issues"), items =>
+        {
+            var diagnostics = items.Elements().Select(Diagnostic).ToArray();
+            return o => { foreach (var issue in diagnostics) issue(o); };
+        }) : null;
+        return o =>
+        {
+            schema?.Invoke(o);
+            issues?.Invoke(o);
+            capture(o);
+        };
+    }
+
+    // Only decode optional diagnostics here. Write failures still roll the whole observation back.
+    private static Action<Observation> Signal(JsonElement data, Func<JsonElement, Action<Observation>> parse)
+    {
+        try
+        {
+            if (Encoding.UTF8.GetByteCount(data.GetRawText()) > 64 * 1024) throw Invalid("schema");
+            return parse(data);
+        }
+        catch (Exception error) when (error is InvalidDataException or InvalidOperationException or JsonException)
+        {
+            return o => new DriftProbe(o.Round, "graphql", observedAt: o.Time).Broken("schema_payload");
+        }
+    }
+
+    private static Action<Observation> Schema(JsonElement schema)
+    {
+        var operation = schema.Text("operation");
+        if (!DriftProbe.IsName(operation)) throw Invalid("operation");
+        (string Path, string Value, JsonElement Shape) Parse(JsonElement item)
+        {
+            var path = item.Text("path");
+            var value = item.Text("value");
+            if (path is not ("operation" or "__typename") || !DriftProbe.IsName(value) || path == "operation" && value != operation)
+                throw Invalid("schema");
+            return (path, value!, Shape(item));
+        }
+        var variants = Array(schema, "variants").Select(Parse).ToArray();
+        return o =>
+        {
+            var drift = new DriftProbe(o.Round, operation!, observedAt: o.Time);
+            foreach (var (path, value, shape) in variants) drift.Variant(path, value, shape);
+        };
+    }
+
+    private static JsonElement Shape(JsonElement data) =>
+        data.Field("shape") is { ValueKind: JsonValueKind.Object } shape ? shape : throw Invalid("shape");
+
+    private static Action<Observation> PrepareDelivery(string kind, JsonElement data)
+    {
+        if (kind == "schema" && data.Has("schema")) return _ => { };
+        if (kind == "diagnostic")
+            return data.Field("evidence") is { ValueKind: JsonValueKind.String } evidence && evidence.ValueEquals("schema_broken")
+                ? Signal(data, Diagnostic) : Diagnostic(data);
         if (kind == "sync") return Sync(data);
         var account = Id(data, "account");
         var viewer = data.Has("viewer") ? User.Parse(data.Field("viewer")) : null;
@@ -55,7 +111,7 @@ internal static class XDatabase
         internal static User Parse(JsonElement user)
         {
             var handle = user.Text("handle");
-            if (user.Has("handle") && !Token(handle, 15)) throw Invalid("handle");
+            if (user.Has("handle") && !IsHandle(handle)) throw Invalid("handle");
             return new(XDatabase.Id(user, "id"), handle, user.Text("name"));
         }
 
@@ -296,31 +352,52 @@ internal static class XDatabase
     private static Action<Observation> Diagnostic(JsonElement data)
     {
         var evidence = data.Text("evidence");
-        if (evidence is not ("schema_mismatch" or "action_unrecognized" or "unknown_operation" or "hook_silent"
-            or "account_unresolved" or "account_mismatch" or "sync_failed" or "http_error" or "delivery_rejected")) throw Invalid("evidence");
         var operation = data.Text("operation");
-        if (!Token(operation)) throw Invalid("operation");
+        if (!DriftProbe.IsName(operation)) throw Invalid("operation");
         var field = data.Text("field");
-        if (field != null && !Token(field)) throw Invalid("field");
-        var bytes = data.Has("bytes") ? $" bytes={Number(data, "bytes")}" : "";
-        return o => Coverage(o.Round, o.Profile, o.Session, o.Time, evidence, operation!, field, bytes);
+        if (field != null && !DriftProbe.IsName(field)) throw Invalid("field");
+        if (evidence == "schema_broken")
+        {
+            var reason = data.Text("reason");
+            if (reason == "invalid_variant" && field is "operation" or "__typename")
+                return o => new DriftProbe(o.Round, operation!, observedAt: o.Time).Broken(field);
+            if (reason is not ("hook" or "invalid_json" or "schema_mismatch" or "action_unrecognized"))
+                throw Invalid("reason");
+            var path = field == null ? reason : $"{reason}.{field}";
+            var shape = data.Has("shape") ? Shape(data) : default;
+            return o => new DriftProbe(o.Round, operation!, observedAt: o.Time).Broken(path, shape,
+                value: reason == "hook" ? null : operation);
+        }
+        if (evidence is not ("hook_silent" or "account_unresolved" or "account_mismatch" or "sync_failed"
+            or "http_error" or "delivery_rejected" or "action_failed")) throw Invalid("evidence");
+        var extra = data.Has("bytes") ? $" bytes={Number(data, "bytes")}" : "";
+        if (evidence == "action_failed")
+        {
+            var codes = Array(data, "codes").Select(code =>
+                code.ValueKind == JsonValueKind.Number && code.TryGetInt32(out var n) ? n : throw Invalid("codes"));
+            Json(data, "codes");
+            extra = " codes=" + string.Join(",", codes);
+        }
+        return o => Coverage(o.Round, o.Profile, o.Session, o.Time, evidence, operation!, field, extra);
     }
 
     internal static void Rejected(SegmentRound round, string profile, string session, JsonElement payload, long at, Exception error)
     {
+        if (payload.Field("browserSession") is { ValueKind: JsonValueKind.String } id &&
+            id.TryGetGuid(out var original) && original != Guid.Empty) session = original.ToString();
         var kind = payload.Text("kind");
-        if (Guid.TryParse(payload.Text("browserSession"), out var id)) session = id.ToString();
-        Coverage(round, profile, session, at, "delivery_rejected", Token(kind) ? kind! : "unknown",
-            error is InvalidDataException && Token(error.Message) ? error.Message : "envelope", "");
+        Coverage(round, profile, session, at, "delivery_rejected", DriftProbe.IsName(kind) ? kind! : "unknown",
+            error is InvalidDataException && DriftProbe.IsName(error.Message) ? error.Message : "envelope", "");
     }
 
+    // Run problems are evidence over time: record each once per browser session, not once per collector version.
     private static void Coverage(SegmentRound round, string profile, string session, long at, string evidence,
-        string operation, string? field, string bytes)
+        string operation, string? field, string extra)
     {
         var key = $"diagnostic:{profile}:{session}:{evidence}:{operation}";
         if (round.GetProgress(key) != null) return;
-        var detail = operation + (field == null ? "" : $" field={field}") + bytes;
-        round.WriteCoverage("x", evidence == "delivery_rejected" ? "delivery" : "web", at, at, evidence, detail);
         round.SetProgress(key, "1");
+        var detail = operation + (field == null ? "" : $" field={field}") + extra;
+        round.WriteCoverage("x", evidence == "delivery_rejected" ? "delivery" : "web", at, at, evidence, detail);
     }
 }

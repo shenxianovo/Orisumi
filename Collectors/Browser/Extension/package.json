@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc",
+    "build": "dotnet run --file Build.cs --",
     "test": "npm run build -- --outDir bin/test-extension && node --test"
   },
   "devDependencies": {

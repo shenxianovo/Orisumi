@@ -19,6 +19,7 @@ var previousHome = Environment.GetEnvironmentVariable("CODEX_HOME");
 Environment.SetEnvironmentVariable("CODEX_HOME", root);
 try
 {
+    CheckDrift(root);
     var store = Path.Combine(root, "store");
     const string filename = "rollout-2026-01-01T00-00-00-019b7a61-bc00-7111-8111-111111111111.jsonl";
     var sessions = Directory.CreateDirectory(Path.Combine(root, "sessions/2026/01/01")).FullName;
@@ -29,10 +30,10 @@ try
         INSERT INTO threads VALUES('t','A',0,0);
         """);
     const string meta = """
-        {"type":"session_meta","ordinal":0,"payload":{"id":"t","session_id":"t","timestamp":"2026-01-01T00:00:00Z","cwd":"/work","source":"cli"}}
+        {"type":"session_meta","payload":{"id":"t","timestamp":"2026-01-01T00:00:00Z","cwd":"/work","source":"cli"}}
         """ + "\n";
     const string started = """
-        {"type":"event_msg","ordinal":1,"payload":{"type":"task_started","turn_id":"turn","started_at":1767225600}}
+        {"type":"event_msg","payload":{"type":"task_started","turn_id":"turn","started_at":1767225600}}
         """ + "\n";
     File.WriteAllText(rollout, meta + started + Usage("first", 1) + "\n");
     CodexCollector.Capture(store);
@@ -131,11 +132,12 @@ try
     CodexCollector.Capture(store);
     offset=Scalar(db,"SELECT json_extract(value_json,'$.File.Offset') FROM _progress WHERE scope LIKE 'cursor:%'");
     var valid=Usage("atomic",7)+"\n";
-    File.AppendAllText(rollout,valid+"{\"type\":\"token_usage_record\", invalid}\n");
+    File.AppendAllText(rollout,valid+"{\"type\":\"uncommitted\"}\n{\"type\":\"token_usage_record\", invalid}\n");
     try{CodexCollector.Capture(store);throw new Exception("Malformed event accepted");}catch(InvalidDataException){}
     Check(Scalar(db,"SELECT json_extract(value_json,'$.File.Offset') FROM _progress WHERE scope LIKE 'cursor:%'")==offset,"Failed batch advanced cursor");
     Check(Scalar(db,"SELECT COUNT(*) FROM usage WHERE response_id='atomic'")==0,"Failed batch left partial facts");
-    Check(Scalar(db,"SELECT COUNT(*) FROM _coverage WHERE evidence='read_failed'")==2,"Failure event rolled back");
+    Check(Scalar(db,"SELECT COUNT(*) FROM _coverage WHERE detail LIKE '%uncommitted%'")==0 &&
+        Scalar(db,"SELECT COUNT(*) FROM _progress WHERE scope LIKE 'drift:%uncommitted%'")==0, "Failed batch left drift or dedup keys");
     Check(Scalar(db,"SELECT COUNT(*) FROM _coverage WHERE evidence='read_failed'")==2,"Failure coverage missing");
     File.WriteAllBytes(rollout,plain.Concat(Encoding.UTF8.GetBytes(valid)).ToArray());
     CodexCollector.Capture(store);
@@ -246,13 +248,19 @@ try
 
     void CheckStateSchema()
     {
+        var pollCount = Scalar(db, "SELECT count(*) FROM thread WHERE via='poll'");
         Execute(source, "ALTER TABLE threads RENAME COLUMN is_pinned TO changed_pin");
         File.AppendAllText(rollout, Usage("state-schema-changed", 15) + "\n");
         CodexCollector.Capture(store);
         Check(Scalar(db, "SELECT COUNT(*) FROM usage WHERE response_id='state-schema-changed'") == 1,
             "A changed state_5 schema blocked rollout facts");
-        Check(Scalar(db, "SELECT COUNT(*) FROM _coverage WHERE scope='current_state' AND evidence='read_failed' AND detail LIKE '%is_pinned%'") == 1,
-            "state_5 failure is recorded with its own scope");
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE scope='current_state' AND evidence='schema_broken' AND json_extract(detail,'$.path')='threads.is_pinned'") == 1,
+            "Missing threads.is_pinned did not persist schema_broken");
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE scope='current_state' AND evidence='unknown_field' AND json_extract(detail,'$.value')='changed_pin'") == 1,
+            "Renamed column lost its unknown_field diagnostic");
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE scope='current_state' AND evidence='read_failed'") == 0 &&
+            Scalar(db, "SELECT count(*) FROM thread WHERE via='poll'") == pollCount,
+            "Schema drift caused a read failure or invalidated known thread fields");
         Execute(source, "ALTER TABLE threads RENAME COLUMN changed_pin TO is_pinned; UPDATE threads SET is_pinned=1");
         CodexCollector.Capture(store);
         Check(Scalar(db, "SELECT pinned FROM thread WHERE key='t' AND pinned IS NOT NULL ORDER BY seq DESC LIMIT 1") == 1, "state_5 reads resume after schema repair");
@@ -427,6 +435,83 @@ finally
 {
     Environment.SetEnvironmentVariable("CODEX_HOME", previousHome);
     DirectoryPaths.DeleteTreeWithSegments(new DirectoryInfo(root));
+}
+
+static void CheckDrift(string root)
+{
+    var home = Path.Combine(root, "drift-home");
+    var store = Path.Combine(root, "drift-store");
+    var path = Path.Combine(Directory.CreateDirectory(Path.Combine(home, "sessions")).FullName, "rollout-drift.jsonl");
+    const string unknown = """{"type":"new_event","payload":{"text":"private-body"}}""" + "\n";
+    File.WriteAllText(path, unknown + unknown + """
+        {"type":"world_state","payload":{}}
+        {"type":"event_msg","payload":{"type":"token_count"}}
+        {"type":"response_item","payload":{"type":"message"}}
+        """ + "\n");
+    using (var writer = new SegmentStreamWriter(store, CodexSchema.Schema, "v1"))
+    {
+        CodexCollector.Capture(writer, home, true);
+        using var db = Open(writer.CurrentPath);
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE evidence='unknown_variant'") == 1, "Missing or repeated new rollout type");
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE evidence='schema_broken'") == 0, "Ignored and unknown records require no thread");
+        File.AppendAllText(path, unknown + """{"type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}""" + "\n");
+        CodexCollector.Capture(writer, home, true);
+        Check(Text(db, "SELECT json_extract(detail,'$.shape.payload') FROM _coverage WHERE evidence='schema_broken' AND json_extract(detail,'$.path')='thread_id'") == "obj",
+            "Missing thread reports only the envelope shape");
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE mode='drift'") == 2, "Same version re-reported drift");
+    }
+    using (var writer = new SegmentStreamWriter(store, CodexSchema.Schema, "v2"))
+    {
+        File.AppendAllText(path, unknown + """
+            {"type":"session_meta","outer":0,"payload":{"id":"t","cwd":"/private-work","new_field":"private-body"}}
+            {"type":"event_msg","payload":{"type":"turn_aborted","turn_id":null}}
+            {"type":"event_msg","payload":{"type":"task_started"}}
+            {"type":"event_msg","payload":{"type":"task_complete","turn_id":123}}
+            {"type":"turn_context","payload":{"turn_id":""}}
+            {"type":"token_usage_record","payload":{"response_id":"r","usage":null}}
+            {"type":"event_msg","payload":{"type":null}}
+            {"type":"event_msg","payload":{"type":"new_message"}}
+            {"type":"response_item","payload":{"type":"new_response"}}
+            {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"NewItem"}}}
+            {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Extension","kind":"new_extension"}}}
+            {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","new_change":true,"changes":{"/private-work/secret":{"type":"add"}}}}}
+            {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Extension","kind":"clock.sleep","durationMs":100}}}
+            {"type":"token_usage_record","payload":{"usage":{"total_tokens":3}}}
+            """ + "\n");
+        var state = Path.Combine(home, "state_5.sqlite");
+        using (var source = Open(state))
+            Execute(source, "CREATE TABLE threads(id TEXT, name TEXT, archived INT, is_pinned INT, new_column TEXT)");
+        CodexCollector.Capture(writer, home, true);
+        using var db = Open(writer.CurrentPath);
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE json_extract(detail, '$.fp')='codex:variant:type=new_event'") == 2,
+            "New version did not re-report the same variant");
+        foreach (var value in new[] { "new_message", "new_response", "NewItem", "new_extension" })
+            Check(Scalar(db, $"SELECT count(*) FROM _coverage WHERE evidence='unknown_variant' AND json_extract(detail,'$.value')='{value}'") == 1,
+                "Missing or repeated variant " + value);
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE evidence='unknown_field'") == 4, "Only undeclared keys signal drift");
+        foreach (var field in new[] { "outer", "new_field", "new_change", "new_column" })
+            Check(Scalar(db, $"SELECT count(*) FROM _coverage WHERE evidence='unknown_field' AND json_extract(detail,'$.value')='{field}'") == 1,
+                "Missing or repeated field " + field);
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE evidence='schema_broken' AND json_extract(detail,'$.path')='token_usage_record.response_id'") == 1,
+            "Usage without response ID was silent");
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE json_extract(detail,'$.fp')='codex:broken:turn_aborted.turn_id'") == 0,
+            "An explicit null turn ID was reported as drift");
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE json_extract(detail,'$.fp')='codex:broken:turn_started.turn_id'") == 1,
+            "A missing turn ID was silent");
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE json_extract(detail,'$.path') IN ('turn_completed.turn_id','turn_context.turn_id')") == 2,
+            "Numeric and empty turn IDs were silent");
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE json_extract(detail,'$.path') IN ('token_usage_record.usage','event_msg.payload.type') AND evidence='schema_broken'") == 0,
+            "Null usage or discriminator was reported as broken");
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE detail LIKE '%private-%' OR detail LIKE '%drift-home%'") == 0,
+            "Drift detail contains business content or filesystem paths");
+        Check(Text(db, "SELECT json_extract(detail,'$.at') FROM _coverage ORDER BY seq LIMIT 1") == "rollout-drift:1", "Rollout locator");
+        File.Move(state, Path.Combine(home, "state_6.sqlite"));
+        CodexCollector.Capture(writer, home, true);
+        Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE scope='current_state' AND evidence='schema_broken' AND json_extract(detail,'$.fp')='codex:broken:state_db'") == 1,
+            "Replaced database was silent");
+    }
+    TranscriptSegments.Validate(store, "codex");
+    Console.WriteLine("PASS: Codex drift, version deduplication, redaction and state database replacement");
 }
 
 static string Usage(string response, int output) => JsonSerializer.Serialize(new {

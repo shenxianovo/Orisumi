@@ -18,6 +18,7 @@ orisumi capture coverage --from 2026-11-13T00:00:00+08:00 --to 2026-11-14T00:00:
 - **文件变化**：Claude、Codex 和 Antigravity 的 v6 分段在 `source_file` 记录日志移动、替换、截断、改写或缺失，在 `_coverage` 记录读取失败。
 - **缺口**：浏览器快照和库对不上（`reconciliation_changed`）、连接还在但约两分钟没收到快照（`snapshot_timeout`）、投递被拒（`delivery_rejected`）、扩展版本和接收端不同（`extension_version_mismatch`）；macOS、Windows 通道不可用及原因。
 - **补读范围**：浏览器历史已读到的时间段（`range_read`）。
+- **结构漂移**：`mode` 为 `drift` 的 `schema_broken`、`unknown_variant`、`unknown_field`，含义和处理见[结构漂移](./index.mdx#结构漂移)，汇总用 `orisumi capture drift`。
 
 这些记录合不成一个“全程完整”的布尔值。没有新事实只在链没断时说明状态没变；读现值只证明读的那一刻。补读完成的时间和日志覆盖的来源时间是两回事。
 

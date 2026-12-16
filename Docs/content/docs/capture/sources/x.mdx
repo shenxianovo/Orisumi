@@ -23,17 +23,20 @@ description: Chrome 网页里的点赞、书签、转推、发帖、关注，以
 
 ## 失效信号
 
-写在 `facts/x` 的覆盖里，同一会话里同一种只记一次：
+写在 `facts/x` 的覆盖里。结构类信号按[结构漂移](../index.mdx#结构漂移)记，接口名和帖子 `__typename` 对照 `XDrift.cs` 的声明：
 
 | evidence | 含义 |
 | --- | --- |
-| `schema_mismatch` | 认识的列表响应里找不到时间线，或帖子都缺点赞、书签标记或正文 |
-| `action_unrecognized` | 操作成功了，但响应里认不出目标或确认字段 |
-| `unknown_operation` | 出现了不认识的、名字像点赞、书签、帖子、文件夹的接口 |
+| `schema_broken` | 认识的接口解析不出来，`path` 写原因：`schema_mismatch`（列表响应找不到时间线，或帖子都缺点赞、书签标记或正文）、`action_unrecognized`（操作成功但认不出目标或确认字段）、`invalid_json`、`hook`（页面钩子自身出错）、`schema_payload`（结构信号本身超限或格式不对，只丢信号，事实照常写） |
+| `unknown_variant` | 页面请求了声明里没有的 GraphQL 接口，或帖子结果出现没声明的 `__typename` |
+| `unknown_field` | 声明了的帖子类型出现新的顶层键 |
 | `http_error` | 认识的接口返回非 2xx，`detail` 带状态码 |
+| `action_failed` | 操作返回 200 但带 `errors`，例如赞一条已经赞过的帖子；`detail` 带接口名和错误码，不记这次操作 |
 | `hook_silent` | X 页面在前台 30 秒，一个接口请求都没截到 |
 | `account_unresolved`、`account_mismatch` | 认不出账号，或页面里的账号前后不一致；这条观测不记 |
 | `sync_failed` | 补读某页超时或没拿到列表 |
+
+运行类信号（`http_error` 起）同一浏览器会话里同一种、同一接口只记一次。
 
 ## 限制
 

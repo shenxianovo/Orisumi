@@ -1,22 +1,34 @@
 using System.Text;
 using System.Text.Json;
+using Orisumi.Capture.Segments;
 
 namespace Orisumi.Collectors.Codex;
 
 public static partial class CodexCollector
 {
-    private static string? ItemType(JsonElement item) => String(item, "type") switch
+    private static string? ItemType(JsonElement item, string? kind, DriftProbe drift)
     {
-        "web_search_call" => "WebSearch",
-        "Extension" => String(item, "kind") switch
+        if (kind is null or "token_usage_record") return null;
+        var type = String(item, "type");
+        // Legacy response items use the payload itself. Extension fields belong to the more specific kind.
+        if (kind != "web_search_call" && (kind == "item_completed" || type != null))
+            drift.Variant("item_type", type, item, checkFields: type != "Extension");
+        if (type == "Extension")
         {
-            "web.search" => "WebSearch",
-            "clock.sleep" => "Sleep",
-            "image_gen.generation" => "ImageGeneration",
-            _ => "Extension",
-        },
-        var type => type,
-    };
+            var extension = String(item, "kind");
+            drift.Variant("Extension.kind", extension, item, key: "kind");
+            type = extension switch
+            {
+                "web.search" => "WebSearch",
+                "clock.sleep" => "Sleep",
+                "image_gen.generation" => "ImageGeneration",
+                _ => "Extension",
+            };
+        }
+        if (type == "web_search_call") type = "WebSearch";
+        if (type == "WebSearch") drift.Fields("WebSearch.action", Field(item, "action"));
+        return type;
+    }
 
     private static string? EventContent(string kind, JsonElement payload, JsonElement item, string? itemType)
     {

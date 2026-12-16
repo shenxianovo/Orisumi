@@ -136,11 +136,17 @@ public static partial class CodexCollector
                     try
                     {
                         var utf8 = Encoding.UTF8.GetBytes(line);
-                        using var document = JsonDocument.Parse(utf8);
+                        var src = $"{name}:{lineNumber}";
+                        var drift = new DriftProbe(round, src, scope: "rollout");
+                        using var document = drift.ParseRecord(utf8);
                         var row = document.RootElement;
                         if (row.ValueKind != JsonValueKind.Object) throw new JsonException("Rollout records must be JSON objects");
                         var payload = Field(row, "payload");
                         var type = String(row, "type");
+                        drift.Variant("type", type, row);
+                        var kind = RecordKind(type, payload, drift);
+                        var item = kind == "web_search_call" ? payload : Field(payload, "item");
+                        var itemType = ItemType(item, kind, drift);
                         // Subagent rollouts can include another session's metadata after their own.
                         if (type == "session_meta" && String(payload, "id") is { Length: > 0 } id &&
                             (threadId is null || threadId == id))
@@ -155,23 +161,13 @@ public static partial class CodexCollector
                             EnsureThread(attributedThread);
                             threadId = attributedThread;
                         }
-                        if (threadId is null) return;
-                        var turnId = String(payload, "turn_id");
-                        var kind = type switch
-                        {
-                            "event_msg" => String(payload, "type") switch
-                            {
-                                "task_started" => "turn_started",
-                                "task_complete" => "turn_completed",
-                                "turn_aborted" => "turn_aborted",
-                                "item_completed" => "item_completed",
-                                _ => null,
-                            },
-                            "turn_context" or "token_usage_record" => type,
-                            "response_item" when String(payload, "type") == "web_search_call" => "web_search_call",
-                            _ => null,
-                        };
                         if (kind is null) return;
+                        if (threadId is null)
+                        {
+                            if (Field(payload, "thread_id").ValueKind != JsonValueKind.Null) drift.Broken("thread_id", row);
+                            return;
+                        }
+                        var turnId = String(payload, "turn_id");
                         if (kind == "web_search_call")
                             turnId ??= String(Field(payload, "internal_chat_message_metadata_passthrough"), "turn_id");
 
@@ -180,6 +176,10 @@ public static partial class CodexCollector
                         long? start = lifecycle ? Milliseconds(payload, "started_at") : Integer(payload, "started_at_ms");
                         long? end = lifecycle ? Milliseconds(payload, "completed_at") : Integer(payload, "completed_at_ms");
                         if (string.IsNullOrEmpty(turnId)) turnId = null;
+                        // An explicit null is the source saying there is none, as for a turn aborted before it started.
+                        if (turnId is null && (lifecycle || kind == "turn_context") &&
+                            Field(payload, "turn_id").ValueKind != JsonValueKind.Null)
+                            drift.Broken($"{kind}.turn_id", payload);
                         var models = TurnModelsFor(threadId);
                         if (kind == "turn_context" && String(payload, "model") is { } model)
                         {
@@ -195,8 +195,6 @@ public static partial class CodexCollector
                         }
                         if (!dedup.Observe(threadId, utf8)) return;
 
-                        var item = kind == "web_search_call" ? payload : Field(payload, "item");
-                        var itemType = ItemType(item);
                         var content = EventContent(kind, payload, item, itemType);
                         if (turnId != null && (lifecycle || kind == "turn_context"))
                             WriteTurn(threadId, turnId, kind, content, start, end, recorded);
@@ -206,7 +204,7 @@ public static partial class CodexCollector
                             ["item_id"] = String(item, "id"), ["item_type"] = itemType,
                             ["call_id"] = String(item, "call_id") ?? String(payload, "call_id"),
                             ["recorded_at"] = recorded, ["started_at"] = start, ["completed_at"] = end,
-                            ["content"] = content, ["src"] = $"{name}:{lineNumber}",
+                            ["content"] = content, ["src"] = src,
                             ["raw_zstd"] = itemType is "UserMessage" or "AgentMessage" ? compressor.Wrap(utf8).ToArray() : null,
                         }, eventAtUtcMs: end ?? recorded ?? start);
                         events++;
@@ -219,6 +217,50 @@ public static partial class CodexCollector
                 dedup.Save(round);
                 bytesRead += readBytes;
                 return cursor;
+            }
+        }
+
+        private static string? RecordKind(string? type, JsonElement payload, DriftProbe drift)
+        {
+            switch (type)
+            {
+                case "session_meta":
+                    drift.Fields("session_meta.payload", payload);
+                    drift.Fields("session_meta.git", Field(payload, "git"));
+                    drift.Fields("session_meta.thread_spawn", Field(Field(Field(payload, "source"), "subagent"), "thread_spawn"));
+                    if (String(payload, "id") is not { Length: > 0 } && Field(payload, "id").ValueKind != JsonValueKind.Null)
+                        drift.Broken("session_meta.id", payload);
+                    return null;
+                case "turn_context":
+                    drift.Fields("turn_context.payload", payload);
+                    return type;
+                case "token_usage_record":
+                    drift.Fields("token_usage_record.payload", payload);
+                    if (String(payload, "response_id") is not { Length: > 0 } && Field(payload, "response_id").ValueKind != JsonValueKind.Null)
+                        drift.Broken("token_usage_record.response_id", payload);
+                    var usage = Field(payload, "usage");
+                    if (usage.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null)) drift.Broken("token_usage_record.usage", payload);
+                    else drift.Fields("token_usage_record.usage", usage);
+                    return type;
+                case "event_msg":
+                    var message = String(payload, "type");
+                    drift.Variant("event_msg.payload.type", message, payload);
+                    return message switch
+                    {
+                        "task_started" => "turn_started",
+                        "task_complete" => "turn_completed",
+                        "turn_aborted" or "item_completed" => message,
+                        _ => null,
+                    };
+                case "response_item":
+                    var response = String(payload, "type");
+                    drift.Variant("response_item.payload.type", response, payload);
+                    if (response != "web_search_call") return null;
+                    drift.Fields("web_search_call.internal_chat_message_metadata_passthrough",
+                        Field(payload, "internal_chat_message_metadata_passthrough"));
+                    return response;
+                default:
+                    return null;
             }
         }
 

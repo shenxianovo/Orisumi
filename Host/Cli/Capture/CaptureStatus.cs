@@ -28,19 +28,21 @@ internal static partial class CaptureStatus
                 item => item.Key, item => item.Value.Version, StringComparer.Ordinal);
         var host = HostIdentity.Read();
         // Sync brings other devices' sources; only those this host wrote are collectors here.
-        var streams = store.FactSources().Where(name => SourceCollectors.Of(name) == name).SelectMany(name => FactStream.Read(store, name)
-            .Where(s => s.Host.IsThisHost(host)).Select(stream => (name, stream))).ToLookup(p => p.name, p => p.stream);
+        var streams = store.FactSources().SelectMany(source => FactStream.Read(store, source)
+            .Where(s => s.Host.IsThisHost(host)).Select(stream => (source, stream))).ToLookup(p => SourceCollectors.Of(p.source));
         var snapshot = await jobs.Status(versions.Keys.Concat(streams.Select(group => group.Key)), token);
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var collectors = new List<CollectorStatus>();
         foreach (var (name, job) in snapshot.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             var agent = new AgentStatus(job.State, job.Pid, job.LastExitCode);
-            var (runs, failures, recentFailures) = ReadHistory(streams[name], now - 3_600_000, now);
+            var drift = new CaptureDrift(now);
+            var (runs, failures, recentFailures) = ReadHistory(streams[name], now - 3_600_000, now, drift);
+            var counts = drift.OpenCounts();
             var run = runs.FirstOrDefault() is { } latest ? latest with { Database = null } : null;
             var version = versions.GetValueOrDefault(name);
-            var (health, problems) = Assess(name, version, job, run, now);
-            collectors.Add(new(name, version, agent, run, failures, health, problems, runs, recentFailures));
+            var (health, problems) = Assess(name, version, job, run, now, counts.Broken);
+            collectors.Add(new(name, version, agent, run, failures, health, problems, runs, recentFailures, counts));
         }
 
         var overallHealth = collectors.Count > 0 && collectors.All(collector => collector.Health == Stopped) ? Stopped
@@ -56,7 +58,7 @@ internal static partial class CaptureStatus
     }
 
     // Read failures are evidence, not health: short AX timeouts happen every hour (see capture/index.mdx).
-    private static (string Health, List<string> Problems) Assess(string name, string? version, SavedJob job, RunStatus? run, long now)
+    private static (string Health, List<string> Problems) Assess(string name, string? version, SavedJob job, RunStatus? run, long now, int broken)
     {
         var problems = new List<string>();
         var stopped = version is not null && !job.Supervised;
@@ -73,20 +75,36 @@ internal static partial class CaptureStatus
             Math.Max(run.ConfirmedUntilUtcMs ?? run.StartedAtUtcMs, run.StartedAtUtcMs) < now - 300_000)
             problems.Add("stale");
 
+        if (broken > 0)
+        {
+            problems.Add("drift_broken");
+            return (Attention, problems);
+        }
         return (stopped ? Stopped : problems.Count > 0 ? Attention : Ok, problems);
     }
 
     // Exit codes are numbers, or text such as the signal "Killed: 9".
     private static bool Failed(JsonValue? exit) => exit is not null && exit.ToJsonString() != "0";
 
-    private static (RunStatus[] Runs, long Failures, ReadFailure[] RecentFailures) ReadHistory(IEnumerable<FactStream> streams, long after, long now)
+    private static (RunStatus[] Runs, long Failures, ReadFailure[] RecentFailures) ReadHistory(
+        IEnumerable<(string Source, FactStream Stream)> streams, long after, long now, CaptureDrift drift)
     {
         var runs = new List<RunStatus>();
         var recent = new List<(long Seq, ReadFailure Failure)>();
         long failures = 0;
-        foreach (var stream in streams)
+        foreach (var (source, stream) in streams)
         {
-            runs.AddRange(stream.Runs().Values.Select(r => new RunStatus(r.Id, r.Start, r.Version, r.Confirmed,
+            var history = stream.Runs();
+            drift.Read(source, stream, history);
+            // Browser heartbeats confirm only the browser stream. X can be idle for hours.
+            if (source == XSchema.Schema.Source)
+            {
+                foreach (var row in SegmentRows.Read(stream.Paths,
+                    "SELECT count(*) FROM _coverage WHERE evidence='read_failed' AND start_at BETWEEN $from AND $to", after, now))
+                    failures += row.GetInt64(0);
+                continue;
+            }
+            runs.AddRange(history.Values.Select(r => new RunStatus(r.Id, r.Start, r.Version, r.Confirmed,
                 r.Stop, r.Reason, r.Error, stream.Id)));
             foreach (var path in stream.Paths)
             {
@@ -146,7 +164,7 @@ internal static partial class CaptureStatus
         long GeneratedAtUtcMs, string Health, string? Version, DeploymentSource? Source);
     private sealed record DeploymentSource(string? Branch, string Commit, bool Clean);
     private sealed record CollectorStatus(string Name, string? Version, AgentStatus Agent, RunStatus? Run, long ReadFailuresLastHour,
-        string Health, List<string> Problems, RunStatus[] RecentRuns, ReadFailure[] RecentReadFailures);
+        string Health, List<string> Problems, RunStatus[] RecentRuns, ReadFailure[] RecentReadFailures, CaptureDrift.Counts Drift);
     private sealed record AgentStatus(string State, int? Pid, JsonValue? LastExitCode);
     private sealed record RunStatus(long RunId, long StartedAtUtcMs, string? CollectorVersion, long? ConfirmedUntilUtcMs,
         long? StoppedAtUtcMs, string? StopReason, string? Error,

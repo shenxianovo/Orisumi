@@ -203,7 +203,10 @@ void CodexChecks()
     Capture(fixture, CodexCollector.Capture);
     Rows(db, "SELECT unknown FROM thread WHERE unknown IS NOT NULL", ["archived,name,pinned"]);
     Rows(db, "SELECT count(DISTINCT key) FROM thread", [3]);
-    Rows(db, "SELECT event_time_min,event_time_max FROM _segment", [1767225600000L, 1767225605000L]);
+    Rows(db, """
+        SELECT event_time_min, event_time_max=(SELECT max(end_at) FROM _coverage WHERE mode='drift'),
+            (SELECT max(ended_at) FROM turn) FROM _segment
+        """, [1767225600000L, 1, 1767225605000L]);
     TranscriptSegments.Validate(fixture.Store, "codex");
     Count(db, "item", 23);
     Console.WriteLine("PASS: Codex rollout events, lineage, content, response usage and independent metadata changes");
@@ -300,7 +303,10 @@ void ClaudeChecks()
     Rows(db, "SELECT output_tokens FROM usage ORDER BY seq", [1], [2]);
     Rows(db, "SELECT response_id,input_tokens,output_tokens FROM usage ORDER BY seq DESC LIMIT 1", ["r", 10, 2]);
     TranscriptSegments.Validate(fixture.Store, "claude");
-    Rows(db, "SELECT event_time_min,event_time_max FROM _segment", [1767225600000L, 1767225600000L]);
+    Rows(db, """
+        SELECT event_time_min, event_time_max=(SELECT max(end_at) FROM _coverage WHERE mode='drift'),
+            (SELECT max(created_at) FROM event) FROM _segment
+        """, [1767225600000L, 1, 1767225600000L]);
     Rows(db, "PRAGMA foreign_key_check");
     Rows(db, "SELECT stop_reason,error FROM _runs GROUP BY stop_reason", ["completed", null]);
     Console.WriteLine("PASS: Claude event chains, selected content, titles and response usage");

@@ -14,6 +14,7 @@ using Orisumi.Cli;
 using Orisumi.Desktop;
 using Orisumi.Core;
 using Orisumi.Capture.Segments;
+using Orisumi.Capture.Schemas;
 
 var temp = Directory.CreateTempSubdirectory("orisumi-capture-status-");
 try
@@ -33,10 +34,6 @@ try
     using (var replica = OpenDatabase("replica_only", "replica"))
         Execute(replica, Remote());
     Directory.CreateDirectory(Path.Combine(store.FactsRoot, "empty_only"));
-    // X is written by the browser collector and is not a collector of its own.
-    using (var x = OpenDatabase("x", "browser_written"))
-        Execute(x, $"INSERT INTO _runs(run,started_at,collector_version) VALUES(1,{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()},'0.2.0+fixture')");
-
     var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     var started = now - 600_000;
     var confirmed = now - 12_000;
@@ -96,7 +93,7 @@ try
         _ => throw new Exception("Status requested installation services")), output, baseDirectory);
     var queries = Commands.Create(null, output, baseDirectory);
     Check(queries.Subcommands.Select(c => c.Name).Order().SequenceEqual(["capture", "check", "day", "describe", "events", "export", "overview", "rules", "said", "show"]) &&
-        queries.Subcommands.Single(c => c.Name == "capture").Subcommands.Select(c => c.Name).SequenceEqual(["coverage"]),
+        queries.Subcommands.Single(c => c.Name == "capture").Subcommands.Select(c => c.Name).SequenceEqual(["coverage", "drift"]),
         "a desktop without supervision exposes the available query commands");
     var before = Entries(store.Root);
     Check(await Invoke("describe") == 0, "describe succeeds");
@@ -151,7 +148,8 @@ try
         collectors[6].GetProperty("version").GetString() == "0.2.0+fixture", "unloaded agents and absent versions and runs");
 
     CheckProperties(collectors[0], "name", "version", "agent", "run", "read_failures_last_hour", "health", "problems",
-        "recent_runs", "recent_read_failures");
+        "recent_runs", "recent_read_failures", "drift");
+    CheckProperties(collectors[0].GetProperty("drift"), "broken", "additive", "silent");
     CheckProperties(Agent(0), "state", "pid", "last_exit_code");
     string[] runProperties = ["run_id", "started_at_utc_ms", "collector_version", "confirmed_until_utc_ms",
         "stopped_at_utc_ms", "stop_reason", "error"];
@@ -225,6 +223,47 @@ try
     StatusJobs.Collecting = null;
     Console.WriteLine("PASS: a process restarted after a failed exit needs attention until it starts a run");
 
+    var browser = Instance.Create(Path.Combine(temp.FullName, "browser"), "browser_test").Store;
+    Install(browser, "browser");
+    var browserClock = now - 601_000;
+    using var connection = new SegmentStreamWriter(browser.Root, BrowserSchema.Schema, "browser-v1", clockUtcMs: () => browserClock);
+    browserClock = now - 30_000;
+    connection.Run(_ => 0);
+    var xClock = now - 600_000;
+    using (var x = new SegmentStreamWriter(browser.Root, XSchema.Schema, "v1", clockUtcMs: () => xClock))
+    {
+        await BrowserHealth(0, 0);
+        xClock = now;
+        x.Run(r =>
+        {
+            var probe = new DriftProbe(r, "Example");
+            probe.Variant("operation", "Example");
+            probe.Broken("hook");
+            return r.WriteCoverage("x", "read", now, now, "read_failed", "fixture");
+        });
+    }
+    await BrowserHealth(1);
+    using (var x = new SegmentStreamWriter(browser.Root, XSchema.Schema, "v2")) x.Run(_ => 0);
+    await BrowserHealth(0);
+    Console.WriteLine("PASS: X contributes failures and drift while only browser runs determine freshness");
+
+    async Task BrowserHealth(int broken, int failures = 1)
+    {
+        Check(await Invoke("capture", "status", "--json", "--store", browser.Root) == 0, "browser status");
+        using var json = JsonDocument.Parse(output.ToString());
+        var collector = json.RootElement.GetProperty("collectors").EnumerateArray().Single();
+        var drift = collector.GetProperty("drift");
+        if (broken != 0) CheckHealth(collector, "attention", "drift_broken");
+        else CheckHealth(collector, "ok");
+        Check(collector.GetProperty("name").GetString() == "browser" && collector.GetProperty("read_failures_last_hour").GetInt64() == failures &&
+            collector.GetProperty("run").GetProperty("collector_version").GetString() == "browser-v1" &&
+            collector.GetProperty("run").GetProperty("confirmed_until_utc_ms").GetInt64() == browserClock &&
+            collector.GetProperty("recent_runs").GetArrayLength() == 1 &&
+            collector.GetProperty("recent_read_failures").GetArrayLength() == 0 &&
+            drift.GetProperty("broken").GetInt32() == broken && drift.GetProperty("additive").GetInt32() == failures &&
+            drift.GetProperty("silent").GetInt32() == 0, "local X diagnostics roll up to browser");
+    }
+
     var checkout = Path.GetDirectoryName(baseDirectory)!;
     File.WriteAllText(Path.Combine(checkout, "Orisumi.slnx"), "<Solution />");
     await Expect<DirectoryNotFoundException>("instance.json", ["capture", "status"]);
@@ -278,7 +317,7 @@ try
         throw new Exception($"Expected {typeof(T).Name} containing {message}");
     }
 }
-finally { temp.Delete(recursive: true); }
+finally { DirectoryPaths.DeleteTreeWithSegments(temp); }
 
 static void CheckProperties(JsonElement value, params string[] names) => Check(
     value.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal).SequenceEqual(names.Order(StringComparer.Ordinal)),
@@ -323,6 +362,7 @@ sealed class StatusJobs(bool mixed) : ICollectorJobs
         string[] registered = mixed ? ["idle", "queued", "signaled"] : [];
         return Task.FromResult<IReadOnlyDictionary<string, SavedJob>>(sources.Union(registered).ToDictionary(name => name, name => name switch
         {
+            "browser" => new SavedJob(name, false, true, "running", 1234, null),
             "collecting" => Collecting ?? new SavedJob(name, false, true, "running", 4321, null),
             "idle" => new SavedJob(name, true, true, "waiting", null, JsonValue.Create(17)),
             "queued" => new SavedJob(name, true, true, "spawn scheduled", null, null),

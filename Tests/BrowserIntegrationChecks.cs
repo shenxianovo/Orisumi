@@ -31,6 +31,10 @@ await XInteractions();
 await XTextRollover();
 await XLists();
 await XDiagnostics();
+await XOptionalSchema();
+XUndecodableSchema();
+await XRejectedSession();
+XDriftTransaction();
 await History();
 await HistoryRollover();
 await Timeout();
@@ -488,7 +492,7 @@ static async Task XLists()
 static async Task XDiagnostics()
 {
     using var fixture = new Fixture();
-    var mismatch = JsonNode.Parse("""{"evidence":"schema_mismatch","operation":"Likes","field":"favorited","bytes":3000}""")!;
+    var mismatch = JsonNode.Parse("""{"evidence":"schema_broken","reason":"schema_mismatch","operation":"Likes","field":"favorited"}""")!;
     var invalid = JsonNode.Parse("""
         {"account":"17","posts":[{"id":"89","liked":true},
             {"id":"90","liked":true,"content":{"text":"private","textComplete":true}}]}
@@ -515,22 +519,188 @@ static async Task XDiagnostics()
         var handle = await port.Deliver(5, "x", "page", JsonNode.Parse("""{"account":"@viewer","posts":[{"id":"8","liked":true}]}""")!);
         Equal(true, handle["rejected"]?.GetValue<bool>(), "handles cannot identify an account");
         await port.Deliver(6, "x", "diagnostic", mismatch);
-        await port.Deliver(7, "x", "diagnostic", JsonNode.Parse("""{"evidence":"schema_mismatch","operation":"Bookmarks"}""")!);
+        await port.Deliver(7, "x", "diagnostic", JsonNode.Parse("""{"evidence":"schema_broken","reason":"schema_mismatch","operation":"Bookmarks","field":"instructions"}""")!);
+    }
+    var schema = JsonNode.Parse("""
+        {"schema":{"operation":"NewOp","variants":[
+          {"path":"operation","value":"NewOp","shape":{"data":{},"errors":[]}},
+          {"path":"__typename","value":"NewResult","shape":{"body":"private","entities":{"users":{"782374":{}}}}}]}}
+        """)!;
+    var failed = JsonNode.Parse("""
+        {"evidence":"action_failed","operation":"FavoriteTweet","codes":[145,200],"message":"private"}
+        """)!;
+    var http = JsonNode.Parse("""{"evidence":"http_error","operation":"Likes","field":"status_429"}""")!;
+    await using (var next = await fixture.Connect(sessionId: Guid.NewGuid()))
+    {
+        await next.Deliver(8, "x", "diagnostic", mismatch);
+        await next.Deliver(9, "x", "schema", schema);
+        await next.Deliver(10, "x", "diagnostic", failed);
+        await next.Deliver(11, "x", "diagnostic", http);
+        await next.Deliver(12, "x", "page", JsonNode.Parse("""
+            {"account":"17","posts":[],"schema":{"operation":"UserRepliesV3","variants":[
+              {"path":"operation","value":"UserRepliesV3","shape":{"data":{}}},
+              {"path":"__typename","value":"Tweet","shape":{"__typename":"","legacy":{},"extra":false}}]}}
+            """)!);
+        await next.Deliver(13, "x", "diagnostic", JsonNode.Parse("""
+            {"evidence":"schema_broken","reason":"hook","operation":"UserRepliesV3"}
+            """)!);
     }
     await using (var next = await fixture.Connect(sessionId: Guid.NewGuid()))
-        await next.Deliver(8, "x", "diagnostic", mismatch);
+    {
+        await next.Deliver(14, "x", "schema", schema);
+        await next.Deliver(15, "x", "diagnostic", failed);
+        await next.Deliver(16, "x", "diagnostic", http);
+        await next.Deliver(17, "x", "diagnostic", failed);
+        await next.Deliver(18, "x", "diagnostic", JsonNode.Parse("""
+            {"evidence":"sync_failed","operation":"Likes","field":"seen_Me_A"}
+            """)!);
+        await next.Deliver(19, "x", "diagnostic", JsonNode.Parse("""
+            {"evidence":"sync_failed","operation":"Likes","field":"seen_A_Me"}
+            """)!);
+    }
     using var db = fixture.Database(fixture.XPath);
     Equal(0L, Value(db, "SELECT count(*) FROM engagement"), "no partial facts from a rejected batch");
     Equal(0L, Value(db, "SELECT count(*) FROM tweet"), "rejected content is not stored");
-    Equal(1L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='delivery_rejected'"), "repeated invalid pages share one diagnostic");
+    Equal(1L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='sync_failed'"), "request order does not affect session dedup");
+    Equal(1L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='delivery_rejected'"),
+        "one rejection per page operation in a session");
     Equal(1L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='delivery_rejected' AND detail LIKE '%page%text%'"),
         "rejection detail identifies only the delivery kind and failed field");
     Equal(0L, Value(db, "SELECT count(*) FROM _coverage WHERE detail LIKE '%private%'"), "coverage never contains rejected content");
-    Equal(3L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='schema_mismatch'"),
-        "one diagnostic per operation and Chrome session, even across reconnects");
+    Equal(2L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='http_error' AND detail LIKE '%status_429%'"),
+        "run problems are recorded once per Chrome session");
+    Equal(0L, Value(db, "SELECT count(*) FROM _coverage WHERE detail LIKE '%782374%'"), "no dynamic user keys");
+    Equal(2L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='unknown_variant'"), "only undeclared variants");
+    Equal(3L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='schema_broken'"), "two mismatches and hook");
+    Equal(1L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='unknown_field'"), "only undeclared tweet key");
+    Equal(6L, Value(db, "SELECT count(*) FROM _coverage WHERE mode='drift' AND scope='x' AND start_at=end_at"),
+        "all drift uses observation time");
+    Equal(1L, Value(db, """
+        SELECT count(*) FROM _coverage WHERE mode='drift' AND json_extract(detail,'$.fp')='x:broken:hook'
+        """), "hook errors use a single fingerprint");
+    Equal("NewOp", Value(db, """
+        SELECT json_extract(detail,'$.at') FROM _coverage WHERE mode='drift' AND json_extract(detail,'$.fp')='x:variant:operation=NewOp'
+        """), "locate the unrecognized operation");
+    Equal("str", Value(db, """
+        SELECT json_extract(detail,'$.shape.body') FROM _coverage WHERE mode='drift' AND json_extract(detail,'$.fp')='x:variant:__typename=NewResult'
+        """), "retain field types only");
+    Equal(2L, Value(db, """
+        SELECT count(*) FROM _coverage WHERE mode='web' AND evidence='action_failed' AND detail='FavoriteTweet codes=145,200'
+        """), "action errors retain numeric codes once per session");
     using var browser = fixture.Database();
     Equal(0L, Value(browser, "SELECT count(*) FROM rejected_delivery"), "X payloads do not enter browser facts");
-    Console.WriteLine("PASS: X delivery limits, whole-batch rejection, privacy and session-scoped diagnostics");
+    Console.WriteLine("PASS: X delivery limits, whole-batch rejection, privacy and diagnostics");
+}
+
+static async Task XOptionalSchema()
+{
+    using var fixture = new Fixture();
+    await using var port = await fixture.Connect();
+    var wide = new JsonObject();
+    for (int i = 0; i < 1000; i++) wide[new string('k', 70) + i] = true;
+    var oversized = JsonNode.Parse("""{"schema":{"operation":"Feed","variants":[{"path":"__typename","value":"TooWide"}]}}""")!;
+    oversized["schema"]!["variants"]![0]!["shape"] = wide;
+    var actions = new[] {
+        oversized,
+        JsonNode.Parse("""{"schema":{"operation":"Feed","variants":false}}""")!,
+        JsonNode.Parse("""{"issues":[null]}""")!,
+        JsonNode.Parse("""{"schema":{"operation":"81234","variants":[{"path":"operation","value":"81234","shape":{}}]}}""")!,
+        JsonNode.Parse("""{"schema":{"operation":"Feed","variants":[{"path":"__typename","value":"81234","shape":{}}]}}""")!,
+        JsonNode.Parse("""{"schema":{"operation":"Feed-v2.1","variants":[{"path":"__typename","value":"Result.Item-v2","shape":{"a-b.c":1,"81234":0,"/private":0}}]}}""")!,
+    };
+    int sequence = 0;
+    foreach (var data in actions)
+    {
+        data["account"] = "17";
+        data["postId"] = "89";
+        data["action"] = "like";
+        await port.Deliver(++sequence, "x", "action", data);
+    }
+    using var db = fixture.Database(fixture.XPath);
+    Equal((long)actions.Length, Value(db, "SELECT count(*) FROM action"), "optional schema cannot reject valid actions");
+    Equal(0L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='delivery_rejected' OR detail LIKE '%81234%' OR detail LIKE '%private%' OR detail LIKE '%TooWide%'"),
+        "invalid names, oversized schema and dynamic keys stay out of coverage");
+    Equal(1L, Value(db, """
+        SELECT count(*) FROM _coverage WHERE evidence='unknown_variant' AND json_extract(detail,'$.value')='Result.Item-v2'
+            AND json_extract(detail,'$.shape."a-b.c"')='num'
+        """), "accept dots and hyphens in names");
+}
+
+static void XUndecodableSchema()
+{
+    using var fixture = new Fixture();
+    using var receiver = new BrowserDatabase(fixture.Store, fixture.Hello, 1000);
+    using var diagnostic = JsonDocument.Parse($$$"""
+        {"sequence":1,"observedAtUtcMs":1001,"scope":"x","kind":"diagnostic","browserSession":"{{{fixture.Hello.BrowserSession}}}",
+         "data":{"evidence":"schema_broken","operation":"\ud800","reason":"hook"}}
+        """);
+    receiver.Receive(diagnostic.RootElement, 1001, out _);
+    using var delivery = JsonDocument.Parse($$$"""
+        {"sequence":2,"observedAtUtcMs":1002,"scope":"x","kind":"action","browserSession":"{{{fixture.Hello.BrowserSession}}}",
+         "data":{"account":"17","action":"like","postId":"89",
+          "schema":{"operation":"Feed","variants":[{"path":"__typename","value":"Tweet","shape":{"\ud800":1}}]},
+          "issues":[{"evidence":"schema_broken","operation":"\ud800","reason":"hook"}]}}
+        """);
+    var reply = receiver.Receive(delivery.RootElement, 1002, out _);
+    Equal(false, reply.Rejected, "undecodable keys and discriminators cannot reject the action");
+    using var db = fixture.Database(fixture.XPath);
+    Equal(1L, Value(db, "SELECT count(*) FROM action"), "valid action survives malformed diagnostic encoding");
+}
+
+static async Task XRejectedSession()
+{
+    using var fixture = new Fixture();
+    await using var port = await fixture.Connect();
+    var rejected = new JsonObject { ["type"] = "delivery", ["scope"] = "x", ["kind"] = "page",
+        ["data"] = new JsonObject(), ["observedAtUtcMs"] = 500 };
+    int sequence = 0;
+    var backlog = Guid.NewGuid();
+    foreach (var session in new[] { backlog, fixture.Hello.BrowserSession, Guid.Empty })
+    {
+        rejected["sequence"] = ++sequence;
+        rejected["browserSession"] = session;
+        await port.Exchange(rejected);
+    }
+    using var db = fixture.Database(fixture.XPath);
+    Equal(1L, Value(db, $"SELECT count(*) FROM _progress WHERE scope='diagnostic:{fixture.Hello.ProfileId}:{backlog}:delivery_rejected:page'"),
+        "rejection is keyed by the original browser session");
+    Equal(2L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='delivery_rejected'"),
+        "backlogged rejections belong to their delivery session, invalid session uses the connection");
+}
+
+static void XDriftTransaction()
+{
+    using var fixture = new Fixture();
+    using var document = JsonDocument.Parse("""
+        {"account":"17","posts":[{"id":"89","liked":true}],
+         "schema":{"operation":"Feed","variants":[{"path":"operation","value":"Feed","shape":{"data":{}}}]},
+         "issues":[{"evidence":"schema_broken","reason":"schema_mismatch","operation":"Feed","field":"rest_id",
+                    "shape":{"data":{}}}]}
+        """);
+    var capture = XDatabase.Prepare("page", document.RootElement);
+    var delivery = new BrowserDatabase.Delivery(1, 500, Guid.NewGuid(), "x", "page", document.RootElement);
+    foreach (var version in new[] { "v1", "v1", "v2" })
+    {
+        using var writer = new SegmentStreamWriter(fixture.Store, XSchema.Schema, version);
+        using var db = fixture.Database(writer.CurrentPath);
+        int Apply(SegmentRound round)
+        {
+            capture(new(round, "fixture", delivery, false));
+            return 0;
+        }
+        if ((long)Value(db, "SELECT count(*) FROM _runs")! == 1)
+        {
+            try { writer.Run<int>(r => { Apply(r); throw new OperationCanceledException(); }); }
+            catch (OperationCanceledException) { }
+            Equal(0L, Value(db, "SELECT count(*) FROM _coverage"), "rolled back schema signals");
+            Equal(0L, Value(db, "SELECT count(*) FROM _progress WHERE scope LIKE 'drift:%'"), "rolled back fingerprints");
+            Equal(0L, Value(db, "SELECT count(*) FROM engagement"), "rolled back engagement");
+        }
+        writer.Run(Apply);
+        Equal(1L, Value(db, "SELECT count(*) FROM engagement"), "unchanged facts do not repeat");
+        Equal(version == "v1" ? 2L : 4L, Value(db, "SELECT count(*) FROM _coverage WHERE mode='drift' AND start_at=500"),
+            "new versions may report the same operation and parser failure again");
+    }
 }
 
 static async Task History()

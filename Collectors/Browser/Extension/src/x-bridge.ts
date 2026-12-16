@@ -38,7 +38,8 @@
     return result;
   };
   const id = check(v => typeof v === "string" && /^[1-9]\d{0,19}$/.test(v));
-  const token = check(v => typeof v === "string" && /^\w{1,80}$/.test(v));
+  const name = /^[A-Za-z_][A-Za-z0-9_.-]{0,79}$/;
+  const token = check(v => typeof v === "string" && name.test(v));
   const string = check(v => typeof v === "string");
   const bool = check(v => typeof v === "boolean");
   const number = check(v => Number.isSafeInteger(v) && v >= 0);
@@ -57,6 +58,24 @@
     card: optional(bounded(object({ title: optional(string), description: optional(string), url: optional(url) }))),
   });
   const base = { account: id, viewer: user, startedAt: number };
+  // Even forged page events may only supply field names and value-free placeholders.
+  const shape: Check = (row, field) => {
+    if (!row || typeof row !== "object" || Array.isArray(row)) throw new Invalid(field);
+    const projected: Record<string, unknown> = Object.create(null);
+    for (const [key, value] of Object.entries(row)) {
+      if (!name.test(key)) continue;
+      projected[key] = value === null ? null : Array.isArray(value) ? [] :
+        typeof value === "object" ? {} : typeof value === "string" ? "" : typeof value === "boolean" ? false : 0;
+    }
+    return projected;
+  };
+  const schema = bounded(object({ operation: token, variants: array(object({
+    path: check(v => v === "operation" || v === "__typename"), value: token, shape,
+  })) }));
+  const code = check(v => Number.isInteger(v) && v >= -2147483648 && v <= 2147483647);
+  const diagnostic = object({ evidence: token, operation: token, field: optional(token), bytes: optional(number),
+    reason: optional(token), codes: optional(bounded(array(code))), shape: optional(shape) });
+  const issues = bounded(array(diagnostic));
   const schemas = new Map<string, Check>([
     ["page", object({ ...base, users: optional(array(user)), posts: array(object({
       id, liked: optional(bool), bookmarked: optional(bool), reposted: optional(bool),
@@ -67,7 +86,8 @@
       list: check(v => ["bookmarks", "likes", "posts", "folder"].includes(v)) })],
     ["action", object({ ...base, action: token, postId: optional(id), folderId: optional(id), name: optional(string),
       user: optional(user), posts: optional(array(object({ id, content }))) })],
-    ["diagnostic", object({ evidence: token, operation: token, field: optional(token), bytes: optional(number) })],
+    ["schema", object({})],
+    ["diagnostic", bounded(diagnostic)],
   ]);
   function send(kind: string, data: unknown) {
     void chrome.runtime.sendMessage({ type: "x", kind, data }).catch(() => {});
@@ -77,7 +97,16 @@
     const { kind, data } = (event as CustomEvent).detail ?? {};
     const read = schemas.get(kind);
     if (!read) return;
-    try { send(kind, read(data, "data")); }
+    try {
+      const payload = read(data, "data") as Record<string, unknown>;
+      // Size and validate each optional attachment independently of the facts.
+      for (const [key, project] of [["schema", schema], ["issues", issues]] as const) {
+        try {
+          if (data[key] !== undefined) payload[key] = project(data[key], key);
+        } catch { /* Drop only this attachment. */ }
+      }
+      if (kind !== "schema" || payload.schema) send(kind, payload);
+    }
     catch (error) {
       if (error instanceof Invalid)
         send("diagnostic", { evidence: "delivery_rejected", operation: kind, field: error.field, bytes: error.bytes });

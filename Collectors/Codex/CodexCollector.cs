@@ -59,9 +59,10 @@ public static partial class CodexCollector
                 DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 5,
             }.ToString());
             db.Open();
+            using var snapshot = db.BeginTransaction(deferred: true);
             using var command = db.CreateCommand();
-            command.CommandText = "SELECT id, name, archived, is_pinned FROM threads";
-            using var rows = command.ExecuteReader();
+            using var rows = DeclaredTable.Read(command, round, "threads", "current_state", now);
+            if (rows is null) return;
             while (rows.Read())
             {
                 stop.ThrowIfCancellationRequested();
@@ -78,6 +79,10 @@ public static partial class CodexCollector
                 var unknown = values.Where(p => p.Value == null && previous.Values.ContainsKey(p.Key)).Select(p => p.Key).ToArray();
                 if (patch.Count > 0 || unknown.Length > 0) round.WriteState("thread", id, "set", now, "poll", patch, unknown);
             }
+        }
+        else if (Path.GetDirectoryName(path) is { } home && Directory.Exists(home) && Directory.EnumerateFiles(home, "state_*.sqlite").Any())
+        {
+            new DriftProbe(round, "state_db", scope: "current_state").Broken("state_db");
         }
         foreach (var (id, previous) in threads)
         {

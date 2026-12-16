@@ -11,7 +11,7 @@ internal sealed class TranscriptReader(SegmentRound round, CancellationToken sto
 {
     internal long BytesRead { get; private set; }
     internal long RecordsRead { get; private set; }
-    internal delegate void Observe(string path, int lineNumber, JsonElement row, byte[] utf8, Func<bool> acceptLine);
+    internal delegate void Observe(string path, string sourceId, int lineNumber, JsonElement row, byte[] utf8, DriftProbe drift, Func<bool> acceptLine);
 
     internal void Read(string projects, IReadOnlyCollection<string>? changedPaths, Observe observe)
     {
@@ -67,11 +67,12 @@ internal sealed class TranscriptReader(SegmentRound round, CancellationToken sto
                     try
                     {
                         var utf8 = Encoding.UTF8.GetBytes(line);
-                        using var document = JsonDocument.Parse(utf8);
+                        var drift = new DriftProbe(round, $"{sourceId}:{number}", scope: "project_logs");
+                        using var document = drift.ParseRecord(utf8);
                         if (document.RootElement.ValueKind != JsonValueKind.Object)
                             throw new InvalidDataException($"Claude transcript record is not an object: {path}:{number}");
                         RecordsRead++;
-                        observe(path, number, document.RootElement, utf8, () => dedup.Observe(utf8));
+                        observe(path, sourceId, number, document.RootElement, utf8, drift, () => dedup.Observe(utf8));
                     }
                     catch (JsonException error) { throw new InvalidDataException($"Invalid Claude transcript JSON: {path}:{number}", error); }
                 });

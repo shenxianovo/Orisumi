@@ -11,7 +11,7 @@ public sealed class SegmentStreamWriter : IDisposable
     private readonly Store store;
     private readonly StreamSchema schema;
     private readonly Dictionary<string, KindSpec> kinds;
-    private readonly string schemaHash, pointerPath, gatePath;
+    private readonly string schemaHash, pointerPath, gatePath, collectorVersion;
     private readonly HostIdentity host;
     private DatabaseHost binding;
     private readonly FileStream writerLock;
@@ -37,6 +37,7 @@ public sealed class SegmentStreamWriter : IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(maxSegmentBytes, 1);
         this.store = new(store);
         this.schema = schema;
+        this.collectorVersion = collectorVersion;
         schemaHash = schema.SchemaHash;
         kinds = schema.Kinds.ToDictionary(k => k.Name);
         clock = clockUtcMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -107,7 +108,7 @@ public sealed class SegmentStreamWriter : IDisposable
         SegmentRound? round = null;
         db.Transaction(cmd =>
         {
-            round = new(cmd, kinds, RunId, cachedSeq, live, unavailableChannels, scopedWriter);
+            round = new(cmd, kinds, RunId, cachedSeq, schema.Source, collectorVersion, clock, live, unavailableChannels, scopedWriter);
             capture(round);
             round.SaveBounds();
             if (confirm && !round.ConfirmSuppressed) cmd.Execute("UPDATE _runs SET confirmed_until_at=$p0 WHERE run=$p1", observedThrough ?? clock(), RunId);
@@ -692,19 +693,19 @@ public sealed class SegmentStreamWriter : IDisposable
         }
         foreach (var c in channelCarries.OrderBy(c => c.Seq))
         {
-            var round = new SegmentRound(cmd, kinds, c.Run, lastSeq, baseline);
+            var round = new SegmentRound(cmd, kinds, c.Run, lastSeq, schema.Source, collectorVersion, clock, baseline);
             lastSeq = round.WriteChannel(c.At, c.Name, c.Available, c.Mode, c.Reason);
             round.SaveBounds();
         }
         foreach (var item in attrCarries)
         {
-            var round = new SegmentRound(cmd, kinds, item.Run, lastSeq, baseline);
+            var round = new SegmentRound(cmd, kinds, item.Run, lastSeq, schema.Source, collectorVersion, clock, baseline);
             lastSeq = round.WriteAttr(item.Kind, item.Key, "carry", item.At, null, item.Attr, item.Value);
             round.SaveBounds();
         }
         foreach (var item in stateCarries)
         {
-            var round = new SegmentRound(cmd, kinds, item.Run, lastSeq, baseline);
+            var round = new SegmentRound(cmd, kinds, item.Run, lastSeq, schema.Source, collectorVersion, clock, baseline);
             lastSeq = round.WriteState(item.Kind, item.Key, "carry", item.At, null, item.Values, item.Unknown, item.Cleared);
             round.SaveBounds();
         }

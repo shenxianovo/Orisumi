@@ -13,7 +13,7 @@ public static partial class ClaudeCollector
         return Capture(writer, null);
     }
 
-    private static string Capture(SegmentStreamWriter writer, IReadOnlyCollection<string>? changedPaths,
+    internal static string Capture(SegmentStreamWriter writer, IReadOnlyCollection<string>? changedPaths,
         CancellationToken stop = default) =>
         writer.Run(round =>
         {

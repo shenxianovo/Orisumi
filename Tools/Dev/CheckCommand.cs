@@ -41,6 +41,7 @@ internal static class CheckCommand
                 FileCheck("CaptureIntegration"),
                 FileCheck("BrowserIntegration"),
                 FileCheck("CaptureCoverage"),
+                FileCheck("CaptureDrift"),
                 FileCheck("Day"),
                 FileCheck("VRChatQuery"),
                 FileCheck("Said"),

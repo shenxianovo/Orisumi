@@ -68,13 +68,10 @@ public static partial class AntigravityCollector
             DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 5,
         }.ToString());
         db.Open();
+        using var snapshot = db.BeginTransaction(deferred: true);
         using var command = db.CreateCommand();
-        command.CommandText = """
-            SELECT conversation_id, parent_conversation_id, title, preview, workspace_uris, agent_name,
-                   nesting_depth, status, step_count, last_modified_time, last_user_input_time, killed
-            FROM conversation_summaries
-            """;
-        using var rows = command.ExecuteReader();
+        using var rows = DeclaredTable.Read(command, round, "conversation_summaries", "summaries", now);
+        if (rows is null) return 0;
         if (previouslySeen != "available")
         {
             round.WriteChannel(now, "summaries", available: 1, mode: "poll", reason: previouslySeen == null ? "initial" : "recovered");

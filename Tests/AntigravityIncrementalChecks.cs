@@ -6,6 +6,8 @@
 
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Schemas;
+using Orisumi.Capture.Segments;
 using Orisumi.Collectors.Antigravity;
 using Orisumi.Core;
 
@@ -48,7 +50,7 @@ try
     }
     const string user = """{"step_index":0,"type":"USER_INPUT","source":"user","status":"DONE","content":"问题","thinking":"private","created_at":"2025-12-31T23:59:00Z"}""";
     const string planner = """{"step_index":1,"type":"PLANNER_RESPONSE","source":"model","status":"DONE","model":"test","created_at":"2026-01-01T00:02:00Z","input_tokens":10,"cache_read_tokens":2,"output_tokens":3,"content":"回答","tool_calls":[{"name":"read","args":{"x":1}}],"nested":{"signature":"secret","blocks":[{"type":"thinking","data":"hidden"}]}}""";
-    const string generic = """{"step_index":2,"type":"GENERIC","status":"RUNNING","content":"omitted","created_at":"0001-01-01 00:00:00+00:00"}""";
+    const string generic = """{"step_index":2,"type":"FUTURE_STEP","status":"RUNNING","content":"omitted","created_at":"0001-01-01 00:00:00+00:00"}""";
     const string error = """{"step_index":3,"type":"ERROR_MESSAGE","content":"failure","error":{ "code": 7 }}""";
     const string checkpoint = """{"step_index":4,"type":"CHECKPOINT","content":"saved"}""";
     const string system = """{"step_index":5,"type":"SYSTEM_MESSAGE","content":"omitted"}""";
@@ -58,8 +60,10 @@ try
     File.AppendAllText(log, "\n" + string.Join('\n', generic, error, checkpoint, system) + "\n");
     Capture();
     Check("SELECT count(*) FROM step", 6L);
+    Check("SELECT count(*) FROM _coverage WHERE evidence='unknown_variant' AND json_extract(detail,'$.value')='FUTURE_STEP'", 1L);
+    Check("SELECT count(*) FROM _coverage WHERE evidence='unknown_field' AND json_extract(detail,'$.value')='nested'", 1L);
     Check("SELECT count(*) FROM step WHERE step_type IN ('USER_INPUT','PLANNER_RESPONSE') AND content IS NOT NULL AND raw_zstd IS NOT NULL", 2L);
-    Check("SELECT count(*) FROM step WHERE step_type IN ('GENERIC','SYSTEM_MESSAGE') AND content IS NULL AND created_at IS NULL AND raw_zstd IS NULL", 2L);
+    Check("SELECT count(*) FROM step WHERE step_type IN ('FUTURE_STEP','SYSTEM_MESSAGE') AND content IS NULL AND created_at IS NULL AND raw_zstd IS NULL", 2L);
     Check("SELECT count(*) FROM step WHERE key='conv/1' AND model='test' AND input_tokens=10 AND cache_read_tokens=2 AND output_tokens=3 AND tool_calls_json='[{\"name\":\"read\"}]'", 1L);
     Check("SELECT count(*) FROM step WHERE key='conv/3' AND content='failure' AND error='{\"code\":7}' AND raw_zstd IS NULL", 1L);
     Check("SELECT count(*) FROM step WHERE key='conv/4' AND content='saved' AND raw_zstd IS NULL", 1L);
@@ -71,7 +75,8 @@ try
             throw new Exception("Dialogue content or redaction incorrect");
     }
     Check("SELECT event_time_min FROM _segment", 1767225540000L);
-    Check("SELECT event_time_max FROM _segment", 1767225720000L);
+    Check("SELECT event_time_max=(SELECT max(end_at) FROM _coverage) FROM _segment", 1L);
+    Check("SELECT max(created_at) FROM step", 1767225720000L);
     // An incremental status patch can omit source, type and token counts.
     File.AppendAllText(log, """{"step_index":1,"status":"ARCHIVED"}""" + "\n");
     Capture();
@@ -80,11 +85,32 @@ try
     File.AppendAllText(log, updated + "\n");
     Capture();
     Check("SELECT count(*) FROM step WHERE key='conv/2' AND status='DONE' AND step_type IS NULL AND conversation IS NULL AND step_index IS NULL AND unknown IS NULL", 1L);
+    using (var source = Open(summaryPath)) Sql(source, "ALTER TABLE conversation_summaries ADD COLUMN extra TEXT DEFAULT 'SECRET'");
+    const string revision = """{"step_index":4,"metadata":{"SECRET-id":{"/SECRET/path":true}}}""";
+    File.AppendAllText(log, """{"type":"USER_INPUT","content":"SECRET"}""" + "\n" + revision + "\n");
+    Capture();
+    Capture();
+    Check("SELECT count(*) FROM _coverage WHERE evidence='unknown_variant'", 1L);
+    Check("SELECT count(*) FROM _coverage WHERE evidence='unknown_field' AND scope='summaries' AND json_extract(detail,'$.value')='extra'", 1L);
+    Check("SELECT count(*) FROM _coverage WHERE evidence='unknown_field' AND json_extract(detail,'$.value')='metadata'", 1L);
+    Check("SELECT count(*) FROM _coverage WHERE mode='drift' AND scope='transcripts' AND evidence='schema_broken' AND json_extract(detail,'$.at')='conv:9'", 1L);
+    Check("SELECT count(*) FROM _coverage WHERE instr(detail,'SECRET') OR instr(detail,'jsonl') OR instr(detail,'hidden')", 0L);
+    File.AppendAllText(log, updated + "\n" + revision + "\n");
+    using (var next = new SegmentStreamWriter(store, AntigravitySchema.Schema, "next"))
+        AntigravityCollector.Capture(next, home, true, null, CancellationToken.None);
+    Check("SELECT count(*) FROM _coverage WHERE evidence='unknown_variant' AND json_extract(detail,'$.value')='FUTURE_STEP'", 2L);
+    Check("SELECT count(*) FROM _coverage WHERE evidence='unknown_field' AND json_extract(detail,'$.value')='metadata'", 2L);
+    File.AppendAllText(log, """
+        {"step_index":null,"type":"USER_INPUT"}
+        {"step_index":9,"type":null,"tool_calls":[{"name":null}]}
+        """ + "\n");
+    Capture();
+    Check("SELECT count(*) FROM _coverage WHERE scope='transcripts' AND evidence='schema_broken'", 1L);
     File.WriteAllText(log, generic + "\n");
     Capture();
     File.AppendAllText(log, updated + "\n");
     Capture();
-    Check("SELECT count(*) FROM step", 8L);
+    Check("SELECT count(*) FROM step", 9L);
     var revised = updated.Replace("DONE", "IDLE", StringComparison.Ordinal);
     File.WriteAllText(log, generic + "\n" + revised + "\n");
     Capture();
@@ -96,17 +122,24 @@ try
     File.Move(log + ".parked", log);
     Capture();
     Check("SELECT group_concat(kind ORDER BY seq) FROM source_file", "initial,truncated,rewritten,missing,resumed");
+    File.AppendAllText(log, """{"step_index":10,"status":"OPEN"}""" + "\n");
+    Capture();
+    Check("SELECT count(*) FROM _coverage WHERE evidence='schema_broken' AND json_extract(detail,'$.path')='step.type'", 1L);
+    Check("SELECT status FROM step WHERE key='conv/10'", "OPEN");
 
     using (var source = Open(summaryPath)) Sql(source, "ALTER TABLE conversation_summaries RENAME TO unavailable");
     File.AppendAllText(log, """{"step_index":6,"type":"CHECKPOINT","content":"during schema change"}""" + "\n");
     Capture();
-    Check("SELECT count(*) FROM _coverage WHERE scope='summaries' AND evidence='read_failed'", 1L);
+    Check("SELECT count(*) FROM _coverage WHERE scope='summaries' AND evidence='schema_broken' AND json_extract(detail,'$.path')='conversation_summaries'", 1L);
+    Check("SELECT count(*) FROM _coverage WHERE scope='summaries' AND evidence='read_failed'", 0L);
+    Check("SELECT count(*) FROM conversation WHERE op='gone' OR unknown IS NOT NULL", 0L);
     Check("SELECT content FROM step WHERE key='conv/6'", "during schema change");
     File.Move(summaryPath, summaryPath + ".original");
     File.WriteAllText(summaryPath, "corrupt SQLite header");
     File.AppendAllText(log, """{"step_index":7,"type":"CHECKPOINT","content":"during corruption"}""" + "\n");
     Capture();
-    Check("SELECT count(*) FROM _coverage WHERE scope='summaries' AND evidence='read_failed'", 2L);
+    Check("SELECT count(*) FROM _coverage WHERE scope='summaries' AND evidence='read_failed'", 1L);
+    Check("SELECT count(*) FROM _coverage WHERE scope='summaries' AND evidence='schema_broken'", 1L);
     Check("SELECT content FROM step WHERE key='conv/7'", "during corruption");
     File.Delete(summaryPath);
     File.Move(summaryPath + ".original", summaryPath);
@@ -145,7 +178,7 @@ try
             INSERT INTO conversation_summaries VALUES('c1','','T','P','[]','',0,'RUNNING',1,'2026-01-31T23:59:00Z','0001-01-01 00:00:00+00:00',0);
             """);
         var clock = DateTimeOffset.Parse("2026-01-31T23:59:00Z");
-        using var writer = new Orisumi.Capture.Segments.SegmentStreamWriter(rwStore, Orisumi.Capture.Schemas.AntigravitySchema.Schema, "test",
+        using var writer = new SegmentStreamWriter(rwStore, AntigravitySchema.Schema, "test",
             clockUtcMs: () => clock.ToUnixTimeMilliseconds());
         void RunAt() => AntigravityCollector.Capture(writer, rwHome, true, null, CancellationToken.None);
         File.WriteAllText(rwLog, """{"step_index":0,"type":"PLANNER_RESPONSE","status":"OPEN","content":"v1","tool_calls":[{"name":"ls"}]}""" + "\n");

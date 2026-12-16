@@ -21,9 +21,9 @@ public static partial class ClaudeCollector
         var recordsWritten = 0;
         using var compressor = new Compressor();
         var reader = new TranscriptReader(round, stop);
-        reader.Read(projects, changedPaths, (path, lineNumber, row, utf8, acceptLine) =>
+        reader.Read(projects, changedPaths, (path, sourceId, lineNumber, row, utf8, drift, acceptLine) =>
         {
-            var record = ReadRecord(row, TranscriptReader.AgentSource(projects, path));
+            var record = ReadRecord(row, TranscriptReader.AgentSource(projects, path), drift);
             if (record is null || !acceptLine()) return;
             var session = record.SessionId;
             var at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -92,32 +92,45 @@ public static partial class ClaudeCollector
         return recordsWritten;
     }
 
-    private static ParsedRecord? ReadRecord(JsonElement row, (string? SessionId, string? AgentId) agentSource)
+    private static ParsedRecord? ReadRecord(JsonElement row, (string? SessionId, string? AgentId) agentSource, DriftProbe drift)
     {
         var kind = ReadString(row, "type");
+        var variant = drift.Variant("type", kind, row);
+        if (variant?.IsIgnored == true) return null;
         var sessionId = ReadString(row, "sessionId");
-        if (string.IsNullOrEmpty(sessionId) || kind is "queue-operation" or "agent-name" or "permission-mode" ||
-            kind?.StartsWith("file-history-", StringComparison.Ordinal) == true ||
-            kind?.StartsWith("api-request", StringComparison.Ordinal) == true)
-            return null;
+        if (variant != null && string.IsNullOrEmpty(sessionId) && ReadValue(row, "sessionId").ValueKind != JsonValueKind.Null)
+            drift.Broken($"{kind}.sessionId", row);
 
         var parentSession = ReadString(row, "parentSessionId") ?? agentSource.SessionId;
         if (parentSession == sessionId) parentSession = null;
         if (kind is "custom-title" or "ai-title")
         {
-            var value = ReadString(row, kind == "custom-title" ? "customTitle" : "aiTitle");
-            return value is null ? null : new(sessionId, parentSession, Title: new(kind == "custom-title" ? "custom_title" : "ai_title", value));
+            var field = kind == "custom-title" ? "customTitle" : "aiTitle";
+            var value = ReadString(row, field);
+            if (value == null && ReadValue(row, field).ValueKind != JsonValueKind.Null) drift.Broken($"{kind}.{field}", row);
+            return value is null || string.IsNullOrEmpty(sessionId) ? null :
+                new(sessionId, parentSession, Title: new(kind == "custom-title" ? "custom_title" : "ai_title", value));
         }
 
         long? createdAt = DateTimeOffset.TryParse(ReadString(row, "timestamp"), CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal, out var timestamp) ? timestamp.ToUnixTimeMilliseconds() : null;
         var message = ReadValue(row, "message");
-        var usage = kind == "assistant" ? ReadUsage(message, createdAt) : null;
+        var usage = kind == "assistant" ? ReadUsage(message, createdAt, drift) : null;
         var uuid = ReadString(row, "uuid");
-        if (string.IsNullOrEmpty(uuid))
-            return usage is null ? null : new(sessionId, parentSession, Usage: usage);
+        var uuidKind = ReadValue(row, "uuid").ValueKind;
+        if (variant != null && string.IsNullOrEmpty(uuid) && uuidKind != JsonValueKind.Null &&
+            !(uuidKind == JsonValueKind.Undefined && usage != null)) drift.Broken($"{kind}.uuid", row);
 
         var content = ReadValue(message, "content");
+        var origin = ReadValue(row, "origin");
+        var originKind = ReadString(origin, "kind");
+        if (ReadValue(origin, "kind").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
+            drift.Variant("origin.kind", originKind, origin, key: "kind");
+        if (kind is "user" or "assistant")
+        {
+            drift.Fields($"{kind}.message", message);
+            if (kind == "user") drift.Fields("user.permissionDecision", ReadValue(row, "permissionDecision"));
+        }
         JsonElement firstBlock = default, primaryBlock = default;
         var hasVisibleBlock = content.ValueKind == JsonValueKind.String;
         if (content.ValueKind == JsonValueKind.Array)
@@ -126,6 +139,7 @@ public static partial class ClaudeCollector
             {
                 if (firstBlock.ValueKind == JsonValueKind.Undefined) firstBlock = item;
                 var itemType = ReadString(item, "type");
+                if (kind is "user" or "assistant") drift.Variant("message.content.type", itemType, item);
                 if (primaryBlock.ValueKind == JsonValueKind.Undefined && itemType is not ("thinking" or "redacted_thinking" or "signature"))
                     primaryBlock = item;
                 if (itemType is "text" or "image" or "document") hasVisibleBlock = true;
@@ -140,8 +154,13 @@ public static partial class ClaudeCollector
             "user" or "assistant" => content.ValueKind == JsonValueKind.String ? "text" : ReadString(block, "type"),
             _ => ReadString(block, "type"),
         };
+        if (kind == "system") drift.Variant("system.subtype", blockType, row, key: "subtype");
+        if (kind == "attachment") drift.Variant("attachment.type", blockType, ReadValue(row, "attachment"));
+        if (string.IsNullOrEmpty(sessionId)) return null;
+        if (string.IsNullOrEmpty(uuid))
+            return usage is null ? null : new(sessionId, parentSession, Usage: usage);
         var visible = !IsTrue(row, "isMeta") && (kind == "assistant" ||
-            kind == "user" && !IsTrue(row, "isCompactSummary") && ReadString(ReadValue(row, "origin"), "kind") is null or "human");
+            kind == "user" && !IsTrue(row, "isCompactSummary") && originKind is null or "human");
         var humanPrompt = kind == "user" && visible && blockType is "text" or "image" or "document";
         var text = content.ValueKind == JsonValueKind.String ? content.GetString() : ReadString(block, "text");
         var slashCommand = text?.StartsWith("<command-name>", StringComparison.Ordinal) == true ||
@@ -220,21 +239,29 @@ public static partial class ClaudeCollector
         }
     });
 
-    private static Usage? ReadUsage(JsonElement message, long? recordedAt)
+    private static Usage? ReadUsage(JsonElement message, long? recordedAt, DriftProbe drift)
     {
         var responseId = ReadString(message, "id");
         var model = ReadString(message, "model");
         var counts = ReadValue(message, "usage");
-        if (string.IsNullOrEmpty(responseId) || model == "<synthetic>" ||
-            ReadCount(counts, "input_tokens") is not long uncached ||
-            ReadCount(counts, "output_tokens") is not long output)
-            return null;
+        if (counts.ValueKind != JsonValueKind.Object || model == "<synthetic>") return null;
+        drift.Fields("assistant.message.usage", counts);
+        var details = ReadValue(counts, "output_tokens_details");
+        drift.Fields("assistant.message.usage.output_tokens_details", details);
+        var input = ReadCount(counts, "input_tokens");
+        var output = ReadCount(counts, "output_tokens");
+        if (input == null && ReadValue(counts, "input_tokens").ValueKind != JsonValueKind.Null)
+            drift.Broken("assistant.message.usage.input_tokens", counts);
+        if (output == null && ReadValue(counts, "output_tokens").ValueKind != JsonValueKind.Null)
+            drift.Broken("assistant.message.usage.output_tokens", counts);
+        if (string.IsNullOrEmpty(responseId) && ReadValue(message, "id").ValueKind != JsonValueKind.Null)
+            drift.Broken("assistant.message.id", message);
+        if (string.IsNullOrEmpty(responseId) || input == null || output == null) return null;
 
         var cached = ReadCount(counts, "cache_read_input_tokens") ?? 0;
         var cacheWrite = ReadCount(counts, "cache_creation_input_tokens") ?? 0;
-        var reasoning = counts.TryGetProperty("output_tokens_details", out var details)
-            ? ReadCount(details, "thinking_tokens") : null;
-        return new Usage(responseId, recordedAt, new(string.IsNullOrEmpty(model) ? null : model, uncached + cached + cacheWrite, cached, cacheWrite, output, reasoning));
+        var reasoning = ReadCount(details, "thinking_tokens");
+        return new Usage(responseId, recordedAt, new(string.IsNullOrEmpty(model) ? null : model, input.Value + cached + cacheWrite, cached, cacheWrite, output.Value, reasoning));
     }
 
     private static long? ReadCount(JsonElement value, string key) =>

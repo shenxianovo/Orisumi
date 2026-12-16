@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 using ZstdSharp;
@@ -44,7 +45,7 @@ public static partial class AntigravityCollector
                 {
                     var dedup = new FileDeduplication(round, id, plan.Resets);
                     var rewriteMode = plan.Change is JsonlChange.Rewritten or JsonlChange.Replaced;
-                    var finalSteps = rewriteMode ? new Dictionary<long, (byte[] Utf8, string Hash)>() : null;
+                    var finalSteps = rewriteMode ? new Dictionary<long, (byte[] Utf8, string Hash, int Line)>() : null;
                     var finalOrder = rewriteMode ? new List<long>() : null;
                     file = reader.Read(plan, (number, line) =>
                     {
@@ -53,30 +54,37 @@ public static partial class AntigravityCollector
                         var hash = LineHash(utf8);
                         try
                         {
-                            using var doc = JsonDocument.Parse(utf8);
+                            var drift = new DriftProbe(round, $"{id}:{number}", scope: "transcripts");
+                            using var doc = drift.ParseRecord(utf8);
                             if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new JsonException("Expected a transcript object");
                             var fresh = dedup.Observe(utf8);
-                            if (plan.Change == JsonlChange.Truncated)
+                            var row = doc.RootElement;
+                            var index = StepIndex(row);
+                            // Duplicate rows and intermediate revisions in a rewrite may never reach WriteStep.
+                            var truncated = plan.Change == JsonlChange.Truncated;
+                            var duplicate = index is long n && (truncated ? !fresh : stepHashes.GetValueOrDefault(n) == hash);
+                            var inspectNow = rewriteMode || duplicate || index == null;
+                            if (row.TryGetProperty("type", out var type))
+                                drift.Variant("step.type", type.ValueKind == JsonValueKind.String ? type.GetString() : null,
+                                    row, checkFields: inspectNow);
+                            else if (inspectNow && index is long prior && CapturedStep(stepTypes.GetValueOrDefault(prior)))
+                                drift.Fields("step", row);
+                            if (index is not long idx)
                             {
-                                if (!fresh) return;
-                                if (StepIndex(doc.RootElement) is long idx && WriteStep(round, id, doc.RootElement, compressor, stepTypes))
-                                {
-                                    stepHashes[idx] = hash;
-                                    changes++;
-                                }
+                                if (!row.TryGetProperty("step_index", out var field) || field.ValueKind != JsonValueKind.Null)
+                                    drift.Broken("step.step_index", row);
+                                return;
                             }
-                            else if (rewriteMode)
+                            if (rewriteMode)
                             {
-                                if (StepIndex(doc.RootElement) is not long idx) return;
                                 if (!finalSteps!.ContainsKey(idx)) finalOrder!.Add(idx);
-                                finalSteps[idx] = (utf8, hash);
+                                finalSteps[idx] = (utf8, hash, number);
                             }
-                            else
+                            else if (!duplicate)
                             {
-                                if (StepIndex(doc.RootElement) is not long idx) return;
-                                if (stepHashes.GetValueOrDefault(idx) == hash) return;
-                                if (WriteStep(round, id, doc.RootElement, compressor, stepTypes)) changes++;
-                                stepHashes[idx] = hash;
+                                var written = WriteStep(round, id, idx, row, compressor, stepTypes, drift);
+                                if (written) changes++;
+                                if (!truncated || written) stepHashes[idx] = hash;
                             }
                         }
                         catch (JsonException error) { throw new InvalidDataException($"Invalid Antigravity transcript JSON: {path}:{number}", error); }
@@ -85,10 +93,11 @@ public static partial class AntigravityCollector
                     {
                         foreach (var idx in finalOrder!)
                         {
-                            var (utf8, hash) = finalSteps![idx];
+                            var (utf8, hash, number) = finalSteps![idx];
                             if (stepHashes.GetValueOrDefault(idx) == hash) continue;
-                            using var doc = JsonDocument.Parse(utf8);
-                            if (WriteStep(round, id, doc.RootElement, compressor, stepTypes)) changes++;
+                            var drift = new DriftProbe(round, $"{id}:{number}", scope: "transcripts");
+                            using var doc = drift.ParseRecord(utf8);
+                            if (WriteStep(round, id, idx, doc.RootElement, compressor, stepTypes, drift)) changes++;
                             stepHashes[idx] = hash;
                         }
                     }
@@ -116,6 +125,9 @@ public static partial class AntigravityCollector
     private static long? StepIndex(JsonElement row) =>
         row.TryGetProperty("step_index", out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) ? n : null;
 
+    private static bool CapturedStep(string? type) =>
+        type != null && DriftSchemas.Antigravity.Match("step.type", type) is { IsIgnored: false };
+
     private static string LineHash(ReadOnlySpan<byte> utf8)
     {
         Span<byte> digest = stackalloc byte[32];
@@ -123,15 +135,17 @@ public static partial class AntigravityCollector
         return Convert.ToHexString(digest[..8]);
     }
 
-    private static bool WriteStep(SegmentRound round, string id, JsonElement row, Compressor compressor, Dictionary<long, string> stepTypes)
+    private static bool WriteStep(SegmentRound round, string id, long index, JsonElement row, Compressor compressor,
+        Dictionary<long, string> stepTypes, DriftProbe drift)
     {
         JsonElement Field(string name) => row.TryGetProperty(name, out var value) ? value : default;
         string? Text(string name) => Field(name) is { ValueKind: JsonValueKind.String } field ? field.GetString() : null;
         long? Integer(string name) => Field(name) is { ValueKind: JsonValueKind.Number } field && field.TryGetInt64(out var n) ? n : null;
-        if (Integer("step_index") is not long index) return false;
         var key = id + "/" + index.ToString(CultureInfo.InvariantCulture);
         var previous = round.GetState("step", key);
         var explicitType = Field("type").ValueKind != JsonValueKind.Undefined;
+        // Later status and content patches inherit the type of the initial step.
+        if (!explicitType && previous is null) drift.Broken("step.type", row);
         var type = explicitType
             ? Text("type")
             : stepTypes.GetValueOrDefault(index) ?? previous?.Values.GetValueOrDefault("step_type") as string;
@@ -144,6 +158,8 @@ public static partial class AntigravityCollector
         {
             switch (property.Name)
             {
+                case "step_index":
+                    break;
                 case "type":
                     fields["step_type"] = type;
                     if (!hasContent) fields["content"] = null;
@@ -161,7 +177,7 @@ public static partial class AntigravityCollector
                     fields["content"] = hasContent ? Text("content") : null;
                     break;
                 case "tool_calls":
-                    fields["tool_calls_json"] = ToolCalls(property.Value);
+                    fields["tool_calls_json"] = ToolCalls(property.Value, drift);
                     break;
                 case "error":
                     fields["error"] = property.Value.ValueKind switch
@@ -170,6 +186,9 @@ public static partial class AntigravityCollector
                         _ => Compact(property.Value.WriteTo),
                     };
                     break;
+                default:
+                    if (CapturedStep(type)) drift.Field("step", property.Name, row);
+                    break;
             }
         }
         if (dialogue) fields["raw_zstd"] = compressor.Wrap(TranscriptJson.WithoutThinking(row)).ToArray();
@@ -177,7 +196,7 @@ public static partial class AntigravityCollector
         return Patch(round, "step", key, "replay", fields, created, previous);
     }
 
-    private static string? ToolCalls(JsonElement calls)
+    private static string? ToolCalls(JsonElement calls, DriftProbe drift)
     {
         if (calls.ValueKind != JsonValueKind.Array) return null;
         if (calls.GetArrayLength() == 0) return "";
@@ -187,7 +206,14 @@ public static partial class AntigravityCollector
             writer.WriteStartArray();
             foreach (var call in calls.EnumerateArray())
             {
-                if (call.ValueKind != JsonValueKind.Object || !call.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String) continue;
+                var name = call.ValueKind == JsonValueKind.Object && call.TryGetProperty("name", out var field) ? field : default;
+                if (name.ValueKind == JsonValueKind.Null) continue;
+                if (name.ValueKind != JsonValueKind.String)
+                {
+                    drift.Broken("step.tool_calls.name");
+                    continue;
+                }
+                drift.Fields("step.tool_calls", call);
                 named = true;
                 writer.WriteStartObject();
                 writer.WriteString("name", name.GetString());

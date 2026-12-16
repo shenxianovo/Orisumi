@@ -23,6 +23,12 @@ internal static class CaptureCommand
         var capture = new Command("capture", "管理本机采集器。");
         if (desktop is not null) AddManagement(capture, store, desktop, output, baseDirectory);
         capture.Add(coverage);
+        var json = new Option<bool>("--json") { Description = "以 JSON 输出采集漂移。" };
+        var all = new Option<bool>("--all") { Description = "包含已声明和仅旧版报告的项。" };
+        var drift = new Command("drift", "查看来源结构变化和近期停止出现的事实。") { json, all, thisHost };
+        drift.SetAction(result => CaptureDrift.Write(new Store(result.GetValue(store) ?? Instance.DefaultRoot()),
+            result.GetValue(thisHost), result.GetValue(all), result.GetValue(json), output));
+        capture.Add(drift);
         return capture;
     }
 

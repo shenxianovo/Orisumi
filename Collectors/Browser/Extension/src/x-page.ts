@@ -1,30 +1,21 @@
 /// <reference lib="dom" />
 
+// Injected from the shared declaration at extension build time.
+declare const xOperations: string[];
+declare const xActions: [string, [string, string]][];
+
 // One MAIN-world observer per document. Each installation has its own isolated bridge.
 (() => {
   const installed = Symbol.for("orisumi.x.observer");
   if (Reflect.has(window, installed)) return;
   Reflect.set(window, installed, true);
 
-  const reads = new Set(["Likes", "Bookmarks", "BookmarksTimeline", "BookmarkFolderTimeline", "BookmarkFoldersSlice",
-    "HomeTimeline", "HomeLatestTimeline", "TweetDetail", "TweetResultByRestId", "Following",
-    "UserTweets", "UserTweetsAndReplies", "UserMedia", "SearchTimeline", "ListLatestTweetsTimeline"]);
-  // X renamed the replies tab's query (seen in 2026-12 as UserReplies…). Accept both families.
+  const operations = new Set(xOperations);
+  const prefixes = xOperations.filter(name => name.endsWith("*")).map(name => name.slice(0, -1));
   const replies = (operation: string) => operation === "UserTweetsAndReplies" || operation.startsWith("UserReplies");
-  const isRead = (operation: string) => reads.has(operation) || replies(operation);
-  const actions = new Map([
-    ["FavoriteTweet", ["like", "favorite_tweet"]], ["UnfavoriteTweet", ["unlike", "unfavorite_tweet"]],
-    ["CreateBookmark", ["bookmark", "tweet_bookmark_put"]], ["DeleteBookmark", ["unbookmark", "tweet_bookmark_delete"]],
-    ["CreateRetweet", ["repost", "create_retweet"]], ["DeleteRetweet", ["unrepost", "unretweet"]],
-    ["CreateTweet", ["post", "create_tweet"]], ["CreateNoteTweet", ["post", "notetweet_create"]],
-    ["DeleteTweet", ["delete", "delete_tweet"]],
-    ["createBookmarkFolder", ["folder_create", "bookmark_collection_create"]],
-    ["EditBookmarkFolder", ["folder_rename", "bookmark_collection_update"]],
-    ["DeleteBookmarkFolder", ["folder_delete", "bookmark_collection_delete"]],
-    ["bookmarkTweetToFolder", ["folder_add", "bookmark_collection_tweet_put"]],
-    ["RemoveTweetFromBookmarkFolder", ["folder_remove", "bookmark_collection_tweet_delete"]],
-    ["friendships_create", ["follow"]], ["friendships_destroy", ["unfollow"]],
-  ]);
+  const actions = new Map<string, string[]>(xActions);
+  actions.set("friendships_create", ["follow"]);
+  actions.set("friendships_destroy", ["unfollow"]);
 
   // GraphQL result types vary by operation. Only these projected fields leave this world.
   type Raw = Record<string, any>;
@@ -33,13 +24,61 @@
     inReplyToId?: string; retweetOfId?: string; [key: string]: unknown };
   type Post = { id: string; liked?: boolean; bookmarked?: boolean; reposted?: boolean; inFolder?: boolean; content: Content };
   const recent = new Map<string, Content>();
+  const isName = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z_][A-Za-z0-9_.-]{0,79}$/.test(v);
   const id = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{0,19}$/.test(v);
   const https = (v: unknown): v is string => typeof v === "string" && v.startsWith("https://");
   const unwrap = (v?: Raw) => v?.__typename === "TweetWithVisibilityResults" ? v.tweet : v;
-  const emit = (kind: string, data: Raw) =>
+  const dispatch = (kind: string, data: Raw) =>
     document.dispatchEvent(new CustomEvent("orisumi:x", { detail: { kind, data } }));
-  function diagnostic(evidence: string, operation: string, field?: string, bytes?: number) {
-    emit("diagnostic", { evidence, operation, field, bytes });
+  type Emit = (kind: string, data: Raw) => void;
+  // Replace each value with a constant of the same JSON type in the page world.
+  function shape(row?: Raw) {
+    const result: Raw = Object.create(null);
+    if (row && typeof row === "object" && !Array.isArray(row))
+      for (const [key, value] of Object.entries(row))
+        if (isName(key))
+          result[key] = value === null ? null : Array.isArray(value) ? [] :
+            typeof value === "object" ? {} : typeof value === "string" ? "" : typeof value === "boolean" ? false : 0;
+    return result;
+  }
+
+  // A result slot can hold an unfamiliar union member with no tweet ID or legacy fields.
+  function inspect(operation: string, response: Raw) {
+    let invalidType = false;
+    const variants = [{ path: "operation", value: operation, shape: shape(response) }];
+    const types = new Map<string, Set<string>>();
+    function visit(node: Raw, depth: number, result = false) {
+      if (!node || typeof node !== "object" || depth > 64) return;
+      if (Array.isArray(node)) { for (const item of node) visit(item, depth + 1); return; }
+      const type = node.__typename;
+      if (result || type === "Tweet" || type === "TweetWithVisibilityResults") {
+        if (isName(type)) {
+          const keys = types.get(type) ?? new Set<string>();
+          const before = keys.size;
+          for (const key of Object.keys(node)) if (isName(key)) keys.add(key);
+          if (keys.size > before) variants.push({ path: "__typename", value: type, shape: shape(node) });
+          types.set(type, keys);
+        } else if (type != null) invalidType = true;
+        visit(node.tweet, depth + 1, true);
+        visit(node.quoted_status_result?.result, depth + 1, true);
+        visit(node.legacy?.retweeted_status_result?.result, depth + 1, true);
+        return;
+      }
+      for (const [key, child] of Object.entries(node)) {
+        if (!child || typeof child !== "object" || key === "entities" || !isName(key)) continue;
+        if (["tweet_results", "tweetResult", "retweet_results", "quoted_status_result", "retweeted_status_result"].includes(key))
+          visit(child.result, depth + 1, true);
+        else visit(child, depth + 1);
+      }
+    }
+    visit(response?.data, 0);
+    return { schema: { operation, variants }, invalidType };
+  }
+  let reportedHook = false;
+  function hookError(operation = "hook") {
+    if (reportedHook) return;
+    reportedHook = true;
+    dispatch("diagnostic", { evidence: "schema_broken", reason: "hook", operation });
   }
 
   let intercepted = false;
@@ -48,7 +87,8 @@
     window.clearTimeout(silentTimer);
     if (document.visibilityState !== "visible" || intercepted) return;
     silentTimer = window.setTimeout(() => {
-      if (!intercepted && !/^\/(?:login|i\/flow\/login)(?:\/|$)/.test(location.pathname)) diagnostic("hook_silent", "page");
+      if (!intercepted && !/^\/(?:login|i\/flow\/login)(?:\/|$)/.test(location.pathname))
+        dispatch("diagnostic", { evidence: "hook_silent", operation: "page" });
     }, 30_000);
   }
   document.addEventListener("visibilitychange", visibility);
@@ -140,12 +180,13 @@
 
   // Keep response order for top-level timeline entries. Embedded quotes and originals
   // contribute flags and content, but do not turn into extra entries in list_read.
-  function parse(data: Raw) {
+  function parse(data: Raw, mismatch: (field: string) => void) {
     const posts = new Map<string, Post>();
     const postIds: string[] = [];
     const users: User[] = [];
     let folders: Raw[] | undefined;
     let timeline = false;
+    let hasFavorited = false, hasBookmarked = false;
     function visit(node: Raw, embedded: boolean) {
       if (!node || typeof node !== "object") return;
       if (Array.isArray(node.instructions) || Array.isArray(node.entries)) timeline = true;
@@ -156,11 +197,15 @@
         return;
       }
       const tweet = unwrap(node);
+      if ((node.__typename === "Tweet" || node.__typename === "TweetWithVisibilityResults") && !id(tweet?.rest_id))
+        mismatch("rest_id");
       if (tweet && (tweet.__typename === "Tweet" || node.__typename === "TweetWithVisibilityResults" ||
           (!tweet.__typename && tweet.legacy?.full_text !== undefined)) && id(tweet.rest_id)) {
         const tid = tweet.rest_id;
         if (!embedded) postIds.push(tid);
         const post = posts.get(tid) ?? { id: tid, content: {} };
+        hasFavorited ||= Object.hasOwn(tweet.legacy ?? {}, "favorited");
+        hasBookmarked ||= Object.hasOwn(tweet.legacy ?? {}, "bookmarked");
         project(tweet, post);
         posts.set(tid, post);
         visit(tweet.quoted_status_result?.result, true);
@@ -178,7 +223,7 @@
       recent.set(id, content);
       if (recent.size > 500) recent.delete(recent.keys().next().value!);
     }
-    return { posts, postIds, users, folders, timeline };
+    return { posts, postIds, users, folders, timeline, hasFavorited, hasBookmarked };
   }
 
   function related(roots: Set<string>, posts: Map<string, Post>, account: string) {
@@ -200,33 +245,33 @@
     return selected;
   }
 
-  function read(operation: string, variables: Raw, data: Raw, base: Raw, bytes: number) {
+  function read(operation: string, variables: Raw, data: Raw, base: Raw, bytes: number, emit: Emit) {
     const { account } = base;
     const own = variables.userId === account;
     if (!own && (operation === "Following" || replies(operation))) return;
-    const { posts, postIds, users, folders, timeline } = parse(data);
+    const mismatch = (field: string) => emit("diagnostic", { evidence: "schema_broken", reason: "schema_mismatch", operation, field });
+    const { posts, postIds, users, folders, timeline, hasFavorited, hasBookmarked } = parse(data, mismatch);
     const folderId = variables.bookmark_collection_id;
     const list = operation === "Likes" && own ? "likes" :
       operation === "Bookmarks" || operation === "BookmarksTimeline" ? "bookmarks" :
       operation === "BookmarkFolderTimeline" ? "folder" :
       own && (operation === "UserTweets" || replies(operation)) ? "posts" : undefined;
-    const mismatch = (field: string) => diagnostic("schema_mismatch", operation, field, bytes);
     if (operation === "BookmarkFoldersSlice") {
       if (folders) emit("folders", { ...base, folders: folders.map(({ id, name }) => ({ id, name })) });
       else if (bytes > 2048) mismatch("bookmark_collections_slice");
       return;
     }
     if (operation === "Following") {
-      emit("page", { ...base, posts: [], users });
       if (!timeline && bytes > 2048) mismatch("instructions");
+      emit("page", { ...base, posts: [], users });
       return;
     }
     const entries = [...posts.values()];
     if (bytes > 2048) {
       if (!timeline && operation !== "TweetResultByRestId") mismatch("instructions");
       else if (entries.length) {
-        if (entries.every(p => p.liked === undefined)) mismatch("favorited");
-        else if (entries.every(p => p.bookmarked === undefined)) mismatch("bookmarked");
+        if (!hasFavorited) mismatch("favorited");
+        else if (!hasBookmarked) mismatch("bookmarked");
         else if (entries.every(p => p.content.text === undefined)) mismatch("full_text");
       } else if (operation === "TweetResultByRestId" && !data?.tweetResult) mismatch("tweetResult");
     }
@@ -246,10 +291,14 @@
     });
   }
 
-  function action(operation: string, variables: Raw, response: Raw, base: Raw) {
-    if (response?.errors?.length) return;
+  function action(operation: string, variables: Raw, response: Raw, base: Raw, emit: Emit) {
+    if (response?.errors?.length) {
+      const codes = Array.isArray(response.errors) ? response.errors.map((e: Raw) => e?.code)
+        .filter((v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= -2147483648 && v <= 2147483647) : [];
+      return emit("diagnostic", { evidence: "action_failed", operation, codes });
+    }
     let [action, key] = actions.get(operation)!;
-    const fail = (field: string) => diagnostic("action_unrecognized", operation, field);
+    const fail = (field: string) => emit("diagnostic", { evidence: "schema_broken", reason: "action_unrecognized", operation, field });
     if (action === "follow" || action === "unfollow") {
       const target = user(response);
       if (!target || target.id !== variables.user_id) return fail("user_id");
@@ -273,13 +322,13 @@
     const postId = action === "post" ? created?.rest_id :
       action === "unrepost" ? variables.source_tweet_id : variables.tweet_id;
     if (!id(postId)) return fail("tweet_id");
-    const { posts } = parse(result);
+    const { posts } = parse(result, fail);
     const roots = new Set<string>([postId]);
     if (action === "post") {
       const content = posts.get(postId)?.content;
       if (!content || content.text === undefined) return fail("tweet_results");
       content.author ??= { id: base.account };
-      if (content.author.id !== base.account) return diagnostic("account_mismatch", operation);
+      if (content.author.id !== base.account) return emit("diagnostic", { evidence: "account_mismatch", operation });
       if (content.inReplyToId) action = "reply";
       else if (content.quotedId) action = "quote";
     }
@@ -299,35 +348,31 @@
     if (url.origin !== "https://x.com" && url.origin !== "https://api.x.com") return;
     if (url.pathname.startsWith("/i/api/")) intercepted = true;
     const rest = url.pathname.match(/^\/i\/api\/1\.1\/friendships\/(create|destroy)\.json$/)?.[1];
-    const operation = rest ? "friendships_" + rest : url.pathname.match(/^\/(?:i\/api\/)?graphql\/[\w-]+\/(\w+)$/)?.[1];
+    const operation = rest ? "friendships_" + rest : url.pathname.match(/^\/(?:i\/api\/)?graphql\/[\w-]+\/([^/]+)$/)?.[1];
     if (!operation) return;
-    if (!seen.includes(operation)) seen.push(operation);
+    const named = isName(operation);
+    if (named && !seen.includes(operation)) seen.push(operation);
     const isViewer = operation === "Viewer" || operation === "ViewerV2";
-    if (!isViewer && !actions.has(operation) && !isRead(operation)) {
-      if (url.pathname.startsWith("/i/api/") && /bookmark|like|favorite|retweet|tweet|repl|folder/i.test(operation))
-        return (_raw: string, status = 200) => { if (ok(status)) diagnostic("unknown_operation", operation); };
-      return;
-    }
+    intercepted = true;
+    const watched = !!rest || operations.has(operation) || prefixes.some(prefix => operation.startsWith(prefix));
     const startedAt = Date.now();
     const number = ++requestNumber;
-    const previous = identity().current;
-    const sent = body();
-    const receive = (raw: string, requestBody: unknown) => {
-      let response: Raw;
-      try { response = JSON.parse(raw); }
-      catch { response = {}; }
+    const previous = watched ? identity().current : undefined;
+    const sent = watched ? body() : undefined;
+    const projectResponse = (response: Raw, raw: string, requestBody: unknown, emit: Emit) => {
       const data = response?.data;
       if (isViewer) {
         if (number < latestViewer) return;
         latestViewer = number;
         viewer = user((data?.viewer ?? data?.viewer_v2)?.user_results?.result);
-        if (!viewer) return diagnostic("account_unresolved", operation);
+        if (!viewer) return emit("diagnostic", { evidence: "account_unresolved", operation });
       }
       const { current, mismatch } = identity();
-      if (!current) return diagnostic("account_unresolved", operation, missing() + (twid() ? "_twid" : "_no_twid"));
+      if (!current) return emit("diagnostic", { evidence: "account_unresolved", operation,
+        field: missing() + (twid() ? "_twid" : "_no_twid") });
       if (mismatch || !isViewer && previous && (previous.id !== current.id ||
           previous.handle && current.handle && previous.handle.toLowerCase() !== current.handle.toLowerCase()))
-        return diagnostic("account_mismatch", operation);
+        return emit("diagnostic", { evidence: "account_mismatch", operation });
       if (confirmed && confirmed.id !== current.id) recent.clear();
       confirmed = current;
       const base = { account: current.id, viewer: current, startedAt };
@@ -340,51 +385,88 @@
           if (query) variables = JSON.parse(query);
           else if (typeof requestBody === "string" && requestBody) variables = JSON.parse(requestBody).variables ?? {};
         } catch {
-          return diagnostic(actions.has(operation) ? "action_unrecognized" : "schema_mismatch", operation, "variables");
+          return emit("diagnostic", { evidence: "schema_broken", operation, field: "variables",
+            reason: actions.has(operation) ? "action_unrecognized" : "schema_mismatch" });
         }
       }
-      if (actions.has(operation)) action(operation, variables, response, base);
-      else read(operation, variables, data, base, new TextEncoder().encode(raw).length);
+      if (actions.has(operation)) action(operation, variables, response, base, emit);
+      else read(operation, variables, data, base, new TextEncoder().encode(raw).length, emit);
     };
-    return (raw: string, status = 200) => {
-      // Aborted requests have status 0 and say nothing about X.
-      if (!ok(status)) return status ? diagnostic("http_error", operation, "status_" + status) : undefined;
-      return sent && typeof sent === "object" && "then" in sent
-        ? Promise.resolve(sent).then(value => receive(raw, value)) : receive(raw, sent);
+    const receive = (raw: string, status: number, requestBody: unknown) => {
+      let response: Raw = {};
+      let invalid = false;
+      if (ok(status)) {
+        try { response = JSON.parse(raw); }
+        catch { invalid = true; }
+      }
+      // Include drift with this response's first delivery so the receiver commits it with the facts.
+      const inspection = rest || !named ? undefined : inspect(operation, response);
+      let schema = inspection?.schema;
+      const issues = new Map<string, Raw>();
+      const emit: Emit = (kind, data) => {
+        if (data.evidence === "schema_broken") {
+          issues.set(data.reason + ":" + data.field, { ...data, shape: shape(response) });
+          return;
+        }
+        if (issues.size && kind !== "diagnostic") {
+          data.issues = [...issues.values()];
+          issues.clear();
+        }
+        dispatch(kind, { ...data, schema });
+        schema = undefined;
+      };
+      if (!named || inspection?.invalidType) emit("diagnostic", { evidence: "schema_broken", reason: "invalid_variant",
+        operation: named ? operation : "graphql", field: named ? "__typename" : "operation" });
+      if (watched && invalid) emit("diagnostic", { evidence: "schema_broken", operation, reason: "invalid_json" });
+      else if (watched && ok(status)) projectResponse(response, raw, requestBody, emit);
+      else if (watched && status) emit("diagnostic", { evidence: "http_error", operation, field: "status_" + status });
+      for (const issue of issues.values()) {
+        dispatch("diagnostic", { ...issue, schema });
+        schema = undefined;
+      }
+      if (schema) emit("schema", {});
     };
+    return { operation, receive: (raw: string, status: number) =>
+      sent && typeof sent === "object" && "then" in sent
+        ? Promise.resolve(sent).then(value => receive(raw, status, value)) : receive(raw, status, sent) };
   }
 
   const fetch = window.fetch;
   window.fetch = function(input, init) {
-    let receive;
+    let observer;
     try {
       // Request bodies become consumed when passed to fetch. Clone only watched requests.
-      receive = observe(input instanceof Request ? input.url : String(input), () =>
-        init?.body ?? (input instanceof Request && input.body ? input.clone().text().catch(() => "") : undefined));
-    } catch { /* Observation must not change a page request. */ }
+      observer = observe(input instanceof Request ? input.url : String(input), () =>
+        init?.body ?? (input instanceof Request && input.body ? input.clone().text().catch(() => { hookError(); }) : undefined));
+    } catch { hookError(); }
     const pending = fetch.call(this, input, init);
-    if (receive) void pending.then(response => {
-      if (!response.ok) return receive("", response.status);
-      return response.clone().text().then(text => receive(text, response.status));
-    }).catch(() => {});
+    if (observer) {
+      const { receive, operation } = observer;
+      void pending.then(response => {
+        if (!response.ok) return receive("", response.status);
+        return response.clone().text().then(text => receive(text, response.status));
+      }, () => receive("", 0)).catch(() => hookError(operation));
+    }
     return pending;
   };
 
   const { open, send } = XMLHttpRequest.prototype;
   const urls = new WeakMap<XMLHttpRequest, string>();
   XMLHttpRequest.prototype.open = function(this: XMLHttpRequest, ...args: Parameters<typeof open>) {
-    urls.set(this, String(args[1]));
+    try { urls.set(this, String(args[1])); }
+    catch { hookError(); }
     Reflect.apply(open, this, args);
   } as typeof open;
   XMLHttpRequest.prototype.send = function(body) {
     try {
-      const receive = observe(urls.get(this) ?? "", () => body);
-      if (receive) this.addEventListener("loadend", () => {
-        if (!ok(this.status)) return void receive("", this.status);
-        try { receive(this.responseType === "json" ? JSON.stringify(this.response) : this.responseText, this.status); }
-        catch { /* Ignore unrecognized data. */ }
+      const observer = observe(urls.get(this) ?? "", () => body);
+      if (observer) this.addEventListener("loadend", () => {
+        try {
+          const raw = !ok(this.status) ? "" : this.responseType === "json" ? JSON.stringify(this.response) : this.responseText;
+          observer.receive(raw, this.status)?.catch(() => hookError(observer.operation));
+        } catch { hookError(observer.operation); }
       }, { once: true });
-    } catch { /* Do not interfere with XHR. */ }
+    } catch { hookError(); }
     return Reflect.apply(send, this, [body]);
   };
 })();

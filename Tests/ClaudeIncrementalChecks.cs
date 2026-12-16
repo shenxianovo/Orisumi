@@ -7,12 +7,104 @@
 
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Schemas;
+using Orisumi.Capture.Segments;
 using Orisumi.Collectors.Claude;
 using Orisumi.Core;
 
 var originalHome = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
 try
 {
+    using (var malformed = new Fixture())
+    {
+        Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", malformed.Home);
+        File.WriteAllText(malformed.Log, """
+            {"\ud800":0,"type":"custom-title","sessionId":"s","parentSessionId":null,"customTitle":"ok"}
+            {"type":"system","sessionId":"s","uuid":"a","subtype":"\ud800"}
+            {"type":"user","sessionId":"s","uuid":"b","message":{"content":"visible"},"\ud800":1}
+            """ + "\n");
+        ClaudeCollector.Capture(malformed.Store);
+        Equal(malformed.Text("SELECT custom_title FROM session"), "ok", "Undecodable key preserves title");
+        Equal(malformed.Number("SELECT count(*) FROM event"), 2L, "Undecodable names preserve events");
+        Equal(malformed.Number("SELECT json_extract(value_json,'$.File.Offset') FROM _progress WHERE scope LIKE 'cursor:%'"),
+            new FileInfo(malformed.Log).Length, "Cursor advances past undecodable names");
+        Equal(malformed.Text("SELECT group_concat(json_extract(detail,'$.fp')) FROM _coverage"),
+            "claude:broken:undecodable_key", "One fixed diagnostic for undecodable keys and discriminators");
+    }
+    using (var names = new Fixture())
+    {
+        Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", names.Home);
+        File.WriteAllText(names.Log, """
+            {"type":"assistant","sessionId":"s","uuid":"a","123456":1,"/private/a":2,"k/secret":3,"k\n":4,"_safe.y-z":5}
+            {"type":"system","sessionId":"s","uuid":"b","subtype":"123456"}
+            {"type":"private/secret"}
+            """ + "\n");
+        ClaudeCollector.Capture(names.Store);
+        Equal(names.Text("SELECT group_concat(json_extract(detail,'$.value')) FROM _coverage"), "_safe.y-z", "Only static names enter drift");
+        Equal(names.Number("SELECT count(*) FROM _coverage WHERE evidence='schema_broken' AND json_extract(detail,'$.value') IS NULL"),
+            2L, "Invalid discriminators are broken without their value");
+        Equal(names.Number("SELECT count(*) FROM _coverage WHERE instr(detail,'123456') OR instr(detail,'private') OR instr(detail,'secret') OR instr(detail,'\n')"),
+            0L, "No dynamic keys even in shape");
+    }
+    using (var optional = new Fixture())
+    {
+        Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", optional.Home);
+        File.WriteAllText(optional.Log, """
+            {"type":"assistant","sessionId":"s","uuid":"a","message":{"usage":null}}
+            {"type":"assistant","sessionId":"s","uuid":"b","message":{"usage":1}}
+            {"type":"assistant","sessionId":"s","uuid":"c","message":{"model":"<synthetic>","usage":{}}}
+            {"type":"assistant","sessionId":"s","uuid":"d","message":{"id":null,"usage":{"input_tokens":null,"output_tokens":null}}}
+            {"type":"system","sessionId":"s","uuid":"e","subtype":null}
+            {"type":null}
+            """ + "\n");
+        ClaudeCollector.Capture(optional.Store);
+        Equal(optional.Number("SELECT count(*) FROM _coverage"), 0L, "Null discriminators and optional usage");
+        File.AppendAllText(optional.Log, """{"type":"system","sessionId":"s","uuid":"f"}""" + "\n");
+        ClaudeCollector.Capture(optional.Store);
+        Equal(optional.Text("SELECT json_extract(detail,'$.path') FROM _coverage"), "system.subtype", "Missing discriminator");
+    }
+    using (var drift = new Fixture())
+    {
+        Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", drift.Home);
+        const string variant = """{"type":"pr-link","sessionId":"s","link":"SECRET"}""";
+        File.WriteAllText(drift.Log, variant + "\n");
+        ClaudeCollector.Capture(drift.Store);
+        File.AppendAllText(drift.Log, variant + "\n" + """
+            {"type":"queue-operation","sessionId":"s","uuid":"q"}
+            {"type":"file-history-snapshot","secret":"SECRET"}
+            {"type":"api-request-start"}
+            """ + "\n");
+        ClaudeCollector.Capture(drift.Store);
+        Equal(drift.Number("SELECT count(*) FROM _coverage"), 1L, "Only one unknown variant and no ignored records");
+        Equal(drift.Number("""
+            SELECT count(*) FROM _coverage WHERE mode='drift' AND scope='project_logs' AND evidence='unknown_variant'
+              AND json_extract(detail,'$.fp')='claude:variant:type=pr-link'
+              AND json_extract(detail,'$.shape.link')='str'
+              AND json_extract(detail,'$.at')=(SELECT key||':1' FROM source_file)
+            """), 1L, "New record without UUID gets a location and shape");
+        Equal(drift.Number("SELECT count(*) FROM event"), 0L, "Ignored rows and rows without UUID remain skipped");
+        File.AppendAllText(drift.Log, """
+            {"type":"user","uuid":"u","message":{"content":"SECRET"}}
+            {"type":"assistant","sessionId":"s","message":{"id":"r","content":"SECRET","usage":{"input_tokens":1}}}
+            {"type":"assistant","sessionId":"s","uuid":"a","interruptedByCancel":true,"wireToolInputs":{"SECRET-id":{"/SECRET/path":"SECRET"}},"message":{"content":[{"type":"thinking"},{"type":"text","text":"SECRET"},{"type":"future-block"}]}}
+            {"type":"user","sessionId":"s","uuid":"u2","origin":{"kind":"bot"},"message":{"content":"SECRET"}}
+            {"type":"user","sessionId":"s","uuid":"u3","origin":{"kind":null},"message":{"content":"SECRET"}}
+            {"type":"system","sessionId":"s","uuid":"s1","subtype":"new-subtype"}
+            {"type":"attachment","sessionId":"s","uuid":"f","attachment":{"type":"new-attachment"}}
+            """ + "\n");
+        ClaudeCollector.Capture(drift.Store);
+        Equal(drift.Number("SELECT count(*) FROM _coverage WHERE evidence='schema_broken'"), 3L, "No session, UUID or output token count");
+        Equal(drift.Text("SELECT group_concat(json_extract(detail,'$.value') ORDER BY seq) FROM _coverage WHERE evidence='unknown_variant'"),
+            "pr-link,future-block,bot,new-subtype,new-attachment", "Each discriminator, including trailing blocks");
+        Equal(drift.Number("SELECT count(*) FROM _coverage WHERE evidence='unknown_field' AND json_extract(detail,'$.fp')='claude:field:assistant.interruptedByCancel'"),
+            1L, "New assistant field");
+        Equal(drift.Number("SELECT count(*) FROM _coverage WHERE instr(detail,'SECRET') OR instr(detail,'jsonl')"), 0L, "No content, map keys or paths");
+        File.AppendAllText(drift.Log, variant + "\n");
+        using var writer = new SegmentStreamWriter(drift.Store, ClaudeSchema.Schema, "next");
+        ClaudeCollector.Capture(writer, null);
+        Equal(drift.Number("SELECT count(*) FROM _coverage WHERE json_extract(detail,'$.fp')='claude:variant:type=pr-link'"), 2L,
+            "A new collector version reports the same variant once");
+    }
     using var fixture = new Fixture();
     Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", fixture.Home);
     var titleA = Title("A");
@@ -45,9 +137,11 @@ try
     ClaudeCollector.Capture(fixture.Store);
     Equal(fixture.Number("SELECT COUNT(*) FROM session"), 3L, "Truncated historical prefix does not reapply old title");
     Equal(fixture.Number("SELECT COUNT(*) FROM source_file WHERE kind='truncated'"), 1L, "Truncation recorded");
-    File.AppendAllText(renamed, Title("C") + "\n{broken}\n");
+    File.AppendAllText(renamed, Title("C") + "\n{\"type\":\"future\"}\n{broken}\n");
     ExpectFailure(() => ClaudeCollector.Capture(fixture.Store));
     Equal(fixture.Number("SELECT COUNT(*) FROM session"), 3L, "Failed import rolls back earlier records");
+    Equal(fixture.Number("SELECT COUNT(*) FROM _coverage WHERE mode='drift'"), 0L, "Failed import rolls back diagnostics");
+    Equal(fixture.Number("SELECT COUNT(*) FROM _progress WHERE scope LIKE 'drift:%'"), 0L, "Failed import rolls back drift deduplication");
     Equal(fixture.Number("SELECT json_extract(value_json,'$.File.Offset') FROM _progress WHERE scope LIKE 'cursor:%'"), (long)System.Text.Encoding.UTF8.GetByteCount(titleA + "\n"), "Failed import retains committed cursor");
     Equal(fixture.Number("SELECT COUNT(*) FROM _coverage WHERE scope='project_logs' AND evidence='read_failed'"), 1L, "Failure evidence survives rollback");
     File.WriteAllText(renamed, titleA + "\n" + Title("C") + "\n");
@@ -143,6 +237,7 @@ try
         """ + "\n");
     ClaudeCollector.Capture(large.Store);
     Equal(large.Number("SELECT COUNT(*) FROM usage"), 2L, "Usage survives missing UUID or invisible content");
+    Equal(large.Number("SELECT COUNT(*) FROM _coverage WHERE evidence='schema_broken'"), 0L, "Usage-only records need no UUID");
     Equal(large.Number("SELECT COUNT(*) FROM event"), 1L, "The tool call retains its event without visible text");
     Equal(large.Number("SELECT COUNT(*) FROM event WHERE raw_zstd IS NOT NULL"), 0L, "Usage-only records do not create visible messages");
 

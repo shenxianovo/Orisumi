@@ -101,6 +101,7 @@ extension Collector {
             case "not_running": return "Not running"
             case "restarting": return "Restarting"
             case "run_failed": return "Last run failed"
+            case "drift_broken": return "Source format changed"
             case "stale":
                 guard let run else { return "No recent confirmation" }
                 return "No confirmation for \(elapsedText(from: run.confirmed ?? run.started, to: now))"
@@ -125,6 +126,7 @@ extension Collector {
             case "run_failed":
                 if let error = run?.error?.split(whereSeparator: \.isNewline).first { "Last run failed: \(error)" }
                 else { "Last run failed" }
+            case "drift_broken": "Source format changed · see orisumi capture drift"
             case "stale":
                 if let run { "No confirmation for \(elapsedText(from: run.confirmed ?? run.started, to: now))" }
                 else { "No recent confirmation" }

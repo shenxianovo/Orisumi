@@ -142,6 +142,7 @@ internal static class Presentation
                 "not_running" => "Not running",
                 "restarting" => "Restarting",
                 "run_failed" => "Last run failed",
+                "drift_broken" => "Source format changed",
                 "stale" => Unconfirmed(collector, nowUtcMs),
                 _ => Humanized(problem),
             };
@@ -161,6 +162,7 @@ internal static class Presentation
             "restarting" => ExitText(collector.Agent?.LastExitCode) is { } exit ? $"Restarting, no run yet · {exit}" : "Restarting, no run yet",
             "run_failed" => collector.Run?.Error?.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() is { } error
                 ? $"Last run failed: {error}" : "Last run failed",
+            "drift_broken" => "Source format changed · see orisumi capture drift",
             "stale" => Unconfirmed(collector, nowUtcMs),
             _ => Humanized(problem),
         });

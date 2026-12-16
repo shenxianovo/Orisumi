@@ -584,3 +584,30 @@ test("automatic X sync is off by default outside production", async t => {
   assert.equal(status.x.auto, false);
   assert.ok(!h.alarms.create.mock.calls.some(call => call.arguments[0] === "orisumi-x"));
 });
+
+test("X sends repeated schema to the receiver across tabs and worker restarts", async t => {
+  const h = await harness(t);
+  const port = await h.ready();
+  const emit = (tabId, operation, shape = { legacy: {} }) => chrome.runtime.onMessage.emit({
+    type: "x", kind: "schema", data: { schema: { operation, variants: [
+      { path: "operation", value: operation, shape: { data: {} } },
+      { path: "__typename", value: "Tweet", shape },
+    ] } },
+  }, { frameId: 0, origin: "https://x.com", tab: { id: tabId, incognito: false } });
+  emit(1, "First");
+  emit(2, "First");
+  emit(3, "Another");
+  emit(3, "First", { legacy: {}, extra: true });
+  chrome.tabs.onRemoved.emit(7, {});
+  await eventually(() => deliveries(port).some(m => m.kind === "tab_removed"));
+  const reports = port => deliveries(port).filter(m => m.kind === "schema").map(m => m.data.schema.variants);
+  assert.deepEqual(reports(port).map(group => group.map(v => v.value)), [["First", "Tweet"], ["First", "Tweet"], ["Another", "Tweet"], ["First", "Tweet"]]);
+  assert.equal(reports(port)[3][1].shape.extra, true);
+  chrome.runtime.onMessage = event();
+  await h.worker();
+  const second = await eventually(() => h.ports[1]?.messages.some(m => m.type === "history_poll") && h.ports[1]);
+  emit(4, "First");
+  emit(4, "Last");
+  await eventually(() => reports(second).some(group => group.some(v => v.value === "Last")));
+  assert.deepEqual(reports(second).flat().map(v => v.value), ["First", "Tweet", "Last", "Tweet"]);
+});

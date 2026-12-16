@@ -89,7 +89,7 @@ Windows 的生产命令不用链接，而是把 `<存储>\app\host` 加进用户
 
 `capture start` 用各采集器 `describe` 给出的参数把它们装成 LaunchAgent 并启动，登录时启动、退出后 10 秒重启；`capture stop` 停掉并删除它们，每次运行以 `completed` 结束。`capture` 只管采集器，不动 GUI。日志在 `logs/<来源>.{out,err}.log`。
 
-`capture status` 给每个采集器一个健康状态：`stopped`、`attention`（附问题代码）或 `ok`。读取失败只计数，不影响健康：AX 超时这类短暂失败每小时都有。
+`capture status` 给每个采集器一个健康状态：`stopped`、`attention`（附问题代码）或 `ok`。读取失败只计数，不影响健康：AX 超时这类短暂失败每小时都有。`drift` 给出待处理的[结构漂移](../capture/index.mdx#结构漂移)计数，其中只有解析失败（`drift_broken`）影响健康；X 的流算在 `browser` 下。
 
 ## Windows 托管
 

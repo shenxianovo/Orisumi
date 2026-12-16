@@ -41,6 +41,12 @@ Console.WriteLine("PASS: each collector has a standalone build and the host asse
 
 try
 {
+    // Include streams written by another collector (X) and streams without a collector (statements).
+    foreach (var type in typeof(StreamSchema).Assembly.GetTypes())
+        if (type.GetProperty("Schema", BindingFlags.Public | BindingFlags.Static)?.GetValue(null) is StreamSchema schema)
+            CheckDrift(schema);
+    CheckDrift(DesktopSchema.For("macos"));
+    CheckDrift(DesktopSchema.For("windows"));
     var host = Path.Combine(root, "Host/Cli/bin/Debug/net11.0/orisumi.dll");
     var hostDescription = await ProgramDescription.Read(RunProcess.Dotnet, [host], default);
     Check(hostDescription is { Name: "host", Arguments: null }, "host describes only its name and version");
@@ -68,6 +74,7 @@ try
                 "browser" => (BrowserSchema.Schema, 8),
                 _ => (DesktopSchema.For(name), 10),
             };
+            Check(DriftSchemas.For(schema.Source) != null, $"missing drift policy for {name}");
             using var writer = new SegmentStreamWriter(temporary.FullName, schema, "schema-check");
             writer.Stop();
             var check = SegmentChecker.Check(writer.CurrentPath);
@@ -93,6 +100,27 @@ try
     }
 }
 finally { temporary.Delete(recursive: true); }
+
+static void CheckDrift(StreamSchema schema)
+{
+    var policy = DriftSchemas.For(schema.Source);
+    Check(policy != null, $"missing drift policy for {schema.Source}");
+    if (policy is not DriftPolicy.Declared declared)
+    {
+        Check(policy is DriftPolicy.BreakingOnly { Reason.Length: > 0 } or DriftPolicy.NotApplicable { Reason.Length: > 0 },
+            $"missing drift rationale for {schema.Source}");
+        return;
+    }
+    foreach (var v in declared.Variants)
+        Check(v.Reason.Length > 0 && declared.Match(v.Path, v.Value) == v && !v.Read.Intersect(v.Ignored ?? []).Any(),
+            $"invalid {schema.Source} declaration {v.Path}={v.Value}");
+    foreach (var shared in declared.Variants.Where(v => !v.IsIgnored).GroupBy(v => v.ObjectPath))
+        Check(shared.All(v => v.Read.SequenceEqual(shared.First().Read) && (v.Ignored ?? []).SequenceEqual(shared.First().Ignored ?? [])),
+            $"inconsistent keys for {schema.Source} object {shared.Key}");
+    foreach (var kind in declared.Kinds)
+        Check(schema.Kinds.Any(k => k.Name == kind.Table && (kind.Column == null || k.Fields.Any(f => f.Name == kind.Column))),
+            $"missing {schema.Source} silence target {kind.Table}.{kind.Column}");
+}
 
 static async Task DescriptionShape(string executable, params string[] fields)
 {

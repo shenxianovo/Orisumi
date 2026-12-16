@@ -20,7 +20,7 @@ const timeline = (...results) => ({ instructions: [{ type: "TimelineAddEntries",
 const visible = tweet => ({ __typename: "TweetWithVisibilityResults", tweet });
 
 function setup({ state = { session: { user_id: "15" } } } = {}) {
-  const messages = [], timers = [];
+  const messages = [], timers = [], schemas = [];
   const document = new EventTarget();
   document.querySelector = () => ({ pathname: "/me" });
   document.visibilityState = "visible";
@@ -48,7 +48,15 @@ function setup({ state = { session: { user_id: "15" } } } = {}) {
   // The manifest's minimum Chrome version only has the URL constructor.
   class ChromeURL extends URL { static canParse = undefined; }
   const isolated = createContext({ window: {}, document, URL: ChromeURL, TextEncoder, chrome: {
-    runtime: { id: "fixture", sendMessage: async value => messages.push(structuredClone(value)) },
+    runtime: { id: "fixture", sendMessage: async value => {
+      const frame = structuredClone(value);
+      if (frame.data.schema) {
+        schemas.push(frame.data.schema);
+        delete frame.data.schema;
+      }
+      for (const data of frame.data.issues ?? []) messages.push({ kind: "diagnostic", data });
+      if (frame.kind !== "schema") messages.push(frame);
+    } },
   } });
   runInContext(bridge, isolated);
   runInContext(bridge, isolated);
@@ -69,7 +77,7 @@ function setup({ state = { session: { user_id: "15" } } } = {}) {
     assert.equal(xhr.body, body);
     xhr.finish({ data, errors });
   }
-  return { messages, window, XHR, document, location, timers, load, post };
+  return { messages, schemas, window, XHR, document, location, timers, load, post };
 }
 
 test("X merges repeated IDs, unwraps reposts and visibility and projects just related content", async () => {
@@ -146,7 +154,6 @@ test("X requires matching acknowledgements for post and folder mutations", () =>
   for (const [op, field] of [["FavoriteTweet", "favorite_tweet"], ["UnfavoriteTweet", "unfavorite_tweet"],
     ["CreateBookmark", "tweet_bookmark_put"], ["DeleteBookmark", "tweet_bookmark_delete"],
     ["bookmarkTweetToFolder", "bookmark_collection_tweet_put"], ["RemoveTweetFromBookmarkFolder", "bookmark_collection_tweet_delete"]]) {
-    post(op, variables, { [field]: "Done" }, [{}]);
     post(op, variables, { [field]: "Done" });
   }
   const own = tweet("15", { user_id_str: "15", retweeted_status_result: { result: tweet("999") } });
@@ -169,7 +176,8 @@ test("X requires matching acknowledgements for post and folder mutations", () =>
   assert.equal(messages[13].data.name, "Later");
   post("FavoriteTweet", variables, { wrong: "Done" });
   post("CreateRetweet", {}, { create_retweet: {} });
-  assert.deepEqual(messages.slice(-2).map(m => m.data.evidence), ["action_unrecognized", "action_unrecognized"]);
+  assert.deepEqual(messages.slice(-2).map(m => [m.data.evidence, m.data.reason]),
+    [["schema_broken", "action_unrecognized"], ["schema_broken", "action_unrecognized"]]);
 });
 
 test("X observes form-encoded friendship confirmations and self Following users", async () => {
@@ -256,7 +264,8 @@ test("X diagnostics report changed or unknown operations and visible silent page
   await window.fetch(url("UnknownLike").replace("x.com", "example.test"));
   await tick();
   assert.deepEqual(messages.filter(m => m.kind === "diagnostic").map(m => m.data.evidence),
-    ["hook_silent", "unknown_operation", "http_error", "schema_mismatch", "schema_mismatch"]);
+    ["hook_silent", "http_error", "schema_broken", "schema_broken"]);
+  assert.deepEqual(messages.filter(m => m.data.reason).map(m => m.data.reason), ["schema_mismatch", "schema_mismatch"]);
   assert.equal(messages.find(m => m.data.evidence === "http_error").data.field, "status_429");
   assert.doesNotMatch(JSON.stringify(messages), /private/);
   const login = setup();
@@ -308,4 +317,103 @@ test("X reads the renamed replies query of the viewer's own profile as the posts
     { userId: "99" });
   const lists = messages.filter(m => m.kind === "list_read").map(m => m.data);
   assert.deepEqual(lists.map(l => [l.list, l.postIds]), [["posts", ["31"]]]);
+});
+
+test("X reports GraphQL operations, post result types and only the shape of their fields", async () => {
+  const { load, schemas, window, messages } = setup();
+  const secret = "/private/body";
+  await load("Messages", { entities: { users: { 81234: { __typename: "User", name: secret } } } });
+  window.response = Promise.resolve(Response.json({ data: { timeline: timeline({ __typename: "Placeholder", body: secret }) } }));
+  await window.fetch(url("ReadV3").replace("x.com/i/api", "api.x.com"));
+  await tick();
+  await load("HomeTimeline", { timeline: timeline(visible({ ...tweet("77"), extra: { secret } })) });
+  assert.deepEqual(schemas.map(s => s.operation), ["Messages", "ReadV3", "HomeTimeline"]);
+  assert.deepEqual(schemas.flatMap(s => s.variants.map(v => v.value)),
+    ["Messages", "ReadV3", "Placeholder", "HomeTimeline", "TweetWithVisibilityResults", "Tweet"]);
+  assert.deepEqual(schemas.at(-1).variants.at(-1).shape.extra, {});
+  assert.doesNotMatch(JSON.stringify(schemas), /private|81234|secret|body 77/);
+  assert.deepEqual(messages.map(m => m.kind), ["page"]);
+});
+
+test("X records action errors without the response body or a success fact", () => {
+  const { post, messages } = setup();
+  post("FavoriteTweet", { tweet_id: "999" }, { favorite_tweet: "Done" },
+    [{ code: 145, message: "private" }, { code: 200, path: "/private" }]);
+  assert.deepEqual(messages.map(m => m.data), [{ evidence: "action_failed", operation: "FavoriteTweet", codes: [145, 200] }]);
+});
+
+test("X reports observation hook exceptions once and leaves rejected page requests alone", async () => {
+  const { window, XHR, messages } = setup();
+  window.response = Promise.reject(new Error("network"));
+  await assert.rejects(window.fetch(url("Bookmarks")), /network/);
+  await tick();
+  assert.deepEqual(messages, []);
+  window.response = Promise.resolve({ ok: true, clone() { throw new Error("private"); } });
+  await window.fetch(url("Bookmarks"));
+  await tick();
+  const xhr = new XHR();
+  xhr.open("GET", url("Bookmarks"));
+  xhr.send();
+  Object.defineProperty(xhr, "responseText", { get() { throw new Error("private"); } });
+  xhr.status = 200;
+  xhr.dispatchEvent(new Event("loadend"));
+  assert.deepEqual(messages.map(m => m.data), [{ evidence: "schema_broken", operation: "Bookmarks", reason: "hook" }]);
+});
+
+test("X reports unreadable responses and broken Tweet records without discarding valid siblings", async () => {
+  const { load, window, messages } = setup();
+  await load("HomeTimeline", { timeline: timeline(tweet(undefined), tweet("2")) });
+  window.response = Promise.resolve(new Response("private"));
+  await window.fetch(url("Bookmarks"));
+  await tick();
+  assert.deepEqual(messages.filter(m => m.kind === "diagnostic").map(m => [m.data.reason, m.data.field]),
+    [["schema_mismatch", "rest_id"], ["invalid_json", undefined]]);
+  assert.equal(messages.find(m => m.kind === "page").data.posts[0].id, "2");
+  assert.doesNotMatch(JSON.stringify(messages), /private/);
+});
+
+test("X oversized schema and malformed issues leave actions and pages intact", async () => {
+  const { post, load, messages, schemas, document } = setup();
+  const wide = tweet("1");
+  for (let i = 0; i < 1000; i++) wide["extra".repeat(14) + i] = 1;
+  post("FavoriteTweet", { tweet_id: "1" }, { favorite_tweet: "Done", wide });
+  await load("UserReplies" + "v".repeat(70), timeline(tweet("2")), { userId: "15" });
+  for (const extra of [{ issues: [null] }, { schema: { operation: "HomeTimeline", variants: false } }])
+    document.dispatchEvent(new CustomEvent("orisumi:x", { detail: { kind: "page", data: {
+      account: "15", viewer: { id: "15" }, startedAt: 10, posts: [], ...extra,
+    } } }));
+  assert.deepEqual(messages.filter(m => m.kind !== "diagnostic").map(m => m.data.action ?? m.kind),
+    ["like", "page", "list_read", "page", "page"]);
+  assert.ok(schemas.every(schema => JSON.stringify(schema).length <= 65536));
+  assert.ok(messages.every(m => m.data.evidence !== "delivery_rejected"));
+});
+
+test("X filters dynamic keys and reports invalid operations and types without identifiers", async () => {
+  const { load, schemas, messages, document, window } = setup();
+  await load("81234", {});
+  await load("Next.Op-v2", timeline({ __typename: "Result.Item-v2", "a-b.c": 1, "81234": 0, "/private": 0 },
+    { __typename: "81234" }, { __typename: null }));
+  for (const [operation, value] of [["81234", "Tweet"], ["Feed", "81234"]])
+    document.dispatchEvent(new CustomEvent("orisumi:x", { detail: { kind: "schema", data: {
+      schema: { operation, variants: [{ path: "__typename", value, shape: {} }] },
+    } } }));
+  assert.doesNotMatch(JSON.stringify([schemas, messages, window[Symbol.for("orisumi.x.seen")]]), /81234|private/);
+  assert.deepEqual(schemas.at(-1).variants.at(-1), { path: "__typename", value: "Result.Item-v2", shape: { __typename: "", "a-b.c": 0 } });
+  assert.deepEqual(messages.filter(m => m.data.evidence === "schema_broken").map(m => m.data.field), ["operation", "__typename"]);
+});
+
+test("X treats explicit null engagement flags as present without writing false", async () => {
+  const { load, messages } = setup();
+  await load("HomeTimeline", { timeline: timeline(tweet("9", { favorited: null, bookmarked: null })), padding: "x".repeat(3000) });
+  assert.deepEqual(messages.map(m => m.kind), ["page"]);
+  assert.deepEqual(messages[0].data.posts, [{ id: "9" }]);
+});
+
+test("X schema traversal limits do not block acknowledged actions", async () => {
+  const { window, messages } = setup();
+  const body = '{"data":{"favorite_tweet":"Done","unused":' + "[".repeat(10000) + "0" + "]".repeat(10000) + "}}";
+  window.response = Promise.resolve(new Response(body));
+  await window.fetch(url("FavoriteTweet", { tweet_id: "77" }));
+  await tick();
+  assert.deepEqual(messages.map(m => m.data.action), ["like"]);
 });
