@@ -77,7 +77,7 @@ public static class DesktopSchema
             new("code", "INTEGER", "Platform key code.", NotNull: true),
             new("scan_code", "INTEGER", "Windows scan code."),
             new("is_extended", "INTEGER", "Windows extended key flag."),
-            new("mods", "INTEGER", "Modifiers at press.", NotNull: true),
+            new("mods", "INTEGER", "Modifiers at press; NULL when not recorded."),
             new("held_ms", "INTEGER", "Observed duration.", Unit: "ms")], MinimalEnvelope: true),
         new("mouse_press", KindShape.Event, 1, false, "notify", "", "Mouse button press at its observed start.", "Release and cursor position can be unknown.", [
             new("button", "INTEGER", "Platform button number.", NotNull: true),
