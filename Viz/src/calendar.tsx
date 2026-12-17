@@ -157,6 +157,8 @@ export function ActivityCalendar({
                   ? "bg-hatch"
                   : cell.state === "clue"
                     ? "bg-hatch clue"
+                    : cell.state === "unsure"
+                      ? "bg-unsure text-muted"
                     : cell.value > 0 ? level(cell.value) : "bg-level-0"
                 return (
                   <CalendarDay
@@ -177,6 +179,7 @@ export function ActivityCalendar({
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted" style={{ marginLeft: large ? 0 : gutter }}>
         <span><i className={`${swatch} bg-hatch`} /> 未采集</span>
         <span><i className={`${swatch} bg-hatch clue`} /> 此项未采集，有其他记录</span>
+        {[...values.values()].some((c) => c.state === "unsure") && <span><i className={`${swatch} bg-unsure`} /> 有记录，无法判断</span>}
         <span><i className={`${swatch} bg-level-0`} /> 已采集，为 0</span>
         {positive.length > 0 && (
           <span>

@@ -50,18 +50,23 @@ function shortNames(names: string[]) {
 }
 
 // Two machines can share a host name; the months each was observed tell a person which is which.
+// Short enough for the narrow labels: the year appears only when it is not this one.
 function months(device: Inventory["devices"][number]) {
   const at = device.sources.flatMap((s) => s.kinds.flatMap((k) => k.times.filter((t) => t.field === "at")))
   const [first, last] = [at.map((t) => t.min).sort()[0], at.map((t) => t.max).sort().at(-1)]
-  const [from, to] = [first, last].map((t) => t && `${t.slice(2, 4)} 年 ${Number(t.slice(5, 7))} 月`)
-  return !from || from === to ? (from ?? device.device.slice(-4)) : `${from}–${from.slice(0, 2) === to!.slice(0, 2) ? to!.slice(5) : to}`
+  if (!first || !last) return device.device.slice(-4)
+  const year = today().slice(0, 4)
+  const [a, b] = [first, last].map((t) => ({ y: t.slice(0, 4), m: Number(t.slice(5, 7)) }))
+  if (a.y !== b.y) return `${a.y.slice(2)}年${a.m}月–${b.y.slice(2)}年${b.m}月`
+  const span = a.m === b.m ? `${a.m}月` : `${a.m}–${b.m}月`
+  return a.y === year ? span : `${a.y.slice(2)}年${span}`
 }
 
 export function devicesOf(inventory: Inventory): Device[] {
   const list = inventory.devices.map((d) => ({ key: d.device, name: d.device_name ?? d.device, thisHost: d.this_host }))
   const short = shortNames(list.map((d) => d.name))
   return list
-    .map((d, i) => ({ ...d, short: short.filter((n) => n === short[i]).length > 1 ? `${short[i]}（${months(inventory.devices[i])}）` : short[i] }))
+    .map((d, i) => ({ ...d, short: short.filter((n) => n === short[i]).length > 1 ? `${short[i]} ${months(inventory.devices[i])}` : short[i] }))
     .sort((a, b) => Number(b.thisHost) - Number(a.thisHost) || a.short.localeCompare(b.short))
 }
 
@@ -72,6 +77,8 @@ type MetricSpec = {
   unit: "ms" | "count"
   // The number for one device-day, or undefined when this device did not observe it that day.
   value: (row: OverviewRow) => number | undefined
+  // The device recorded this metric's day, but cannot tell the number (no input capture).
+  unsure?: (row: OverviewRow) => boolean
   // Desktop numbers exist only where a desktop collector ran (per day). History-backed sources are complete
   // from the first record of these tables, read from the inventory.
   since?: { source: (s: string) => boolean; kinds: string[] }
@@ -81,8 +88,8 @@ const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
 const agentSources = (s: string) => s === "claude" || s === "codex" || s === "antigravity"
 
 export const metrics: Record<Metric, MetricSpec> = {
-  active: { label: "活跃时长", unit: "ms", value: (r) => (r.desktop && told(r.desktop) ? r.desktop.active_ms : undefined) },
-  keys: { label: "按键", unit: "count", value: (r) => (r.desktop && typed(r.desktop) ? r.desktop.key_presses : undefined) },
+  active: { label: "活跃时长", unit: "ms", value: (r) => (r.desktop && told(r.desktop) ? r.desktop.active_ms : undefined), unsure: (r) => !!r.desktop && !told(r.desktop) },
+  keys: { label: "按键", unit: "count", value: (r) => (r.desktop && typed(r.desktop) ? r.desktop.key_presses : undefined), unsure: (r) => !!r.desktop && !typed(r.desktop) },
   prompts: {
     label: "对助手说",
     unit: "count",
@@ -111,8 +118,9 @@ export function startOf(inventory: Inventory, metric: Metric, devices: Set<strin
 }
 
 // unobserved: nothing recorded this metric yet (or the desktop collector did not run);
-// clue: unobserved, but the day has other records; zero / value: observed.
-export type Cell = { date: string; state: "unobserved" | "clue" | "observed"; value: number }
+// clue: unobserved, but the day has other records; unsure: recorded, but the number cannot be told;
+// zero / value: observed.
+export type Cell = { date: string; state: "unobserved" | "clue" | "unsure" | "observed"; value: number }
 
 export function cells(rows: OverviewRow[], metric: Metric, devices: Set<string>, dates: string[], start: string | undefined): Map<string, Cell> {
   const spec = metrics[metric]
@@ -130,7 +138,7 @@ export function cells(rows: OverviewRow[], metric: Metric, devices: Set<string>,
     const observed = spec.since ? start !== undefined && date >= start : values.length > 0
     result.set(date, observed
       ? { date, state: "observed", value: sum(values) }
-      : { date, state: list.length > 0 ? "clue" : "unobserved", value: 0 })
+      : { date, state: spec.unsure && list.some(spec.unsure) ? "unsure" : list.length > 0 ? "clue" : "unobserved", value: 0 })
   }
   return result
 }

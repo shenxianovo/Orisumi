@@ -91,6 +91,17 @@ function Clock({ story, remoteMs, names, palette }: { story: DayStory; remoteMs:
   const sure = story.apps.some((a) => a.ms >= 60_000)
   const listed = story.apps.map((a) => ({ name: a.name, ms: sure ? a.ms : a.unsureMs })).filter((a) => a.ms >= 60_000).slice(0, 9)
   const label = "truncate pr-3 text-right text-xs text-muted"
+  const swatch = "mr-1.5 inline-block size-2.5 rounded-cell align-[-1px]"
+  const app = (a: { name: string; ms: number }) => (
+    <li key={a.name}><i className={swatch} style={{ background: palette.get(a.name.toLowerCase()) ?? "var(--app-other)" }} /><span className="text-ink">{a.name}</span> {sure ? "" : "在前台 "}{duration(a.ms)}</li>
+  )
+  const others = [
+    sure && story.unknownMs >= 5 * 60_000 && <li key="unknown"><i className={`${swatch} opacity-45`} style={{ background: "var(--app-other)" }} /><span className="text-ink">无法判断是否活跃</span> {duration(story.unknownMs)}</li>,
+    remoteMs >= 60_000 && <li key="remote"><i className={`${swatch} bg-level-2`} /><span className="text-ink">远控其他设备</span> {duration(remoteMs)}</li>,
+    ...(["idle", "agent_running", "audio_playing", "in_vr"] as const).filter((r) => kept.has(r)).map((r) => (
+      <li key={r}><i className="mr-1.5 inline-block h-[3px] w-3 align-middle" style={{ background: restColors[r] }} />{restNames[r]}</li>
+    )),
+  ].filter(Boolean)
   if (!story.lanes.length && !story.said.length && !story.rooms.length) return null
   return (
     <div className="space-y-3">
@@ -154,16 +165,20 @@ function Clock({ story, remoteMs, names, palette }: { story: DayStory; remoteMs:
           {Array.from({ length: 9 }, (_, i) => <span key={i} className={`absolute ${i === 0 ? "" : i === 8 ? "-translate-x-full" : "-translate-x-1/2"}`} style={{ left: `${i * 12.5}%` }}>{i === 8 ? "24" : time(story.start + (span * i) / 8).slice(0, 2)}</span>)}
         </div>
       </div>
-      <ul className="flex flex-wrap gap-x-4 gap-y-1 pl-26 text-xs text-muted">
-        {listed.map((a) => (
-          <li key={a.name}><i className="mr-1.5 inline-block size-2.5 rounded-cell align-[-1px]" style={{ background: palette.get(a.name.toLowerCase()) ?? "var(--app-other)" }} /><span className="text-ink">{a.name}</span> {sure ? "" : "在前台 "}{duration(a.ms)}</li>
-        ))}
-        {sure && story.unknownMs >= 5 * 60_000 && <li><i className="mr-1.5 inline-block size-2.5 rounded-cell align-[-1px] opacity-45" style={{ background: "var(--app-other)" }} /><span className="text-ink">无法判断是否活跃</span> {duration(story.unknownMs)}（不计入活跃）</li>}
-        {remoteMs >= 60_000 && <li><i className="mr-1.5 inline-block size-2.5 rounded-cell bg-level-2 align-[-1px]" /><span className="text-ink">远控其他设备</span> {duration(remoteMs)}（不计入活跃）</li>}
-        {(["agent_running", "audio_playing", "in_vr"] as const).filter((r) => kept.has(r)).map((r) => (
-          <li key={r}><i className="mr-1.5 inline-block h-[3px] w-3 align-middle" style={{ background: restColors[r] }} />{restNames[r]}</li>
-        ))}
-      </ul>
+      {/* Two rows, named in the device column: what counts as active, and what does not. */}
+      <div className="grid grid-cols-[6.5rem_1fr] gap-y-1.5 text-xs text-muted">
+        {sure && <>
+          <span className={label}>活跃</span>
+          <ul className="flex flex-wrap gap-x-4 gap-y-1">{listed.map(app)}</ul>
+        </>}
+        {(others.length > 0 || !sure) && <>
+          <span className={label}>{sure ? "不计入活跃" : "无法判断"}</span>
+          <ul className="flex flex-wrap gap-x-4 gap-y-1">
+            {!sure && listed.map(app)}
+            {others}
+          </ul>
+        </>}
+      </div>
     </div>
   )
 }

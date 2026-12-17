@@ -91,6 +91,7 @@ export function App() {
   const describe = (c: { date: string; state: string; value: number }) =>
     c.state === "observed" ? `${c.date} · ${spec.label}：${formatValue(c.value, spec.unit)}`
       : c.state === "clue" ? `${c.date} · ${spec.label}未采集（当天有：${rows ? held(rows, c.date, shown) : ""}）`
+        : c.state === "unsure" ? `${c.date} · 有桌面记录，无法判断${spec.label}`
         : `${c.date} · 未采集`
   const hasDesktop = !!rows?.some((r) => r.desktop && shown.has(r.device))
 
