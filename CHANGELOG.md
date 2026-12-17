@@ -5,6 +5,7 @@
 - 采集 X：Chrome 扩展新增 `https://x.com/*` 页面访问权限，记录点赞、书签及文件夹、转推、发帖、关注，以及所涉帖子的内容；每 4 小时在后台标签补读本人的书签、点赞和帖子。用 `orisumi events --source x` 查看。
 - Chrome 扩展改名为 Orisumi（开发实例为 Orisumi Dev），换用 Orisumi 图标；点扩展图标打开面板，显示采集连接状态和 X 补读结果，可立即补读或开关本机自动补读。
 - 新增 `orisumi capture drift`：列出采集器遇到的上游格式变化，包括认识的记录解析失败、没见过的记录类型或接口、已采记录里的新字段，以及某类事实以前每周都有、最近 7 天却没了。解析失败会让 `capture status` 和菜单栏显示需要注意，其余只计数。X 的失效信号现在也计入 `capture status` 的 `browser`。
+- 采集 Claude 会话的接续关系（`session.derived_from`）、关联的 GitHub PR（`pull_request`）和 Claude Code 版本（`client_version`），以及拒绝工具调用、打断回复和撞上用量上限；采集 Codex 回合中止的原因。只对升级后新读到的日志生效。升级后 Claude 的当前分段会因结构变化封存一次。
 - 桌面 `key_press.mods` 可为空，表示来源没有记录修饰键（导入的 Heartbeat 历史按键）。升级后桌面采集的当前分段会因结构变化封存一次。
 
 ## [6.1.0] - 2026-12-16

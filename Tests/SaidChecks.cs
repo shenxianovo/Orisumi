@@ -26,6 +26,13 @@ try
         int side = 0, string session = "claude-root", byte[]? line = null, string entrypoint = "cli") => r.WriteEvent("event", now, Fields(
             ("session", session), ("uuid", uuid), ("created_at", now), ("row_type", role), ("block_type", type), ("prompt_source", via),
             ("is_sidechain", side), ("content", content), ("raw_zstd", line), ("cwd", "/claude"), ("entrypoint", entrypoint)));
+    // A sealed segment keeps the columns it was written with; readers meet it after the declaration has grown.
+    var older = ClaudeSchema.Schema with
+    {
+        Kinds = [.. ClaudeSchema.Schema.Kinds.Select(k => k.Name == "session" ? k with { Fields = [.. k.Fields.Where(f => f.Name is "parent_session" or "ai_title")] } : k)]
+    };
+    using (var claude = Writer(older))
+        claude.Run(r => Set(r, "session", "older-segment", ("ai_title", "Before the new columns")));
     var copies = new List<string>();
     var aliases = new List<string>();
     for (var i = 0; i < 2; i++)
@@ -51,6 +58,7 @@ try
             seq = Block(r, "question", "user", "document", "typed", null);
             aliases.Add($"claude/{claude.StreamId}/{seq}");
             Block(r, "reply", "assistant", "text", null, """{"text":"answer"}""");
+            Block(r, "limit", "user", "text", null, """{"usage_limit_note":"wrap_up"}""", 1, "claude-child");
             return Block(r, "side", "user", "text", null, """{"text":"side"}""", 1, "claude-child");
         });
     }
@@ -151,6 +159,7 @@ try
     Check(withAgents.Where(r => Str(r, "via")?.StartsWith("agent:") == true).Select(r => (Str(r, "session"), Str(r, "via"))).ToHashSet()
         .SetEquals([("claude-root", "agent:sidechain"), ("root", "agent:subagent"), ("exec", "agent:exec"), ("guardian", "agent:subagent"), ("root", "agent:automation"),
             ("ag", "agent:subagent")]), "agent origins");
+    Check(withAgents.Where(r => Str(r, "via") == "agent:sidechain").Select(r => Str(r, "text")).SequenceEqual(["side"]), "hidden notices are not agent input");
     Check(withAgents.Count(r => Str(r, "session") == "root" && Str(r, "via") == "agent:subagent") == 1, "child copies of parent messages are not new input");
     var withReplies = await Run(0, ["said", .. dates, "--replies"]);
     var replies = withReplies.Where(r => Str(r, "role") == "assistant").ToArray();

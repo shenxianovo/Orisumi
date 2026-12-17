@@ -67,7 +67,7 @@ try
             var (schema, count) = name switch
             {
                 "antigravity" => (AntigravitySchema.Schema, 3),
-                "claude" => (ClaudeSchema.Schema, 4),
+                "claude" => (ClaudeSchema.Schema, 5),
                 "codex" => (CodexSchema.Schema, 5),
                 "vrchat" => (VRChatSchema.Schema, 3),
                 "sync" => (SyncSchema.Schema, 3),

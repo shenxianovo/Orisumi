@@ -6,10 +6,19 @@ public static class ClaudeSchema
 {
     public static StreamSchema Schema { get; } = new("facts", "claude", [
         new("session", KindShape.State, 1, true, "replay", "session_id",
-            "Session lineage and observed titles.", "", [
+            "Session lineage, observed titles and client version.", "", [
                 new("parent_session", "TEXT", "Parent session.", EmptyMeaning: "root session"),
+                new("derived_from", "TEXT", "Earlier sessions this one continues, direct and indirect in no fixed order, as a JSON array of {id, via}; via is clear, compact, fork or subprocess."),
+                new("client_version", "TEXT", "Claude Code version that wrote the main transcript."),
                 new("custom_title", "TEXT", "Custom title.", EmptyMeaning: "unset"),
                 new("ai_title", "TEXT", "Automatically generated session title.", EmptyMeaning: "unset")]),
+        new("pull_request", KindShape.State, 1, true, "replay", "<session_id>/<url>",
+            "Pull requests a session was linked to, each recorded once per session.", "", [
+                new("session", "TEXT", "Session."),
+                new("url", "TEXT", "Pull request URL."),
+                new("repository", "TEXT", "Repository as owner/name."),
+                new("number", "INTEGER", "Pull request number."),
+                new("linked_at", "INTEGER", "First linked at.", Unit: "utc_ms")]),
         new("event", KindShape.Event, 1, false, "replay", "",
             "Transcript event and selected message or tool metadata.", "", [
                 new("session", "TEXT", "Session.", NotNull: true),

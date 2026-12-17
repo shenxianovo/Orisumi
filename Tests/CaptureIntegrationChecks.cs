@@ -151,6 +151,7 @@ void CodexChecks()
         ["UserMessage", "Check the file.", 1767225600123L, 1767225600124L, rolloutName + ":5"],
         ["AgentMessage", "Checked.", null, null, rolloutName + ":13"]);
     Rows(db, "SELECT count(*) FROM item WHERE raw_zstd IS NOT NULL AND turn_id='resumed-turn'", [1]);
+    Rows(db, "SELECT turn_id,json_extract(content,'$.reason') FROM item WHERE kind='turn_aborted'", ["fork-turn", "interrupted"]);
     Rows(db, "SELECT thread,json_extract(content,'$.content[0].text') FROM item WHERE item_id='agent-a'", [agent, "Done."]);
     Rows(db, """
         SELECT item_id,json_extract(content,'$.output_length'),json_extract(content,'$.aggregated_output'),

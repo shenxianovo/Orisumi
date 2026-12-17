@@ -33,6 +33,7 @@ public static partial class CodexCollector
     private static string? EventContent(string kind, JsonElement payload, JsonElement item, string? itemType)
     {
         var fields = kind == "turn_context" ? ["model", "cwd", "approval_policy", "sandbox_policy"]
+            : kind == "turn_aborted" ? ["reason"]
             : itemType switch
             {
                 "UserMessage" or "AgentMessage" => ["content"],
@@ -49,7 +50,7 @@ public static partial class CodexCollector
         using (var writer = new Utf8JsonWriter(stream))
         {
             writer.WriteStartObject();
-            Copy(writer, kind == "turn_context" ? payload : item, fields);
+            Copy(writer, kind is "turn_context" or "turn_aborted" ? payload : item, fields);
             if (itemType == "WebSearch")
             {
                 var action = Field(item, "action");

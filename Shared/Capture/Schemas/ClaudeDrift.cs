@@ -8,7 +8,7 @@ public static partial class DriftSchemas
     {
         string[] session = ["type", "sessionId", "parentSessionId"];
         string[] entry = [.. session, "uuid", "parentUuid", "timestamp", "cwd", "gitBranch", "entrypoint",
-            "isSidechain", "agentId", "isMeta", "message"];
+            "isSidechain", "agentId", "isMeta", "message", "version"];
         // Request bookkeeping, rendering, attribution, queueing and retries. Undecided keys stay undeclared.
         string[] internals = ["userType", "slug", "session_id", "sessionKind", "dataFlowOn", "toolLimits"];
         string[] userKeys = [.. internals, "brief", "imagePasteIds", "isVisibleInTranscriptOnly", "ownNote", "promptId",
@@ -38,9 +38,13 @@ public static partial class DriftSchemas
         return new([
             new("type", "custom-title", "Updates the title chosen by the user.", [.. session, "customTitle"]),
             new("type", "ai-title", "Updates the automatically generated title.", [.. session, "aiTitle"]),
+            new("type", "derived-from", "Records the sessions this one continues.", [.. session, "sessions"], ["v"]),
+            new("type", "pr-link", "Records the pull requests a session was linked to.",
+                [.. session, "prUrl", "prRepository", "prNumber", "timestamp"]),
             new("type", "user", "Records prompts and tool results.",
-                [.. entry, "origin", "isCompactSummary", "promptSource", "permissionMode", "permissionDecision"], userKeys),
-            new("type", "assistant", "Records responses, tool calls and usage.", entry, assistantKeys),
+                [.. entry, "origin", "isCompactSummary", "promptSource", "permissionMode", "permissionDecision",
+                    "toolDenialKind", "interruptedMessageId", "interruptedByCancel", "usageLimitNote"], userKeys),
+            new("type", "assistant", "Records responses, tool calls and usage.", [.. entry, "apiError"], assistantKeys),
             new("type", "system", "Records system event metadata and subtype.", [.. entry, "subtype"], systemKeys),
             new("type", "attachment", "Records attachment metadata and type.", [.. entry, "attachment"], attachmentKeys),
             Variant.Ignore("type", "queue-operation", "Queue changes are excluded from transcript events."),
@@ -56,6 +60,11 @@ public static partial class DriftSchemas
             Variant.Ignore("type", "mode", "Observed only as normal."),
             Variant.Ignore("type", "tools-used", "Derivable from tool_use events."),
             Variant.Ignore("type", "cost-state", "Dollar cost and totals; token usage is captured and cost is computed at read time."),
+            Variant.Ignore("type", "continued-in", "The later session's derived-from names this one."),
+            Variant.Ignore("type", "fork-context-ref", "Subagent context bookkeeping; its events carry the session and agent ID."),
+            new("assistant.apiError", "usage_limit_reached", "Marks a reply cut off by the usage limit.", []),
+            Variant.Ignore("assistant.apiError", "stream_idle_timeout", "Transient service error."),
+            Variant.Ignore("assistant.apiError", "connection_failed", "Transient service error."),
             .. subtypes.Select(value => new Variant("system.subtype", value, "Records the subtype as event metadata.", [])),
             .. metadataOnly.Select(value => new Variant("attachment.type", value, "Records the attachment type as event metadata.", [])),
             .. new[] { "task-notification", "auto-continuation", "peer", "coordinator" }.Select(value =>

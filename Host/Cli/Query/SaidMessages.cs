@@ -58,7 +58,9 @@ internal static class SaidMessages
     {
         var blocks = new Dictionary<(string Session, string Uuid), List<SaidMessage>>();
         foreach (var r in SegmentRows.Read(stream.Paths, $"""
-            SELECT session,uuid,created_at,seq,cwd,row_type,block_type,prompt_source,is_sidechain,content,
+            SELECT session,uuid,created_at,seq,cwd,row_type,block_type,prompt_source,is_sidechain,
+              -- A hidden harness notice keeps a marker without text.
+              CASE WHEN block_type <> 'text' OR json_extract(content,'$.text') IS NOT NULL THEN content END,
               {AgentEvents.ClaudePromptSql},raw_zstd,at
             FROM event WHERE created_at >= $from AND created_at < $to ORDER BY seq
             """, range.From, range.To))

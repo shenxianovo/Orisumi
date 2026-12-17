@@ -63,10 +63,73 @@ try
         ClaudeCollector.Capture(optional.Store);
         Equal(optional.Text("SELECT json_extract(detail,'$.path') FROM _coverage"), "system.subtype", "Missing discriminator");
     }
+    using (var lineage = new Fixture())
+    {
+        Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", lineage.Home);
+        var subagents = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(lineage.Log)!, "s", "subagents")).FullName;
+        File.WriteAllText(lineage.Log, """
+            {"type":"derived-from","v":1,"sessionId":"s","sessions":[{"type":"claude_code_session","id":"old","via":"clear"}]}
+            {"type":"user","sessionId":"s","uuid":"u1","version":"1","message":{"content":"first"}}
+            {"type":"derived-from","v":1,"sessionId":"s","sessions":[{"type":"claude_code_session","id":"old","via":"clear"},{"type":"claude_code_session","id":"s","via":"compact"}]}
+            {"type":"user","sessionId":"s","uuid":"u2","version":"2","message":{"content":"second"}}
+            {"type":"user","sessionId":"s","uuid":"u1","version":"1","rowSource":"copy","message":{"content":"first"}}
+            {"type":"derived-from","v":1,"sessionId":"alone","sessions":[{"type":"claude_code_session","id":"alone","via":"compact"}]}
+            {"type":"continued-in","sessionId":"s","continuedInSessionId":"next"}
+            """ + "\n");
+        File.WriteAllText(Path.Combine(subagents, "agent-a.jsonl"), """
+            {"type":"fork-context-ref","agentId":"a","parentSessionId":"s","parentLastUuid":"u1","contextLength":1}
+            {"type":"user","sessionId":"s","uuid":"side","version":"1","isSidechain":true,"message":{"content":"task"}}
+            """ + "\n");
+        ClaudeCollector.Capture(lineage.Store);
+        Equal(lineage.Text("SELECT group_concat(derived_from,'|') FROM session"), """[{"id":"old","via":"clear"}]""",
+            "Ancestors are recorded once, without the session itself");
+        Equal(lineage.Text("SELECT group_concat(client_version ORDER BY seq) FROM session"), "1,2",
+            "Copied rows and subagent files do not move the version back");
+        Equal(lineage.Number("SELECT count(*) FROM _coverage"), 0L, "Lineage records are declared");
+    }
+    using (var pulls = new Fixture())
+    {
+        Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", pulls.Home);
+        static string Link(int number, int minute) => "{\"type\":\"pr-link\",\"sessionId\":\"s\",\"prNumber\":" + number +
+            ",\"prUrl\":\"https://example.test/o/r/pull/" + number + "\",\"prRepository\":\"o/r\",\"timestamp\":\"2026-01-01T00:0" + minute + ":00Z\"}\n";
+        File.WriteAllText(pulls.Log, Link(2, 0) + Link(2, 1) + Link(1, 2));
+        ClaudeCollector.Capture(pulls.Store);
+        File.AppendAllText(pulls.Log, Link(2, 3));
+        ClaudeCollector.Capture(pulls.Store);
+        Equal(pulls.Text("SELECT group_concat(session||' '||repository||' '||number||' '||linked_at, '|' ORDER BY seq) FROM pull_request"),
+            "s o/r 2 1767225600000|s o/r 1 1767225720000", "Each pull request once per session, at its first link");
+        Equal(pulls.Number("SELECT count(*) FROM _coverage"), 0L, "Pull request links are declared");
+        File.AppendAllText(pulls.Log, """{"type":"pr-link","sessionId":"s","prNumber":3}""" + "\n");
+        ClaudeCollector.Capture(pulls.Store);
+        Equal(pulls.Text("SELECT json_extract(detail,'$.fp') FROM _coverage"), "claude:broken:pr-link.prUrl", "A link without its URL is broken");
+    }
+    using (var stops = new Fixture())
+    {
+        Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", stops.Home);
+        File.WriteAllText(stops.Log, """
+            {"type":"user","sessionId":"s","uuid":"denied","toolDenialKind":"user-rejected","message":{"content":[{"type":"tool_result","tool_use_id":"t","is_error":true,"content":"rejected"}]}}
+            {"type":"user","sessionId":"s","uuid":"mid","interruptedMessageId":"msg_1","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}
+            {"type":"user","sessionId":"s","uuid":"early","interruptedByCancel":true,"message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}
+            {"type":"assistant","sessionId":"s","uuid":"limit","apiError":"usage_limit_reached","message":{"model":"<synthetic>","content":[{"type":"text","text":"limit"}]}}
+            {"type":"assistant","sessionId":"s","uuid":"network","apiError":"connection_failed","message":{"model":"<synthetic>","content":[{"type":"text","text":"retry"}]}}
+            {"type":"user","sessionId":"s","uuid":"note","isMeta":true,"usageLimitNote":"wrap_up","message":{"content":"wrap up"}}
+            """ + "\n");
+        ClaudeCollector.Capture(stops.Store);
+        Equal(stops.Text("SELECT json_extract(content,'$.denial_kind') FROM event WHERE uuid='denied'"), "user-rejected", "Tool denial");
+        Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='mid'"), """{"interrupted_message_id":"msg_1"}""", "Interrupted reply");
+        Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='early'"), """{"interrupted_by_cancel":true}""", "Cancelled before a reply");
+        Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='limit'"), """{"api_error":"usage_limit_reached"}""", "Usage limit");
+        Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='network'"), "{}", "Service errors stay plain text");
+        Equal(stops.Text("SELECT content FROM event WHERE uuid='note'"), """{"usage_limit_note":"wrap_up"}""", "Hidden notice keeps only its marker");
+        Equal(stops.Number("SELECT count(*) FROM _coverage"), 0L, "Stops are declared");
+        File.AppendAllText(stops.Log, """{"type":"assistant","sessionId":"s","uuid":"new","apiError":"new_limit","message":{"content":"x"}}""" + "\n");
+        ClaudeCollector.Capture(stops.Store);
+        Equal(stops.Text("SELECT json_extract(detail,'$.fp') FROM _coverage"), "claude:variant:assistant.apiError=new_limit", "New error kinds surface");
+    }
     using (var drift = new Fixture())
     {
         Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", drift.Home);
-        const string variant = """{"type":"pr-link","sessionId":"s","link":"SECRET"}""";
+        const string variant = """{"type":"future-link","sessionId":"s","link":"SECRET"}""";
         File.WriteAllText(drift.Log, variant + "\n");
         ClaudeCollector.Capture(drift.Store);
         File.AppendAllText(drift.Log, variant + "\n" + """
@@ -78,7 +141,7 @@ try
         Equal(drift.Number("SELECT count(*) FROM _coverage"), 1L, "Only one unknown variant and no ignored records");
         Equal(drift.Number("""
             SELECT count(*) FROM _coverage WHERE mode='drift' AND scope='project_logs' AND evidence='unknown_variant'
-              AND json_extract(detail,'$.fp')='claude:variant:type=pr-link'
+              AND json_extract(detail,'$.fp')='claude:variant:type=future-link'
               AND json_extract(detail,'$.shape.link')='str'
               AND json_extract(detail,'$.at')=(SELECT key||':1' FROM source_file)
             """), 1L, "New record without UUID gets a location and shape");
@@ -95,14 +158,14 @@ try
         ClaudeCollector.Capture(drift.Store);
         Equal(drift.Number("SELECT count(*) FROM _coverage WHERE evidence='schema_broken'"), 3L, "No session, UUID or output token count");
         Equal(drift.Text("SELECT group_concat(json_extract(detail,'$.value') ORDER BY seq) FROM _coverage WHERE evidence='unknown_variant'"),
-            "pr-link,future-block,bot,new-subtype,new-attachment", "Each discriminator, including trailing blocks");
+            "future-link,future-block,bot,new-subtype,new-attachment", "Each discriminator, including trailing blocks");
         Equal(drift.Number("SELECT count(*) FROM _coverage WHERE evidence='unknown_field' AND json_extract(detail,'$.fp')='claude:field:assistant.interruptedByCancel'"),
             1L, "New assistant field");
         Equal(drift.Number("SELECT count(*) FROM _coverage WHERE instr(detail,'SECRET') OR instr(detail,'jsonl')"), 0L, "No content, map keys or paths");
         File.AppendAllText(drift.Log, variant + "\n");
         using var writer = new SegmentStreamWriter(drift.Store, ClaudeSchema.Schema, "next");
         ClaudeCollector.Capture(writer, null);
-        Equal(drift.Number("SELECT count(*) FROM _coverage WHERE json_extract(detail,'$.fp')='claude:variant:type=pr-link'"), 2L,
+        Equal(drift.Number("SELECT count(*) FROM _coverage WHERE json_extract(detail,'$.fp')='claude:variant:type=future-link'"), 2L,
             "A new collector version reports the same variant once");
     }
     using var fixture = new Fixture();

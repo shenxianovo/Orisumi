@@ -5,6 +5,6 @@ description: Codex rollout 里的会话、回合、条目和用量，以及会�
 
 只读 `CODEX_HOME`（默认 `~/.codex`）。日志来自 `sessions/`、`archived_sessions/` 下的 rollout，含 `.jsonl.zst` 归档，多个 rollout 可以归到同一个会话；名称、归档和置顶从 `state_5.sqlite` 读现值。字段见 `Shared/Capture/Schemas/CodexSchema.cs`。
 
-- `item.content` 按条目类型提取：命令保留命令行、目录、退出码、耗时和输出长度，退出码非零时才保留输出正文；文件改动保留路径、类型和移动目标；MCP 调用保留工具、参数和状态；搜索保留查询；休眠保留时长；图像生成保留提示词和状态。
+- `item.content` 按条目类型提取：命令保留命令行、目录、退出码、耗时和输出长度，退出码非零时才保留输出正文；文件改动保留路径、类型和移动目标；MCP 调用保留工具、参数和状态；搜索保留查询；休眠保留时长；图像生成保留提示词和状态；回合中止（`turn_aborted`）保留来源给的原因。
 - 用户和助手消息另存压缩原行 `raw_zstd`，理由同 [Claude](./claude.mdx)。`src` 是 rollout 名称和行号。
 - 会话现值单独提交。线程从来源库消失时，已观测的名称、归档和置顶记为未知。来源库读取失败时，`_coverage` 在 `current_state` 范围记录失败。

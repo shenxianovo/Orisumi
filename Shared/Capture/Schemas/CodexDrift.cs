@@ -35,7 +35,7 @@ public static partial class DriftSchemas
                 ["collaboration_mode_kind", "model_context_window", "root_turn_id", "turn_attribution"]),
             new("event_msg.payload.type", "task_complete", "Completes a turn.", lifecycle,
                 ["duration_ms", "error", "last_agent_message", "root_turn_id", "time_to_first_token_ms"]),
-            new("event_msg.payload.type", "turn_aborted", "Marks a turn as aborted.", lifecycle, ["duration_ms", "root_turn_id"]),
+            new("event_msg.payload.type", "turn_aborted", "Marks a turn as aborted.", [.. lifecycle, "reason"], ["duration_ms", "root_turn_id"]),
             new("event_msg.payload.type", "item_completed", "Records a completed item.", ["type", .. timed], ["content_token_count"]),
             new("response_item.payload.type", "web_search_call", "Records a search from a response.",
                 [.. item, .. search, "thread_id", "turn_id", "started_at_ms", "completed_at_ms", "internal_chat_message_metadata_passthrough"], ["encrypted_content"]),
