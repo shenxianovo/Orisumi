@@ -27,7 +27,7 @@ export async function readConfig() {
   return { instance: instance as string, port: port as number };
 }
 
-export function browserConnection(onReady: () => void) {
+export function browserConnection(onReady: () => void, onConnection: (connected: boolean) => void) {
   let identity: ReturnType<typeof initialize> | undefined;
   const loadIdentity = () => identity ??= initialize().catch(error => {
     identity = undefined;
@@ -109,6 +109,7 @@ export function browserConnection(onReady: () => void) {
         }
       }
       connected = true;
+      onConnection(true);
       onReady();
       poll = true;
       while (!closed) {
@@ -139,6 +140,7 @@ export function browserConnection(onReady: () => void) {
   function start() {
     void connect().catch(report).finally(() => {
       if (reloading) return;
+      onConnection(false);
       setTimeout(start, retryDelay);
       retryDelay = Math.min(2 * retryDelay, 30_000);
     });

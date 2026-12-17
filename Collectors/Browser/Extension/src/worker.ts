@@ -1,11 +1,24 @@
 import { browserConnection, readConfig, report } from "./browser-connection.js";
+import { showHealth, type Health } from "./icon.js";
 import type { Scope } from "./outbox.js";
 import { attachX, closeOrphanSync, xCapture } from "./x.js";
 
 const alarm = "orisumi-capture";
 const xAlarm = "orisumi-x";
 const x = xCapture((kind, data) => send("x", kind, data));
-const link = browserConnection(() => sample(true));
+const link = browserConnection(() => sample(true), value => { connected = value; updateIcon(); });
+let connected = false;
+let shown: Health | undefined;
+let icon = Promise.resolve();
+function updateIcon() {
+  icon = icon.then(async () => {
+    const health = !connected ? "offline" : (await x.lastSync())?.result === "failed" ? "attention" : "ok";
+    if (health === shown) return;
+    await showHealth(health);
+    shown = health;
+  }).catch(report);
+}
+const syncX = (trigger: "alarm" | "manual") => x.sync(trigger).finally(updateIcon);
 const none = chrome.windows.WINDOW_ID_NONE;
 const windows = new Set<number>();
 const tabs = new Set<number>();
@@ -179,7 +192,7 @@ const loadConfig = () => config ??= readConfig().catch(error => { config = undef
 const autoSync = async () => (await chrome.storage.local.get<{ xAutoSync?: boolean }>("xAutoSync")).xAutoSync ??
   (await loadConfig()).instance === "prod";
 chrome.alarms.onAlarm.addListener(event => {
-  if (event.name === xAlarm) void autoSync().then(on => on ? x.sync("alarm") : undefined).catch(report);
+  if (event.name === xAlarm) void autoSync().then(on => on ? syncX("alarm") : undefined).catch(report);
   if (event.name !== alarm) return;
   sample();
   link.pollHistory();
@@ -194,7 +207,7 @@ async function alarms() {
 async function popup(message: { type?: string; value?: unknown }) {
   switch (message.type) {
     case "x-sync":
-      void x.sync("manual").catch(report);
+      void syncX("manual").catch(report);
       return true;
     case "x-auto":
       if (typeof message.value !== "boolean") return false;

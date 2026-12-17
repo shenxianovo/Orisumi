@@ -198,13 +198,15 @@ export function xCapture(send: (kind: string, data: unknown) => void) {
     }
   }
 
+  const lastSync = async () =>
+    (await chrome.storage.local.get<{ xLastSync?: SyncSummary }>("xLastSync")).xLastSync;
+
   async function status() {
     await loadViewer();
-    const { xLastSync } = await chrome.storage.local.get<{ xLastSync?: SyncSummary }>("xLastSync");
-    return { viewer, running, current: running ? current : undefined, last: xLastSync };
+    return { viewer, running, current: running ? current : undefined, last: await lastSync() };
   }
 
-  return { observe, sync, status };
+  return { observe, sync, status, lastSync };
 }
 
 export async function closeOrphanSync() {

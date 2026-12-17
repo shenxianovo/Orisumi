@@ -50,7 +50,9 @@ async function harness(t, { session = {} } = {}) {
       session: storage(session),
     },
     alarms: { onAlarm: event(), get: async () => undefined, create: t.mock.fn(async () => {}), clear: t.mock.fn(async () => true) },
-    action: { badge: undefined, setBadgeText: async ({ text }) => { base.action.badge = text; }, setBadgeBackgroundColor: async () => {} },
+    action: { badge: undefined, setBadgeText: async ({ text }) => { base.action.badge = text; }, setBadgeBackgroundColor: async () => {},
+      icon: undefined, title: undefined, setIcon: async ({ imageData }) => { base.action.icon = imageData[16]; },
+      setTitle: async ({ title }) => { base.action.title = title; } },
     tabs: { onCreated: event(), onUpdated: event(), onRemoved: event(), onActivated: event(), onDetached: event(),
       onAttached: event(), onReplaced: event(), get: async id => windows.flatMap(window => window.tabs).find(tab => tab.id === id) },
     windows: { WINDOW_ID_NONE: -1, onCreated: event(), onRemoved: event(), onFocusChanged: event(),
@@ -66,9 +68,18 @@ async function harness(t, { session = {} } = {}) {
   const harness = { ...base, ports: [], retries,
     controls: { hold: () => false, history: undefined, acceptOpen: true, manifest: {}, openReply: { ok: true } } };
   t.mock.method(globalThis, "fetch", async url => {
+    if (url.startsWith("chrome-extension://fixture/icons/")) return new Response("png");
     assert.equal(url, "chrome-extension://fixture/config.json");
     return new Response(JSON.stringify({ instance: "dev_fixture", port: 47971 }));
   });
+  globalThis.createImageBitmap = async () => ({});
+  globalThis.OffscreenCanvas = class {
+    getContext() {
+      const drawn = { filter: "none", dot: false };
+      return { drawImage() { drawn.filter = this.filter ?? "none"; }, beginPath() {}, arc() { drawn.dot = true; }, fill() {},
+        getImageData: () => drawn };
+    }
+  };
   class MockWebSocket extends EventTarget {
     static CLOSING = 2;
     readyState = 0;
@@ -610,4 +621,39 @@ test("X sends repeated schema to the receiver across tabs and worker restarts", 
   emit(4, "Last");
   await eventually(() => reports(second).some(group => group.some(v => v.value === "Last")));
   assert.deepEqual(reports(second).flat().map(v => v.value), ["First", "Tweet", "Last", "Tweet"]);
+});
+
+test("the toolbar icon fades while disconnected and gets a dot after a failed X sync until one succeeds", async t => {
+  const h = await syncHarness(t);
+  await eventually(() => h.action.title === "Orisumi");
+  assert.deepEqual(h.action.icon, { filter: "none", dot: false });
+
+  h.viewer();
+  h.alarms.onAlarm.emit({ name: "orisumi-x" });
+  await eventually(() => h.opened.length);
+  await h.timeout(45_000);
+  await eventually(() => h.navigated.length === 1);
+  h.list("likes", []);
+  await eventually(() => h.navigated.length === 2);
+  h.list("posts", []);
+  assert.equal((await h.complete()).result, "failed");
+  await eventually(() => h.action.title === "Orisumi：上次 X 补读有失败");
+  assert.deepEqual(h.action.icon, { filter: "none", dot: true });
+
+  h.ports[0].close();
+  await eventually(() => h.action.title === "Orisumi：未连接");
+  assert.deepEqual(h.action.icon, { filter: "grayscale(1)", dot: false });
+  (await eventually(() => h.retries.find(t => t.delay === 1000))).callback();
+  await eventually(() => h.action.title === "Orisumi：上次 X 补读有失败");
+
+  h.alarms.onAlarm.emit({ name: "orisumi-x" });
+  await eventually(() => h.opened.length === 2);
+  h.emit("folders", { folders: [] });
+  h.list("bookmarks", []);
+  await eventually(() => h.navigated.length === 3);
+  h.list("likes", []);
+  await eventually(() => h.navigated.length === 4);
+  h.list("posts", []);
+  await eventually(() => h.action.title === "Orisumi");
+  assert.deepEqual(h.action.icon, { filter: "none", dot: false });
 });
