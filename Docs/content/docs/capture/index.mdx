@@ -102,7 +102,7 @@ description: 采集范围、原则、取数方式、恢复和数据库约定。
 
 | 表态 | 适用 | 记什么 |
 | --- | --- | --- |
-| `Declared` | 来源给自描述的数据（JSONL、GraphQL 响应、外部 SQLite 表）：Claude、Codex、Antigravity、X | 列出判别值（记录类型、子类型、接口名等），每项标 captured 或 ignored 并写理由；captured 项列出读的键和已知不要的键 |
+| `Declared` | 来源给自描述的数据（JSONL、GraphQL 或 JSON 接口响应、外部 SQLite 表）：Claude、Codex、Antigravity、X、B站 | 列出判别值（记录类型、子类型、接口名等），每项标 captured 或 ignored 并写理由；captured 项列出读的键和已知不要的键 |
 | `BreakingOnly` | 自由文本日志、系统 API：VRChat、macOS、Windows | 只记认识的东西解析失败，以及必有的前置条目没出现（例如进世界时还不知道账号） |
 | `NotApplicable` | 自有协议：浏览器核心、同步、声明 | 不记 |
 

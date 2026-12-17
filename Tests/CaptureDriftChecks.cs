@@ -116,6 +116,11 @@ try
     current.RecordReadFailure(new IOException("unreadable"));
     Check(!(await Items()).Any(i => i.GetProperty("severity").GetString() == "silent"), "Failed read prevents silent");
 
+    using (var site = new SegmentStreamWriter(store.Root, BilibiliSchema.Schema, "browser"))
+        site.Run(r => new DriftProbe(r, "x.web-interface.wbi.view").Variant("endpoint", "x.web-interface.wbi.view"));
+    Check((await Invoke()).Contains("additive open bilibili:variant:endpoint=x.web-interface.wbi.view"),
+        "capture drift lists unclassified Bilibili endpoints");
+
     string path;
     using (var remote = new SegmentStreamWriter(store.Root, XSchema.Schema, "browser"))
     {

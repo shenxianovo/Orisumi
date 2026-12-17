@@ -7,8 +7,9 @@ public static class DeclaredSchemas
 {
     private static readonly StreamSchema[] All =
     [
-        AntigravitySchema.Schema, BrowserSchema.Schema, ClaudeSchema.Schema, CodexSchema.Schema, DesktopSchema.For("macos"),
-        DesktopSchema.For("windows"), StatementsSchema.Schema, SyncSchema.Schema, VRChatSchema.Schema, XSchema.Schema
+        AntigravitySchema.Schema, BilibiliSchema.Schema, BrowserSchema.Schema, ClaudeSchema.Schema, CodexSchema.Schema,
+        DesktopSchema.For("macos"), DesktopSchema.For("windows"), StatementsSchema.Schema, SyncSchema.Schema, VRChatSchema.Schema,
+        XSchema.Schema
     ];
 
     public static StreamSchema? For(string category, string source) =>

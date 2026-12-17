@@ -289,8 +289,19 @@ test("incognito data is filtered before entering the queue, including focus and 
   assert.equal(manifest.minimum_chrome_version, "116");
   assert.equal(manifest.action.default_popup, "popup.html");
   assert.ok(!manifest.permissions.some(name => ["nativeMessaging", "cookies", "debugger", "webRequest"].includes(name)));
-  assert.deepEqual(manifest.host_permissions, ["https://x.com/*"]);
-  for (const script of manifest.content_scripts) assert.deepEqual(script.matches, manifest.host_permissions);
+  assert.deepEqual(manifest.host_permissions, ["https://x.com/*", "https://*.bilibili.com/*"]);
+  for (const [site, match] of [["x", "https://x.com/*"], ["bilibili", "https://*.bilibili.com/*"]]) {
+    const scripts = manifest.content_scripts.filter(script => script.js[0].startsWith(site + "-"));
+    assert.deepEqual(scripts.map(script => [script.js, script.world ?? "ISOLATED"]), [
+      [[site + "-bridge.js"], "ISOLATED"], [[site + "-page.js"], "MAIN"],
+    ]);
+    for (const script of scripts) {
+      assert.equal(script.run_at, "document_start");
+      assert.deepEqual(script.matches, [match]);
+      if (site === "bilibili") assert.deepEqual(script.exclude_matches,
+        ["live", "passport", "pay"].map(host => "https://" + host + ".bilibili.com/*"));
+    }
+  }
 });
 
 test("a new worker replays the pending delivery with the same queue and Chrome session identity", async t => {
@@ -353,6 +364,25 @@ test("X messages require this extension and a normal top-level X tab", async t =
   assert.equal(seen.length, 1);
   assert.equal(seen[0].kind, "action");
   assert.deepEqual(seen[0].data, message.data);
+});
+
+test("Bilibili messages require a matching site, extension and normal top-level tab", async t => {
+  const h = await harness(t);
+  const port = await h.ready();
+  chrome.runtime.id = "fixture";
+  const sender = { id: "fixture", frameId: 0, origin: "https://www.bilibili.com", tab: { id: 7, incognito: false } };
+  const message = { type: "bilibili", kind: "schema", data: { schema: { variants: [] } } };
+  for (const origin of ["https://x.com", "https://bilibili.com", "http://www.bilibili.com", "https://evilbilibili.com",
+    "https://www.bilibili.com.example.test", "https://live.bilibili.com", "https://passport.bilibili.com", "https://pay.bilibili.com"])
+    chrome.runtime.onMessage.emit(message, { ...sender, origin });
+  chrome.runtime.onMessage.emit({ type: "x", kind: "action", data: {} }, sender);
+  chrome.runtime.onMessage.emit({ ...message, kind: "action" }, sender);
+  for (const other of [{ id: "other" }, { frameId: 1 }, { tab: { id: 7, incognito: true } }, { tab: { id: -1 } }, {}])
+    chrome.runtime.onMessage.emit(message, { ...sender, ...other });
+  chrome.tabs.onRemoved.emit(7, {});
+  await eventually(() => deliveries(port).some(m => m.kind === "tab_removed"));
+  assert.deepEqual(deliveries(port).filter(m => ["x", "bilibili"].includes(m.scope)).map(m => [m.scope, m.kind, m.data]),
+    [["bilibili", "schema", message.data]]);
 });
 
 test("an extension update reattaches both scripts to open normal X documents", async t => {

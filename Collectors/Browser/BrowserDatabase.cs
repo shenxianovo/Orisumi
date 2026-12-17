@@ -11,6 +11,7 @@ internal sealed class BrowserDatabase : IDisposable
     internal static readonly Collector Collector = new("browser", typeof(BrowserDatabase).Assembly);
     private readonly SegmentStreamWriter writer;
     private readonly SegmentStreamWriter xWriter;
+    private readonly SegmentStreamWriter bilibiliWriter;
     private readonly string profile;
     private readonly string queue;
     private readonly string browserSession;
@@ -30,7 +31,8 @@ internal sealed class BrowserDatabase : IDisposable
         browserSession = hello.BrowserSession.ToString();
         var config = new Config("chrome", profile, browserSession, hello.ExtensionVersion);
         var configJson = JsonSerializer.Serialize(config, BrowserJson.Default.Config);
-        writer = new(store, BrowserSchema.Schema, Collector.Version, lockIdentity: profile, configJson: configJson);
+        SegmentStreamWriter Open(StreamSchema schema) => new(store, schema, Collector.Version, lockIdentity: profile, configJson: configJson);
+        writer = Open(BrowserSchema.Schema);
         try
         {
             writer.Run(round =>
@@ -41,7 +43,9 @@ internal sealed class BrowserDatabase : IDisposable
                         $"extension={hello.ExtensionVersion}, receiver={Collector.Version}");
                 return 0;
             }, confirm: false);
-            xWriter = new(store, XSchema.Schema, Collector.Version, lockIdentity: profile, configJson: configJson);
+            xWriter = Open(XSchema.Schema);
+            try { bilibiliWriter = Open(BilibiliSchema.Schema); }
+            catch (Exception error) { xWriter.Stop(error); throw; }
         }
         catch (Exception error) { writer.Stop(error); throw; }
     }
@@ -64,15 +68,21 @@ internal sealed class BrowserDatabase : IDisposable
     {
         polledTabs = false;
         // The queue is ordered. Each destination commits its own subsequence with its facts.
-        var isX = payload.Text("scope") == "x";
-        var target = isX ? xWriter : writer;
+        var scope = payload.Text("scope");
+        var target = scope switch { "x" => xWriter, "bilibili" => bilibiliWriter, _ => writer };
+        var validScope = target != writer || scope is "tabs" or "bookmarks" or "downloads" or "history";
         try
         {
             var entry = payload.Deserialize(BrowserJson.Default.Delivery) ?? throw new InvalidDataException("missing browser delivery");
             if (entry.Sequence <= 0 || entry.ObservedAtUtcMs <= 0 || entry.BrowserSession == Guid.Empty ||
-                entry.Scope is not ("tabs" or "bookmarks" or "downloads" or "history" or "x") || string.IsNullOrEmpty(entry.Kind))
+                !validScope || entry.Scope != scope || string.IsNullOrEmpty(entry.Kind))
                 throw new InvalidDataException("invalid browser delivery");
-            var captureX = isX ? XDatabase.Prepare(entry.Kind, entry.Data) : null;
+            var captureSite = scope switch
+            {
+                "x" => XDatabase.Prepare(entry.Kind, entry.Data),
+                "bilibili" => BilibiliDatabase.Prepare(entry.Kind, entry.Data),
+                _ => null
+            };
             var snapshot = entry is { Scope: "tabs", Kind: "snapshot" } && entry.BrowserSession.ToString() == browserSession;
             var clearsTimeout = false;
             var reply = target.Run(round =>
@@ -92,7 +102,7 @@ internal sealed class BrowserDatabase : IDisposable
                         clearsTimeout = true;
                     }
                     var change = new Observation(round, profile, entry, resumed);
-                    if (captureX != null) captureX(change);
+                    if (captureSite != null) captureSite(change);
                     else if (entry.Kind == "read_failed")
                         round.WriteCoverage(entry.Scope, "read", change.Time, change.Time, "read_failed",
                             entry.Data.ValueKind == JsonValueKind.String ? entry.Data.GetString() : throw new InvalidDataException("invalid browser read failure"));
@@ -126,8 +136,7 @@ internal sealed class BrowserDatabase : IDisposable
         {
             if (payload.Field("sequence") is not { ValueKind: JsonValueKind.Number } number ||
                 !number.TryGetInt64(out var sequence) || sequence <= 0) throw;
-            var scope = payload.Text("scope");
-            if (scope is not ("tabs" or "bookmarks" or "downloads" or "history" or "x")) scope = "browser";
+            var rejectedScope = validScope ? scope! : "browser";
             var observedAt = payload.Field("observedAtUtcMs");
             var at = observedAt.ValueKind == JsonValueKind.Number && observedAt.TryGetInt64(out var stamp) && stamp > 0 ? stamp : now;
             return target.Run(round =>
@@ -135,12 +144,12 @@ internal sealed class BrowserDatabase : IDisposable
                 var progress = Progress(round);
                 if (sequence <= progress.Sequence) return new Reply(Sequence: sequence, Rejected: progress.Rejected.Contains(sequence));
                 // Do not archive rejected page messages.
-                if (isX) XDatabase.Rejected(round, profile, browserSession, payload, at, error);
+                if (target != writer) SiteSignals.Rejected(round, rejectedScope, profile, browserSession, payload, at, error);
                 else
                 {
                     round.WriteEvent("rejected_delivery", at, new Dictionary<string, object?> { ["profile_id"] = profile, ["queue_id"] = queue,
-                        ["sequence"] = sequence, ["scope"] = scope, ["payload_json"] = payload.GetRawText(), ["error"] = error.Message });
-                    round.WriteCoverage(scope, "delivery", at, at, "delivery_rejected", error.Message);
+                        ["sequence"] = sequence, ["scope"] = rejectedScope, ["payload_json"] = payload.GetRawText(), ["error"] = error.Message });
+                    round.WriteCoverage(rejectedScope, "delivery", at, at, "delivery_rejected", error.Message);
                 }
                 progress.Rejected.Add(sequence);
                 Confirm(round, sequence, progress);
@@ -172,6 +181,12 @@ internal sealed class BrowserDatabase : IDisposable
             if (timeoutStarted.HasValue) writer.Run(r => CloseTimeout(r, now, false), confirm: false);
             timeoutStarted = null;
         }
+        finally { StopWriters(error); }
+    }
+
+    private void StopWriters(Exception? error)
+    {
+        try { bilibiliWriter.Stop(error); }
         finally
         {
             try { xWriter.Stop(error); }
@@ -179,11 +194,7 @@ internal sealed class BrowserDatabase : IDisposable
         }
     }
 
-    public void Dispose()
-    {
-        try { xWriter.Dispose(); }
-        finally { writer.Dispose(); }
-    }
+    public void Dispose() => StopWriters(null);
 
     internal sealed class Observation(SegmentRound round, string profile, Delivery entry, bool resumed)
     {

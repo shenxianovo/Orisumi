@@ -27,6 +27,7 @@ await RejectedDelivery();
 await TabFocus();
 await Tabs();
 await BookmarksAndDownloads();
+await BilibiliSignals();
 await XInteractions();
 await XTextRollover();
 await XLists();
@@ -352,6 +353,50 @@ static async Task BookmarksAndDownloads()
             "only snapshot completion is recorded for each scope on each reconnect");
     }
     Console.WriteLine("PASS: bookmark parent-only changes, download field groups and full-list reconciliation");
+}
+
+static async Task BilibiliSignals()
+{
+    using var fixture = new Fixture();
+    await using var port = await fixture.Connect();
+    var schema = JsonNode.Parse("""
+        {"schema":{"variants":[
+            {"path":"endpoint","value":"x.web-interface.wbi.view","shape":{"code":0,"data":{}}},
+            {"path":"request","value":"x.web-interface.wbi.view","shape":{"bvid":""}},
+            {"path":"data","value":"x.web-interface.wbi.view","shape":{"pages":[]}},
+            {"path":"item","value":"x.web-interface.wbi.view.pages","shape":{"part":""}},
+            {"path":"initial_state","value":"www.video","shape":{"videoData":{}}}
+        ]}}
+        """)!;
+    await port.Deliver(1, "bilibili", "schema", schema);
+    await port.Deliver(2, "bilibili", "schema", schema);
+    var invalid = JsonNode.Parse("""
+        {"schema":{"variants":[{"path":"endpoint","value":"NeverWritten","shape":{}},
+            {"path":"private","value":"Unknown","shape":{"secret":"private"}}]}}
+        """)!;
+    foreach (var sequence in new[] { 3, 3, 4 })
+    {
+        var reply = await port.Deliver(sequence, "bilibili", "schema", invalid);
+        Equal(true, reply["rejected"]?.GetValue<bool>(), "invalid Bilibili path rejects the whole delivery");
+    }
+    await port.Deliver(5, "bilibili", "diagnostic", JsonNode.Parse("""{"evidence":"schema_broken","reason":"hook"}""")!);
+    using var db = fixture.Database(fixture.SitePath("bilibili"));
+    Equal(5L, Value(db, """
+        SELECT count(*) FROM _coverage WHERE scope='bilibili' AND mode='drift' AND evidence='unknown_variant' AND start_at=1001
+        """), "one observation per Bilibili variant");
+    Equal("obj", Value(db, """
+        SELECT json_extract(detail,'$.shape.data') FROM _coverage WHERE mode='drift'
+            AND json_extract(detail,'$.fp')='bilibili:variant:endpoint=x.web-interface.wbi.view'
+        """), "Bilibili endpoint shape");
+    Equal(1L, Value(db, "SELECT count(*) FROM _coverage WHERE scope='bilibili' AND evidence='delivery_rejected'"),
+        "rejected site deliveries are deduplicated by session");
+    Equal(1L, Value(db, "SELECT count(*) FROM _coverage WHERE evidence='schema_broken' AND json_extract(detail,'$.fp')='bilibili:broken:hook'"),
+        "Bilibili hook diagnostic");
+    Equal(0L, Value(db, "SELECT count(*) FROM _coverage WHERE detail LIKE '%private%' OR detail LIKE '%NeverWritten%'"),
+        "no partial or raw rejected Bilibili messages");
+    using var browser = fixture.Database();
+    Equal(0L, Value(browser, "SELECT count(*) FROM rejected_delivery"), "no rejected site payloads in browser facts");
+    Console.WriteLine("PASS: Bilibili drift, deduplication, hook diagnostics and rejection");
 }
 
 static async Task XInteractions()
@@ -985,13 +1030,11 @@ sealed class Fixture(bool instancePort = false) : IDisposable
     internal string SessionKey => $"{profileId}/{browserSession}";
     internal string Tab(int id) => $"{SessionKey}/t/{id}";
     internal string Item(string id) => $"chrome/{profileId}/{id}";
-    internal string XPath
+    internal string XPath => SitePath("x");
+    internal string SitePath(string source)
     {
-        get
-        {
-            var store = new Store(Store);
-            return store.LatestSegments("facts", "x", store.FactStreams("x").Single()).Single().Path;
-        }
+        var store = new Store(Store);
+        return store.LatestSegments("facts", source, store.FactStreams(source).Single()).Single().Path;
     }
     internal string[] Paths
     {

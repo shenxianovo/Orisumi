@@ -29,7 +29,7 @@ let ordered: Promise<unknown> = Promise.resolve();
 
 function send(scope: Scope, kind: string, data: unknown | Promise<unknown>) {
   const observedAt = Date.now();
-  if (kind !== "snapshot" && scope !== "history" && scope !== "x") generation[scope]++;
+  if (kind !== "snapshot" && (scope === "tabs" || scope === "downloads" || scope === "bookmarks")) generation[scope]++;
   // Some ID-only callbacks need a privacy lookup. Keep their original place in the queue.
   const ready = Promise.resolve(data).catch(error => { report(error); return undefined; });
   ordered = ordered.then(async () => {
@@ -119,10 +119,22 @@ chrome.bookmarks.onMoved.addListener((id, { parentId }) => send("bookmarks", "mo
 chrome.bookmarks.onRemoved.addListener(id => send("bookmarks", "removed", { id }));
 chrome.history.onVisitRemoved.addListener(info => send("history", "removed", info));
 
+function bilibiliOrigin(origin?: string) {
+  if (!origin?.startsWith("https://")) return false;
+  try {
+    const url = new URL(origin);
+    return url.origin === origin && url.hostname.endsWith(".bilibili.com") &&
+      !["live.bilibili.com", "passport.bilibili.com", "pay.bilibili.com"].includes(url.hostname);
+  } catch { return false; }
+}
+
 chrome.runtime.onMessage.addListener((message, sender) => {
-  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || sender.origin !== "https://x.com" ||
-      !sender.tab || !tabId(sender.tab) || message?.type !== "x") return;
-  x.observe(sender.tab.id!, message.kind, message.data);
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab || !tabId(sender.tab)) return;
+  if (message?.type === "x" && sender.origin === "https://x.com")
+    x.observe(sender.tab.id!, message.kind, message.data);
+  if (message?.type === "bilibili" && bilibiliOrigin(sender.origin) &&
+      (message.kind === "schema" || message.kind === "diagnostic"))
+    send("bilibili", message.kind, message.data);
 });
 
 const windowFilter = { populate: true, windowTypes: ["normal", "popup", "panel", "app", "devtools"] } satisfies chrome.windows.QueryOptions;

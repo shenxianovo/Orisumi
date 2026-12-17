@@ -245,7 +245,14 @@ try
     await BrowserHealth(1);
     using (var x = new SegmentStreamWriter(browser.Root, XSchema.Schema, "v2")) x.Run(_ => 0);
     await BrowserHealth(0);
-    Console.WriteLine("PASS: X contributes failures and drift while only browser runs determine freshness");
+    using (var site = new SegmentStreamWriter(browser.Root, BilibiliSchema.Schema, "v1"))
+        site.Run(r =>
+        {
+            new DriftProbe(r, "view").Variant("endpoint", "view");
+            return r.WriteCoverage("bilibili", "read", now, now, "read_failed", "fixture");
+        });
+    await BrowserHealth(0, 2);
+    Console.WriteLine("PASS: site streams contribute failures and drift while only browser runs determine freshness");
 
     async Task BrowserHealth(int broken, int failures = 1)
     {
@@ -261,7 +268,7 @@ try
             collector.GetProperty("recent_runs").GetArrayLength() == 1 &&
             collector.GetProperty("recent_read_failures").GetArrayLength() == 0 &&
             drift.GetProperty("broken").GetInt32() == broken && drift.GetProperty("additive").GetInt32() == failures &&
-            drift.GetProperty("silent").GetInt32() == 0, "local X diagnostics roll up to browser");
+            drift.GetProperty("silent").GetInt32() == 0, "local site diagnostics roll up to browser");
     }
 
     var checkout = Path.GetDirectoryName(baseDirectory)!;

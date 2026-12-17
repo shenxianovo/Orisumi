@@ -18,6 +18,16 @@ using var tsc = Process.Start(new ProcessStartInfo("node")
 })!;
 tsc.WaitForExit();
 if (tsc.ExitCode != 0) return tsc.ExitCode;
+// Content scripts are classic scripts. Keep the shared checks local to each bridge.
+var checks = Path.Combine(output, "bridge-checks.js");
+var shared = File.ReadAllText(checks);
+foreach (var site in new[] { "x", "bilibili" })
+{
+    var bridge = Path.Combine(output, $"{site}-bridge.js");
+    File.WriteAllText(bridge, $"(() => {{\n{shared}\n{File.ReadAllText(bridge)}\n}})();\n");
+}
+File.Delete(checks);
+
 var operations = new JsonArray(DriftSchemas.X.Variants.Where(v => v.Path == "operation" && !v.IsIgnored)
     .Select(v => (JsonNode)v.Value).ToArray());
 var actions = new JsonArray(DriftSchemas.XActions.Select(a => new JsonArray(a.Operation, new JsonArray(a.Action, a.Result))).ToArray());

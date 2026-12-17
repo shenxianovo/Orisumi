@@ -41,7 +41,16 @@ Console.WriteLine("PASS: each collector has a standalone build and the host asse
 
 try
 {
-    // Include streams written by another collector (X) and streams without a collector (statements).
+    using (var writer = new SegmentStreamWriter(temporary.FullName, BilibiliSchema.Schema, "schema-check"))
+    {
+        writer.Stop();
+        var check = SegmentChecker.Check(writer.CurrentPath);
+        Check(check.Valid && check.Segment is { Category: "facts", Source: "bilibili" },
+            $"bilibili segment: {string.Join(", ", check.Errors)}");
+        using var db = Open(writer.CurrentPath);
+        Check(Number(db, "SELECT count(*) FROM _kinds") == 0, "Bilibili observes drift without fact tables");
+    }
+    // Include streams written by another collector and streams without a collector (statements).
     foreach (var type in typeof(StreamSchema).Assembly.GetTypes())
         if (type.GetProperty("Schema", BindingFlags.Public | BindingFlags.Static)?.GetValue(null) is StreamSchema schema)
         {

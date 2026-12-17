@@ -29,32 +29,18 @@ internal static class XDatabase
     internal static Action<Observation> Prepare(string kind, JsonElement data)
     {
         var capture = PrepareDelivery(kind, data);
-        var schema = data.Has("schema") ? Signal(data.Field("schema"), Schema) : null;
-        var issues = data.Has("issues") ? Signal(data.Field("issues"), items =>
+        var schema = data.Has("schema") ? SiteSignals.Signal(data.Field("schema"), Schema, "graphql") : null;
+        var issues = data.Has("issues") ? SiteSignals.Signal(data.Field("issues"), items =>
         {
             var diagnostics = items.Elements().Select(Diagnostic).ToArray();
             return o => { foreach (var issue in diagnostics) issue(o); };
-        }) : null;
+        }, "graphql") : null;
         return o =>
         {
             schema?.Invoke(o);
             issues?.Invoke(o);
             capture(o);
         };
-    }
-
-    // Only decode optional diagnostics here. Write failures still roll the whole observation back.
-    private static Action<Observation> Signal(JsonElement data, Func<JsonElement, Action<Observation>> parse)
-    {
-        try
-        {
-            if (Encoding.UTF8.GetByteCount(data.GetRawText()) > 64 * 1024) throw Invalid("schema");
-            return parse(data);
-        }
-        catch (Exception error) when (error is InvalidDataException or InvalidOperationException or JsonException)
-        {
-            return o => new DriftProbe(o.Round, "graphql", observedAt: o.Time).Broken("schema_payload");
-        }
     }
 
     private static Action<Observation> Schema(JsonElement schema)
@@ -67,7 +53,7 @@ internal static class XDatabase
             var value = item.Text("value");
             if (path is not ("operation" or "__typename") || !DriftProbe.IsName(value) || path == "operation" && value != operation)
                 throw Invalid("schema");
-            return (path, value!, Shape(item));
+            return (path, value!, SiteSignals.Shape(item));
         }
         var variants = Array(schema, "variants").Select(Parse).ToArray();
         return o =>
@@ -77,15 +63,12 @@ internal static class XDatabase
         };
     }
 
-    private static JsonElement Shape(JsonElement data) =>
-        data.Field("shape") is { ValueKind: JsonValueKind.Object } shape ? shape : throw Invalid("shape");
-
     private static Action<Observation> PrepareDelivery(string kind, JsonElement data)
     {
         if (kind == "schema" && data.Has("schema")) return _ => { };
         if (kind == "diagnostic")
             return data.Field("evidence") is { ValueKind: JsonValueKind.String } evidence && evidence.ValueEquals("schema_broken")
-                ? Signal(data, Diagnostic) : Diagnostic(data);
+                ? SiteSignals.Signal(data, Diagnostic, "graphql") : Diagnostic(data);
         if (kind == "sync") return Sync(data);
         var account = Id(data, "account");
         var viewer = data.Has("viewer") ? User.Parse(data.Field("viewer")) : null;
@@ -364,7 +347,7 @@ internal static class XDatabase
             if (reason is not ("hook" or "invalid_json" or "schema_mismatch" or "action_unrecognized"))
                 throw Invalid("reason");
             var path = field == null ? reason : $"{reason}.{field}";
-            var shape = data.Has("shape") ? Shape(data) : default;
+            var shape = data.Has("shape") ? SiteSignals.Shape(data) : default;
             return o => new DriftProbe(o.Round, operation!, observedAt: o.Time).Broken(path, shape,
                 value: reason == "hook" ? null : operation);
         }
@@ -378,26 +361,6 @@ internal static class XDatabase
             Json(data, "codes");
             extra = " codes=" + string.Join(",", codes);
         }
-        return o => Coverage(o.Round, o.Profile, o.Session, o.Time, evidence, operation!, field, extra);
-    }
-
-    internal static void Rejected(SegmentRound round, string profile, string session, JsonElement payload, long at, Exception error)
-    {
-        if (payload.Field("browserSession") is { ValueKind: JsonValueKind.String } id &&
-            id.TryGetGuid(out var original) && original != Guid.Empty) session = original.ToString();
-        var kind = payload.Text("kind");
-        Coverage(round, profile, session, at, "delivery_rejected", DriftProbe.IsName(kind) ? kind! : "unknown",
-            error is InvalidDataException && DriftProbe.IsName(error.Message) ? error.Message : "envelope", "");
-    }
-
-    // Run problems are evidence over time: record each once per browser session, not once per collector version.
-    private static void Coverage(SegmentRound round, string profile, string session, long at, string evidence,
-        string operation, string? field, string extra)
-    {
-        var key = $"diagnostic:{profile}:{session}:{evidence}:{operation}";
-        if (round.GetProgress(key) != null) return;
-        round.SetProgress(key, "1");
-        var detail = operation + (field == null ? "" : $" field={field}") + extra;
-        round.WriteCoverage("x", evidence == "delivery_rejected" ? "delivery" : "web", at, at, evidence, detail);
+        return o => SiteSignals.Coverage(o.Round, "x", o.Profile, o.Session, o.Time, evidence, operation!, field, extra);
     }
 }

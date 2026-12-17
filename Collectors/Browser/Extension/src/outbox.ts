@@ -1,4 +1,4 @@
-export type Scope = "tabs" | "downloads" | "bookmarks" | "history" | "x";
+export type Scope = "tabs" | "downloads" | "bookmarks" | "history" | "x" | "bilibili";
 type Delivery = { scope: Scope; kind: string; data: unknown; observedAtUtcMs: number; browserSession: string };
 
 export function openOutbox() {

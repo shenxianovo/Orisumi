@@ -1,0 +1,18 @@
+---
+title: B站
+description: 观察阶段：只记 B站网页请求了哪些接口和它们的结构，还不记事实。
+---
+
+正式采集（历史、播放、收藏、点赞、投币、关注、动态点赞、追番、自己的评论和弹幕、消息中心里的回复和 @）的接口还没在真实页面核实。这一阶段，[Orisumi 扩展](./browser.mdx)在 `*.bilibili.com` 页面（直播、登录、支付子域除外）钩住网页自己发出的 `fetch`、`XMLHttpRequest` 和 `sendBeacon`，只把接口名和结构写进 `facts/bilibili` 的覆盖，按[结构漂移](../index.mdx#结构漂移)记为 `unknown_variant`。还没有事实表；`orisumi capture drift` 列出看到的接口。
+
+接口名由主机和路径拼成：`api.bilibili.com` 不加前缀，其他主机取子域并去掉 `api.`；`/` 换成 `.`，纯数字、BV 号和长十六进制段换成 `_id`。例如 `https://api.bilibili.com/x/web-interface/wbi/view?bvid=…` 记作 `x.web-interface.wbi.view`。
+
+| path | 记什么 |
+| --- | --- |
+| `endpoint` | 响应顶层的键和类型；不是 JSON 时为空 |
+| `request` | 查询参数和请求体的参数名；二进制体只记 `_body` |
+| `data` | 响应 `data` 的键和类型（数组取第一个对象） |
+| `item` | `data` 下对象数组的元素结构，值为 `接口名.键名`，最多 5 个 |
+| `initial_state` | 页面 `__INITIAL_STATE__` 的顶层键，值为 `子域.路径第一段`；有 `videoData` 时另记一条 |
+
+只出页面的是键名和同类型的占位值：URL、参数值、响应内容、Cookie 都不送出，像 BV 号、数字 ID 这样的键名也丢掉。同一采集器版本同一接口只记第一次的结构。
