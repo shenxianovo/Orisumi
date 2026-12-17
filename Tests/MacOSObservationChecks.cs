@@ -154,6 +154,10 @@ try
     Check(await run(channels, channelsStore, null, true, null, true, false, false, true) == 0, "channel contract");
     using (var db = Open(channelsStore))
     {
+        Check(ValuesOn(db, """
+            SELECT json_extract(detail,'$.path') FROM _coverage WHERE mode='drift' AND evidence='schema_broken'
+            ORDER BY json_extract(detail,'$.path')
+            """) == "responsibility_symbol,screen_lock.key,screen_lock.value", "native schema failures reach coverage");
         Check(NumberOn(db, "SELECT count(*) FROM key_press WHERE code=12 AND held_ms IS NOT NULL") == 1, "paired key release");
         Check(ValuesOn(db, "SELECT DISTINCT app_id FROM process WHERE pid IS NOT NULL ORDER BY pid")
             == "fixture.editor,fixture.browser,fixture.promoted,fixture.foreground-accessory,fixture.sampled-policy", "observed process identities");

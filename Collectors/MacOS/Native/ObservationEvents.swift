@@ -87,6 +87,7 @@ final class ObservationEvents {
     private var activationPolicies: [String: ApplicationActivationPolicy?] = [:]
     private var channels: [String: (available: Bool, reason: String)] = [:]
     private var methods: [String: String] = [:]
+    private var brokenPaths = Set<String>()
 
     init(send: @escaping (Data) throws -> Void) {
         self.send = send
@@ -145,6 +146,10 @@ final class ObservationEvents {
 
     func appendScreenState(_ state: ScreenState, value: Bool?, snapshot: Bool, at time: Date) throws {
         try emit(state.rawValue, at: time, ["kind": snapshot ? "snapshot" : "transition", "value": nullable(value)])
+    }
+
+    func broken(_ path: String) throws {
+        if brokenPaths.insert(path).inserted { try emit("schema_broken", at: Date(), ["path": path]) }
     }
 
     func appendClock(_ kind: String, at time: Date, monotonicNS: Int64) throws {

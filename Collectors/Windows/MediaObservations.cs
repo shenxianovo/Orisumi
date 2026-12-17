@@ -26,7 +26,7 @@ internal sealed record AccessSample(AccessKey Key, AccessValues Values);
 
 internal interface IMediaSource
 {
-    void Start();
+    void Start(Action<string> broken);
     void Stop();
     MediaRead<AudioSample> Audio(string channel);
     IReadOnlyList<ProcessFacts> ProcessChain(string channel, uint pid, ProcessFacts? known);

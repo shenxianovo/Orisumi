@@ -4,7 +4,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Orisumi.Collectors.Windows;
 
-internal sealed unsafe partial class ConsentSource(string capability, Action wake, Action<string, string, int> report,
+internal sealed unsafe partial class ConsentSource(string capability, Action wake, Action<string, string, int> report, Action<string> broken,
     string store = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore") : IDisposable
 {
     private const uint QueryValue = 1, EnumerateKeys = 8, Notify = 16;
@@ -28,10 +28,14 @@ internal sealed unsafe partial class ConsentSource(string capability, Action wak
     [LibraryImport("advapi32", StringMarshalling = StringMarshalling.Utf16)]
     private static partial int RegGetValueW(SafeRegistryHandle key, nint subkey, string name, uint flags,
         out uint type, out long value, ref uint size);
+    [LibraryImport("advapi32", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int RegQueryValueExW(SafeRegistryHandle key, string name, nint reserved,
+        out uint type, nint data, out uint size);
 
     private SafeRegistryHandle? Open(SafeRegistryHandle parent, string name, uint access, out bool known)
     {
         var error = RegOpenKeyExW(parent, name, 0, access, out var key);
+        if (name == store && error is 2 or 3) broken("consent_store");
         known = error is 0 or 2 or 3 or 1018; // includes absent/deleted keys
         report(Channel, $"RegOpenKeyExW({name}, {access})", known ? 0 : error);
         if (error == 0) return key;
@@ -100,6 +104,9 @@ internal sealed unsafe partial class ConsentSource(string capability, Action wak
             uint size = 16;
             var error = RegQueryMultipleValuesW(key, values, 2, buffer, ref size);
             if (error == 1018) return null; // deleted key
+            // A missing or oversized value prevents the pair read. Inspect metadata only;
+            // never use separate queries to reconstruct the pair.
+            if (error is 2 or 234 && (Malformed(startName) || Malformed(stopName))) broken("consent_entry.type");
             if (error == 2)
             {
                 // The pair did not exist. A single start can still establish the entry;
@@ -120,10 +127,14 @@ internal sealed unsafe partial class ConsentSource(string capability, Action wak
             long? Value(ValueEntry value) => value.Type == 11 && value.Length == 8 ? *value.Data : null;
             var started = Value(values[0]);
             var stopped = Value(values[1]);
+            if (!started.HasValue || !stopped.HasValue) broken("consent_entry.type");
             report(Channel, op, started.HasValue && stopped.HasValue ? 0 : 13);
             complete = started.HasValue;
             return started <= 0 ? null : new(entry, new(started, stopped));
         }
+
+        bool Malformed(string name) =>
+            RegQueryValueExW(key, name, 0, out var type, 0, out var length) == 0 && (type != 11 || length != 8);
     }
 
     private void Watch(SafeRegistryHandle user)

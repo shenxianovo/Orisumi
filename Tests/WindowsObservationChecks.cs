@@ -232,11 +232,16 @@ try
     reads.Clear();
     real.ProcessChain("audio_output", uint.MaxValue, null);
     Check(reads is [{ Operation: "OpenProcess pid=4294967295", Error: not 0 }], "failure to open the session process is reported");
+    CheckConsentRegistry(observe.Broken);
+    Save();
+    Check(Text("""
+        SELECT group_concat(json_extract(detail,'$.path'),',' ORDER BY seq) FROM _coverage
+        WHERE mode='drift' AND evidence='schema_broken'
+        """) == "consent_store,consent_entry.type", "consent diagnostics share the observation batch and deduplicate");
     writer.Stop();
     CheckMedia(Path.Combine(temp.FullName, "media"));
     CheckMediaBoundaries(Path.Combine(temp.FullName, "media-boundaries"));
     CheckWasapiLifetimes();
-    CheckConsentRegistry();
     foreach (var path in Directory.EnumerateFiles(temp.FullName, "*.sqlite", SearchOption.AllDirectories))
     {
         var result = SegmentChecker.Check(path);
@@ -399,7 +404,7 @@ static void CheckMediaBoundaries(string store)
     long Count(string sql) { using var cmd = db.CreateCommand(); return (long)cmd.Scalar(sql)!; }
 }
 
-static void CheckConsentRegistry()
+static void CheckConsentRegistry(Action<string> broken)
 {
     // Isolated volatile subtree. It has the ConsentStore value layout and never uses the system's ConsentStore.
     var store = @"Software\Orisumi-RegistryCheck-" + Guid.NewGuid().ToString("N");
@@ -407,8 +412,17 @@ static void CheckConsentRegistry()
     using var mic = root.CreateSubKey("microphone", RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryOptions.Volatile);
     using var app = mic.CreateSubKey("App", RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryOptions.Volatile);
     var failures = new List<string>();
+    var paths = new List<string>();
+    void Broken(string path) { paths.Add(path); broken(path); }
     try
     {
+        using (var missingCapability = new ConsentSource("webcam", () => { }, (_, _, _) => { }, Broken, store))
+            Expect(missingCapability.Read() is { Complete: true, Items: [] } && paths.Count == 0,
+                "absent capability is not a missing store");
+        using (var missingStore = new ConsentSource("webcam", () => { }, (_, _, _) => { }, Broken, store + @"\Absent"))
+            Expect(missingStore.Read() is { Complete: true, Items: [] } && paths is ["consent_store"],
+                "absent store reports a broken schema");
+        paths.Clear();
         SetPair(100, 150);
         bool change = true;
         using (var reader = new ConsentSource("microphone", () => { }, (_, api, error) =>
@@ -420,7 +434,7 @@ static void CheckConsentRegistry()
                 change = false;
                 SetPair(200, 0);
             }
-        }, store))
+        }, Broken, store))
         {
             Expect(reader.Read().Items is [{ Values: { Start: 100, Stop: 150 } }] && !change &&
                 reader.Read().Items is [{ Values: { Start: 200, Stop: 0 } }], "atomic registry timestamp pair");
@@ -445,10 +459,23 @@ static void CheckConsentRegistry()
             }
             finally { security.RemoveAccessRuleSpecific(deny); securityKey.SetAccessControl(security); }
             Expect(reader.Read() is { Complete: true, Items: [{ Values.Start: 200 }] }, "key is readable after access returns");
+            Expect(paths.Count == 0, "missing values and access denial are not schema failures");
+            app.SetValue("LastUsedTimeStop", 1, RegistryValueKind.DWord);
+            Expect(reader.Read() is { Complete: true, Items: [{ Values: { Start: 200, Stop: null } }] } &&
+                paths is ["consent_entry.type"], "a malformed stop preserves the valid start");
+            paths.Clear();
+            app.DeleteValue("LastUsedTimeStart");
+            Expect(reader.ByName(new(true, "App"), out complete) == null && complete && paths is ["consent_entry.type"],
+                "a malformed stop is detected even when the start is absent");
+            paths.Clear();
+            app.SetValue("LastUsedTimeStart", new byte[32], RegistryValueKind.Binary);
+            app.SetValue("LastUsedTimeStop", 0L, RegistryValueKind.QWord);
+            Expect(!reader.Read().Complete && paths is ["consent_entry.type"], "oversized values retain read failure handling");
+            SetPair(200, 0);
         }
         using var fired = new AutoResetEvent(false);
         // Wake signals the test, deliberately delivering no window message.
-        using var watch = new ConsentSource("microphone", () => fired.Set(), (_, _, _) => { }, store);
+        using var watch = new ConsentSource("microphone", () => fired.Set(), (_, _, _) => { }, Broken, store);
         watch.Read();
         SetPair(300, 0);
         Expect(fired.WaitOne(3000), "first one-shot wait fired");
@@ -723,7 +750,7 @@ sealed class MediaFixture : IMediaSource
         new("speakers", null, "system", null, null, 0, true, true)];
     internal List<CameraSample> Devices = [new("interface", "instance", null)];
     internal List<AccessSample> AccessList = [new(new(false,"C:#app.exe"), new(100,0))];
-    public void Start() => Starts++;
+    public void Start(Action<string> broken) => Starts++;
     public void Stop() => Stops++;
     public MediaRead<AudioSample> Audio(string channel)
     {

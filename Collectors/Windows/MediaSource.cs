@@ -9,12 +9,12 @@ internal sealed class MediaSource(DesktopSource desktop, MediaOptions options) :
     private readonly Dictionary<string, ConsentSource> consent = [];
 
     internal void Attach(nint hwnd) => window = hwnd;
-    public void Start()
+    public void Start(Action<string> broken)
     {
         if (options.Microphone || options.AudioOutput) audio ??= new(window, desktop.ReadStatus);
         if (options.Camera) cameras = new(window, desktop.ReadStatus);
-        if (options.Camera) consent["webcam"] = new("webcam", () => Native.PostMessage(window, AccessChanged, 1, 0), desktop.ReadStatus);
-        if (options.Microphone) consent["microphone"] = new("microphone", () => Native.PostMessage(window, AccessChanged, 2, 0), desktop.ReadStatus);
+        if (options.Camera) consent["webcam"] = new("webcam", () => Native.PostMessage(window, AccessChanged, 1, 0), desktop.ReadStatus, broken);
+        if (options.Microphone) consent["microphone"] = new("microphone", () => Native.PostMessage(window, AccessChanged, 2, 0), desktop.ReadStatus, broken);
     }
 
     public void Stop()

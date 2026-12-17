@@ -209,11 +209,12 @@ check(matching("process") { ["fixture.helper", "fixture.successor"].contains($0[
       "unqualified processes never appear in the stream")
 
 let lockKey = "CGSSessionScreenIsLocked"
-check(ScreenStateSource.lockState(nil) == nil, "unreadable session gives an unknown lock state")
-check(ScreenStateSource.lockState([:]) == false, "a readable session without the private key is unlocked")
-check(ScreenStateSource.lockState([lockKey: "yes"]) == nil, "an unexpected private value gives an unknown lock state")
-check(ScreenStateSource.lockState([lockKey: true]) == true, "a true private key gives a locked state")
-check(ScreenStateSource.lockState([lockKey: false]) == false, "a false private key gives an unlocked state")
+check(ScreenStateSource.lockState(nil) == .state(nil), "an unreadable session gives an unknown lock state")
+check(ScreenStateSource.lockState([:]) == .missingLockKey, "a readable session can omit the private key")
+check(ScreenStateSource.lockState([lockKey: "yes"]) == .invalidLockValue, "unexpected private value")
+check(ScreenStateSource.lockState([lockKey: true]) == .state(true), "a true private key gives a locked state")
+check(ScreenStateSource.lockState([lockKey: false]) == .state(false), "a false private key gives an unlocked state")
+var lockTime = SuspendingClock.now
 var lockSession: [String: Any]? = [:]
 var lockChanged: ((Bool) -> Void)?
 var displayChanged: ((Bool) -> Void)?
@@ -221,24 +222,55 @@ var displayInitial: Bool? = false
 let locked = ScreenStateObserver(.lock, source: ScreenStateSource(read: {
     check(lockChanged != nil, "screen lock is watched before reading its initial value")
     return ScreenStateSource.lockState(lockSession)
-}, watch: { callback in lockChanged = callback; return { lockChanged = nil } }), events: events, failed: failed)
+}, watch: { callback in lockChanged = callback; return { lockChanged = nil } }), events: events, failed: failed, now: { lockTime })
 let display = ScreenStateObserver(.displaySleep, source: ScreenStateSource(read: {
     check(displayChanged != nil, "display sleep is watched before reading its initial value")
-    return displayInitial
+    return .state(displayInitial)
 }, watch: { callback in displayChanged = callback; return { displayChanged = nil } }), events: events, failed: failed)
 let channelCount = rows("channel")
 try locked.start()
 try display.start()
 lockChanged?(true)
+lockTime += .seconds(4)
+try locked.reconcile()
 lockChanged?(true)
 displayChanged?(true)
 lockChanged?(false)
+lockTime += .seconds(1)
+try locked.reconcile()
+check(rows("schema_broken") == 0, "unlock within five seconds cancels the missing-key check")
 displayChanged?(false)
 check(rows("channel") == channelCount, "screen observations do not interrupt other channels")
 displayInitial = nil
 lockSession = [lockKey: true]
 try locked.snapshot()
 try display.snapshot()
+func checkLock(_ session: [String: Any]?) throws {
+    lockSession = session
+    lockChanged?(true)
+    lockTime += .seconds(5)
+    try locked.reconcile()
+}
+try checkLock(nil)
+try checkLock([lockKey: 0])
+check(rows("schema_broken") == 0, "unreadable sessions and present zero values are not missing keys")
+lockSession = [:]
+lockChanged?(true)
+lockTime += .seconds(4)
+try locked.reconcile()
+check(rows("schema_broken") == 0, "allow the session key five seconds to appear")
+lockChanged?(true)
+lockTime += .seconds(1)
+try locked.reconcile()
+check(rows("schema_broken") == 1, "a duplicate notification does not delay the check")
+try checkLock([lockKey: 2])
+check(rows("schema_broken") == 2, "numeric lock states must be zero or one")
+try checkLock([lockKey: "yes"])
+try AudioResponsibility.checkSymbol(in: events, using: nil)
+try AudioResponsibility.checkSymbol(in: events, using: nil)
+let broken = matching("schema_broken")
+check(broken.compactMap { $0["path"] as? String } == ["screen_lock.key", "screen_lock.value", "responsibility_symbol"] &&
+      broken.allSatisfy { Set($0.keys) == ["type", "at", "path"] }, "one minimal event per broken path")
 locked.stop()
 display.stop()
 check(lockChanged == nil && displayChanged == nil, "screen notification observers are removed")

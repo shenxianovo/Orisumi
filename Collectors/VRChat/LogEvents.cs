@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Orisumi.Capture.Segments;
 
 namespace Orisumi.Collectors.VRChat;
 
@@ -13,7 +14,7 @@ internal static partial class LogEvents
 
     private static JsonObject Content(string field, string? value) => new() { [field] = value };
 
-    internal static LogEvent? Parse(string message, ParserState state)
+    internal static LogEvent? Parse(string message, ParserState state, DriftProbe drift)
     {
         var behaviour = message.After("[Behaviour] ");
         var location = state.Location;
@@ -65,9 +66,13 @@ internal static partial class LogEvents
             return new("avatar_pedestal", location, pedestal);
         if (message.After("[VRC Camera] Took screenshot to: ") is { } path)
             return new("screenshot", location, Content: Content("path", path));
-        if (message.StartsWith("[StickersManager] User ", StringComparison.Ordinal) && Sticker().Match(message) is { Success: true } sticker)
-            return new("sticker", location, sticker.Groups["name"].Value, sticker.Groups["id"].Value,
-                Content("inventory_id", sticker.Groups["inventory"].Value));
+        if (message.StartsWith("[StickersManager] User ", StringComparison.Ordinal))
+        {
+            if (Sticker().Match(message) is { Success: true } sticker)
+                return new("sticker", location, sticker.Groups["name"].Value, sticker.Groups["id"].Value,
+                    Content("inventory_id", sticker.Groups["inventory"].Value));
+            if (message.Contains(" spawned sticker ", StringComparison.Ordinal)) drift.Broken("sticker");
+        }
         if (message.Contains("[Behaviour] Instantiated a (Clone [", StringComparison.Ordinal) &&
             message.Contains("] Portals/PortalInternalDynamic)", StringComparison.Ordinal))
             return new("portal_spawned", location);
@@ -76,7 +81,7 @@ internal static partial class LogEvents
             message.StartsWith("[ModerationManager] This instance will be reset in ", StringComparison.Ordinal) ||
             behaviour?.StartsWith("Received executive message: ", StringComparison.Ordinal) == true)
             return new("moderation", location, Content: Content("message", message));
-        return Video(message, location);
+        return Video(message, location, drift);
     }
 
     [GeneratedRegex(@"^\[StickersManager\] User (?<id>usr_[^ ]+) \((?<name>.+)\) spawned sticker (?<inventory>inv_[\w-]+)")]
@@ -95,7 +100,7 @@ internal static partial class LogEvents
         return index < 0 ? (value, null) : (value[..index], value[(index + separator.Length)..]);
     }
 
-    private static LogEvent? Video(string message, string? location)
+    private static LogEvent? Video(string message, string? location, DriftProbe drift)
     {
         if (message.StartsWith("[Video Playback] ERROR: ", StringComparison.Ordinal) ||
             message.StartsWith("[AVProVideo] Error: ", StringComparison.Ordinal) ||
@@ -103,6 +108,7 @@ internal static partial class LogEvents
             return new("video_error", location, Content: Content("message", message));
         var quoted = message.After("[Video Playback] Attempting to resolve URL '") ?? message.After("[Video Playback] Resolving URL '");
         if (quoted != null && quoted.EndsWith('\'')) return new("video", location, Content: Content("url", quoted[..^1]));
+        if (quoted != null) drift.Broken("video.url");
         if (message.After("[USharpVideo] Started video load for URL: ") is { } load)
         {
             var (url, name) = SplitLast(load, ", requested by ");

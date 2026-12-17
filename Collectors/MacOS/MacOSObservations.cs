@@ -52,7 +52,7 @@ internal sealed class MacOSObservations
 
         for (var i = 0; i < items.Length; i++)
         {
-            if (!started)
+            if (!started && items[i].GetProperty("type").GetString() != "schema_broken")
             {
                 var firstAt = items[i].GetProperty("at").GetInt64();
                 foreach (var table in new[] { "window", "focus", "process", "audio_session", "camera" })
@@ -117,6 +117,11 @@ internal sealed class MacOSObservations
 
         switch (type)
         {
+            case "schema_broken":
+                var path = Text("path");
+                if (path is "responsibility_symbol" or "screen_lock.value" or "screen_lock.key")
+                    new DriftProbe(round, path, observedAt: at).Broken(path);
+                break;
             case "process":
                 var processKey = Id("instance")!;
                 var meta = new Dictionary<string, object?> { ["pid"] = Number("pid"), ["app_id"] = Text("bundle"),

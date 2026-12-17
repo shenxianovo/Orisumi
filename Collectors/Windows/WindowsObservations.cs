@@ -146,7 +146,7 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
         Idle();
         TimeZone();
         Clock(initial: true);
-        media?.Start();
+        media?.Start(Broken);
         RefreshMedia(includeAccess: true);
     }
 
@@ -418,6 +418,12 @@ internal sealed partial class WindowsObservations(IDesktopSource source, bool wi
             ["executable_path"] = p.Path, ["elevated"] = p.Elevated,
             ["launched_at"] = p.Created is long created ? DateTimeOffset.FromFileTime(created).ToUnixTimeMilliseconds() : null });
         RememberApplication(p);
+    }
+
+    internal void Broken(string path)
+    {
+        var at = Now;
+        pending.Add(round => new DriftProbe(round, path, observedAt: at).Broken(path));
     }
 
     internal void ReadStatus(string scope, string operation, int error) => ReadStatus(scope, operation, null, error);

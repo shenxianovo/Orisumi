@@ -120,7 +120,8 @@ try
         using var db = DatabaseSnapshot.Open(writer.CurrentPath, SqliteOpenMode.ReadOnly);
         using var cmd = db.CreateCommand();
         void Equal(string sql, object value) => Expect(cmd.Scalar(sql), value, sql);
-        Equal("SELECT count(*) FROM _coverage", 0L);
+        Equal("SELECT count(*) FROM _coverage", 1L);
+        Equal("SELECT json_extract(detail,'$.path') FROM _coverage WHERE evidence='schema_broken'", "player.id");
         Equal("SELECT count(*) FROM launch", 9L);
         Equal("SELECT count(*) FROM event WHERE kind='notification' AND content LIKE '%春天%'", 1L);
         Equal($"SELECT started_at FROM launch WHERE key='{first}' AND utc_offset_min=480", loggedAt - 4000);
@@ -182,6 +183,57 @@ try
     Expect(ReadFixture(true).SequenceEqual(whole), true, "facts in sequence across byte splits");
     Console.WriteLine("PASS: launch patches, all event kinds, UTC+8, identical whole and chunked replay, idle poll");
 
+    void DriftChecks()
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(root.FullName, "drift")).FullName;
+        using var writer = new SegmentStreamWriter(Path.Combine(directory, "store"), VRChatSchema.Schema, "test");
+        using var db = DatabaseSnapshot.Open(writer.CurrentPath, SqliteOpenMode.ReadOnly);
+        using var cmd = db.CreateCommand();
+        void Append(string name, params string[] lines)
+        {
+            File.AppendAllLines(Path.Combine(directory, name + ".txt"), lines);
+            VRChatCollector.Capture(writer, directory, zone);
+        }
+        void Equal(string sql, object expected) => Expect(cmd.Scalar(sql), expected, sql);
+        var entered = Header("[Behaviour] Finished entering world.");
+        Append(first, Header("VR Disabled"), Header($"[Authentication] Preforming post login checks for Alice ({alice})"),
+            Header("[Behaviour] Joining " + room), Header("Received Notification: " + notification));
+        Append(first, [.. Enumerable.Repeat("Hello", 200)]);
+        Append(first, "end\">", entered, Header($"[Video Playback] Resolving URL '{url}'"));
+        Equal("SELECT count(*) FROM _coverage", 0L);
+        Equal("SELECT group_concat(kind,',' ORDER BY seq) FROM event", "joining,notification,entered,video");
+        Append(first, [.. Enumerable.Repeat("Alice", 200), Header("ignored")]);
+        Equal("SELECT count(*) FROM _coverage", 0L);
+
+        Append(second, [.. Enumerable.Repeat("Alice", 199).Append("   ")]);
+        Equal("SELECT count(*) FROM _coverage", 0L);
+        Append(second, [.. Enumerable.Repeat("Alice", 200)]);
+        Append(second, Header("VR Disabled").Replace("2026.12", "2026.13"),
+            Header("Received Notification: " + notification.Replace("12/10/2026", "bad") + "\">"),
+            Header("[StickersManager] User Alice spawned sticker unknown"),
+            Header("[Authentication] Preforming post login checks for Alice"),
+            Header("[Behaviour] OnPlayerJoined Alice"), Header($"[Video Playback] Resolving URL '{url}"),
+            Header("[UserInfoLogger] Environment Info:"), "Alice",
+            Header("[UserInfoLogger] User Settings Info:"), "General Settings:", "Alice",
+            entered);
+        string[] paths = ["log.header", "log.timestamp", "notification", "sticker", "login", "player.id",
+            "video.url", "environment_json", "settings_json", "launch.user_id", "launch.mode", "event.joining"];
+        Equal("SELECT count(*) FROM _coverage", (long)paths.Length);
+        Equal($"SELECT json_extract(detail,'$.at') FROM _coverage WHERE json_extract(detail,'$.path')='launch.user_id'", $"{second}:412");
+        Equal($"""
+            SELECT group_concat(json_extract(detail,'$.path'),',' ORDER BY seq) FROM _coverage
+            WHERE mode='drift' AND evidence='schema_broken' AND json_extract(detail,'$.at') GLOB '{second}:[0-9]*'
+            AND detail NOT LIKE '%Alice%' AND detail NOT LIKE '%Hello%' AND detail NOT LIKE '%example.test%'
+            """, string.Join(",", paths));
+        Equal($"SELECT count(*) FROM event WHERE launch='{second}'", 2L);
+        Equal($"SELECT player_name FROM event WHERE launch='{second}' AND kind='player_joined' AND player_id IS NULL", "Alice");
+        Equal($"SELECT line FROM event WHERE launch='{second}' AND kind='entered' AND location IS NULL", 412L);
+        Equal($"SELECT environment_json FROM launch WHERE key='{second}' AND environment_json IS NOT NULL", "{}");
+        Equal($"SELECT settings_json FROM launch WHERE key='{second}' AND settings_json IS NOT NULL", """{"General Settings":{}}""");
+    }
+    DriftChecks();
+    Console.WriteLine("PASS: broken log formats, private details, continued notification and launch across polls");
+
     var logs = Directory.CreateDirectory(Path.Combine(root.FullName, "lifecycle")).FullName;
     using var writer = new SegmentStreamWriter(Path.Combine(root.FullName, "lifecycle-store"), VRChatSchema.Schema, "test");
     using var database = DatabaseSnapshot.Open(writer.CurrentPath, SqliteOpenMode.ReadOnly);
@@ -223,7 +275,7 @@ try
     var validLength = new FileInfo(next).Length;
     using (var output = File.Open(next, FileMode.Append))
     {
-        output.Write(Encoding.UTF8.GetBytes(repeated));
+        output.Write(Encoding.UTF8.GetBytes(repeated + Header("[Video Playback] Resolving URL 'broken") + "\n"));
         output.Write([0xff, 0x0a]);
     }
     var later = Path.Combine(logs, "output_log_2026-12-12_09-12-13.txt");
@@ -233,6 +285,7 @@ try
     Check(cursorSql, cursor);
     Check($"SELECT count(*) FROM event WHERE launch='{second}' AND kind='video_error'", 0L);
     Check($"SELECT count(*) FROM _coverage WHERE scope='{second}' AND evidence='read_failed'", 1L);
+    Check("SELECT count(*) FROM _coverage WHERE evidence='schema_broken' AND json_extract(detail,'$.path')='video.url'", 0L);
     using (var output = File.OpenWrite(next)) output.SetLength(validLength);
     File.AppendAllText(next, repeated);
     Poll();

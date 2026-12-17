@@ -116,6 +116,7 @@ internal static class VRChatCollector
         var seen = new FileDeduplication(round, name, plan.Resets);
         var parser = new LogParser(round, name, state, seen, zone);
         var file = reader.Read(plan, parser.Line, previous?.File).Cursor;
+        parser.EndRead();
         seen.Save(round);
         Save(round, name, new(file, true, state));
     }

@@ -32,6 +32,7 @@ func captureForeground(in events: ObservationEvents, seconds: Int?, captureWindo
     for kind in [MediaObjectKind.audioProcess, .cameraDevice] {
         let selected = MediaChannel.allCases.filter { $0.kind == kind && mediaChannels.contains($0) }
         guard !selected.isEmpty else { continue }
+        if kind == .audioProcess { try AudioResponsibility.checkSymbol(in: events) }
         let source = kind == .audioProcess ? MediaHardware.audio(applications: applications) : MediaHardware.camera()
         channels.append(MediaObjectObserver(source: source, channels: selected, kind: kind, events: events, failed: fail))
     }
@@ -99,6 +100,7 @@ func captureForeground(in events: ObservationEvents, seconds: Int?, captureWindo
     let refresh = Timer(timeInterval: 1, repeats: true) { _ in
         guard !stopping else { return }
         do {
+            for observer in screenStates { try observer.reconcile() }
             if !paused {
                 for channel in channels { try channel.reconcile() }
             }

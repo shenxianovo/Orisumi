@@ -14,6 +14,10 @@ enum AudioResponsibility {
         resolve(pid, using: lookup)
     }
 
+    static func checkSymbol(in events: ObservationEvents, using symbol: Lookup? = lookup) throws {
+        if symbol == nil { try events.broken("responsibility_symbol") }
+    }
+
     static func resolve(_ pid: pid_t, using lookup: ((pid_t) -> pid_t)?) -> pid_t {
         guard let responsible = lookup?(pid), responsible > 0 else { return pid }
         return responsible
