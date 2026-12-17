@@ -1,16 +1,16 @@
 /// <reference lib="dom" />
 import type { Scope } from "./outbox.js";
-import { $, ago, channel, channels, connection, dot, el, lines, listName, outcome, ringer, summary, time, type Status } from "./view.js";
+import { $, ago, badge, channel, channels, delivered, el, lines, listName, outcome, paintBadge, problem, renderHero, ringer, summary, time, type Status } from "./view.js";
 
-type Card = { article: HTMLElement; dot: HTMLElement; when: HTMLElement; summary: HTMLElement; bars: HTMLElement[];
-  axis: HTMLElement; stats: HTMLElement };
+type Card = { article: HTMLElement; badge: HTMLElement; when: HTMLElement; summary: HTMLElement; count: HTMLElement;
+  bars: HTMLElement[]; axis: HTMLElement; problems: HTMLElement };
 const cards = new Map<Scope, Card>();
 const ring = ringer();
 
 // X: the sync result and controls. B站: the endpoints seen so far.
 const sync = {
   progress: el("div", "progress"), state: el("p"), lists: el("ul"),
-  auto: Object.assign(el("input"), { type: "checkbox" }), next: el("span", "muted"), run: el("button", "", "立即补读"),
+  auto: Object.assign(el("input", "switch"), { type: "checkbox" }), next: el("small"), run: el("button", "button press", "立即补读"),
 };
 sync.run.addEventListener("click", async () => {
   sync.run.disabled = true;
@@ -25,19 +25,20 @@ const endpoints = el("div", "endpoints");
 
 for (const { scope, name, about } of channels) {
   const site = scope === "x" || scope === "bilibili";
-  const card: Card = { article: el("article"), dot: el("span", "dot idle"), when: el("span", "when"), summary: el("p", "summary"),
-    bars: Array.from({ length: 60 }, () => el("span", "none")), axis: el("span"), stats: el("dl") };
+  const card: Card = { article: el("article"), badge: badge(scope), when: el("span", "when"), summary: el("p"), count: el("b"),
+    bars: Array.from({ length: 60 }, () => el("span", "none")), axis: el("span"), problems: el("dl", "problems") };
   const delivery = el("div", "", "",
-    el("h2", "", "", card.dot, document.createTextNode(name), el("small", "", about), card.when),
-    card.summary, el("div", "bars", "", ...card.bars), el("div", "axis", "", card.axis, el("span", "", "现在")), card.stats);
+    el("div", "head", "", card.badge, el("div", "", "", el("h3", "", name), el("p", "", about)), card.when),
+    el("div", "line", "", card.summary, card.count),
+    el("div", "bars", "", ...card.bars), el("div", "axis", "", card.axis, el("span", "", "现在")), card.problems);
   card.article.id = scope;
   if (!site) card.article.append(delivery);
   else {
     card.article.className = "wide";
     const extra = scope === "x"
-      ? el("div", "extra", "", el("b", "", "列表补读"), sync.progress, sync.state, sync.lists,
-        el("div", "controls", "", el("label", "", "", sync.auto, document.createTextNode("本机自动补读（每 4 小时）")), sync.next), sync.run)
-      : el("div", "extra", "", el("b", "", "已发现的接口"), endpoints);
+      ? el("div", "well", "", el("h4", "", "列表补读"), sync.progress, sync.state, sync.lists,
+        el("div", "controls", "", el("label", "", "", sync.auto, el("span", "", "每 4 小时自动补读", sync.next)), sync.run))
+      : el("div", "well", "", el("h4", "", "已发现的接口"), endpoints);
     card.article.append(delivery, extra);
   }
   cards.set(scope, card);
@@ -55,41 +56,30 @@ function flash() {
 }
 addEventListener("hashchange", flash);
 
-function stat(name: string, value: string, bad = false) {
-  return [el("dt", "", name), el("dd", bad ? "bad" : "", value)];
-}
+const entry = (name: string, value: string, bad = false) => [el("dt", "", name), el("dd", bad ? "bad" : "", value)];
 
 function render(status: Status) {
   const now = Date.now();
-  const { dev, state, notice } = connection(status);
-  $("instance").hidden = !dev;
-  $("instance").textContent = status.instance?.toUpperCase() ?? "";
-  $("state").className = "state" + (status.connected ? "" : " offline");
-  $("stateText").textContent = state;
-  $("notice").hidden = status.connected;
-  $("notice").textContent = notice;
-  $("since").textContent = time(status.activity.startedAt);
+  const dev = renderHero(status);
   for (const code of document.querySelectorAll(".cli")) code.textContent = dev ? "orisumi-dev" : "orisumi";
 
   // Extension and receiver are built together; show one version unless they differ.
-  const item = (name: string, value: string, bad = false) => el("div", "", "", el("span", "", name), el("b", bad ? "bad" : "", value));
+  const item = (name: string, value: string, bad = false) => el("div", "", "", ...entry(name, value, bad));
   const versions = !status.receiverVersion || status.receiverVersion === status.extensionVersion
     ? [item("版本", status.extensionVersion ?? "未知")]
     : [item("扩展版本", status.extensionVersion ?? "未知", true), item("接收端版本", status.receiverVersion, true)];
-  $("connection").replaceChildren(item("待发", `${status.pending.toLocaleString("zh-CN")} 条`, status.pending > 0),
+  $("facts").replaceChildren(item("已送达", `${delivered(status).toLocaleString("zh-CN")} 条`), item("待发", `${status.pending.toLocaleString("zh-CN")} 条`, status.pending > 0),
     item("统计起点", time(status.activity.startedAt)), ...versions);
 
   const minute = Math.floor(now / 60_000);
   for (const { scope } of channels) {
     const card = cards.get(scope)!;
     const data = channel(status, scope);
-    const [text, tone] = summary(status, scope, "page");
-    card.summary.textContent = text;
-    card.summary.className = "summary" + (tone === "bad" ? " bad" : "");
+    card.summary.textContent = summary(status, scope, "page")[0];
+    card.count.textContent = `已送达 ${(data?.confirmed ?? 0).toLocaleString("zh-CN")} 条`;
     card.when.textContent = data?.lastConfirmedAt ? `${ago(data.lastConfirmedAt, now)}送达` : "暂无送达";
-    const base = dot(status, tone);
-    if (card.dot.dataset.base !== base) card.dot.className = card.dot.dataset.base = base;
-    ring(scope, card.dot, data?.confirmed ?? 0);
+    paintBadge(card.badge, status, scope);
+    ring(scope, card.badge, data?.confirmed ?? 0);
 
     // Low traffic should not fill the chart: scale to at least 5 per minute.
     const counts = card.bars.map((_, i) => data?.minutes[minute - 59 + i] ?? 0);
@@ -103,10 +93,11 @@ function render(status: Status) {
     });
     card.axis.textContent = sum ? `近 1 小时 ${sum.toLocaleString("zh-CN")} 条 · 最多 ${peak} 条/分` : "近 1 小时没有送达";
 
-    const rows = stat("已送达", `${(data?.confirmed ?? 0).toLocaleString("zh-CN")} 条`);
-    if (data?.rejected) rows.push(...stat("被拒收", `${data.rejected} 条 · ${ago(data.lastRejectedAt!, now)}`, true));
-    if (data?.failure) rows.push(...stat("读取失败", `${ago(data.failure.at, now)} · ${data.failure.message}`, true));
-    card.stats.replaceChildren(...rows);
+    card.problems.replaceChildren(
+      ...data?.rejected ? entry("被拒收", `${data.rejected} 条 · ${ago(data.lastRejectedAt!, now)}`) : [],
+      ...data?.failure ? entry("读取失败", `${ago(data.failure.at, now)} · ${data.failure.message}`) : []);
+    card.problems.className = "problems" + (problem(status, scope) ? "" : " past");
+    card.problems.hidden = !card.problems.childElementCount;
   }
 
   const { viewer, running, current, last, auto, nextAt } = status.x;
@@ -129,6 +120,7 @@ function render(status: Status) {
   sync.run.textContent = running ? "补读中…" : "立即补读";
 
   const names = status.bilibili.endpoints;
+  endpoints.className = "endpoints" + (names.length ? " found" : "");
   endpoints.replaceChildren(...(names.length ? names.map(name => el("div", "", name)) : [el("span", "", "打开 B站页面后，这里列出页面请求过的接口。")]));
 }
 

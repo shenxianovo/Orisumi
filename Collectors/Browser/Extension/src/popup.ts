@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import type { Scope } from "./outbox.js";
-import { $, ago, channel, channels, connection, dot, el, ringer, summary, time, type Status } from "./view.js";
+import { $, ago, badge, channel, channels, delivered, el, paintBadge, problem, renderHero, ringer, summary, time, type Status, type Tone } from "./view.js";
 
 // Reuse an open status page instead of piling up tabs.
 async function openDetails(scope?: Scope) {
@@ -15,18 +15,18 @@ async function openDetails(scope?: Scope) {
   window.close();
 }
 
-type Row = { dot: HTMLElement; small: HTMLElement; when: HTMLElement; progress: HTMLElement };
+type Row = { badge: HTMLElement; small: HTMLElement; when: HTMLElement; progress: HTMLElement };
 const rows = new Map<Scope, Row>();
 const ring = ringer();
-const syncButton = el("button", "quiet sync", "补读");
+const syncButton = el("button", "button tonal press sync", "补读");
 syncButton.addEventListener("click", async () => {
   syncButton.disabled = true;
   await chrome.runtime.sendMessage({ type: "x-sync" });
   await refresh();
 });
 for (const { scope, name } of channels) {
-  const row: Row = { dot: el("span", "dot idle"), small: el("small"), when: el("span", "when"), progress: el("div", "progress") };
-  const link = el("a", "channel", "", row.dot, el("div", "text", "", el("b", "", name), row.small), row.when, el("span", "chevron", "›"));
+  const row: Row = { badge: badge(scope), small: el("small"), when: el("span", "when"), progress: el("div", "progress") };
+  const link = el("a", "channel press", "", row.badge, el("div", "text", "", el("b", "", name), row.small), row.when);
   link.setAttribute("href", "status.html#" + scope);
   link.addEventListener("click", event => { event.preventDefault(); void openDetails(scope); });
   row.progress.hidden = true;
@@ -39,31 +39,23 @@ for (const { scope, name } of channels) {
 let reconnecting = false;
 function render(status: Status) {
   const now = Date.now();
-  const { dev, state, notice } = connection(status);
-  $("instance").hidden = !dev;
-  $("instance").textContent = status.instance?.toUpperCase() ?? "";
-  $("state").className = "state" + (status.connected ? "" : " offline");
-  $("stateText").textContent = state;
-  $("notice").hidden = status.connected;
-  $("notice").textContent = notice;
+  renderHero(status);
   // Skip the backoff once when the popup opens on a disconnected extension.
   if (!status.connected && !reconnecting) {
     reconnecting = true;
     void chrome.runtime.sendMessage({ type: "reconnect" });
   }
 
-  let total = 0;
   for (const { scope } of channels) {
     const row = rows.get(scope)!;
     const data = channel(status, scope);
-    const [text, tone] = summary(status, scope);
-    row.small.textContent = text;
+    const trouble = problem(status, scope);
+    const [text, tone]: [string, Tone] = trouble ? [trouble, "bad"] : summary(status, scope, "popup");
+    row.small.textContent = row.small.title = text;
     row.small.className = tone === "bad" ? "bad" : "";
     row.when.textContent = scope === "x" ? "" : data?.lastConfirmedAt ? ago(data.lastConfirmedAt, now) : "—";
-    const base = dot(status, tone);
-    if (row.dot.dataset.base !== base) row.dot.className = row.dot.dataset.base = base;
-    ring(scope, row.dot, data?.confirmed ?? 0);
-    total += data?.confirmed ?? 0;
+    paintBadge(row.badge, status, scope);
+    ring(scope, row.badge, data?.confirmed ?? 0);
   }
   const x = rows.get("x")!;
   x.progress.hidden = !status.x.running;
@@ -73,7 +65,8 @@ function render(status: Status) {
   syncButton.title = status.x.running ? "正在补读" : known ? "立即补读 X 的书签、点赞和帖子" : "先在普通窗口打开 x.com，认出账号后才能补读";
 
   const pending = status.connected && status.pending ? ` · 待发 ${status.pending.toLocaleString("zh-CN")} 条` : "";
-  $("total").textContent = `${time(status.activity.startedAt)} 以来送达 ${total.toLocaleString("zh-CN")} 条${pending}`;
+  $("total").textContent = delivered(status).toLocaleString("zh-CN");
+  $("since").textContent = `条已送达 · ${time(status.activity.startedAt)} 起${pending}`;
 }
 
 async function refresh() {

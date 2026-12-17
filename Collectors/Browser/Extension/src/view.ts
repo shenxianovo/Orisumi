@@ -36,6 +36,21 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = ""
   return node;
 }
 
+// The X mark is filled; the others are strokes.
+const icons: Record<Scope, string> = {
+  tabs: `<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9.5h18M10 4v5.5"/>`,
+  history: `<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7.5V12l3 2"/>`,
+  downloads: `<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>`,
+  bookmarks: `<path d="M6 5.5A1.5 1.5 0 0 1 7.5 4h9A1.5 1.5 0 0 1 18 5.5V20l-6-4-6 4z"/>`,
+  x: `<path fill="currentColor" stroke="none" d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231Zm-1.161 17.52h1.833L7.084 4.126H5.117Z"/>`,
+  bilibili: `<rect x="3" y="7" width="18" height="13" rx="3.5"/><path d="m8 3.5 2.5 3.5M16 3.5 13.5 7M8.5 12.5v2M15.5 12.5v2"/>`,
+};
+export function badge(scope: Scope) {
+  const node = el("span", "badge idle");
+  node.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[scope]}</svg>`;
+  return node;
+}
+
 export function time(at: number) {
   const date = new Date(at);
   const clock = date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
@@ -52,7 +67,7 @@ export function ago(at: number, now = Date.now()) {
   return time(at);
 }
 
-export function connection(status: Status) {
+function connection(status: Status) {
   const dev = !!status.instance && status.instance !== "prod";
   const target = "本机 Orisumi" + (dev ? ` ${status.instance}` : "");
   return {
@@ -98,14 +113,32 @@ export function lines(lists: ListSummary[]): [string, string, boolean][] {
   return rows;
 }
 
+// The top card, the same on both pages.
+export function renderHero(status: Status) {
+  const { dev, state, notice } = connection(status);
+  $("hero").classList.toggle("offline", !status.connected);
+  $("instance").hidden = !dev;
+  $("instance").textContent = status.instance?.toUpperCase() ?? "";
+  $("state").textContent = state;
+  $("notice").hidden = status.connected;
+  $("notice").textContent = notice;
+  return dev;
+}
+
+export const delivered = (status: Status) => channels.reduce((sum, { scope }) => sum + (channel(status, scope)?.confirmed ?? 0), 0);
 export const channel = (status: Status, scope: Scope): Channel | undefined => status.activity.channels[scope];
 const recentRejection = (data?: Channel, now = Date.now()) => (data?.lastRejectedAt ?? 0) > now - 3600_000;
 
-// One line under each channel name. The X line in the status page leaves the sync result to the sync block.
-export function summary(status: Status, scope: Scope, place: "popup" | "page" = "popup"): [string, Tone] {
+// What needs attention right now. Rejections stop counting after an hour.
+export function problem(status: Status, scope: Scope): string | undefined {
   const data = channel(status, scope);
-  if (data?.failure) return [`读取失败：${data.failure.message}`, "bad"];
-  if (recentRejection(data)) return [`被拒收 ${data!.rejected} 条，最近 ${ago(data!.lastRejectedAt!)}`, "bad"];
+  if (data?.failure) return `读取失败：${data.failure.message}`;
+  if (recentRejection(data)) return `被拒收 ${data!.rejected} 条，最近 ${ago(data!.lastRejectedAt!)}`;
+}
+
+// One line on what a channel sees. The X line in the status page leaves the sync result to the sync block.
+export function summary(status: Status, scope: Scope, place: "popup" | "page"): [string, Tone] {
+  const data = channel(status, scope);
   const { open, x } = status;
   switch (scope) {
     case "tabs":
@@ -119,14 +152,14 @@ export function summary(status: Status, scope: Scope, place: "popup" | "page" = 
     case "downloads":
       return open.downloads === undefined ? ["等待首次核对", "idle"] : [open.downloads ? `下载列表 ${open.downloads} 条` : "下载列表为空", "ok"];
     case "bookmarks":
-      return open.bookmarks === undefined ? ["等待首次核对", "idle"] : [`${open.bookmarks} 个书签`, "ok"];
+      return open.bookmarks === undefined ? ["等待首次核对", "idle"] : [`${open.bookmarks.toLocaleString("zh-CN")} 个书签`, "ok"];
     case "x": {
-      if (!x.viewer?.handle) return ["未认出账号 · 打开 x.com 后可补读", "idle"];
+      if (!x.viewer?.handle) return ["打开 x.com 以认出账号", "idle"];
       const account = "@" + x.viewer.handle;
-      if (x.running) return [`${account} · 正在补读${x.current ? listName(x.current) : ""}`, "ok"];
+      if (x.running) return [`正在补读${x.current ? listName(x.current) : ""} · ${account}`, "ok"];
       if (!x.last || place === "page") return [account, "ok"];
       const [text, tone] = outcome(x.last);
-      return [`${account} · ${time(x.last.endedAt)} ${text}`, tone];
+      return [`${time(x.last.endedAt)} ${text} · ${account}`, tone];
     }
     case "bilibili": {
       const count = status.bilibili.endpoints.length;
@@ -135,12 +168,15 @@ export function summary(status: Status, scope: Scope, place: "popup" | "page" = 
   }
 }
 
-// Offline keeps red dots: a channel problem stays visible while deliveries wait.
-export function dot(status: Status, tone: Tone) {
-  return "dot " + (tone === "bad" ? "bad" : !status.connected || tone === "idle" ? "idle" : "ok");
+// Offline keeps problems marked: a channel problem stays visible while deliveries wait.
+export function paintBadge(node: HTMLElement, status: Status, scope: Scope) {
+  const tone = problem(status, scope) ? "bad" : summary(status, scope, "popup")[1];
+  const base = "badge " + (tone === "bad" ? "bad" : !status.connected || tone === "idle" ? "idle" : "ok");
+  // Leave an unchanged class alone so a running ring finishes.
+  if (node.dataset.base !== base) node.className = node.dataset.base = base;
 }
 
-// Ring a channel's dot when it has new confirmed deliveries, at most once every few seconds.
+// Ring a channel's badge when it has new confirmed deliveries, at most once every few seconds.
 export function ringer() {
   const seen = new Map<string, { count: number; at: number }>();
   return (key: string, node: HTMLElement, count: number) => {

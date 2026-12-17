@@ -2,69 +2,94 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Orisumi 浏览器采集</title>
 <link rel="icon" href="icons/32.png">
 <link rel="stylesheet" href="ui.css">
 <style>
   body { font-size: 14px; --breathe: 3.6s; --slide: 1.7s; }
-  main { max-width: 920px; margin: 0 auto; padding: 32px 24px 48px; }
-  header.brand img { width: 32px; height: 32px; }
-  header.brand strong { font-size: 18px; }
-  .connection { margin: 20px 0 0; padding: 14px 18px; border-radius: 12px; background: var(--card);
-    display: flex; flex-wrap: wrap; gap: 10px 40px; }
-  .connection span { display: block; font-size: 12px; color: var(--muted); }
-  .connection b { font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  .connection b.bad { color: var(--bad); }
-  .notice { margin: 12px 0 0; }
-  h3 { margin: 28px 0 10px; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.04em; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 16px; }
-  .sites { display: grid; gap: 16px; }
-  article { border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; scroll-margin-top: 24px; }
-  article.flash { animation: flash 1.6s ease-out; }
-  @keyframes flash { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: 0 0 0 3px transparent; } }
-  article h2 { margin: 0; font-size: 15px; display: flex; align-items: baseline; gap: 9px; }
-  article h2 .dot { align-self: center; }
-  article h2 small { font-size: 12px; font-weight: normal; color: var(--muted); }
-  article h2 .when { margin-left: auto; font-size: 12px; font-weight: normal; color: var(--muted); white-space: nowrap; }
-  .summary { margin: 6px 0 12px 17px; }
-  .summary.bad { color: var(--bad); }
-  .bars { margin-left: 17px; }
-  .axis { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0 0 17px; font-size: 11px; color: var(--muted); }
-  dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 16px; margin: 12px 0 0 17px; font-size: 13px; }
-  dt { color: var(--muted); }
-  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-  dd.bad { color: var(--bad); }
-  /* Site cards: delivery on the left, site specifics on the right */
-  .wide { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; }
-  .wide > .extra { border-left: 1px solid var(--line); padding-left: 24px; }
-  @media (max-width: 760px) { .wide { grid-template-columns: 1fr; } .wide > .extra { border: 0; padding: 14px 0 0 17px; } }
-  .extra p + p { margin-top: 2px; }
-  .extra ul { margin: 6px 0 0; padding: 0 0 0 10px; list-style: none; border-left: 2px solid var(--line); font-size: 13px; }
-  .extra li { display: flex; justify-content: space-between; gap: 8px; }
-  .extra .controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
-  .extra .progress { margin: 8px 0; }
-  .extra button { margin-top: 12px; }
-  .endpoints { max-height: 220px; overflow: auto; margin-top: 6px; font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
-  footer { margin-top: 32px; font-size: 12px; color: var(--muted); }
-  code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 24px 48px; }
+  .hero { padding: 28px 32px 30px; border-radius: 28px; }
+  .hero::before { width: 300px; height: 300px; right: -70px; top: -60px; }
+  .brand { gap: 12px; }
+  .brand img { width: 44px; height: 44px; }
+  .brand h1 { font-size: 26px; line-height: 1.2; font-weight: 600; letter-spacing: -0.01em; }
+  #facts { display: flex; flex-wrap: wrap; gap: 12px 36px; margin-top: 22px; }
+  #facts dt { font-size: 12px; color: var(--muted); }
+  #facts dd { font-size: 20px; line-height: 1.4; font-weight: 500; overflow-wrap: anywhere; }
+  #notice { margin-top: 16px; }
+  h2.section { margin: 30px 6px 12px; font-size: 14px; color: var(--accent); }
+  .grid { display: grid; gap: 12px; }
+  #browser { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  article { padding: 20px 22px; border-radius: 20px; background: var(--surface); scroll-margin-top: 24px; }
+  article.flash { animation: flash 1.8s ease-out; }
+  @keyframes flash { from, 30% { background: var(--ok-well); } }
+  .head { display: flex; align-items: center; gap: 12px; }
+  .head .badge { width: 42px; height: 42px; border-radius: 14px; }
+  .head .badge svg { width: 22px; height: 22px; }
+  .head div { flex: 1; min-width: 0; }
+  .head h3 { font-size: 15px; line-height: 1.4; }
+  .head p, .when { font-size: 12px; color: var(--muted); }
+  .when { white-space: nowrap; align-self: flex-start; line-height: 21px; }
+  .line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 16px 0 10px; }
+  .line b { font-weight: 600; white-space: nowrap; }
+  .line p { min-width: 0; overflow-wrap: anywhere; }
+  /* Minutes of the last hour, oldest on the left */
+  .bars { display: flex; align-items: flex-end; gap: 2px; height: 36px; }
+  .bars span { flex: 1; border-radius: 2px; background: var(--ok); }
+  /* Only the current minute grows; older bars shift without animating. */
+  .bars span:last-child { transition: height 0.4s ease-out; }
+  .bars span.none { height: 2px; background: var(--line); }
+  .axis { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .problems { margin-top: 12px; padding: 10px 14px; border-radius: 12px; background: var(--bad-well); font-size: 13px;
+    display: grid; grid-template-columns: auto 1fr; gap: 3px 16px; }
+  .problems dt { color: var(--bad); font-weight: 600; }
+  .problems.past { background: var(--well); }
+  .problems.past dt { color: var(--muted); }
+  .problems dd { overflow-wrap: anywhere; }
+  /* Site cards: delivery on the left, site specifics in a well on the right */
+  .wide { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+  .wide > :first-child { display: flex; flex-direction: column; }
+  .wide .bars { flex: 1; min-height: 36px; max-height: 110px; }
+  .well { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: 14px; background: var(--well); font-size: 13px; }
+  .well h4 { margin: 0; font-size: 13px; font-weight: 600; }
+  .well li { display: flex; justify-content: space-between; gap: 12px; }
+  .well .progress { margin: 4px 0; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 12px; margin-top: auto; padding-top: 6px; }
+  .controls label { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+  .controls small { display: block; font-size: 12px; color: var(--muted); }
+  .switch { appearance: none; flex: none; position: relative; width: 40px; height: 24px; margin: 0; border-radius: 12px; background: var(--idle); cursor: pointer; transition: background-color 0.2s; }
+  .switch::before { content: ""; position: absolute; left: 4px; top: 4px; width: 16px; height: 16px; border-radius: 8px; background: var(--surface); transition: transform 0.35s var(--spring); }
+  .switch:checked { background: var(--accent); }
+  .switch:checked::before { transform: translateX(16px); background: var(--on-accent); }
+  .endpoints { max-height: 168px; overflow: auto; overflow-wrap: anywhere; color: var(--muted); }
+  .endpoints.found, code { font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  footer { margin: 28px 6px 0; font-size: 12px; line-height: 1.8; color: var(--muted); }
+  @media (max-width: 760px) {
+    main { padding: 12px 12px 32px; }
+    .hero { padding: 20px; }
+    #browser, .wide { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>
 </head>
 <body>
 <main>
-  <header class="brand">
-    <img src="icons/32.png" alt="">
-    <strong>Orisumi 浏览器采集</strong>
-    <span class="tag" id="instance" hidden></span>
-    <span class="state" id="state"><span class="dot live"></span><span id="stateText">…</span></span>
+  <header class="hero" id="hero">
+    <div class="brand">
+      <img src="icons/48.png" alt="">
+      <h1>浏览器采集</h1>
+      <span class="tag" id="instance" hidden></span>
+      <span class="state"><i></i><span id="state">…</span></span>
+    </div>
+    <dl id="facts"></dl>
+    <p id="notice" hidden></p>
   </header>
-  <section class="connection" id="connection"></section>
-  <p class="notice" id="notice" hidden></p>
-  <h3>浏览器</h3>
+  <h2 class="section">浏览器</h2>
   <div class="grid" id="browser"></div>
-  <h3>网站</h3>
-  <div class="sites" id="sites"></div>
+  <h2 class="section">网站</h2>
+  <div class="grid" id="sites"></div>
   <footer>
-    <p>以上是这个浏览器的投递统计，从 <span id="since"></span> 起算，重启 Chrome 或扩展更新后清零。隐身窗口不采集。</p>
+    <p>以上是这个浏览器的投递统计，重启 Chrome 或扩展更新后清零。隐身窗口不采集。</p>
     <p>库里实际记下的内容和覆盖，用 <code class="cli">orisumi</code><code> capture status</code>、<code class="cli">orisumi</code><code> capture coverage</code> 看。</p>
   </footer>
 </main>
