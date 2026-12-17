@@ -24,6 +24,9 @@ internal static class SourceReaders
         ["vrchat"] = new(DayVRChat.Read, ["launch", "event"])
     };
 
+    internal static bool Interprets(string source, string table) =>
+        Readers.TryGetValue(source, out var registered) && registered.Reads.Contains(table);
+
     private static void Scan(DeviceDays days)
     {
         foreach (var (source, streams) in days.Facts.Sources)

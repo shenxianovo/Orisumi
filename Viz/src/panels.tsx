@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router"
 import { scaleLinear } from "d3-scale"
 import { cellOf } from "./calendar"
 import {
@@ -182,6 +183,7 @@ export function DayDetail({
         <h3 className="mr-auto font-medium">{date} {weekdayName(date)}</h3>
         <button type="button" className={nav} disabled={!step(-1)} onClick={step(-1)}>← 前一天</button>
         <button type="button" className={nav} disabled={!step(1)} onClick={step(1)}>后一天 →</button>
+        <Link to="/raw" search={{ view: "fields", where: [], day: date }} className={nav}>原始数据</Link>
         <button type="button" className={nav} onClick={() => onSelect(null)}>收起</button>
       </div>
       {list.length === 0 && <p className="text-sm text-stone-500">所选设备这天没有任何记录。</p>}

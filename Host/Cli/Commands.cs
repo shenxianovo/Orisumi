@@ -39,6 +39,7 @@ internal static partial class Commands
         root.Add(EventsCommand.Create(store, output));
         root.Add(SaidCommand.Create(store, output));
         root.Add(ShowCommand.Create(store, output));
+        root.Add(RawCommand.Create(store, output));
 
         root.Add(RulesCommand.Create(store, output));
 

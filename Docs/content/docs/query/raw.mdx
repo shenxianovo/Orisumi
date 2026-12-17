@@ -1,0 +1,67 @@
+---
+title: 原始表
+description: orisumi raw 按分段的自描述读任意一张表：有哪些字段、填了多少、都是什么值，以及折叠后的状态。
+---
+
+```sh
+orisumi raw tables
+orisumi raw values <来源>.<表> [--field <字段>]… [--limit N] [条件]
+orisumi raw rows <来源>.<表> [--limit N] [--after <cursor>] [条件]
+orisumi raw state <来源>.<表> [--key <对象>] [--device <设备键>] [--from T] [--to T] [--time-zone <IANA 时区>]
+```
+
+只按 `_kinds`、`_fields` 读，不认识具体来源：不去重、不套规则。`values` 把各条流的行加在一起数，`state` 每条流各自折叠。查采集写得对不对、一个字段能不能用时用它；想知道人做了什么，用 [`day`](./day.mdx)、[`events`](./events.mdx)。只读采集事实，规则用 [`orisumi rules`](./index.mdx#规则)。
+
+输出都是 JSON Lines，时间是 UTC 毫秒。
+
+## 条件
+
+`values` 和 `rows` 接受同样的条件，同时成立：
+
+| 选项 | 含义 |
+| --- | --- |
+| `--where 字段=值` | 等于；`字段=` 是明确为空 |
+| `--where 字段~子串` | 包含，不区分 ASCII 大小写 |
+| `--where 字段:状态` | `value` 有值且不为空，`unknown` 读不到，`cleared` 明确清空，`null` 没提到（不含 `gone` 行） |
+| `--device <设备键>` | 只读一台[设备](./index.mdx#设备) |
+| `--from` / `--to` | 按观测时间 `at` 截取，默认不限，写法见[时间范围](./index.mdx#时间范围)。`_coverage` 按 `start_at`，`_runs` 按 `started_at` |
+
+写下时还没有这个字段的旧分段，不符合这个字段的任何条件，也不计入它的 `rows`。
+
+值以 `-` 开头时写成 `--where=字段=值`。
+
+## `tables`
+
+一行一张表：声明、字段声明、`has_reader`（有没有[来源读取器](./index.mdx#来源读取器)登记读它；只当伴随事实输入的表不算），和 `parts`。`parts` 一项一个分段，`fields` 里每个字段是 `[有值, 其中为空, 读不到, 明确清空]` 的行数；这里没有的字段，在那个分段里不存在或者那个分段没有行。一个分段只属于一个月（同一个月可以有几段），所以逐月比较就能看出字段从哪个月开始填、哪个月开始读不到。
+
+声明取最新的分段。每段都有的 `channel`、`_coverage`、`_runs`、`_progress` 也列出，`shape` 是 `shared`。
+
+## `values`
+
+一行一个字段，各项都对应符合条件的行：
+
+| 字段 | 内容 |
+| --- | --- |
+| `rows`、`gone`、`filled`、`empty`、`unknown`、`cleared` | 行数；`filled` 含 `empty` |
+| `distinct`、`top` | 有几种值，最常见的几个和行数。超过 400 字的只给开头，另有 `length` |
+| `percentiles` | 数值的最小值和第 1 到 100 百分位，共 101 个 |
+| `lengths`、`sizes` | 同样的 101 个数：非空文本的字符数、BLOB 的字节数 |
+| `days` | `utc_ms` 字段每个当地日期的行数 |
+| `lag_ms` | `at` 减去这个字段，101 个百分位。接近 0 是当场采到，很大是事后补读，负数是写着比观测还晚的时间 |
+| `objects`、`keys` | 值是 JSON 对象的行数，和最常见的顶层键各出现在几行 |
+
+## `rows`
+
+按观测时间从新到旧，`_progress` 没有时间，按行号。`row` 只列非 `NULL` 的列；`cut` 是被截断的文本的原长，`raw_zstd` 只给字节数，完整内容用 `orisumi show <ref>`；`_runs` 和 `_progress` 的行没有 `ref`。把最后一行的 `cursor` 传给 `--after` 读下一页。
+
+## `state`
+
+只用于状态表。一行是一个对象的一个字段在一段时间里的值，按[时间段](./index.mdx#时间段)的规则折叠，区间截到查询范围（默认今天）。`at` 和 `ref` 是写下这个值的那一行。没有 `value` 时，`state` 说明是 `unknown` 还是 `cleared`。
+
+范围取一毫秒，就是整张表在那一刻的样子：
+
+```sh
+orisumi raw state browser.tab --from 2026-12-16T22:00:00+09:00 --to 2026-12-16T22:00:00.001+09:00
+```
+
+来源读取器另外做的修正不在这里，例如浏览器用快照确认标签页还在。

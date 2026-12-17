@@ -9,9 +9,15 @@ const commands: Record<string, readonly string[]> = {
   events: ["from", "to", "time-zone", "source", "kind", "match"],
   said: ["from", "to", "time-zone", "replies", "around", "context"],
   show: ["ref"],
+  "raw/tables": [],
+  "raw/values": ["table", "device", "where", "from", "to", "time-zone"],
+  "raw/rows": ["table", "device", "where", "from", "to", "time-zone", "limit", "after"],
+  "raw/state": ["table", "device", "key", "from", "to", "time-zone"],
 }
 
 const flags = new Set(["replies"])
+// Matched in full: an argument that starts with "-" or "@" would reach the CLI as an option or a response file.
+const positional: Record<string, RegExp> = { ref: /^[a-z0-9_-]+\/[0-9a-f]{32}\/\d+$/, table: /^[a-z0-9][a-z0-9_-]*\.\w+$/ }
 
 // ORISUMI_BIN is the CLI (default: orisumi on PATH); a .dll runs through dotnet. ORISUMI_STORE picks another store.
 function program(): [string, string[]] {
@@ -58,14 +64,18 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     cache.clear()
     return send(200, "{}")
   }
-  const allowed = commands[name]
+  const allowed = Object.hasOwn(commands, name) ? commands[name] : undefined
   if (!allowed || req.method !== "GET") return send(404, JSON.stringify({ error: "没有这个读取命令" }))
-  const args = [name]
+  const args = name.split("/")
   for (const [key, value] of url.searchParams) {
     if (!allowed.includes(key)) return send(400, JSON.stringify({ error: `不支持的参数 ${key}` }))
-    if (key === "ref") args.push(value)
+    const pattern = Object.hasOwn(positional, key) ? positional[key] : undefined
+    if (pattern && !pattern.test(value)) return send(400, JSON.stringify({ error: `${key} 的写法不对` }))
+    if (pattern) args.push(value)
     else if (flags.has(key)) args.push(`--${key}`)
-    else args.push(`--${key}`, value)
+    // One token, so a value that starts with "-" stays a value. The parser takes an empty one only as its own token.
+    else if (value) args.push(`--${key}=${value}`)
+    else args.push(`--${key}`, "")
   }
   try {
     send(200, await run(args), name === "overview" && !url.searchParams.has("from") ? "application/json" : "application/x-ndjson")

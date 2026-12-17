@@ -2,35 +2,24 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { getRouteApi } from "@tanstack/react-router"
 import { createAgent, registerTools } from "@ui-sdk/react/agent"
 import { useEffect, useMemo, useRef, useState } from "react"
+import { lines, read, zone } from "./api"
 import { ActivityCalendar } from "./calendar"
 import { Choice, Flag, Pressable } from "./components/ui/controls"
 import {
-  addDays, cells, dateRange, devicesOf, formatValue, held, metrics, startOf, today,
+  addDays, cells, dateRange, devicesOf, formatValue, held, isDate, metrics, startOf, today,
   type Inventory, type Metric, type OverviewRow,
 } from "./data"
 import { pick, tallyEvents } from "./events"
 import { AppRanking, HourGrid, SiteRanking, StateShare } from "./habits"
+import { Header } from "./header"
 import { CoverageBand, DayDetail, Stats, Trend } from "./panels"
 
 // Agents read the page's controls and calendar through the bridge; the browser's own agent gets tools when it offers WebMCP.
 const agent = createAgent()
 if ("modelContext" in document) registerTools(agent, { allow: () => true })
 
-async function read(url: string): Promise<string> {
-  const res = await fetch(url)
-  const text = await res.text()
-  if (!res.ok) throw new Error(JSON.parse(text).error)
-  return text
-}
-
 // What the URL keeps, so a view can be bookmarked or opened directly. Anything malformed falls back to the default.
 export type View = { range: string; metric: Metric; day?: string }
-
-// A real calendar date: Date.parse rolls "2026-02-30" over to March 2.
-function isDate(value: string) {
-  const time = Date.parse(`${value}T00:00:00Z`)
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(time) && new Date(time).toISOString().startsWith(value)
-}
 
 export function viewOf(search: Record<string, unknown>): View {
   const { metric, day } = search
@@ -45,9 +34,6 @@ export function viewOf(search: Record<string, unknown>): View {
     day: typeof day === "string" && isDate(day) && day >= from && day <= to ? day : undefined,
   }
 }
-
-// Ask the CLI in the page's own time zone, so dates and hours mean the same on both sides.
-const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 const route = getRouteApi("/")
 
@@ -74,7 +60,7 @@ export function App() {
   const inventoryQuery = useQuery({ queryKey: ["overview"], queryFn: async () => JSON.parse(await read(`/api/overview?time-zone=${zone}`)) as Inventory })
   const rowsQuery = useQuery({
     queryKey: ["overview", from, to],
-    queryFn: async () => (await read(`/api/overview?from=${from}&to=${to}&time-zone=${zone}`)).split("\n").filter(Boolean).map((l) => JSON.parse(l) as OverviewRow),
+    queryFn: async () => lines<OverviewRow>(await read(`/api/overview?from=${from}&to=${to}&time-zone=${zone}`)),
     placeholderData: keepPreviousData,
   })
   const tallyQuery = useQuery({
@@ -122,15 +108,12 @@ export function App() {
 
   return (
     <main className="mx-auto max-w-5xl space-y-6 p-6 text-stone-900">
-      <header className="flex flex-wrap items-center gap-3">
-        <h1 className="text-xl font-semibold">Orisumi</h1>
-        <span className="mr-auto text-sm text-stone-500">
-          {from} 至 {to}（{dateRange(from, to).length} 天）{loading && " · 读取中…"}
-        </span>
+      <Header current="read" onRefresh={refresh} controls={
         <Choice label="时间范围" value={range} onChange={setRange}
           options={[{ value: "recent", label: "近 30 天" }, ...years.map((y) => ({ value: y, label: y }))]} />
-        <button type="button" onClick={refresh} className="rounded-md border border-stone-200 px-2.5 py-1 text-sm hover:border-stone-400">刷新</button>
-      </header>
+      }>
+        {from} 至 {to}（{dateRange(from, to).length} 天）{loading && " · 读取中…"}
+      </Header>
       {error && <p className="rounded bg-red-50 p-3 text-sm text-red-700">读取失败：{error}</p>}
       {rows && inventory && (
         <div className={stale ? "pointer-events-none opacity-50 transition-opacity" : loading ? "opacity-50 transition-opacity" : "transition-opacity"} inert={stale}>

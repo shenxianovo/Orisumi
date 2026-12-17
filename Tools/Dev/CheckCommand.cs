@@ -45,6 +45,7 @@ internal static class CheckCommand
                 FileCheck("Day"),
                 FileCheck("VRChatQuery"),
                 FileCheck("Said"),
+                FileCheck("Raw"),
                 FileCheck("Rules"),
                 FileCheck("Export"),
                 FileCheck("Sync"),
