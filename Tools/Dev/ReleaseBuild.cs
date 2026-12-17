@@ -4,52 +4,101 @@ namespace Orisumi.Dev;
 
 internal static class ReleaseBuild
 {
+    internal static async Task CheckAot(string checkout, string devRoot, string[] components, string rid, string dotnet,
+        TextWriter output, CancellationToken token)
+    {
+        var selected = Select(checkout, components, rid);
+        ReleaseManifest? installed;
+        try { installed = ReleaseManifest.ReadInstalled(DevInstance.Open(devRoot).Store); }
+        catch (FileNotFoundException) { installed = null; }
+
+        var projectReferences = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        var temporary = Directory.CreateTempSubdirectory("orisumi-aot-");
+        try
+        {
+            foreach (var component in selected)
+            {
+                var identity = await component.Identity(checkout, rid, dotnet, token, projectReferences);
+                if (component.Matches(installed, rid, identity))
+                {
+                    output.WriteLine($"SKIP {component.Name} (与开发实例一致)");
+                    continue;
+                }
+                foreach (var project in component.Projects(rid))
+                {
+                    var directory = Path.Combine(temporary.FullName, Path.GetFileNameWithoutExtension(project));
+                    await PublishAot(checkout, directory, component.Name, project, $"dev+{identity}", rid, dotnet, token);
+                }
+            }
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+    internal sealed record Inputs(Component[] Selected, Dictionary<string, string> Identities,
+        Dictionary<string, string[]> ProjectReferences);
+
+    internal static async Task<Inputs> ReadInputs(string checkout, string[] components, string rid, string dotnet, CancellationToken token)
+    {
+        var selected = Select(checkout, components.Length == 0 ? [] : ["host", .. components], rid);
+        var identities = new Dictionary<string, string>(StringComparer.Ordinal);
+        var projectReferences = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        foreach (var item in selected)
+            identities.Add(item.Name, await item.Identity(checkout, rid, dotnet, token, projectReferences));
+        return new(selected, identities, projectReferences);
+    }
+
     // Skips components with an installed identity match and writes a release directory only when there is work.
     internal static async Task<ReleaseManifest> Build(string checkout, string destination, string instance, string? version,
         string[] components, string rid, string dotnet, CancellationToken token, IHostBuilder host, ReleaseManifest? installed = null,
-        Action<IReadOnlyDictionary<string, string>>? verifyInputs = null)
+        Inputs? inputs = null)
     {
-        var selected = Select(checkout, components, rid);
         var source = await Source(checkout, token);
         var manifest = new ReleaseManifest(version, instance, rid, source,
             new Dictionary<string, ReleaseComponent>(StringComparer.Ordinal));
-        var identities = new Dictionary<string, string>(StringComparer.Ordinal);
-        var projectReferences = new Dictionary<string, string[]>(StringComparer.Ordinal);
-        foreach (var (component, project) in selected) identities.Add(component, await Identity(component, project));
-        verifyInputs?.Invoke(identities);
-        foreach (var (component, project) in selected)
+        var (selected, identities, projectReferences) = inputs ?? await ReadInputs(checkout, components, rid, dotnet, token);
+        foreach (var item in selected)
         {
+            var (component, project) = item;
             var directory = ReleaseManifest.ComponentDirectory(destination, component);
             var identity = identities[component];
-            if (installed?.Platform == rid && installed.Components.GetValueOrDefault(component)?.Identity == identity) continue;
+            if (item.Matches(installed, rid, identity)) continue;
             var informationalVersion = $"{version ?? "dev"}+{identity}";
             await Publish(checkout, directory, component, project, instance, informationalVersion,
                 rid, dotnet, host, token);
             manifest.Components.Add(component, new(identity, informationalVersion, ReleaseManifest.HashFiles(directory)));
         }
         // A file saved during the build would put the earlier identity on what was built from the newer content.
-        foreach (var (component, project) in selected)
-            if (await Identity(component, project) != identities[component])
-                throw new InvalidDataException($"{component}: 构建期间源码有改动，请重新运行。");
+        foreach (var item in selected)
+            if (await item.Identity(checkout, rid, dotnet, token, projectReferences) != identities[item.Name])
+                throw new InvalidDataException($"{item.Name}: 构建期间源码有改动，请重新运行。");
         if (manifest.Components.Count > 0) manifest.Write(Path.Combine(destination, ReleaseManifest.FileName));
         return manifest;
-
-        Task<string> Identity(string component, string project) => component == "host"
-            ? ComponentIdentity.Read(checkout, "Host", Repository.HostProjects(rid), rid, dotnet, token, projectReferences)
-            : ComponentIdentity.Read(checkout, Path.GetDirectoryName(project)!, [project], rid, dotnet, token, projectReferences);
     }
 
-    private static (string Component, string Project)[] Select(string checkout, string[] components, string rid)
+    internal sealed record Component(string Name, string Project)
     {
-        (string Component, string Project)[] all =
+        internal string[] Projects(string rid) => Name == "host" ? Repository.HostProjects(rid) : [Project];
+
+        internal Task<string> Identity(string checkout, string rid, string dotnet, CancellationToken token,
+            Dictionary<string, string[]> projectReferences) =>
+            ComponentIdentity.Read(checkout, Name == "host" ? "Host" : Path.GetDirectoryName(Project)!,
+                Projects(rid), rid, dotnet, token, projectReferences);
+
+        internal bool Matches(ReleaseManifest? installed, string rid, string identity) =>
+            installed?.Platform == rid && installed.Components.GetValueOrDefault(Name)?.Identity == identity;
+    }
+
+    private static Component[] Select(string checkout, string[] components, string rid)
+    {
+        Component[] all =
         [
-            ("host", Repository.CliProject),
-            .. Repository.CollectorProjects(checkout, rid),
+            new("host", Repository.CliProject),
+            .. Repository.CollectorProjects(checkout, rid).Select(item => new Component(item.Component, item.Project)),
         ];
         if (components.Length == 0) return all;
         foreach (var component in components)
-            if (!all.Any(item => item.Component == component)) throw new ArgumentException($"未知的部署组件：{component}");
-        return all.Where(item => item.Component == "host" || components.Contains(item.Component)).ToArray();
+            if (!all.Any(item => item.Name == component)) throw new ArgumentException($"未知的部署组件：{component}");
+        return all.Where(item => components.Contains(item.Name)).ToArray();
     }
 
     private static async Task Publish(string checkout, string directory, string component, string project, string instance,

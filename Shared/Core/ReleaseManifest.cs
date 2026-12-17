@@ -40,10 +40,12 @@ internal sealed record ReleaseManifest(
         other is not null && Platform == other.Platform && Components.Count == other.Components.Count &&
         Components.All(item => other.Components.GetValueOrDefault(item.Key)?.Identity == item.Value.Identity);
 
-    internal void VerifyFor(Instance instance, string rid)
+    internal void VerifyFor(Instance instance, string rid) => VerifyFor(instance.Name, rid);
+
+    internal void VerifyFor(string instanceName, string rid)
     {
         if (Platform != rid) throw new InvalidDataException($"不支持的发布平台：{Platform}");
-        if (Instance != instance.Name) throw new InvalidDataException($"发布实例为 {Instance}，目标实例为 {instance.Name}。");
+        if (Instance != instanceName) throw new InvalidDataException($"发布实例为 {Instance}，目标实例为 {instanceName}。");
         if (Version is { Length: 0 } || Source is null || !IsTreeId(Source.Commit) ||
             Source.Checkout is null || !Path.IsPathFullyQualified(Source.Checkout) ||
             Source.Branch is { Length: 0 } || Components is not { Count: > 0 })

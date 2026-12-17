@@ -2,6 +2,8 @@
 #:property PublishAot=false
 
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 var directory = AppContext.BaseDirectory;
@@ -10,12 +12,28 @@ var remote = Path.Combine(directory, "remote");
 switch (name, args)
 {
     case ("publish-fixture", ["msbuild", ..]):
-        using (var msbuild = Process.Start(new ProcessStartInfo(File.ReadAllText(Path.Combine(directory, "dotnet-path")), args)
-            { UseShellExecute = false })!)
+        // Only the temporary checkout's project files define references and versions in this fixture.
+        var request = new StringBuilder(Environment.CurrentDirectory).Append('\0').AppendJoin('\0', args);
+        foreach (var file in new DirectoryInfo(Environment.CurrentDirectory).EnumerateFiles("*", SearchOption.AllDirectories)
+            .Where(file => file.Extension == ".csproj" || file.Name.StartsWith("Directory.Build.", StringComparison.Ordinal))
+            .OrderBy(file => file.FullName, StringComparer.Ordinal))
         {
-            await msbuild.WaitForExitAsync();
-            return msbuild.ExitCode;
+            // These files are tiny. Include their contents to catch same-size edits on coarse clocks.
+            request.Append('\0').Append(file.FullName).Append('\0').Append(file.Length).Append('\0')
+                .Append(file.LastWriteTimeUtc.Ticks).Append('\0').Append(File.ReadAllText(file.FullName));
         }
+        var key = SHA256.HashData(Encoding.UTF8.GetBytes(request.ToString()));
+        var cache = Path.Combine(directory, "msbuild-" + Convert.ToHexString(key));
+        if (File.Exists(cache))
+        {
+            Console.Write(File.ReadAllText(cache));
+            return 0;
+        }
+        var msbuild = await Process.RunAndCaptureTextAsync(File.ReadAllText(Path.Combine(directory, "dotnet-path")), args, default);
+        Console.Write(msbuild.StandardOutput);
+        Console.Error.Write(msbuild.StandardError);
+        if (msbuild.ExitStatus.ExitCode == 0) File.WriteAllText(cache, msbuild.StandardOutput);
+        return msbuild.ExitStatus.ExitCode;
     case ("publish-fixture", ["publish", var project, "-c", "Release", "-r", var rid, "-p:PublishAot=true",
         var informational, "-p:IncludeSourceRevisionInInformationalVersion=false", "-p:TreatWarningsAsErrors=true", "-warnaserror", "-tl:off", "-o", var target]):
         var component = Path.GetFileNameWithoutExtension(project).Split('.')[^1].ToLowerInvariant();
@@ -41,32 +59,39 @@ switch (name, args)
         Directory.CreateDirectory(output);
         File.WriteAllText(Path.Combine(output, "worker.js"), "extension\n");
         return 0;
-    case ("gh", ["release", "download", var tag, "--pattern", var asset, "--dir", var download]):
-        Event("download " + tag);
-        File.Copy(Path.Combine(remote, tag, asset), Path.Combine(download, asset));
-        return 0;
-    case ("gh", ["release", "view", var tag, "--json", "assets", "--jq", ".assets[].name"]):
+    case ("gh", ["release", "view", var tag, "--json", "assets"]):
         Event("assets " + tag);
-        foreach (var file in Directory.GetFiles(Path.Combine(remote, tag)))
-            if (Path.GetFileName(file) != "notes") Console.WriteLine(Path.GetFileName(file));
+        var path = Path.Combine(remote, tag);
+        if (!Directory.Exists(path)) return 1;
+        var assets = Directory.EnumerateFiles(path).Where(file => Path.GetFileName(file) != "notes").Select(file =>
+        {
+            using var stream = File.OpenRead(file);
+            return new { name = Path.GetFileName(file), digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(stream)) };
+        });
+        Console.WriteLine(JsonSerializer.Serialize(new { assets }));
         return 0;
-    case ("gh", ["release", "view", var tag, "--json", "body", "--jq", ".body"]):
-        Console.WriteLine(File.ReadAllText(Path.Combine(remote, tag, "notes")));
-        return 0;
-    case ("gh", ["release", "upload", var tag, var package, var manifest]):
-        Event("upload " + tag);
-        foreach (var file in new[] { package, manifest }) File.Copy(file, Path.Combine(remote, tag, Path.GetFileName(file)));
-        return 0;
-    case ("gh", ["release", "edit", var tag, "--notes", var notes]):
-        Event("edit " + tag);
-        File.WriteAllText(Path.Combine(remote, tag, "notes"), notes);
-        return 0;
-    case ("gh", ["release", "create", var tag, "--target", var commit, "--title", var title, "--notes", var notes,
-        var package, var manifest]) when tag == title && commit == File.ReadAllText(Path.Combine(remote, "head")):
+    case ("gh", ["release", "create", var tag, "--target", var commit, "--title", var title, "--notes", var notes])
+        when tag == title && commit == File.ReadAllText(Path.Combine(remote, "head")):
         Event("create " + tag);
+        if (Directory.Exists(Path.Combine(remote, tag))) return 1;
+        var push = await Process.RunAndCaptureTextAsync("git", ["push", "origin", $"{commit}:refs/tags/{tag}"], default);
+        if (push.ExitStatus.ExitCode != 0) return push.ExitStatus.ExitCode;
         var release = Directory.CreateDirectory(Path.Combine(remote, tag)).FullName;
-        foreach (var file in new[] { package, manifest }) File.Copy(file, Path.Combine(release, Path.GetFileName(file)));
         File.WriteAllText(Path.Combine(release, "notes"), notes);
+        return File.Exists(Path.Combine(remote, "race-create")) ? 1 : 0;
+    case ("gh", ["release", "upload", var tag, var file, .. var options]) when options is [] or ["--clobber"]:
+        var filename = Path.GetFileName(file);
+        var clobber = options.Length != 0;
+        Event($"upload {tag} {filename}" + (clobber ? " --clobber" : ""));
+        var failure = Path.Combine(remote, "fail-upload");
+        if (File.Exists(failure) && File.ReadAllText(failure) == filename)
+        {
+            File.Delete(failure);
+            return 17;
+        }
+        var destination = Path.Combine(remote, tag, filename);
+        if (!clobber && File.Exists(destination)) return 1;
+        File.Copy(file, destination, overwrite: clobber);
         return 0;
     case (_, ["describe"]):
         Console.Write(File.ReadAllText(Path.Combine(directory, "describe.json")));

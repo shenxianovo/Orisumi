@@ -2,106 +2,153 @@ using System.CommandLine;
 using System.ComponentModel;
 using System.Diagnostics;
 using Orisumi.Core;
+using Step = (string Executable, string[] Arguments);
 
 namespace Orisumi.Dev;
 
 internal static class CheckCommand
 {
+    internal sealed record Check(string Name, Func<string, string, CancellationToken, Task<Step[]>> Steps, bool RequiresBuild = false)
+    {
+        internal Check(string name, Step[] steps, bool requiresBuild = false) : this(name, (_, _, _) => Task.FromResult(steps), requiresBuild) { }
+    }
+
     internal static Command Create()
     {
-        var check = new Command("check", "运行全部开发验证。");
-        check.SetAction((_, token) => Run(Repository.Require(), Console.Out, token));
+        var dev = typeof(CheckCommand).Assembly.Location;
+        Check[] checks =
+        [
+            new("Build", (checkout, _, _) => Task.FromResult<Step[]>([.. DevPlatform.BuildTargets(checkout)
+                .Select(project => Dotnet("build", project, "-warnaserror"))])),
+            .. !OperatingSystem.IsWindows() ? new[] { new Check("Windows compile", WindowsCompile) } : [],
+            FileCheck("Platform"),
+            FileCheck("WindowsPath"),
+            FileCheck("CaptureStartup", requiresBuild: true),
+            FileCheck("CaptureStatus"),
+            FileCheck("Schema", requiresBuild: true),
+            FileCheck("Segment"),
+            FileCheck("CaptureIntegration"),
+            FileCheck("BrowserIntegration"),
+            FileCheck("CaptureCoverage"),
+            FileCheck("CaptureDrift"),
+            FileCheck("Day"),
+            FileCheck("VRChatQuery"),
+            FileCheck("Said"),
+            FileCheck("Raw"),
+            FileCheck("Rules"),
+            FileCheck("Export"),
+            FileCheck("Sync"),
+            FileCheck("AntigravityIncremental"),
+            FileCheck("ClaudeIncremental"),
+            FileCheck("CodexIncremental"),
+            FileCheck("VRChatIncremental"),
+            FileCheck("Instance"),
+            FileCheck("OnCommand"),
+            .. DevPlatform.NativeChecks(),
+            new("AOT", [Dotnet(dev, "dev", "aot")]),
+            new("SourceLauncher", SourceLauncherSteps),
+            new("Browser extension", [("npm", ["--prefix", DevCommand.ExtensionDirectory, "ci"]),
+                ("npm", ["--prefix", DevCommand.ExtensionDirectory, "test"])]),
+            FileCheck("Loc", dev),
+        ];
+        var available = string.Join(", ", checks.Select(item => item.Name));
+        var names = new Argument<string[]>("name")
+        {
+            Arity = ArgumentArity.ZeroOrMore,
+            Description = $"可用检查项：{available}",
+        };
+        var check = new Command("check", "按名称运行开发验证，默认运行全部检查。") { names };
+        check.SetAction((result, token) =>
+        {
+            var selected = Select(checks, result.GetRequiredValue(names));
+            return Run(Repository.Require(), selected, Console.Out, token);
+        });
         return check;
     }
 
-    private static async Task<int> Run(string checkout, TextWriter output, CancellationToken token)
+    internal static Check[] Select(Check[] checks, IEnumerable<string> requestedNames)
     {
+        var available = string.Join(", ", checks.Select(item => item.Name));
+        var requested = requestedNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var unknown = requested.Except(checks.Select(item => item.Name), requested.Comparer).ToArray();
+        if (unknown.Length > 0)
+            throw new ArgumentException($"未知检查项：{string.Join(", ", unknown)}。可用检查项：{available}");
+        if (requested.Count == 0) return checks;
+        var needsBuild = checks.Any(item => item.RequiresBuild && requested.Contains(item.Name));
+        return checks.Where(item => requested.Contains(item.Name) || needsBuild && item.Name == "Build").ToArray();
+    }
+
+    private static Task<Step[]> WindowsCompile(string checkout, string temporary, CancellationToken token)
+    {
+        const string windows = "win-x64";
+        // WinUI's XAML compiler runs only on Windows.
+        return Task.FromResult<Step[]>([.. Repository.ManagedProjects(checkout, windows)
+            .Where(project => project != Repository.WindowProject).Select(project =>
+                Dotnet("build", project, "-c", "Release", "-r", windows, "-p:PublishAot=false", "-warnaserror", "-tl:off"))]);
+    }
+
+    private static async Task<Step[]> SourceLauncherSteps(string checkout, string temporary, CancellationToken token)
+    {
+        var packages = Path.Combine(temporary, "packages");
+        var tools = Path.Combine(temporary, "tools");
+        var launcher = Path.Combine(tools, OperatingSystem.IsWindows() ? "orisumi-dev.exe" : "orisumi-dev");
+        var host = (await Repository.Query(RunProcess.Dotnet, checkout, token,
+            ["msbuild", Repository.CliProject, "-nologo", "-p:Configuration=Debug", "-getProperty:TargetPath"])).Trim();
+        return [Dotnet("pack", Repository.DevProject, "-c", "Release", "-o", packages),
+            Dotnet("tool", "install", "Orisumi.Dev", "--tool-path", tools, "--source", packages),
+            RunFile("SourceLauncher", launcher, Path.GetDirectoryName(host)!)];
+    }
+
+    private static async Task<int> Run(string checkout, Check[] checks, TextWriter output, CancellationToken token)
+    {
+        var total = Stopwatch.StartNew();
         var temporary = Directory.CreateTempSubdirectory("orisumi-check-");
+        var failed = new List<string>();
         try
         {
-            var dev = await TargetPath(Repository.DevProject);
-            var host = await TargetPath(Repository.CliProject);
-            var packages = Path.Combine(temporary.FullName, "packages");
-            var tools = Path.Combine(temporary.FullName, "tools");
-            var launcher = Path.Combine(tools, OperatingSystem.IsWindows() ? "orisumi-dev.exe" : "orisumi-dev");
-            const string windows = "win-x64";
-            (string Name, (string Executable, string[] Arguments)[] Steps)[] checks =
-            [
-                ("Build", [.. DevPlatform.BuildTargets(checkout).Select(project => Dotnet("build", project, "-warnaserror"))]),
-                // WinUI's XAML compiler runs only on Windows, where Build already compiles the window.
-                ("Windows compile", [.. Repository.ManagedProjects(checkout, windows)
-                    .Where(project => OperatingSystem.IsWindows() || project != Repository.WindowProject).Select(project =>
-                    Dotnet("build", project, "-c", "Release", "-r", windows, "-p:PublishAot=false", "-warnaserror", "-tl:off"))]),
-                FileCheck("Platform"),
-                FileCheck("WindowsPath"),
-                FileCheck("CaptureStartup"),
-                FileCheck("CaptureStatus"),
-                FileCheck("Schema"),
-                FileCheck("Segment"),
-                FileCheck("CaptureIntegration"),
-                FileCheck("BrowserIntegration"),
-                FileCheck("CaptureCoverage"),
-                FileCheck("CaptureDrift"),
-                FileCheck("Day"),
-                FileCheck("VRChatQuery"),
-                FileCheck("Said"),
-                FileCheck("Raw"),
-                FileCheck("Rules"),
-                FileCheck("Export"),
-                FileCheck("Sync"),
-                FileCheck("AntigravityIncremental"),
-                FileCheck("ClaudeIncremental"),
-                FileCheck("CodexIncremental"),
-                FileCheck("VRChatIncremental"),
-                FileCheck("Instance"),
-                .. DevPlatform.NativeChecks(),
-                ("SourceLauncher", [Dotnet("pack", Repository.DevProject, "-c", "Release", "-o", packages),
-                    Dotnet("tool", "install", "Orisumi.Dev", "--tool-path", tools, "--source", packages),
-                    RunFile("SourceLauncher", launcher, Path.GetDirectoryName(host)!)]),
-                ("Browser extension", [("npm", ["--prefix", DevCommand.ExtensionDirectory, "ci"]),
-                    ("npm", ["--prefix", DevCommand.ExtensionDirectory, "test"])]),
-                FileCheck("Loc", dev),
-            ];
-
-            async Task<string> TargetPath(string project) => (await Repository.Query(RunProcess.Dotnet, checkout, token,
-                ["msbuild", project, "-nologo", "-p:Configuration=Debug", "-getProperty:TargetPath"])).Trim();
-
-            var failed = false;
-            foreach (var (name, steps) in checks)
+            foreach (var (name, steps, _) in checks)
             {
                 var elapsed = Stopwatch.StartNew();
                 using var log = new StringWriter();
                 var capture = TextWriter.Synchronized(log);
                 var passed = true;
-                foreach (var (executable, arguments) in steps)
+                try
                 {
-                    try
+                    foreach (var (executable, arguments) in await steps(checkout, temporary.FullName, token))
                     {
                         var command = Development.Command(executable, arguments);
                         if (await RunProcess.Run(command.Executable, command.Arguments, capture, token, directory: checkout, errors: capture) == 0)
                             continue;
+                        token.ThrowIfCancellationRequested();
+                        passed = false;
+                        break;
                     }
-                    catch (Exception error) when (error is Win32Exception or FileNotFoundException) { capture.WriteLine(error.Message); }
-                    token.ThrowIfCancellationRequested();
+                }
+                catch (Exception error) when (error is Win32Exception or IOException)
+                {
+                    capture.WriteLine(error.Message);
                     passed = false;
-                    break;
                 }
                 output.WriteLine(FormattableString.Invariant($"{(passed ? "PASS" : "FAIL")} {name} ({elapsed.Elapsed.TotalSeconds:F2}s)"));
                 if (passed) continue;
-                failed = true;
+                failed.Add(name);
                 output.WriteLine(log.ToString().TrimEnd());
             }
-            return failed ? 1 : 0;
         }
         finally { temporary.Delete(recursive: true); }
+        var failures = failed.Count == 0 ? "" : $", failed: {string.Join(", ", failed)}";
+        output.WriteLine(FormattableString.Invariant($"{checks.Length - failed.Count}/{checks.Length} passed{failures} ({total.Elapsed.TotalSeconds:F2}s)"));
+        return failed.Count == 0 ? 0 : 1;
     }
 
-    internal static (string, string[]) Dotnet(params string[] arguments) => (RunProcess.Dotnet, arguments);
+    private static Step Dotnet(params string[] arguments) => (RunProcess.Dotnet, arguments);
 
-    internal static (string Name, (string Executable, string[] Arguments)[] Steps) FileCheck(string name, params string[] arguments) =>
-        (name, [RunFile(name, arguments)]);
+    internal static Check FileCheck(string name, params string[] arguments) => FileCheck(name, false, arguments);
 
-    internal static (string, string[]) RunFile(string name, params string[] arguments) =>
+    internal static Check FileCheck(string name, bool requiresBuild, params string[] arguments) =>
+        new(name, [RunFile(name, arguments)], requiresBuild);
+
+    private static Step RunFile(string name, params string[] arguments) =>
         Dotnet(arguments.Length == 0 ? ["run", "--file", $"Tests/{name}Checks.cs"]
             : ["run", "--file", $"Tests/{name}Checks.cs", "--", .. arguments]);
 }

@@ -51,6 +51,6 @@ internal static class DevPlatform
         return null;
     }
 
-    internal static (string Name, (string Executable, string[] Arguments)[] Steps)[] NativeChecks() =>
-        [CheckCommand.FileCheck("WindowsSupervisor"), CheckCommand.FileCheck("WindowsObservation"), CheckCommand.FileCheck("WindowsApp")];
+    internal static CheckCommand.Check[] NativeChecks() =>
+        [CheckCommand.FileCheck("WindowsSupervisor", requiresBuild: true), CheckCommand.FileCheck("WindowsObservation"), CheckCommand.FileCheck("WindowsApp")];
 }

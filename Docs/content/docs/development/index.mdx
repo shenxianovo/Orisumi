@@ -11,7 +11,7 @@ description: 安装开发入口、命令一览、验证和行数统计。
 dotnet run --project Tools/Dev -- dev setup
 ```
 
-`dev setup` 先检查上述前置条件，缺了就报错，不代为安装；然后构建解决方案，安装文档站和扩展的依赖，最后安装全局工具 `orisumi-dev`。之后用 `orisumi-dev dev setup` 重跑。再运行 `orisumi-dev deploy` 装上开发实例，并按[签名与权限](./release.mdx#签名与权限)和[Chrome 扩展](./release.mdx#chrome-扩展)授权、加载扩展，各一次。
+`dev setup` 先检查上述前置条件，缺了就报错，不代为安装；然后构建解决方案，安装文档站、可视化页面和扩展的依赖，最后安装全局工具 `orisumi-dev`。之后用 `orisumi-dev dev setup` 重跑。再运行 `orisumi-dev deploy` 装上开发实例，并按[签名与权限](./release.mdx#签名与权限)和[Chrome 扩展](./release.mdx#chrome-扩展)授权、加载扩展，各一次。
 
 ## 两个入口
 
@@ -30,11 +30,14 @@ dotnet run --project Tools/Dev -- dev setup
 
 ```sh
 orisumi-dev check
+orisumi-dev check CaptureStatus Instance
 ```
 
-在检出里运行当前平台的验证，每项打印结果和耗时，失败时打印输出并以 1 退出。`Tools/Dev/CheckCommand.cs` 组合共用检查和平台检查，集成测试使用临时实例。构建警告视为错误。
+默认运行当前平台的全部检查。用 `orisumi-dev check --help` 查看可选名称，名称含空格时加引号。按定义顺序运行，逐项打印结果和耗时，最后汇总。检查失败时打印输出并以 1 退出，名称无效时整批不执行并以 2 退出。
 
-每项检查覆盖什么，见 `Tools/Dev/CheckCommand.cs` 和它调用的 `Tests/` 文件。
+`orisumi-dev dev aot` 可单独验证 NativeAOT 发布，例如 `orisumi-dev dev aot browser`。与开发实例标识一致的组件会跳过，其余只在临时目录发布托管项目，不签名、不打包应用或扩展、不安装。macOS 上的 Viz 和 Docs 检查直接使用本地依赖。
+
+集成测试使用临时实例，构建警告视为错误。每项检查覆盖什么，见 `Tools/Dev/CheckCommand.cs` 和它调用的 `Tests/` 文件。
 
 新增采集器的要求见[采集开发](../capture/index.mdx)。
 

@@ -14,24 +14,13 @@ internal static class ComponentIdentity
         foreach (var project in rootProjects)
             await AddProject(Path.GetFullPath(project, checkout));
 
-        var temporary = Directory.CreateTempSubdirectory("orisumi-index-");
-        try
-        {
-            var index = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = Path.Combine(temporary.FullName, "index") };
-            List<string> pathspecs =
-            [
-                .. inputs.Order(StringComparer.Ordinal).Select(input => ":(top,literal)" + input),
-                ":(top,exclude,glob)**/Tests/**",
-                ":(top,exclude,glob)**/test/**",
-                ":(top,exclude,glob)**/Platforms/" + (Platforms.Name(rid) == "macos" ? "Windows" : "MacOS") + "/**",
-            ];
-            await Git(index, ["add", "-A", "--", .. pathspecs]);
-            return (await Git(index, ["write-tree"])).Trim();
-        }
-        finally { temporary.Delete(recursive: true); }
-
-        Task<string> Git(IReadOnlyDictionary<string, string> index, string[] arguments) =>
-            Repository.Query("git", checkout, token, arguments, index);
+        return await Repository.WorkTree(checkout, token,
+        [
+            .. inputs.Order(StringComparer.Ordinal).Select(input => ":(top,literal)" + input),
+            ":(top,exclude,glob)**/Tests/**",
+            ":(top,exclude,glob)**/test/**",
+            ":(top,exclude,glob)**/Platforms/" + (Platforms.Name(rid) == "macos" ? "Windows" : "MacOS") + "/**",
+        ]);
 
         async Task AddProject(string path)
         {

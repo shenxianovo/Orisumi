@@ -32,13 +32,15 @@ internal static class DevPlatform
             missing.Add($"Xcode：安装后运行 sudo xcode-select -s /Applications/Xcode.app（当前 {developer?.Trim() ?? "未安装"}）。");
     }
 
-    internal static (string Name, (string Executable, string[] Arguments)[] Steps)[] NativeChecks() =>
+    internal static CheckCommand.Check[] NativeChecks() =>
     [
-        FileCheck("MacOSCaptureStartup"),
+        FileCheck("MacOSCaptureStartup", requiresBuild: true),
         FileCheck("MacOSCaptureStatus"),
         FileCheck("MacOSInstance"),
         FileCheck("MacOSObservation"),
         FileCheck("WindowsApp"),
-        ("macOS app", [("swift", ["test", "--package-path", MacHostBuilder.AppPackage])]),
+        new("macOS app", [("swift", ["test", "--package-path", MacHostBuilder.AppPackage])]),
+        new("Viz", [("npm", ["--prefix", DevCommand.VizDirectory, "run", "types:check"])]),
+        new("Docs", [("npm", ["--prefix", DevCommand.DocsDirectory, "run", "types:check"])]),
     ];
 }

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- `orisumi-dev release` 支持 macOS 和 Windows 并行发布，检出 `origin/main` 对应提交的 detached HEAD 也能发布。发布包和清单保留在 `bin/release/`，上传中断后重跑会复用校验通过的文件。构建机可在上传期间用 `orisumi update --from` 离线更新。发布说明只取对应版本的变更记录。
+- 新增 `orisumi-dev on`，同步当前工作树到另一台设备，核对 tree 后可在远端运行开发命令。
+- `orisumi-dev check` 支持按名称筛选，末尾汇总通过数、失败项和总耗时。新增 NativeAOT 发布验证（可用 `orisumi-dev dev aot` 单独运行），macOS 还会检查可视化页面和文档站的类型。
+
 ## [6.2.0] - 2026-12-17
 
 - Chrome 扩展新增 `https://*.bilibili.com/*` 页面访问权限（直播、登录、支付子域除外）。B站采集处在观察阶段：只记网页请求了哪些接口、参数名和响应结构，不记任何内容，用 `orisumi capture drift` 查看。

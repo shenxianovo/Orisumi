@@ -42,6 +42,27 @@ internal static class Repository
     internal static string Require() => Find(Environment.CurrentDirectory) ??
         throw new DirectoryNotFoundException("请在 Orisumi 仓库或其子目录中运行 orisumi-dev。");
 
+    internal static async Task<string> WorkTree(string checkout, CancellationToken token, string[]? pathspecs = null)
+    {
+        var temporary = Directory.CreateTempSubdirectory("orisumi-index-");
+        try
+        {
+            var path = Path.Combine(temporary.FullName, "index");
+            // A whole-checkout snapshot must retain tracked files that also match ignore rules.
+            // Component snapshots start empty so nothing outside their pathspecs enters the tree.
+            if (pathspecs is null)
+            {
+                var index = await Query("git", checkout, token, ["rev-parse", "--git-path", "index"]);
+                var source = Path.GetFullPath(index.TrimEnd(), checkout);
+                if (File.Exists(source)) File.Copy(source, path);
+            }
+            var environment = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = path };
+            await Query("git", checkout, token, ["add", "-A", "--", .. pathspecs ?? []], environment);
+            return (await Query("git", checkout, token, ["write-tree"], environment)).Trim();
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
     internal static async Task<string> Query(string executable, string directory, CancellationToken token, string[] arguments,
         IReadOnlyDictionary<string, string>? environment = null)
     {

@@ -1,6 +1,9 @@
 using System.CommandLine;
 using System.ComponentModel;
+using System.Formats.Tar;
 using System.Globalization;
+using System.IO.Compression;
+using System.Text.Json;
 using Orisumi.Core;
 
 namespace Orisumi.Dev;
@@ -10,11 +13,7 @@ internal static class ReleaseCommand
     internal static Command Create(string rid, IHostBuilder host)
     {
         var version = new Argument<string?>("version") { Arity = ArgumentArity.ZeroOrOne };
-        var store = new Option<string>("--dev-store")
-        {
-            Description = "开发实例的存储目录。",
-            DefaultValueFactory = _ => Instance.DevelopmentRoot(),
-        };
+        var store = DevInstance.StoreOption("--dev-store");
         var command = new Command("release", "构建并发布已在开发实例验证的版本。") { version, store };
         command.SetAction((result, token) => Run(Repository.Require(), result.GetValue(version), result.GetRequiredValue(store),
             rid, RunProcess.Dotnet, Console.Out, token, host));
@@ -25,7 +24,6 @@ internal static class ReleaseCommand
         CancellationToken token, IHostBuilder host)
     {
         var source = await ReleaseBuild.Source(checkout, token);
-        if (source.Branch != "main") throw new InvalidDataException("只能在 main 分支发布。");
         if (!source.Clean) throw new InvalidDataException("工作树有未提交的改动。");
         await Git("fetch", "origin", "--tags", "--prune");
         const string main = "refs/remotes/origin/main";
@@ -35,64 +33,127 @@ internal static class ReleaseCommand
         var entry = ReleaseChangelog.Resolve(ReleaseChangelog.Read(checkout), requested);
         var version = entry.Version;
         var tag = $"v{version}";
-        var tags = (await Git("tag", "--list")).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var versions = tags.Where(t => t.StartsWith("v6.", StringComparison.Ordinal))
-            .Select(ReleaseVersion.Parse).OfType<Version>().OrderDescending().ToArray();
-        var append = tags.Contains(tag, StringComparer.Ordinal);
-        if (append && (await Git("rev-parse", $"refs/tags/{tag}^{{commit}}")).Trim() != source.Commit)
+        var hasTag = (await Git("tag", "--list", tag)).Trim() == tag;
+        if (hasTag && !await TagMatches())
             throw new InvalidDataException(requested is null
                 ? $"{ReleaseChangelog.FileName} 顶部版本 {tag} 已指向更早的提交。请先在 {ReleaseChangelog.FileName} 中添加新版本节。"
                 : $"标签 {tag} 指向的提交与 HEAD 不同。");
-        if (append && await HasManifest(version))
-            throw new InvalidDataException($"发布 {tag} 已有 {rid} 的发布包。");
 
-        var temporary = Directory.CreateTempSubdirectory("orisumi-release-");
-        try
+        var inputs = await ReleaseBuild.ReadInputs(checkout, [], rid, dotnet, token);
+        var (dev, installed) = VerifyDev(inputs.Identities);
+        var local = Path.Combine(source.Checkout, "bin", "release");
+        var prefix = ReleaseVersion.AssetPrefix(version, rid);
+        var packageName = prefix + ".tar.gz";
+        var manifestName = prefix + ".json";
+        var package = Path.Combine(local, packageName);
+        var manifest = Path.Combine(local, manifestName);
+        var hash = LocalPackageHash(manifest, package, version, rid, source, installed);
+        if (hash is null)
         {
-            var directory = Directory.CreateDirectory(Path.Combine(temporary.FullName, "release")).FullName;
-            var release = await ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), [], rid, dotnet, token, host,
-                verifyInputs: identities => VerifyDev(identities));
-            if (release.Source != source || await ReleaseBuild.Source(checkout, token) != source)
-                throw new InvalidDataException("构建期间工作树或 HEAD 发生变化，请重新运行 release。");
-
-            var (dev, installed) = VerifyDev(release.Components.ToDictionary(pair => pair.Key, pair => pair.Value.Identity));
+            if (hasTag && (await ViewAssets())?.ContainsKey(manifestName) == true)
+                throw new InvalidDataException($"发布 {tag} 已有 {rid} 的清单，本地没有可复用的发布包。");
+            hash = await BuildPackage();
+        }
+        else
+        {
+            output.WriteLine($"Reusing local release: {package}");
             await WriteDevStatus(dev.Store, installed, output, token, host);
+        }
 
-            ReleaseManifest? previous = null;
-            foreach (var previousVersion in versions.Where(candidate => candidate < version))
+        var assets = await EnsureRelease();
+        await Upload(assets);
+
+        async Task<string> BuildPackage()
+        {
+            // Stage on the same volume so the package and then its completion marker can be renamed atomically.
+            var temporary = Directory.CreateDirectory(Path.Combine(local, Path.GetRandomFileName()));
+            try
             {
-                if (!await HasManifest(previousVersion)) continue;
-                var name = ReleaseVersion.AssetPrefix(previousVersion, rid) + ".json";
-                var download = Directory.CreateDirectory(Path.Combine(temporary.FullName, "previous")).FullName;
-                await Gh("release", "download", $"v{previousVersion}", "--pattern", name, "--dir", download);
-                previous = ReleaseManifest.Read(Path.Combine(download, name));
-                break;
+                var directory = temporary.CreateSubdirectory("release").FullName;
+                var release = await ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), [], rid, dotnet, token, host,
+                    inputs: inputs);
+                var archive = Path.Combine(temporary.FullName, packageName);
+                var json = Path.Combine(temporary.FullName, manifestName);
+                await Repository.Query("tar", checkout, token, ["-czf", archive, "-C", directory, "."],
+                    environment: new Dictionary<string, string> { ["COPYFILE_DISABLE"] = "1" });
+                var sha256 = ReleaseManifest.HashFile(archive);
+                (release with { Package = new(packageName, sha256) }).Write(json);
+
+                if (release.Source != source || await ReleaseBuild.Source(checkout, token) != source)
+                    throw new InvalidDataException("构建期间工作树或 HEAD 发生变化，请重新运行 release。");
+                var (current, verified) = VerifyDev(inputs.Identities);
+                await WriteDevStatus(current.Store, verified, output, token, host);
+
+                AtomicFile.Replace(archive, package);
+                AtomicFile.Replace(json, manifest);
+                foreach (var file in Directory.EnumerateFiles(local, "orisumi-*")
+                    .OrderByDescending(file => file.EndsWith(".json", StringComparison.Ordinal)))
+                {
+                    if (TryParseReleaseAssetVersion(Path.GetFileName(file)) is { } assetVersion && assetVersion != version)
+                        File.Delete(file);
+                }
+                return sha256;
             }
+            finally { temporary.Delete(recursive: true); }
+        }
 
-            var prefix = ReleaseVersion.AssetPrefix(version, rid);
-            var package = Path.Combine(temporary.FullName, prefix + ".tar.gz");
-            var manifest = Path.Combine(temporary.FullName, prefix + ".json");
-            await Repository.Query("tar", checkout, token, ["-czf", package, "-C", directory, "."],
-                environment: new Dictionary<string, string> { ["COPYFILE_DISABLE"] = "1" });
-            (release with { Package = new(Path.GetFileName(package), ReleaseManifest.HashFile(package)) }).Write(manifest);
-
-            var platformNotes = $"## {rid}\n\n" + string.Join('\n', release.Components.OrderBy(item => item.Key, StringComparer.Ordinal)
-                .Select(item => $"- {item.Key}: {(previous?.Components.GetValueOrDefault(item.Key)?.Identity == item.Value.Identity
-                    ? "unchanged" : "changed")} ({item.Value.Version})"));
-            if (append)
+        async Task<Dictionary<string, string?>> EnsureRelease()
+        {
+            if (hasTag && await ViewAssets() is { } existing) return existing;
+            try
             {
-                var body = (await Gh("release", "view", tag, "--json", "body", "--jq", ".body")).TrimEnd('\r', '\n');
-                var notes = body.Length > 0 ? body + "\n\n" + platformNotes : entry.Notes + "\n\n" + platformNotes;
-                output.Write(await Gh("release", "upload", tag, package, manifest));
-                output.Write(await Gh("release", "edit", tag, "--notes", notes));
+                output.Write(await Gh("release", "create", tag, "--target", source.Commit, "--title", tag, "--notes", entry.Notes));
+                await Git("fetch", "origin", "--tags", "--prune");
+                if (!await TagMatches())
+                    throw new InvalidDataException($"标签 {tag} 指向的提交与 HEAD 不同。");
+                return new(StringComparer.Ordinal);
             }
-            else
+            catch (IOException)
             {
-                var notes = entry.Notes + "\n\n" + platformNotes;
-                output.Write(await Gh("release", "create", tag, "--target", source.Commit, "--title", tag, "--notes", notes, package, manifest));
+                // Another platform may have created this release while we were building.
+                try
+                {
+                    await Git("fetch", "origin", "--tags", "--prune");
+                    if (await TagMatches() && await ViewAssets() is { } created) return created;
+                }
+                catch (Exception error) when (error is IOException or JsonException) { }
+                throw;
             }
         }
-        finally { temporary.Delete(recursive: true); }
+
+        async Task Upload(Dictionary<string, string?> assets)
+        {
+            var hasPackage = assets.TryGetValue(packageName, out var packageDigest);
+            var packageMatches = hasPackage && string.Equals(packageDigest, "sha256:" + hash, StringComparison.OrdinalIgnoreCase);
+            if (assets.TryGetValue(manifestName, out var digest))
+            {
+                if (!packageMatches || !string.Equals(digest, "sha256:" + ReleaseManifest.HashFile(manifest), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"发布 {tag} 已有 {rid} 的清单，远端清单或发布包与本地不一致。");
+                output.WriteLine($"Already published: {tag} {rid}");
+                return;
+            }
+            output.WriteLine(FormatUpdateCommand(version, local, rid));
+            output.Flush();
+            if (!packageMatches)
+            {
+                string[] uploadArgs = hasPackage
+                    ? ["release", "upload", tag, package, "--clobber"]
+                    : ["release", "upload", tag, package];
+                output.Write(await Gh(uploadArgs));
+            }
+            output.Write(await Gh("release", "upload", tag, manifest));
+        }
+
+        async Task<Dictionary<string, string?>?> ViewAssets()
+        {
+            string response;
+            try { response = await Gh("release", "view", tag, "--json", "assets"); }
+            catch (IOException) { return null; }
+            using var json = JsonDocument.Parse(response);
+            return json.RootElement.GetProperty("assets").EnumerateArray().ToDictionary(
+                asset => asset.GetProperty("name").GetString()!,
+                asset => asset.TryGetProperty("digest", out var digest) ? digest.GetString() : null, StringComparer.Ordinal);
+        }
 
         (Instance Dev, ReleaseManifest Installed) VerifyDev(IReadOnlyDictionary<string, string> identities)
         {
@@ -110,10 +171,78 @@ internal static class ReleaseCommand
 
         Task<string> Git(params string[] arguments) => Repository.Query("git", checkout, token, arguments);
         Task<string> Gh(params string[] arguments) => Repository.Query("gh", checkout, token, arguments);
-        async Task<bool> HasManifest(Version candidate) =>
-            (await Gh("release", "view", $"v{candidate}", "--json", "assets", "--jq", ".assets[].name"))
-                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
-                .Contains(ReleaseVersion.AssetPrefix(candidate, rid) + ".json", StringComparer.Ordinal);
+        async Task<bool> TagMatches() => (await Git("rev-parse", $"refs/tags/{tag}^{{commit}}")).Trim() == source.Commit;
+    }
+
+    internal static string FormatUpdateCommand(Version version, string directory, string rid)
+    {
+        var quoted = Platforms.Name(rid) == "windows"
+            ? "'" + directory.Replace("'", "''", StringComparison.Ordinal) + "'"
+            : "'" + directory.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+        return $"orisumi update {version} --from {quoted}";
+    }
+
+    private static Version? TryParseReleaseAssetVersion(string filename)
+    {
+        const string prefix = "orisumi-";
+        if (!filename.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        string rest;
+        if (filename.EndsWith(".tar.gz", StringComparison.Ordinal)) rest = filename[prefix.Length..^".tar.gz".Length];
+        else if (filename.EndsWith(".json", StringComparison.Ordinal)) rest = filename[prefix.Length..^".json".Length];
+        else return null;
+        var dash = rest.IndexOf('-');
+        if (dash <= 0) return null;
+        var version = ReleaseVersion.Parse(rest[..dash]);
+        var platform = rest[(dash + 1)..];
+        return version is not null && platform is "osx-arm64" or "win-x64" ? version : null;
+    }
+
+    private static string? LocalPackageHash(string manifest, string package, Version version, string rid, ReleaseSource source, ReleaseManifest installed)
+    {
+        if (!File.Exists(manifest) || !File.Exists(package)) return null;
+        ReleaseManifest release;
+        try
+        {
+            release = ReleaseManifest.Read(manifest);
+            release.VerifyFor("prod", rid);
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException) { return null; }
+
+        if (release.Version != version.ToString() || !release.Components.ContainsKey("host") ||
+            release.Source is not { Clean: true } || release.Source.Commit != source.Commit ||
+            !installed.HasSameComponents(release) ||
+            release.Package?.Name != Path.GetFileName(package)) return null;
+        var hash = ReleaseManifest.HashFile(package);
+        if (!hash.Equals(release.Package.Sha256, StringComparison.OrdinalIgnoreCase)) return null;
+        var packaged = ReadPackagedManifest(package);
+        if (packaged is null || !JsonElement.DeepEquals(
+                JsonSerializer.SerializeToElement(packaged, ReleaseJson.Default.ReleaseManifest),
+                JsonSerializer.SerializeToElement(release with { Package = null }, ReleaseJson.Default.ReleaseManifest)))
+            return null;
+        return hash;
+    }
+
+    private static ReleaseManifest? ReadPackagedManifest(string package)
+    {
+        try
+        {
+            using var file = File.OpenRead(package);
+            using var gzip = new GZipStream(file, CompressionMode.Decompress);
+            using var tar = new TarReader(gzip);
+            while (tar.GetNextEntry() is { } entry)
+            {
+                if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile)) continue;
+                var name = entry.Name.Replace('\\', '/');
+                if (name.StartsWith("./", StringComparison.Ordinal)) name = name[2..];
+                if (name != ReleaseManifest.FileName || entry.DataStream is null) continue;
+                return JsonSerializer.Deserialize(entry.DataStream, ReleaseJson.Default.ReleaseManifest);
+            }
+            return null;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException)
+        {
+            return null;
+        }
     }
 
     private static InvalidDataException DevMismatch(IEnumerable<string> components) =>

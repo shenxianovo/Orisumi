@@ -6,7 +6,7 @@ namespace Orisumi.Dev;
 
 internal static class DevInstance
 {
-    internal static Option<string> StoreOption() => new("--store")
+    internal static Option<string> StoreOption(string name = "--store") => new(name)
     {
         Description = "开发实例的存储目录。",
         DefaultValueFactory = _ => Instance.DevelopmentRoot(),

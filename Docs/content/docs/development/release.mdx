@@ -7,10 +7,12 @@ description: 生产和开发实例，开发部署、正式发布与更新，以�
 
 ```mermaid
 flowchart TD
-  W["工作树（main 或 worktree）"] -->|"orisumi-dev deploy"| D["开发实例（常驻，带 DEV 角标）"]
+  W["工作树"] -->|"orisumi-dev deploy"| D["开发实例（常驻，带 DEV 角标）"]
   D -->|"观察几小时到几天"| C["提交并推送"]
-  C -->|"orisumi-dev release"| R["tag + GitHub Release"]
-  R -->|"orisumi update（每台设备）"| P["生产实例"]
+  C -->|"orisumi-dev release"| L["本地 bin/release/"]
+  L -->|"建 Release，先传包再传清单"| R["GitHub Release"]
+  L -->|"orisumi update --from（构建机）"| P["生产实例"]
+  R -->|"orisumi update（其他设备）"| P
 ```
 
 生产只在 `update` 时改变；`orisumi-dev` 的任何命令都不写生产。
@@ -19,7 +21,7 @@ flowchart TD
 
 实例是带 `instance.json`（如 `{"name":"prod"}`）的存储目录，数据、运行状态和装好的程序都在里面，位置和结构见[存储](../overview/storage.mdx#目录)。生产叫 `prod`，命令 `orisumi`；开发叫 `dev`，命令 `orisumi-dev`，app 带 DEV 角标。两者的 bundle ID、LaunchAgent 标签和端口不同，由实例名算出，见 `Shared/Core/Instance.cs`。
 
-- 程序没给 `--store` 时，从自己所在目录往上找 `instance.json`，找不到就报错。不回落到生产目录，也不读环境变量：LaunchAgent 拉起的进程不继承环境变量。
+- 程序没给 `--store` 时，从自己所在目录往上找 `instance.json`，找不到就报错（`update` 例外，见[更新](#更新)）。不回落到生产目录，也不读环境变量：LaunchAgent 拉起的进程不继承环境变量。
 - 给了 `--store`，它却既没有 `instance.json` 也没有 `facts/`、`statements/`、`readings/`，就报错：拼错的路径否则会读成一段没有活动的数据。
 
 ## 平台
@@ -50,17 +52,18 @@ orisumi-dev deploy [组件…]
 
 ## 发布
 
-发布由仓库根目录的 `CHANGELOG.md` 驱动：日常改动记在 `## [Unreleased]`，发版时切成 `## [6.x.y] - YYYY-MM-DD`，提交推送到 `main`，再在各构建机器上运行：
+macOS 在本机签名，Windows 在本机编译 NativeAOT。两端可以并行发布同一个版本。在 Mac 上配置好 [Windows 远端](./windows.mdx#开发循环)后，按以下顺序操作。
 
-```sh
-orisumi-dev release [版本]
-```
+1. 并行运行 `orisumi-dev check` 和 `orisumi-dev on windows-pc check`，确认两端都通过。
+2. 把仓库根目录 `CHANGELOG.md` 中 `## [Unreleased]` 下的条目移到新节 `## [6.x.y] - YYYY-MM-DD`，提交并推送到 `main`。
+3. 并行运行 `orisumi-dev release` 和 `orisumi-dev on --env HTTPS_PROXY=http://127.0.0.1:7897 windows-pc release`。默认取 `CHANGELOG.md` 中第一个版本节，也可用 `release <版本>` 指定。先完成打包的一端创建 GitHub Release，说明只取该版本节正文。另一端核对标签后追加自己的文件。
+4. 每端看到 `orisumi update <版本> --from '<绝对路径>'` 后，就可在对应机器的另一个终端运行这条命令。无需等上传结束。最后确认两端的 `release` 都成功退出。
 
-- 只在 `main`、工作树干净、`HEAD` 等于 `origin/main` 时运行：tag 建在 GitHub 上。一个 tag 可以先只带一个平台的包，另一平台之后在同一提交上追加。
-- 每个组件的标识必须等于开发实例装着的，否则拒绝：发出的代码一定在开发实例里跑过。
-- 上传包和改发布说明是两次操作；上传成功而改说明失败时，重跑会因本平台的包已存在而拒绝，要用 `gh release edit` 手动补说明。
+两端工作树都要干净，`HEAD` 必须等于拉取后的 `origin/main`，已有的版本标签也必须指向这个提交。允许 detached HEAD。每个组件的标识必须与本机开发实例一致。
 
-不用 CI：macOS 的签名证书只在本机，Windows 包只能在 Windows 上构建（NativeAOT 不能交叉编译）。签名和 `gh` 的登录都在登录钥匙串里，SSH 会话读不到；远程运行 `deploy`、`release` 要放进图形会话（如一次性的 LaunchAgent）。
+打包成功后，检出目录的 `bin/release/` 保留当前版本的包和清单，清理旧版本。先上传包，最后上传清单。网络中断后重跑同一命令，版本、平台、提交、组件标识和包的 SHA-256 校验通过就复用本地产物。远端只有包时，摘要一致就只补清单，否则重传包。已有清单时，两份文件摘要都与本地一致就跳过，否则拒绝覆盖。
+
+Mac 上传慢时，可另开终端运行 `ssh -N -L 127.0.0.1:17897:127.0.0.1:7897 windows-pc`，再用 `HTTPS_PROXY=http://127.0.0.1:17897 orisumi-dev release` 借用 Windows 代理。Mac 的签名证书和 `gh` 登录在登录钥匙串里，远程运行 Mac 的 `deploy`、`release` 要放进图形会话（如一次性的 LaunchAgent）。
 
 ## 更新
 
@@ -68,7 +71,9 @@ orisumi-dev release [版本]
 orisumi update [版本] [--from <目录>]
 ```
 
-只用于生产。从 GitHub Release（不给版本取含本平台包的最新 v6 正式发布）或 `--from` 指定的本地目录读清单；各组件标识都和已装的相同就结束。否则下载包、核对 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），把生产分段备份到 `backups/<旧版本>/`（封存段原样复制，热段用 `VACUUM INTO`；第一次安装没有旧版本，不备份；保留最近两份），再按[安装](#安装与启停)只替换和重启变了的组件。v6 结构变更通过封存旧段并开启新段演进，历史段始终可读。不自动更新。
+只用于生产。`release` 只打印更新命令，由你手动执行。构建机用 `--from` 从本地目录读取清单和包，全程离线。其他设备默认从 GitHub Release 读取，不给版本时取已有本平台清单的最新 v6 正式发布。
+
+各组件标识都和已装的相同就结束。否则核对包的 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），把生产分段备份到 `backups/<旧版本>/`（封存段原样复制，热段用 `VACUUM INTO`；第一次安装没有旧版本，不备份；保留最近两份），再按[安装](#安装与启停)只替换和重启变了的组件。v6 结构变更通过封存旧段并开启新段演进，历史段始终可读。
 
 没给 `--store`、而程序所在目录往上找不到 `instance.json` 时，`update` 在默认生产目录建 `prod` 实例，所以新机器直接运行解包出的宿主即可：
 

@@ -24,7 +24,24 @@ description: Windows 的开发方式和已在真机核实的事实。
 
 ## 开发循环
 
-在 Mac 上改代码，把工作树镜像到 Windows 检出 `E:\Code\Personal\Projects\Orisumi` 再跑 `orisumi-dev check`，不用为同步提交：用临时 index 对工作树 `git add -A`、`write-tree`、`commit-tree`，推到 Windows 检出的 `sync` 分支（`--receive-pack='git receive-pack'`，Windows 登录 shell 找不到 `git-receive-pack`），在那边 `checkout -f --detach sync` 和 `clean -fd`。两边 tree 哈希相同，组件标识也相同。Windows 检出是 `core.autocrlf=true`，代码按 CRLF 工作树也要正确。
+在 Mac 的 Orisumi 仓库配置一次 Git remote。Windows 登录 shell 找不到 `git-receive-pack`，所以指定 `git receive-pack`；远端 SSH 会话的 `PATH` 需能直接启动 `pwsh` 和全局工具 `orisumi-dev`。
+
+```sh
+git remote add windows-pc windows-pc:E:/Code/Personal/Projects/Orisumi
+git config remote.windows-pc.receivepack 'git receive-pack'
+```
+
+改完代码后，在 Mac 上运行：
+
+```sh
+orisumi-dev on windows-pc                 # 只同步
+orisumi-dev on windows-pc check           # 同步后运行全部检查
+orisumi-dev on windows-pc check Instance  # 同步后只检查 Instance
+```
+
+`on` 把当前工作树（含未暂存修改和未忽略的新文件）强制推到远端 `sync` 分支，保留本地 HEAD 和暂存区。远端工作区有未提交改动时会列出并停止。切换到同步版本后，只有两边 tree 一致且远端工作区干净，才会运行设备名后指定的 `orisumi-dev` 命令。远端命令需要代理时，在设备名前加 `--env HTTPS_PROXY=http://127.0.0.1:7897`。
+
+Windows 检出使用 `core.autocrlf=true`，代码在 CRLF 工作树下也要正确。
 
 ## 已知要改的代码与待验证
 

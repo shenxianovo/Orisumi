@@ -92,9 +92,15 @@ try
         current => new StatusJobs(current.Name == "test_status"),
         _ => throw new Exception("Status requested installation services")), output, baseDirectory);
     var queries = Commands.Create(null, output, baseDirectory);
-    Check(queries.Subcommands.Select(c => c.Name).Order().SequenceEqual(["capture", "check", "day", "describe", "events", "export", "overview", "raw", "rules", "said", "show"]) &&
-        queries.Subcommands.Single(c => c.Name == "capture").Subcommands.Select(c => c.Name).SequenceEqual(["coverage", "drift"]),
-        "a desktop without supervision exposes the available query commands");
+    static bool OmitsOnly(Command full, Command limited, params string[] omitted)
+    {
+        var all = full.Subcommands.Select(c => c.Name).ToHashSet();
+        var available = limited.Subcommands.Select(c => c.Name).ToHashSet();
+        return available.IsSubsetOf(all) && all.Except(available).ToHashSet().SetEquals(omitted);
+    }
+    Check(OmitsOnly(command, queries, "install", "update") &&
+        OmitsOnly(command.Subcommands.Single(c => c.Name == "capture"), queries.Subcommands.Single(c => c.Name == "capture"),
+            "start", "stop", "status"), "only desktop operations require supervision");
     var before = Entries(store.Root);
     Check(await Invoke("describe") == 0, "describe succeeds");
     using var description = JsonDocument.Parse(output.ToString());

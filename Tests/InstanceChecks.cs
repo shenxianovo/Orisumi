@@ -36,7 +36,7 @@ try
     await RollbackChangedCollectors();
     await Deployment(source);
     await Update();
-    await ForwardingAndReset();
+    await DeveloperCommands();
     Console.WriteLine("Instance, identity, install, deploy, release and update checks passed.");
     return 0;
 }
@@ -57,6 +57,14 @@ void Resolution()
     Check(Path.GetFileName(Instance.ProductionRoot()) == "Orisumi" &&
         Path.GetFileName(Instance.DevelopmentRoot()) == "Orisumi-dev", "default instance roots");
     Expect<ArgumentException>(() => Instance.Create(Under("invalid"), "../prod"));
+    Orisumi.Dev.CheckCommand.Check[] sample = [new("Build", []), new("Schema", [], requiresBuild: true), new("Loc", [])];
+    Check(Orisumi.Dev.CheckCommand.Select(sample, ["schema"]).Select(c => c.Name).SequenceEqual(["Build", "Schema"]) &&
+        Orisumi.Dev.CheckCommand.Select(sample, ["build", "schema"]).Select(c => c.Name).SequenceEqual(["Build", "Schema"]) &&
+        Orisumi.Dev.CheckCommand.Select(sample, ["loc"]).Select(c => c.Name).SequenceEqual(["Loc"]),
+        "selecting a build-dependent check automatically prepends Build once");
+    Check(ReleaseCommand.FormatUpdateCommand(new Version(6, 3, 0), "/tmp/a'b$c", "osx-arm64") == "orisumi update 6.3.0 --from '/tmp/a'\\''b$c'" &&
+        ReleaseCommand.FormatUpdateCommand(new Version(6, 3, 0), @"E:\a'b$c", "win-x64") == @"orisumi update 6.3.0 --from 'E:\a''b$c'",
+        "update command quotes special path characters literally per platform");
 }
 
 void TaskDefinition()
@@ -185,6 +193,7 @@ async Task<string> Identity()
           <ProjectReference Include="$(MSBuildThisFileDirectory)../Shared/Capture/Capture.csproj" />
         </ItemGroup></Project>
         """;
+    var references = new Dictionary<string, Dictionary<string, string[]>>(StringComparer.Ordinal);
     Write("Directory.Build.props", "<Project />");
     Write("Collectors/Directory.Build.props", props);
     foreach (var path in new[] { Repository.CliProject, browser, "Collectors/Codex/Orisumi.Collectors.Codex.csproj",
@@ -213,9 +222,9 @@ async Task<string> Identity()
         """);
     Write("Collectors/Browser/Extension/manifest.json", """{"name":"Browser"}""");
     Write("Collectors/Browser/Extension/test/test.mjs", "test");
-    Write("Collectors/Browser/Extension/popup.html", "popup");
-    Write("Collectors/Browser/Extension/status.html", "status");
-    Write("Collectors/Browser/Extension/ui.css", "css");
+    Write("Collectors/Browser/Extension/panel.html", "panel");
+    Write("Collectors/Browser/Extension/theme.css", "theme");
+    Write("Collectors/Browser/Extension/test/nested.html", "nested");
     foreach (var platform in new[] { "macos", "windows" })
     foreach (var size in new[] { 16, 32, 48, 128 })
         Write($"Collectors/Browser/Extension/icons/{platform}-{size}.png", $"{platform} {size}");
@@ -305,11 +314,20 @@ async Task<string> Identity()
     Console.WriteLine("PASS: worktree identity, recursive MSBuild references, props, exclusions, clean tree and unchanged index");
     return source;
 
-    Task<string> HostId(string rid) => ComponentIdentity.Read(source, "Host", Repository.HostProjects(rid), rid, RunProcess.Dotnet, default);
-    Task<string> Id(string? rid = null) => ComponentIdentity.Read(source, "Collectors/Browser", [browser], rid ?? Platforms.CurrentRid, RunProcess.Dotnet, default);
+    Dictionary<string, string[]> References(string rid)
+    {
+        if (!references.TryGetValue(rid, out var cache)) references.Add(rid, cache = new(StringComparer.Ordinal));
+        return cache;
+    }
+    Task<string> HostId(string rid) => ComponentIdentity.Read(source, "Host", Repository.HostProjects(rid), rid,
+        RunProcess.Dotnet, default, References(rid));
+    Task<string> Id(string rid = Platforms.CurrentRid) => ComponentIdentity.Read(source, "Collectors/Browser", [browser], rid,
+        RunProcess.Dotnet, default, References(rid));
     Task<string> Git(params string[] args) => Repository.Query("git", source, default, args);
     void Write(string name, string content)
     {
+        if (Path.GetExtension(name) == ".csproj" || Path.GetFileName(name).StartsWith("Directory.Build.", StringComparison.Ordinal))
+            references.Clear();
         var path = Path.Combine(source, name);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, content);
@@ -415,9 +433,12 @@ async Task Deployment(string source)
         Check(manifest.InstalledAtUtcMs is > 0, "install records its time");
         Check(File.Exists(Path.Combine(ChromeExtension.DirectoryFor(instance), "worker.js")), "the extension was built");
         var platformIcon = Platforms.CurrentRid.StartsWith("win", StringComparison.Ordinal) ? "windows" : "macos";
-        Check(File.ReadAllText(Path.Combine(ChromeExtension.DirectoryFor(instance), "icons", "16.png")) == $"{platformIcon} 16" &&
-            new[] { "popup.html", "status.html", "ui.css" }.All(page => File.Exists(Path.Combine(ChromeExtension.DirectoryFor(instance), page))),
-            "the extension carries this platform's icons, the popup and the status page");
+        var extension = ChromeExtension.DirectoryFor(instance);
+        Check(File.ReadAllText(Path.Combine(extension, "icons", "16.png")) == $"{platformIcon} 16" &&
+            File.ReadAllText(Path.Combine(extension, "panel.html")) == "panel" &&
+            File.ReadAllText(Path.Combine(extension, "theme.css")) == "theme" &&
+            !Directory.EnumerateFiles(extension, "nested.html", SearchOption.AllDirectories).Any(),
+            "the extension carries this platform's icons and top-level HTML and CSS files");
         var extensionManifest = Path.Combine(ChromeExtension.DirectoryFor(instance), "manifest.json");
         using var builtExtension = JsonDocument.Parse(File.ReadAllText(extensionManifest));
         Check(builtExtension.RootElement.GetProperty("version_name").GetString() == manifest.Components["browser"].Version,
@@ -459,8 +480,24 @@ async Task Deployment(string source)
             !statusSource.GetProperty("clean").GetBoolean(), "unchanged deploy refreshes status source without building or installing");
 
         var previous = File.ReadAllText(store.Manifest);
-        File.WriteAllText(Path.Combine(fixture, "fail-publish"), "");
+        var publishLog = Path.Combine(fixture, "publishes");
+        var missing = Under("missing dev store");
+        await ReleaseBuild.CheckAot(source, missing, ["browser"], Platforms.CurrentRid, dotnet, output, default);
+        Check(!Directory.Exists(missing) && File.ReadAllLines(publishLog).Length == publishes + 1,
+            "AOT checks only the requested collector without creating a dev instance");
+
+        output.GetStringBuilder().Clear();
         File.WriteAllText(Path.Combine(source, "Collectors", "Codex", "edit.txt"), "changes codex so it is rebuilt");
+        await ReleaseBuild.CheckAot(source, root, [], Platforms.CurrentRid, dotnet, output, default);
+        var published = File.ReadAllLines(publishLog).Skip(publishes).ToArray();
+        Check(output.ToString().Contains("SKIP host") && output.ToString().Contains("SKIP browser") &&
+            published.Length == 2 && Path.GetFileName(published[1]) == "Orisumi.Collectors.Codex" &&
+            published.All(path => !Directory.Exists(path)) && File.ReadAllText(store.Manifest) == previous,
+            "AOT skips matching components, publishes changes into temporary directories and leaves dev untouched");
+
+        File.WriteAllText(Path.Combine(fixture, "fail-publish"), "");
+        await ExpectAsync<IOException>(
+            () => ReleaseBuild.CheckAot(source, root, ["codex"], Platforms.CurrentRid, dotnet, output, default), "exited with code 17");
         await ExpectAsync<IOException>(
             () => Deploy.Run(source, root, ["codex"], Platforms.CurrentRid, dotnet, _ => jobs, host, output, default), "exited with code 17");
         Check(File.ReadAllText(store.Manifest) == previous && File.ReadAllLines(Path.Combine(fixture, "host-events")).Length == 1 &&
@@ -478,6 +515,17 @@ async Task Deployment(string source)
         File.Delete(Path.Combine(source, "Collectors", "Codex", "edit.txt"));
         File.Delete(Path.Combine(source, "Collectors", "Codex", "edited-during-publish.txt"));
         await Release(source, fixture, dotnet, instance, host);
+
+        var props = Path.Combine(source, "Collectors", "Directory.Build.props");
+        var timestamp = File.GetLastWriteTimeUtc(props);
+        var original = File.ReadAllText(props);
+        Check((await References()).Contains("Capture.csproj"), "fixture reads the initial project reference");
+        File.WriteAllText(props, original.Replace("Capture", "Desktop"));
+        File.SetLastWriteTimeUtc(props, timestamp);
+        Check((await References()).Contains("Desktop.csproj"), "fixture notices reference edits even with unchanged size and timestamp");
+
+        Task<string> References() => Repository.Query(dotnet, source, default,
+            ["msbuild", "Collectors/Codex/Orisumi.Collectors.Codex.csproj", "-nologo", "-getItem:ProjectReference"]);
     }
     finally { Environment.SetEnvironmentVariable("PATH", path); }
     Console.WriteLine("PASS: deploy with a temporary dev store, dirty builds, component selection and capture start rules");
@@ -517,6 +565,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     var commands = new RootCommand();
     DevPlatform.AddCommands(commands);
     Check(commands.Subcommands.Any(command => command.Name == "release"), "release is registered on the current platform");
+    var rid = Platforms.CurrentRid;
     var remote = Directory.CreateDirectory(Path.Combine(fixture, "remote")).FullName;
     program.Tool(fixture, "gh");
     var installed = ReleaseManifest.Read(dev.Store.Manifest);
@@ -524,7 +573,6 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     var origin = Under("origin.git");
     await Git("init", "--bare", "--initial-branch=main", origin);
     await Git("remote", "add", "origin", origin);
-    await Refused(null, "main");
     await Git("switch", "-C", "main");
     await Refused(null, "未提交");
     Check(!File.Exists(Path.Combine(source, ".git", "FETCH_HEAD")), "release refuses a dirty tree before fetch");
@@ -569,100 +617,125 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     installed.Write(dev.Store.Manifest);
 
     var publishLog = Path.Combine(fixture, "publishes");
-    var builds = File.ReadAllLines(publishLog).Length;
+    var local = Path.Combine(source, "bin", "release");
+    var package = $"orisumi-6.0.0-{rid}.tar.gz";
+    var manifest = $"orisumi-6.0.0-{rid}.json";
+    var published = Path.Combine(remote, "v6.0.0");
+    var remotePackage = Path.Combine(published, package);
+    var remoteManifest = Path.Combine(published, manifest);
+    var localPackage = Path.Combine(local, package);
+    var localManifest = Path.Combine(local, manifest);
+    var builds = Builds();
+    await Git("switch", "--detach");
     await Run(null);
-    Check(File.ReadAllLines(publishLog).Length == builds + installed.Components.Count, "release builds every component even when dev matches");
+    var updateCommand = ReleaseCommand.FormatUpdateCommand(new Version(6, 0, 0), local, rid);
+    Check(Builds() == builds + installed.Components.Count, "release builds every component even when dev matches");
     Check(output.ToString().Contains($"dev installed_at_utc_ms: {installed.InstalledAtUtcMs}") &&
-        output.ToString().Contains("dev health attention") && output.ToString().Contains("exit 19"),
-        "dev installation time and health are printed and do not gate release");
-    Check(Events().Where(item => item.StartsWith("download") || item.StartsWith("create")).SequenceEqual(["create v6.0.0"]),
-        "v5 tags do not affect the first v6 release or cause a previous manifest download");
+        output.ToString().Contains("dev health attention") && output.ToString().Contains("exit 19") &&
+        output.ToString().Contains(updateCommand),
+        "release prints dev health and the local update command");
+    Check(Events().SequenceEqual(["create v6.0.0", $"upload v6.0.0 {package}", $"upload v6.0.0 {manifest}"]),
+        "create an empty release, then upload the package before the manifest without clobber on first upload");
     var first = ReadAssets("v6.0.0");
-    Check(first.Version == "6.0.0" && first.Instance == "prod" && first.HasSameComponents(installed),
-        "release builds prod with the chosen version and components");
-    var firstNotes = File.ReadAllText(Path.Combine(remote, "v6.0.0", "notes"));
-    Check(firstNotes.StartsWith($"- 首个受控正式发布。\n\n## {Platforms.CurrentRid}\n\n"),
-        "first release starts with CHANGELOG.md notes followed by the platform section");
-    var firstComponentLines = firstNotes.Split($"## {Platforms.CurrentRid}\n\n")[1].Split('\n', StringSplitOptions.RemoveEmptyEntries);
-    Check(firstComponentLines.Length == first.Components.Count &&
-        firstComponentLines.All(line => line.Contains(": changed (6.0.0+")),
-        "first release lists every component as changed");
+    Check(first.Version == "6.0.0" && first.Instance == "prod" && first.Source.Branch is null && first.HasSameComponents(installed) &&
+        File.ReadAllText(Path.Combine(published, "notes")) == "- 首个受控正式发布。",
+        "detached HEAD publishes prod with only the selected changelog notes");
+    var prod = Instance.Create(Under("offline prod"), "prod");
+    await UpdateCommand.Run(prod, "6.0.0", local, new MemoryJobs(), new FixtureInstallation(), TextWriter.Null, default);
+    Check(ReleaseManifest.Read(prod.Store.Manifest).Version == "6.0.0", "the retained release installs offline");
 
-    // Start a separate release history whose first two tags were published only on the other platform.
-    Directory.Delete(Path.Combine(remote, "v6.0.0"), recursive: true);
-    await SetChangelog("""
-        # Changelog
-
-        ## [Unreleased]
-
-        ## [6.1.0] - 2026-11-22
-
-        - 第二版说明。
-
-        ## [6.0.0] - 2026-11-21
-
-        - 首个受控正式发布。
-        """);
-    var otherRid = Platforms.CurrentRid == "win-x64" ? "osx-arm64" : "win-x64";
-    await OtherPlatform("6.0.0", "HEAD^");
-    await OtherPlatform("6.1.0", "HEAD");
-    var beforeAppend = Events().Length;
+    builds = Builds();
+    var before = Events().Length;
+    await Run("6.0.0");
+    Check(Events().Skip(before).SequenceEqual(["assets v6.0.0"]) && output.ToString().Contains("dev health attention") &&
+        output.ToString().Contains("Already published") && !output.ToString().Contains("orisumi update"),
+        "matching remote assets need no uploads and do not print update prompt");
+    File.AppendAllText(remoteManifest, " ");
+    await Refused(null, "已有", rid);
+    Check(!output.ToString().Contains("orisumi update"), "conflict refusal does not print update command");
+    File.Copy(localManifest, remoteManifest, overwrite: true);
+    File.Delete(remotePackage);
+    await Refused(null, "已有", rid);
+    Check(!output.ToString().Contains("orisumi update"), "missing remote package refusal does not print update command");
+    File.WriteAllText(remotePackage, "incomplete");
+    await Refused(null, "已有", rid);
+    Check(!output.ToString().Contains("orisumi update"), "mismatched remote package refusal does not print update command");
+    File.Delete(remoteManifest);
+    before = Events().Length;
     await Run(null);
-    var appended = Path.Combine(remote, "v6.1.0");
-    Check(Events().Skip(beforeAppend).SequenceEqual(["assets v6.1.0", "assets v6.0.0", "upload v6.1.0", "edit v6.1.0"]),
-        "latest tag at HEAD appends without downloading a nonexistent previous platform manifest");
-    var expectedFiles = new[] { Platforms.CurrentRid, otherRid }.SelectMany(platform =>
-        new[] { $"orisumi-6.1.0-{platform}.json", $"orisumi-6.1.0-{platform}.tar.gz" }).Append("notes");
-    var appendedNotes = File.ReadAllText(Path.Combine(appended, "notes"));
-    Check(Directory.GetFiles(appended).Select(Path.GetFileName).Order().SequenceEqual(expectedFiles.Order()) &&
-        appendedNotes.StartsWith($"## {otherRid}\n\n- host: original\n\n## {Platforms.CurrentRid}\n\n") &&
-        appendedNotes.Split(": changed (").Length - 1 == first.Components.Count,
-        "append preserves both platform assets and the original notes, then lists first-time components as changed");
-    await Refused("6.1.0", "已有", Platforms.CurrentRid);
-    await Refused(null, "已有", Platforms.CurrentRid);
+    Check(Events().Skip(before).SequenceEqual(["assets v6.0.0", $"upload v6.0.0 {package} --clobber", $"upload v6.0.0 {manifest}"]) &&
+        ReleaseManifest.HashFile(remotePackage) == first.Package!.Sha256, "replace a partial package with --clobber before publishing its manifest");
 
-    await SetChangelog("""
-        # Changelog
-
-        ## [Unreleased]
-
-        ## [6.10.0] - 2026-12-03
-
-        - 增量结构升级。
-
-        ## [6.2.0] - 2026-11-29
-
-        - 补发第二平台。
-
-        ## [6.1.0] - 2026-11-22
-
-        - 第二版说明。
-
-        ## [6.0.0] - 2026-11-21
-
-        - 首个受控正式发布。
-        """);
-    await PriorRelease("6.9.7", "HEAD^", first.Components);
-    await OtherPlatform("6.9.8", "HEAD^");
-    await Git("tag", "v7.0.0");
-    await OtherPlatform("6.2.0", "HEAD");
-    await Run("6.2.0");
-    Check(File.ReadAllText(Path.Combine(remote, "v6.2.0", "notes")).Contains("codex: unchanged") &&
-        Events().TakeLast(3).SequenceEqual(["download v6.1.0", "upload v6.2.0", "edit v6.2.0"]),
-        "explicit append compares against the nearest strictly earlier same-platform release");
-
-    await PriorRelease("6.9.10", "HEAD^", new(first.Components)
+    (first with { Source = first.Source with { Clean = false } }).Write(localManifest);
+    await Refused(null, "本地没有可复用", rid);
+    (first with { Components = components }).Write(localManifest);
+    await Refused(null, "本地没有可复用", rid);
+    var tamperedFiles = new Dictionary<string, ReleaseComponent>(first.Components)
     {
-        ["codex"] = first.Components["codex"] with { Identity = new string('0', 40) },
-    });
+        ["codex"] = first.Components["codex"] with { Files = new Dictionary<string, string>(StringComparer.Ordinal) { ["tampered"] = new string('a', 64) } },
+    };
+    (first with { Components = tamperedFiles }).Write(localManifest);
+    await Refused(null, "本地没有可复用", rid);
+    File.WriteAllText(localManifest, "{");
+    await Refused(null, "本地没有可复用", rid);
+    File.Copy(remoteManifest, localManifest, overwrite: true);
+    File.AppendAllText(localPackage, "tampered");
+    await Refused(null, "本地没有可复用", rid);
+    File.Delete(localPackage);
+    await Refused(null, "本地没有可复用", rid);
+    File.Copy(remotePackage, localPackage);
+    Check(Builds() == builds, "retries reuse verified files and refuse invalid local assets before rebuilding a published platform");
+
+    await Git("switch", "main");
+    await SetChangelog("""
+        # Changelog
+
+        ## [Unreleased]
+
+        ## [6.1.0] - 2026-11-22
+
+        - 第二版说明。
+
+        ## [6.0.0] - 2026-11-21
+
+        - 首个受控正式发布。
+        """);
+    var nextPackage = $"orisumi-6.1.0-{rid}.tar.gz";
+    var nextManifest = $"orisumi-6.1.0-{rid}.json";
+    var otherRid = rid == "win-x64" ? "osx-arm64" : "win-x64";
+    var otherPackage = Path.Combine(local, $"orisumi-6.1.0-{otherRid}.tar.gz");
+    var unrelatedNote = Path.Combine(local, "orisumi-notes.txt");
+    File.WriteAllText(otherPackage, "other platform");
+    File.WriteAllText(unrelatedNote, "keep me");
+    File.WriteAllText(Path.Combine(local, nextManifest), "invalid");
+    File.WriteAllText(Path.Combine(remote, "race-create"), "");
+    File.WriteAllText(Path.Combine(remote, "fail-upload"), nextPackage);
+    before = Events().Length;
+    await ExpectAsync<IOException>(() => Run(null), "退出码 17");
+    File.Delete(Path.Combine(remote, "race-create"));
+    Check(Events().Skip(before).SequenceEqual(["create v6.1.0", "assets v6.1.0",
+        $"upload v6.1.0 {nextPackage}"]) &&
+        (await Git("rev-parse", "refs/tags/v6.1.0")).Trim() == (await Git("rev-parse", "HEAD")).Trim(),
+        "after losing a create race, fetch the tag and check the release before uploading");
+    Check(output.ToString().Contains(ReleaseCommand.FormatUpdateCommand(new Version(6, 1, 0), local, rid)) &&
+        !File.Exists(Path.Combine(remote, "v6.1.0", nextPackage)), "local update is available before the first upload");
+    Check(Directory.GetFiles(local).Select(Path.GetFileName).Order().SequenceEqual(
+        new[] { nextPackage, nextManifest, Path.GetFileName(otherPackage), Path.GetFileName(unrelatedNote) }.Order()),
+        "keep only this version, preserving other platforms and unrelated files while removing older release assets");
+    File.Delete(unrelatedNote);
+    builds = Builds();
+    File.WriteAllText(Path.Combine(remote, "fail-upload"), nextManifest);
+    before = Events().Length;
+    await ExpectAsync<IOException>(() => Run(null), "退出码 17");
+    Check(Builds() == builds && Events().Skip(before).SequenceEqual(["assets v6.1.0",
+        $"upload v6.1.0 {nextPackage}", $"upload v6.1.0 {nextManifest}"]) &&
+        !File.Exists(Path.Combine(remote, "v6.1.0", nextManifest)), "retry package upload without rebuilding");
+    before = Events().Length;
     await Run(null);
-    var next = ReadAssets("v6.10.0");
-    Check(next.Version == "6.10.0", "release picks the top released version from CHANGELOG.md");
-    var notes = File.ReadAllText(Path.Combine(remote, "v6.10.0", "notes"));
-    Check(notes.StartsWith($"- 增量结构升级。\n\n## {Platforms.CurrentRid}\n\n"), "release notes include the CHANGELOG.md entry");
-    foreach (var name in new[] { "browser", "host" })
-        Check(notes.Contains($"{name}: unchanged ({next.Components[name].Version})"), "unchanged release note has component version");
-    Check(notes.Contains($"codex: changed ({next.Components["codex"].Version})"), "changed release note has component version");
+    Check(Events().Skip(before).SequenceEqual(["assets v6.1.0", $"upload v6.1.0 {nextManifest}"]) &&
+        output.ToString().Contains("Reusing local release") && Builds() == builds && ReadAssets("v6.1.0").Version == "6.1.0",
+        "retry reuses the local build and completes a matching remote package with just its manifest");
+
     await SetChangelog("""
         # Changelog
 
@@ -670,19 +743,35 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
 
         ## [6.13.0] - 2026-12-04
 
-        - 待检查无结构快照。
+        - 最新版本。
 
         ## [6.12.3] - 2026-12-03
 
         - 显式带 v 前缀发布。
         """);
+    await Git("tag", "v6.12.3");
     await Run("v6.12.3");
     Check(ReadAssets("v6.12.3").Version == "6.12.3" &&
-        File.ReadAllText(Path.Combine(remote, "v6.12.3", "notes")).StartsWith("- 显式带 v 前缀发布。\n\n"),
-        "explicit prefixed version is normalized and uses its CHANGELOG.md section");
-    Console.WriteLine("PASS: changelog-driven release selection, package hashes and notes");
+        File.ReadAllText(Path.Combine(remote, "v6.12.3", "notes")) == "- 显式带 v 前缀发布。",
+        "create the missing release for a tag with its explicit changelog section");
+    await Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "tag.gpgSign=false",
+        "tag", "-a", "v6.13.0", "-m", "release", "HEAD");
+    var existing = Directory.CreateDirectory(Path.Combine(remote, "v6.13.0")).FullName;
+    File.WriteAllText(Path.Combine(existing, "notes"), "original");
+    var otherManifest = Path.Combine(existing, $"orisumi-6.13.0-{otherRid}.json");
+    File.WriteAllText(otherManifest, "other platform");
+    await Run(null);
+    Check(File.ReadAllText(Path.Combine(existing, "notes")) == "original" && File.ReadAllText(otherManifest) == "other platform" &&
+        File.Exists(Path.Combine(existing, $"orisumi-6.13.0-{rid}.json")),
+        "adding the second platform preserves the original notes and assets");
+    Console.WriteLine("PASS: local release reuse, offline update, parallel creation and resumable uploads");
 
-    Task Run(string? version) => ReleaseCommand.Run(source, version, dev.Store.Root, Platforms.CurrentRid, dotnet, output, default, host);
+    int Builds() => File.ReadAllLines(publishLog).Length;
+    Task Run(string? version)
+    {
+        output.GetStringBuilder().Clear();
+        return ReleaseCommand.Run(source, version, dev.Store.Root, rid, dotnet, output, default, host);
+    }
     Task<string> Git(params string[] arguments) => Repository.Query("git", source, default, arguments);
     string[] Events() => File.Exists(Path.Combine(remote, "events")) ? File.ReadAllLines(Path.Combine(remote, "events")) : [];
 
@@ -696,29 +785,6 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         File.WriteAllText(Path.Combine(remote, "head"), (await Git("rev-parse", "HEAD")).Trim());
     }
 
-    async Task PriorRelease(string version, string snapshot, Dictionary<string, ReleaseComponent> components)
-    {
-        var tag = $"v{version}";
-        await Git("tag", tag, snapshot);
-        var sourceAtTag = first.Source with { Commit = (await Git("rev-parse", tag)).Trim() };
-        var prior = first with { Version = version, Source = sourceAtTag, Components = components };
-        var directory = Directory.CreateDirectory(Path.Combine(remote, tag)).FullName;
-        var path = Path.Combine(directory, $"orisumi-{version}-{Platforms.CurrentRid}.json");
-        prior.Write(path);
-
-    }
-
-    async Task OtherPlatform(string version, string commit)
-    {
-        var tag = $"v{version}";
-        await Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "tag.gpgSign=false",
-            "tag", "-a", tag, "-m", tag, commit);
-        var directory = Directory.CreateDirectory(Path.Combine(remote, tag)).FullName;
-        foreach (var suffix in new[] { ".json", ".tar.gz" })
-            File.WriteAllText(Path.Combine(directory, $"orisumi-{version}-{otherRid}" + suffix), "other platform");
-        File.WriteAllText(Path.Combine(directory, "notes"), $"## {otherRid}\n\n- host: original");
-    }
-
     async Task Refused(string? version, params string[] messages)
     {
         var before = Events().Length;
@@ -726,7 +792,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         catch (InvalidDataException error)
         {
             Check(messages.All(message => error.Message.Contains(message)), error.Message);
-            Check(!Events().Skip(before).Any(line => line.StartsWith("create ") || line.StartsWith("upload ") || line.StartsWith("edit ")),
+            Check(!Events().Skip(before).Any(line => line.StartsWith("create ") || line.StartsWith("upload ")),
                 "a refused release leaves the remote assets and notes alone");
             return;
         }
@@ -920,7 +986,7 @@ async Task Update()
     }
 }
 
-async Task ForwardingAndReset()
+async Task DeveloperCommands()
 {
     var jobs = new MemoryJobs();
     var store = Instance.Create(Under("reset dev"), "dev").Store;
@@ -931,6 +997,21 @@ async Task ForwardingAndReset()
 
     var dev = (await Repository.Query(RunProcess.Dotnet, checkout, default,
         ["msbuild", Repository.DevProject, "-nologo", "-p:Configuration=Debug", "-getProperty:TargetPath"])).Trim();
+    // A tiny checkout keeps this subprocess test isolated even if filtering regresses.
+    var testCheckout = Directory.CreateDirectory(Under("check selection")).FullName;
+    File.WriteAllText(Path.Combine(testCheckout, "Orisumi.slnx"), "<Solution />");
+    Directory.CreateDirectory(Path.Combine(testCheckout, "Tools/Dev"));
+    File.WriteAllText(Path.Combine(testCheckout, Repository.DevProject), "<Project />");
+    Directory.CreateDirectory(Path.Combine(testCheckout, "Tests"));
+    File.WriteAllText(Path.Combine(testCheckout, "Tests/WindowsPathChecks.cs"), "return 0;");
+    var unknown = await InvokeDev("check", "WindowsPath", "pLaT");
+    Check(unknown.Code == 2 && unknown.Output == "" && unknown.Error.Contains("pLaT") && unknown.Error.Contains("WindowsPath"),
+        "unknown check names reject the whole request and list available checks");
+    var selected = await InvokeDev("check", "windowspath", "Platform", "WindowsPath");
+    Check(selected.Code == 1 && selected.Output.StartsWith("FAIL Platform (") &&
+        selected.Output.Contains("PASS WindowsPath (") && selected.Output.TrimEnd().Split('\n')[^1].StartsWith("1/2 passed, failed: Platform ("),
+        "checks run once in definition order regardless of case and summarize failures");
+
     var missing = await InvokeDev("capture", "status", "--store", store.Root);
     Check(missing.Code != 0 && missing.Error.Contains("orisumi-dev deploy"), "missing dev host gives deployment instructions");
     Directory.CreateDirectory(Path.GetDirectoryName(store.HostExecutable)!);
@@ -953,13 +1034,13 @@ async Task ForwardingAndReset()
         new[] { store.FactsRoot, store.ReadingsRoot, store.DerivedRoot, store.State, store.Logs }.All(directory => !Directory.Exists(directory)) &&
         Directory.Exists(store.StatementsRoot) && Directory.Exists(store.ArchiveRoot),
         "reset stops capture and clears observations/state/logs while preserving statements and archive");
-    Console.WriteLine("PASS: forwarding to installed dev host, missing host guidance, prod refusal and dev reset");
+    Console.WriteLine("PASS: check selection, forwarding to installed dev host, missing host guidance, prod refusal and dev reset");
 
     async Task<(int Code, string Output, string Error)> InvokeDev(params string[] args)
     {
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
-        var code = await RunProcess.Run(RunProcess.Dotnet, [dev, .. args], stdout, default, errors: stderr);
+        var code = await RunProcess.Run(RunProcess.Dotnet, [dev, .. args], stdout, default, directory: testCheckout, errors: stderr);
         return (code, stdout.ToString(), stderr.ToString());
     }
 }

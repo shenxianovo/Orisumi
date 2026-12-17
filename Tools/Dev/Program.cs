@@ -2,15 +2,21 @@ using System.Runtime.InteropServices;
 using System.CommandLine;
 using System.ComponentModel;
 using System.Text.Json;
+using Orisumi.Core;
 using Orisumi.Dev;
 
 try
 {
     if (await SourceLauncher.TryRun(args) is int launched) return launched;
 
+    // The device ends local option parsing, including for --help and response files.
+    if (args is ["on", .. var rest])
+        return await RunProcess.WithCancellation(token => OnCommand.Run(rest, Console.Out, token));
+
     var root = new RootCommand("Orisumi · 开发与部署")
     {
         DevCommand.Create(), CheckCommand.Create(),
+        new Command("on", OnCommand.Description),
     };
     DevPlatform.AddCommands(root);
     root.HelpName = "orisumi-dev";
