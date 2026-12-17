@@ -22,12 +22,14 @@ JSON Lines，一行一个「当地日期 × 设备」；这天没有任何数据
 
 | 块 | 内容 |
 | --- | --- |
-| `desktop` | `observed_ms`、`active_ms`、`remote_ms`、`idle_ms`、`idle_while`、前 5 个应用；`key_presses` / `mouse_presses` 是按键、点击行数；`app_switches` 是前台应用变了几次 |
+| `desktop` | `observed_ms`、`active_ms`、`remote_ms`、`unknown_ms`、`idle_ms`、`idle_while`、前 5 个应用；`key_presses` / `mouse_presses` 是按键、点击行数；`app_switches` 是前台应用变了几次 |
 | `browser` | 访问、下载条数；`added_at` / `last_used_at` 落在这天的书签数 |
 | `agents` | 各来源会话数和提示数。`prompts` 按同一范围内[默认 `said`](./said.mdx#哪些算人说的) 的输入逐日、逐设备计数 |
 | `vrchat` | `launches`、`game_ms`（启动时长）、`rooms`、`room_ms`、`worlds`（不同世界数）、`players`（不同的同场玩家数） |
 | `rows` | 没有专用读取器的来源和保留通用读取的表，见[来源读取器](./index.mdx#来源读取器) |
 
 `desktop.active_ms` 已扣除[远控](./day.mdx#attention)的 `remote_ms`。`idle_ms` 是全部 `idle` 时长，`idle_while` 分别统计其中 [`audio_playing`、`agent_running`、`in_vr`](./day.mdx#presence) 的毫秒数。同时成立的各计一次。
+
+`unknown_ms` 是 [`unknown`](./day.mdx#presence) 的时长：采集器在跑，但判断不了人在不在。导入的 Heartbeat 历史在 2026 年 6 月底以前几乎都是这样，那些天 `active_ms` 和 `key_presses` 为 0 不代表没用电脑。
 
 一次扫完整个区间，不按天重复读。

@@ -19,6 +19,8 @@ internal sealed class DaySummary(FactDevice device, List<DaySpan<string>> states
     internal List<DayAttentionSpan> Attention => attention;
     internal DaySpan<string>[] ActiveSpans { get; } = states.Where(s => s.Value == "active").ToArray();
     internal long Observed { get; } = states.Where(s => s.Value != "unobserved").Sum(s => s.End - s.Start);
+    // Neither active nor idle could be told: no input was captured, or the detection was unavailable.
+    internal long Unknown { get; } = states.Where(s => s.Value == "unknown").Sum(s => s.End - s.Start);
     internal long Active => ActiveSpans.Sum(s => s.End - s.Start) - Remote;
     internal long Remote;
 }

@@ -22,7 +22,7 @@ export function FieldList({ table, values, months, filter, onWhere, onDay }: {
       <div>{own.map(row)}</div>
       {envelope.length > 0 && (table.shape === "shared" ? <div>{envelope.map(row)}</div> : (
         <details>
-          <summary className="cursor-pointer text-sm text-stone-600">每张表都有的列：{envelope.map((f) => f.name).join("、")}</summary>
+          <summary className="cursor-pointer text-sm text-stone-600">公共字段：{envelope.map((f) => f.name).join("、")}</summary>
           <div className="mt-2">{envelope.map(row)}</div>
         </details>
       ))}
@@ -49,8 +49,8 @@ function FieldRow({ field, table, values, asked, months, narrowed, day, onWhere,
         </h3>
         <p className="text-xs text-stone-600">{describe(field)}</p>
         {field.empty_meaning && <p className="text-xs text-stone-500">空值表示 {field.empty_meaning}</p>}
-        {field.channel && <p className="text-xs text-stone-500">靠通道 <span className="font-mono">{field.channel}</span></p>}
-        {field.together && <p className="text-xs text-stone-500">和 <span className="font-mono">{table.fields.filter((f) => f.together === field.together && f !== field).map((f) => f.name).join("、")}</span> 一起变</p>}
+        {field.channel && <p className="text-xs text-stone-500">采集通道 <span className="font-mono">{field.channel}</span></p>}
+        {field.together && <p className="text-xs text-stone-500">与 <span className="font-mono">{table.fields.filter((f) => f.together === field.together && f !== field).map((f) => f.name).join("、")}</span> 同步变更</p>}
       </div>
       <div className="space-y-1.5">
         {makeup && makeup.base > 0 ? (
@@ -68,7 +68,7 @@ function FieldRow({ field, table, values, asked, months, narrowed, day, onWhere,
               ))}
             </ul>
           </>
-        ) : <p className="text-xs text-stone-400">{makeup || asked ? "没有行" : "统计中…"}</p>}
+        ) : <p className="text-xs text-stone-400">{makeup || asked ? "无数据" : "统计中…"}</p>}
         {!narrowed && months.length > 1 && (
           <div className="flex items-end gap-px pt-0.5" aria-label="逐月填写情况">
             <span className="mr-1 text-[11px] text-stone-500">{Number(months[0].slice(5))} 月</span>
@@ -77,7 +77,7 @@ function FieldRow({ field, table, values, asked, months, narrowed, day, onWhere,
               const has = rowsOf(parts) > 0 && parts.some((p) => p.fields[field.name])
               const monthMakeup = makeupOf(field, parts)
               return (
-                <span key={m} title={has ? `${m}：${makeupText(monthMakeup, table.shape)}` : `${m}：没有行`}>
+                <span key={m} title={has ? `${m}：${makeupText(monthMakeup, table.shape)}` : `${m}：无数据`}>
                   {has ? <MakeupBar makeup={monthMakeup} shape={table.shape} vertical /> : <span className="block h-6 w-2 border-b border-stone-300" />}
                 </span>
               )
@@ -86,7 +86,7 @@ function FieldRow({ field, table, values, asked, months, narrowed, day, onWhere,
           </div>
         )}
       </div>
-      <div className="min-w-0">{asked && !values ? <p className="text-xs text-stone-400">这些行写下时还没有这个字段</p> : values ? <Content field={field} values={values} day={day} onWhere={onWhere} onDay={onDay} />
+      <div className="min-w-0">{asked && !values ? <p className="text-xs text-stone-400">当前筛选的行中尚无此字段</p> : values ? <Content field={field} values={values} day={day} onWhere={onWhere} onDay={onDay} />
         : <div className="h-8 animate-pulse bg-stone-100" />}</div>
     </section>
   )
@@ -96,9 +96,9 @@ function FieldRow({ field, table, values, asked, months, narrowed, day, onWhere,
 function lagText(lag: number[]) {
   const before = lag.filter((v) => v < 0).length
   const live = Math.min(100, lag.filter((v) => v < 60_000).length - before)
-  const early = lag[0] < 0 ? `；有的写着比观测还晚的时间，最多晚 ${-lag[0] < 1000 ? "不到 1 秒" : span(-lag[0])}` : ""
-  if (before <= 1 && lag[100] < 60_000) return `都在发生后 1 分钟内观测到${early}`
-  return `${live < 1 ? "几乎都是事后补读的" : `${live}% 在发生后 1 分钟内观测到`}；中位 ${lag[50] >= 0 && lag[50] < 60_000 ? "1 分钟内" : span(lag[50])}，最久 ${span(lag[100])}${early}`
+  const early = lag[0] < 0 ? `；部分记录时间晚于观测时间（最多晚 ${-lag[0] < 1000 ? "不到 1 秒" : span(-lag[0])}）` : ""
+  if (before <= 1 && lag[100] < 60_000) return `均在发生后 1 分钟内观测到${early}`
+  return `${live < 1 ? "几乎均为事后补采" : `${live}% 在发生后 1 分钟内观测到`}；中位延迟 ${lag[50] >= 0 && lag[50] < 60_000 ? "1 分钟内" : span(lag[50])}，最大 ${span(lag[100])}${early}`
 }
 
 const isFlag = (v: Values) => !!v.top?.length && v.distinct! <= 2 && v.top.every((t) => t.value === 0 || t.value === 1)
@@ -108,8 +108,8 @@ function Content({ field, values, day, onWhere, onDay }: {
   field: Field; values: Values; day?: string; onWhere: (condition: string) => void; onDay?: (day: string) => void
 }) {
   const [all, setAll] = useState(false)
-  if (values.filled === 0) return <p className="text-xs text-stone-400">没有写过值</p>
-  if (values.sizes) return <Note text="压缩后的大小，打开一行可以看解开的原文"><Rug values={values.sizes} unit="bytes" /></Note>
+  if (values.filled === 0) return <p className="text-xs text-stone-400">从未写入值</p>
+  if (values.sizes) return <Note text="压缩后体积（展开原始行可查看解压内容）"><Rug values={values.sizes} unit="bytes" /></Note>
   if (values.days) return (
     <div className="space-y-1">
       <Days days={values.days} selected={day} onPick={onDay} />
@@ -117,7 +117,7 @@ function Content({ field, values, day, onWhere, onDay }: {
     </div>
   )
   if (values.keys && values.objects! > values.filled / 2) return (
-    <Note text={`JSON 对象，${count(values.distinct!)} 种。各个键出现在多少对象里：`}>
+    <Note text={`JSON 对象（${count(values.distinct!)} 种），各键出现比例：`}>
       <ul className="flex flex-wrap gap-1">
         {Object.entries(values.keys).map(([key, n]) => (
           <li key={key} title={`${count(n)} 行`} className="relative overflow-hidden rounded-sm bg-stone-100 px-1.5 py-0.5 font-mono text-[11px] text-stone-800">
@@ -149,8 +149,8 @@ function Content({ field, values, day, onWhere, onDay }: {
   if (distinct > 20 && top.slice(0, 6).reduce((s, t) => s + t.count, 0) < values.filled * 0.05) {
     if (values.percentiles) return <Rug values={values.percentiles} unit={field.unit} />
     return (
-      <Note text={`${distinct === values.filled ? "每行都不同" : head}，例如`}>
-        <p className="line-clamp-2 font-mono text-xs break-all text-stone-700">{textOf(top[0].value)}</p>
+      <Note text={`${distinct === values.filled ? "每行唯一" : head}，示例：`}>
+        <p className="line-clamp-2 font-mono text-xs break-all text-stone-700">{textOf((top.find((t) => t.value !== "") ?? top[0]).value)}</p>
         {values.lengths && values.lengths[100] > 80 && <Note text="长度（字符）"><Rug values={values.lengths} unit="" /></Note>}
       </Note>
     )
@@ -165,7 +165,7 @@ function Content({ field, values, day, onWhere, onDay }: {
           <li key={JSON.stringify(t.value)} className="flex items-center gap-2">
             <span className="w-14 flex-none text-right tabular-nums text-stone-500" title={count(t.count)}>{percent(t.count, values.filled)}</span>
             <span className="h-2 w-20 flex-none bg-stone-100"><i className="block h-full bg-sky-700" style={{ width: `${(t.count / top[0].count) * 100}%` }} /></span>
-            <button type="button" disabled={!pick(t)} onClick={pick(t)} title={t.length ? `${count(t.length)} 字，这里只列开头` : textOf(t.value, field.unit)}
+            <button type="button" disabled={!pick(t)} onClick={pick(t)} title={t.length ? `共 ${count(t.length)} 字符（仅显示开头）` : textOf(t.value, field.unit)}
               className="min-w-0 truncate text-left font-mono text-stone-800 enabled:hover:text-sky-800 enabled:hover:underline">
               {t.value === "" ? <em className="font-sans text-stone-500 not-italic">（空）</em> : textOf(t.value, field.unit)}
             </button>
@@ -173,7 +173,7 @@ function Content({ field, values, day, onWhere, onDay }: {
         ))}
       </ul>
       <p className="text-xs text-stone-500">{head}
-        {top.length > listed.length && <button type="button" onClick={() => setAll(true)} className="ml-2 text-sky-800 hover:underline">列出前 {top.length} 种</button>}
+        {top.length > listed.length && <button type="button" onClick={() => setAll(true)} className="ml-2 text-sky-800 hover:underline">展开前 {top.length} 种</button>}
       </p>
     </div>
   )

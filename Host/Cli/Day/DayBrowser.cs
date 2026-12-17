@@ -73,7 +73,7 @@ internal static class DayBrowser
             var through = long.MaxValue;
             if (paths[^1] != stream.Paths[^1])
             {
-                using var db = SegmentDb.Open(paths[^1]);
+                using var db = SegmentRows.Open(paths[^1]);
                 using var cmd = db.CreateCommand();
                 through = (long)cmd.Scalar("""
                     SELECT coalesce(observed_time_max, (SELECT max(at) FROM visit), created_at) FROM _segment

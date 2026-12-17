@@ -150,6 +150,9 @@ static async Task CheckVRChat(Store store)
     Check(Text(point, "summary") == "received invite from Friend: hello" && Text(Data(point), "world_name") == "First" &&
         game.Length == 9, "nested content, room context and no structural points");
     var clipped = (await Lines(store, "events", "--kind", "room", "--from", day.Format(t), "--to", day.Format(t + 1000))).Single();
+    var alone = (await Lines(store, "events", "--kind", "room", "--from", day.Format(t - 4000), "--to", day.Format(t - 2500))).Single();
+    Check(Data(clipped).GetProperty("players").GetInt32() == 1 && Data(alone).GetProperty("players").GetInt32() == 0,
+        "a room counts only players met inside the range");
     Check(At(clipped, "at") == t && At(clipped, "end") == t + 1000 && Text(clipped, "ref") == refs["a"], "both bounds inside room");
 
     var overview = await Lines(store, ["overview", .. dates]);

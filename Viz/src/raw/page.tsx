@@ -3,7 +3,7 @@ import { getRouteApi } from "@tanstack/react-router"
 import { useMemo, useState } from "react"
 import { Choice } from "../components/ui/controls"
 import { isDate } from "../data"
-import { Header } from "../header"
+import { About, Header } from "../header"
 import { count, monthsBetween, readable, readTables, readValues, rowsOf, shapes, sharedTables, type Filter, type Table } from "./data"
 import { FieldList, timeOf } from "./fields"
 import { TableMap } from "./map"
@@ -45,7 +45,7 @@ export function RawPage() {
   }
 
   return (
-    <main className="mx-auto max-w-7xl space-y-5 p-6 text-stone-900">
+    <main className="mx-auto max-w-7xl space-y-5 p-6 text-ink">
       <Header current="raw" onRefresh={refresh}>{tables.isFetching && "读取中…"}</Header>
       {tables.error && <p className="rounded bg-red-50 p-3 text-sm text-red-700">读取失败：{tables.error.message}</p>}
       {tables.data && !search.table && (
@@ -54,14 +54,15 @@ export function RawPage() {
           <TableMap tables={tables.data} onOpen={(name) => go({ table: name, view: search.day ? "rows" : "fields", where: [] })} />
         </>
       )}
-      {tables.data && search.table && !table && <p className="text-sm text-stone-600">没有 {search.table} 这张表。<button type="button" className="text-sky-800 hover:underline" onClick={() => go({ table: undefined })}>回到全部表</button></p>}
+      {tables.data && search.table && !table && <p className="text-sm text-stone-600">未找到表 {search.table}。<button type="button" className="text-sky-800 hover:underline" onClick={() => go({ table: undefined })}>返回全部表</button></p>}
       {table && <TablePage key={table.table} table={table} search={search} go={go} />}
+      <About />
     </main>
   )
 }
 
 function DayNote({ day, onClear }: { day: string; onClear: () => void }) {
-  return <p className="text-sm text-stone-700">点开任何一张表，只看 {day} 观测到的行。<button type="button" onClick={onClear} className="ml-2 text-sky-800 hover:underline">不限日期</button></p>
+  return <p className="text-sm text-stone-700">已筛选日期：{day}（打开任意表仅显示当天数据）。<button type="button" onClick={onClear} className="ml-2 text-sky-800 hover:underline">清除日期</button></p>
 }
 
 function TablePage({ table, search, go }: { table: Table; search: RawView; go: (change: Partial<RawView>) => void }) {
@@ -91,18 +92,20 @@ function TablePage({ table, search, go }: { table: Table; search: RawView; go: (
   return (
     <div className="space-y-5">
       <div className="space-y-1">
-        <p className="text-sm"><button type="button" onClick={() => go({ table: undefined, view: "fields", where: [], device: undefined, key: undefined, at: undefined })} className="text-sky-800 hover:underline">全部表</button></p>
+        <p className="text-sm"><button type="button" onClick={() => go({ table: undefined, view: "fields", where: [], device: undefined, key: undefined, at: undefined })} className="text-sky-800 hover:underline">← 全部表</button></p>
         <h2 className="font-mono text-lg font-medium">{table.table}</h2>
         <p className="text-sm text-stone-700">{table.description || sharedTables[name]} {table.limitations && <span className="text-stone-500">{table.limitations}</span>}</p>
         <p className="text-sm text-stone-500">
-          {shapes[table.shape].label}表，{shapes[table.shape].hint}。{table.key_meaning && <>key 是 <span className="font-mono text-xs">{table.key_meaning}</span>。</>}
-          {filled.length ? `${count(rowsOf(scoped.parts))} 行。` : "还没有数据。"}
-          {table.shape !== "shared" && (table.has_reader ? "概览里的时段、会话和次数会用到它。" : "没有专用的来源读取器，概览至多拿它当旁证。")}
+          <span title={shapes[table.shape].hint}>{shapes[table.shape].label}表</span>
+          {table.key_meaning && <> · key：<span className="font-mono text-xs">{table.key_meaning}</span></>}
+          {" · "}
+          {filled.length ? `${count(rowsOf(scoped.parts))} 行` : "暂无数据"}
+          {table.shape !== "shared" && (table.has_reader ? " · 概览已使用" : " · 概览未直接读取")}
         </p>
       </div>
       {view !== "object" ? (
         <div className="flex flex-wrap items-center gap-3">
-          <Choice label="看什么" value={view} onChange={(v) => go({ view: v, at: v === "moment" ? (search.at ?? (day ? Math.min(Date.now(), new Date(`${day}T12:00`).getTime()) : last || Date.now())) : search.at })}
+          <Choice label="视图" value={view} onChange={(v) => go({ view: v, at: v === "moment" ? (search.at ?? (day ? Math.min(Date.now(), new Date(`${day}T12:00`).getTime()) : last || Date.now())) : search.at })}
             options={[{ value: "fields" as const, label: "字段" }, { value: "rows" as const, label: "原始行" },
               ...(table.shape === "state" ? [{ value: "moment" as const, label: "某一刻" }] : [])]} />
           {devices.length > 1 && <Choice label="设备" value={device ?? ""} onChange={(d) => go({ device: d || undefined })}
@@ -111,13 +114,13 @@ function TablePage({ table, search, go }: { table: Table; search: RawView; go: (
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-3 text-sm">
-          <button type="button" onClick={() => go({ view: "rows", key: undefined, day: undefined })} className="text-sky-800 hover:underline">回到原始行</button>
-          <span>{key ? <>对象 <span className="font-mono text-xs break-all">{key}</span></> : "这张表只有一个对象"}{device && ` · ${devices.find(([d]) => d === device)?.[1] ?? device}`}</span>
+          <button type="button" onClick={() => go({ view: "rows", key: undefined, day: undefined })} className="text-sky-800 hover:underline">← 原始行</button>
+          <span>{key ? <>对象 <span className="font-mono text-xs break-all">{key}</span></> : "唯一对象"}{device && ` · ${devices.find(([d]) => d === device)?.[1] ?? device}`}</span>
         </div>
       )}
       {(view === "fields" || view === "rows") && (
         <Filters where={where} day={day} table={table} onChange={(change) => go(change)}>
-          {narrowed && view === "fields" && matched !== undefined && `${count(matched)} 行符合`}
+          {narrowed && view === "fields" && matched !== undefined && `匹配 ${count(matched)} 行`}
         </Filters>
       )}
       {values.error && view === "fields" && <p className="rounded bg-red-50 p-3 text-sm text-red-700">读取失败：{values.error.message}</p>}
@@ -128,7 +131,7 @@ function TablePage({ table, search, go }: { table: Table; search: RawView; go: (
       {view === "object" && (
         <>
           <ObjectLife table={table} device={device} objectKey={key!} day={day} onDay={(d) => go({ day: d })} />
-          <h3 className="text-sm font-medium">它的原始行</h3>
+          <h3 className="text-sm font-medium">该对象的原始行</h3>
           <ObjectRows table={table} device={device} objectKey={key!} day={day} go={go} />
         </>
       )}
@@ -155,20 +158,20 @@ function Filters({ where, day, table, onChange, children }: {
   const [field, setField] = useState(() => (texts.find((f) => f.declared) ?? texts[0])?.name ?? "")
   const [text, setText] = useState("")
   const chip = "rounded bg-stone-900 py-1 pr-1.5 pl-2.5 text-xs text-white"
-  const remove = (label: string, onClick: () => void) => <button type="button" aria-label={`去掉 ${label}`} onClick={onClick} className="ml-1.5 px-1 text-stone-400 hover:text-white">×</button>
+  const remove = (label: string, onClick: () => void) => <button type="button" aria-label={`移除筛选 ${label}`} onClick={onClick} className="ml-1.5 px-1 text-stone-400 hover:text-white">×</button>
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
-      {day && <span className={chip}>{timeOf(table)} 在 {day}{remove(day, () => onChange({ day: undefined }))}</span>}
+      {day && <span className={chip}>{timeOf(table)}：{day}{remove(day, () => onChange({ day: undefined }))}</span>}
       {where.map((w) => (
         <span key={w} className={chip}><span className="inline-block max-w-96 truncate align-bottom" title={readable(w)}>{readable(w)}</span>
           {remove(readable(w), () => onChange({ where: where.filter((o) => o !== w) }))}</span>
       ))}
       {texts.length > 0 && (
         <form className="flex items-center gap-1" onSubmit={(e) => { e.preventDefault(); if (text) onChange({ where: [...where.filter((w) => w !== `${field}~${text}`), `${field}~${text}`] }); setText("") }}>
-          <select aria-label="在哪个字段里找" value={field} onChange={(e) => setField(e.target.value)} className="rounded border border-stone-300 px-1.5 py-1 font-mono text-xs">
+          <select aria-label="筛选字段" value={field} onChange={(e) => setField(e.target.value)} className="rounded border border-stone-300 px-1.5 py-1 font-mono text-xs">
             {texts.map((f) => <option key={f.name}>{f.name}</option>)}
           </select>
-          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="包含的文字，回车筛选" aria-label="包含的文字" className="w-48 rounded border border-stone-300 px-2 py-1 text-xs" />
+          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="筛选包含内容，回车确认" aria-label="筛选内容" className="w-48 rounded border border-stone-300 px-2 py-1 text-xs" />
         </form>
       )}
       <span className="text-stone-500">{children}</span>

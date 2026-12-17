@@ -637,7 +637,7 @@ try
         var device = Rows(detail.RootElement, "devices").Single();
         Equal(Text(device, "device"), Text(daily, "device"), "same device");
         var summary = device.GetProperty("summary");
-        foreach (var field in new[] { "active_ms", "observed_ms" })
+        foreach (var field in new[] { "active_ms", "observed_ms", "unknown_ms" })
             Equal(summary.GetProperty(field).GetInt64(), daily.TryGetProperty("desktop", out var totals) ? totals.GetProperty(field).GetInt64() : 0, field);
         Check(Rows(summary, "apps").Take(5).Select(a => (Text(a, "app_id"), a.GetProperty("active_ms").GetInt64()))
             .SequenceEqual(Rows(daily.GetProperty("desktop"), "apps").Select(a => (Text(a, "app_id"), a.GetProperty("active_ms").GetInt64()))),
@@ -697,6 +697,8 @@ try
     Check(unavailable.TryGetProperty("ref", out var outage) &&
         Text((await Lines(gapStore, "show", outage.GetString()!)).Single(), "kind") == "channel",
         "unknown presence points to the channel outage");
+    var undecided = (await Lines(gapStore, "overview", "--time-zone", "UTC", "--from", "2026-03-15", "--to", "2026-03-15")).Single().GetProperty("desktop");
+    Equal(At(unavailable, "end") - At(unavailable, "at"), undecided.GetProperty("unknown_ms").GetInt64(), "time that is neither active nor idle");
 
     var pageStore = new Store(Path.Combine(temp.FullName, "page-gap"));
     var pageTime = DateTimeOffset.Parse("2026-01-15T00:00:00Z").ToUnixTimeMilliseconds();

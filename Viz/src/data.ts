@@ -9,6 +9,7 @@ export type OverviewRow = {
     observed_ms: number
     active_ms: number
     remote_ms: number
+    unknown_ms: number
     idle_ms: number
     idle_while: IdleWhile
     key_presses: number
@@ -20,6 +21,12 @@ export type OverviewRow = {
   agents?: Record<string, { sessions: number; prompts: number }>
   vrchat?: { launches: number; game_ms: number; rooms: number; room_ms: number; worlds: number; players: number }
 }
+
+// Without input capture nobody can tell whether the person was there or typing: the zeros are unknown, not zero.
+// Seconds before the first reading after a start do not make a day unknown.
+type Desktop = NonNullable<OverviewRow["desktop"]>
+export const told = (d: Desktop) => d.active_ms + d.remote_ms + d.idle_ms > 0 || d.unknown_ms < 60_000
+export const typed = (d: Desktop) => d.key_presses + d.mouse_presses > 0 || told(d)
 
 export type Device = { key: string; name: string; short: string; thisHost: boolean }
 
@@ -42,11 +49,19 @@ function shortNames(names: string[]) {
   })
 }
 
+// Two machines can share a host name; the months each was observed tell a person which is which.
+function months(device: Inventory["devices"][number]) {
+  const at = device.sources.flatMap((s) => s.kinds.flatMap((k) => k.times.filter((t) => t.field === "at")))
+  const [first, last] = [at.map((t) => t.min).sort()[0], at.map((t) => t.max).sort().at(-1)]
+  const [from, to] = [first, last].map((t) => t && `${t.slice(2, 4)} 年 ${Number(t.slice(5, 7))} 月`)
+  return !from || from === to ? (from ?? device.device.slice(-4)) : `${from}–${from.slice(0, 2) === to!.slice(0, 2) ? to!.slice(5) : to}`
+}
+
 export function devicesOf(inventory: Inventory): Device[] {
   const list = inventory.devices.map((d) => ({ key: d.device, name: d.device_name ?? d.device, thisHost: d.this_host }))
   const short = shortNames(list.map((d) => d.name))
   return list
-    .map((d, i) => ({ ...d, short: short[i] }))
+    .map((d, i) => ({ ...d, short: short.filter((n) => n === short[i]).length > 1 ? `${short[i]}（${months(inventory.devices[i])}）` : short[i] }))
     .sort((a, b) => Number(b.thisHost) - Number(a.thisHost) || a.short.localeCompare(b.short))
 }
 
@@ -66,10 +81,10 @@ const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
 const agentSources = (s: string) => s === "claude" || s === "codex" || s === "antigravity"
 
 export const metrics: Record<Metric, MetricSpec> = {
-  active: { label: "活跃时长", unit: "ms", value: (r) => r.desktop?.active_ms },
-  keys: { label: "按键", unit: "count", value: (r) => r.desktop?.key_presses },
+  active: { label: "活跃时长", unit: "ms", value: (r) => (r.desktop && told(r.desktop) ? r.desktop.active_ms : undefined) },
+  keys: { label: "按键", unit: "count", value: (r) => (r.desktop && typed(r.desktop) ? r.desktop.key_presses : undefined) },
   prompts: {
-    label: "助手提示",
+    label: "对助手说",
     unit: "count",
     value: (r) => (r.agents ? sum(Object.values(r.agents).map((a) => a.prompts)) : 0),
     since: { source: agentSources, kinds: ["event", "item", "step"] },
@@ -135,11 +150,13 @@ export function held(rows: OverviewRow[], date: string, devices: Set<string>) {
   const list = rows.filter((r) => r.date === date && devices.has(r.device))
   const parts: string[] = []
   const total = (f: (r: OverviewRow) => number) => sum(list.map(f))
-  if (list.some((r) => r.desktop)) parts.push(`桌面 ${duration(total((r) => r.desktop?.active_ms ?? 0))}`)
-  if (total((r) => r.browser?.visits ?? 0)) parts.push(`访问 ${total((r) => r.browser?.visits ?? 0)}`)
+  const desktops = list.flatMap((r) => r.desktop ?? [])
+  if (desktops.some(told)) parts.push(`活跃 ${duration(sum(desktops.map((d) => d.active_ms)))}`)
+  else if (desktops.length) parts.push(`桌面 ${duration(sum(desktops.map((d) => d.unknown_ms)))}，无法判断是否活跃`)
+  if (total((r) => r.browser?.visits ?? 0)) parts.push(`网页访问 ${total((r) => r.browser?.visits ?? 0)} 次`)
   if (total((r) => r.browser?.downloads ?? 0)) parts.push(`下载 ${total((r) => r.browser?.downloads ?? 0)}`)
-  if (total((r) => r.browser?.bookmarks_added ?? 0)) parts.push(`加书签 ${total((r) => r.browser?.bookmarks_added ?? 0)}`)
-  if (total(promptsOf)) parts.push(`助手提示 ${total(promptsOf)}`)
+  if (total((r) => r.browser?.bookmarks_added ?? 0)) parts.push(`新增书签 ${total((r) => r.browser?.bookmarks_added ?? 0)}`)
+  if (total(promptsOf)) parts.push(`对助手说 ${total(promptsOf)} 句`)
   if (list.some((r) => r.vrchat)) parts.push(`VRChat ${duration(total((r) => r.vrchat?.game_ms ?? 0))}`)
   return parts.join("，")
 }

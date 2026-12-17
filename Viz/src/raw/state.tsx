@@ -5,7 +5,7 @@ import { addDays, today } from "../data"
 import { count, describe, moment, readRows, readState, span as lasting, tail, textOf, type Field, type Span, type Table } from "./data"
 
 const textOfSpan = (s: Span, field: Field) =>
-  s.state === "unknown" ? "读不到" : s.state === "cleared" ? "明确清空" : s.value === "" ? "空" : textOf(s.value!, field.unit)
+  s.state === "unknown" ? "读不到" : s.state === "cleared" ? "明确清空" : s.value === "" ? "明确为空" : textOf(s.value!, field.unit)
 
 // One object over time: a dot where a row mentions the column, a bar for as long as that value then held.
 export function ObjectLife({ table, device, objectKey, day, onDay }: {
@@ -32,7 +32,7 @@ export function ObjectLife({ table, device, objectKey, day, onDay }: {
           <button type="button" className={nav} onClick={() => onDay(addDays(day, -1))}>前一天</button>
           <span className="tabular-nums">{day}</span>
           <button type="button" className={nav} disabled={day >= today()} onClick={() => onDay(addDays(day, 1))}>后一天</button>
-          {objectKey !== "" && <button type="button" className={nav} onClick={() => onDay(undefined)}>看它的全程</button>}
+          {objectKey !== "" && <button type="button" className={nav} onClick={() => onDay(undefined)}>查看全程</button>}
         </>
       ) : <span className="text-stone-600">全程</span>}
       {(state.isFetching || rows.isFetching) && <span className="text-stone-500">读取中…</span>}
@@ -40,7 +40,7 @@ export function ObjectLife({ table, device, objectKey, day, onDay }: {
   )
   if (error) return <div className="space-y-3">{header}<p className="rounded bg-red-50 p-3 text-sm text-red-700">读取失败：{error.message}</p></div>
   if (!state.data) return header
-  if (spans.length === 0) return <div className="space-y-3">{header}<p className="text-sm text-stone-500">折叠不出状态：这段时间没有取值成立。</p></div>
+  if (spans.length === 0) return <div className="space-y-3">{header}<p className="text-sm text-stone-500">此时段无有效状态记录。</p></div>
 
   // The same key in two streams is two records of the object, so each stream gets its own chart on one shared axis.
   const streams = [...new Set(spans.map((s) => s.ref.split("/")[1]))]
@@ -99,12 +99,12 @@ export function ObjectLife({ table, device, objectKey, day, onDay }: {
         {hover ? (
           <>
             <span className="font-mono">{hover.field.name}</span>：<span className="break-all text-stone-900">{textOfSpan(hover.span, hover.field)}</span>
-            <br />{moment(hover.span.from)} 至 {moment(hover.span.to)}，{lasting(hover.span.to - hover.span.from)} · 由 {moment(hover.span.at)} 那一行写下
+            <br />{moment(hover.span.from)} 至 {moment(hover.span.to)}（持续 {lasting(hover.span.to - hover.span.from)}）· 写入于 {moment(hover.span.at)}
           </>
         ) : (
-          <>圆点是写下这一列的行，色条是这个值随后成立了多久，空白是没观测到。
-            {rows.data?.length === 100 && " 圆点只画了最近 100 行。"}
-            {never.length > 0 && <><br />这段时间没有取值：<span className="font-mono">{never.map((f) => f.name).join("、")}</span></>}</>
+          <>圆点表示写入行，色条表示该值持续时间，空白表示未观测。
+            {rows.data?.length === 100 && " 仅绘制最近 100 行圆点。"}
+            {never.length > 0 && <><br />此时段无值的字段：<span className="font-mono">{never.map((f) => f.name).join("、")}</span></>}</>
         )}
       </p>
     </div>
@@ -147,20 +147,20 @@ export function Moment({ table, device, deviceNames, at, onAt, onObject }: {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3 text-sm">
-        <label>拨到 <input type="datetime-local" value={local(draft)} max={local(Date.now())}
+        <label>时间点 <input type="datetime-local" value={local(draft)} max={local(Date.now())}
           onChange={(e) => e.target.value && onAt(Math.min(Date.now(), new Date(e.target.value).getTime()))}
           className="rounded border border-stone-300 px-2 py-1" /></label>
-        <input type="range" aria-label="这天的几点" min={0} max={last} value={Math.min(minute, last)} className="min-w-60 flex-1 accent-sky-700"
+        <input type="range" aria-label="当天时间" min={0} max={last} value={Math.min(minute, last)} className="min-w-60 flex-1 accent-sky-700"
           onChange={(e) => setDraft(midnight + Number(e.target.value) * 60_000)}
           onPointerUp={() => onAt(draft)} onKeyUp={() => onAt(draft)} />
         {query.isFetching && <span className="text-stone-500">读取中…</span>}
       </div>
       {query.error && <p className="rounded bg-red-50 p-3 text-sm text-red-700">读取失败：{query.error.message}</p>}
-      {query.data && objects.length === 0 && <p className="text-sm text-stone-500">这一刻没有任何对象成立。</p>}
+      {query.data && objects.length === 0 && <p className="text-sm text-stone-500">该时刻无存在对象。</p>}
       {objects.length > 0 && (
         // While another moment loads, the last one stays dimmed: its ages and links belong to that moment.
         <div inert={query.isPlaceholderData} className={`space-y-3 ${query.isPlaceholderData ? "opacity-40" : ""}`}>
-          <p className="text-sm text-stone-600">这一刻有 {count(objects.length)} 个对象成立。灰字是这个值已经沿用了多久。</p>
+          <p className="text-sm text-stone-600">该时刻共 {count(objects.length)} 个对象（灰字为该值已持续时间）。</p>
           <div className="max-h-[70vh] overflow-auto border border-stone-200">
             <table className="min-w-full text-xs">
               <thead className="sticky top-0 bg-stone-100 text-left"><tr>
@@ -177,11 +177,11 @@ export function Moment({ table, device, deviceNames, at, onAt, onObject }: {
                       const s = o.fields.get(f.name)
                       return <td key={f.name} className="px-2 py-1">{s ? (
                         <span className="block max-w-72">
-                          <span className={s.state ? `px-1 text-[11px] ${s.state === "unknown" ? "bg-unknown text-amber-950" : "bg-cleared text-rose-900"}` : "block truncate font-mono"}
+                          <span className={s.state ? `px-1 text-[11px] ${s.state === "unknown" ? "bg-unknown text-amber-950" : "bg-cleared text-rose-900"}` : s.value === "" ? "px-1 text-[11px] text-sky-800 shadow-[inset_0_0_0_1px_#0369a1]" : "block truncate font-mono"}
                             title={textOfSpan(s, f)}>{textOfSpan(s, f)}</span>
-                          <span className="block text-[10px] text-stone-400" title={`${moment(s.at)} 写下`}>{lasting(Math.max(0, at - s.at))}</span>
+                          <span className="block text-[10px] text-stone-400" title={`写入于 ${moment(s.at)}`}>{lasting(Math.max(0, at - s.at))}</span>
                         </span>
-                      ) : <span className="text-stone-300" title="还没观测到">·</span>}</td>
+                      ) : <span className="text-stone-300" title="尚未观测">·</span>}</td>
                     })}
                   </tr>
                 ))}

@@ -46,7 +46,7 @@ internal static class AgentEvents
         var steps = new Dictionary<string, Step>(StringComparer.Ordinal);
         foreach (var path in paths)
         {
-            using var db = SegmentDb.Open(path);
+            using var db = SegmentRows.Open(path);
             using var cmd = db.CreateCommand();
             if (cmd.Scalar("""
                 SELECT 1 FROM _segment WHERE

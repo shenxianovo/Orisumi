@@ -10,7 +10,7 @@ export const textures = [
   { key: "silent", label: "没提到", className: "bg-stone-200" },
 ] as const
 
-export const silence = (shape: Shape) => (shape === "state" ? "没提到" : "没有记录")
+export const silence = (shape: Shape) => (shape === "state" ? "没提到" : "未记录")
 
 export function Legend() {
   return (
@@ -41,7 +41,7 @@ export function MakeupBar({ makeup, shape, vertical }: { makeup: Makeup; shape: 
 // One tick per percentile, so ticks crowd where the rows are.
 export function Rug({ values, unit }: { values: number[]; unit: string }) {
   const [min, max] = [values[0], values[100]]
-  if (min === max) return <p className="text-xs text-stone-500">每行都是 {measure(min, unit)}</p>
+  if (min === max) return <p className="text-xs text-stone-500">全部为 {measure(min, unit)}</p>
   const wide = min >= 0 && max > 50 * Math.max(values[50], 1)
   const x = (wide ? scaleSymlog() : scaleLinear()).domain([min, max]).range([1, 279])
   return (
@@ -70,7 +70,7 @@ export function Days({ days, selected, onPick }: { days: Record<string, number>;
   const width = Math.max(1, 280 / total)
   return (
     <div className="w-70">
-      <svg viewBox="0 0 280 26" className="block h-6.5 w-full" role="img" aria-label={`${dates[0]} 至 ${dates.at(-1)}，每天的行数`}>
+      <svg viewBox="0 0 280 26" className="block h-6.5 w-full" role="img" aria-label={`${dates[0]} 至 ${dates.at(-1)}，每日行数`}>
         <line x1={0} x2={280} y1={25.5} y2={25.5} stroke="#d6d3d1" />
         {dates.map((date) => {
           const h = Math.max(1, Math.sqrt(days[date] / peak) * 24)
@@ -78,12 +78,12 @@ export function Days({ days, selected, onPick }: { days: Record<string, number>;
           return (
             <rect key={date} x={x} y={25 - h} width={Math.max(0.8, width - (width > 3 ? 1 : 0))} height={h} onClick={onPick && (() => onPick(date))}
               className={`${onPick ? "cursor-pointer hover:fill-amber-500" : ""} ${date === selected ? "fill-amber-500" : "fill-sky-700"}`}>
-              <title>{`${date}：${count(days[date])} 行${onPick ? "，点击只看这天" : ""}`}</title>
+              <title>{`${date}：${count(days[date])} 行${onPick ? "，点击筛选当天" : ""}`}</title>
             </rect>
           )
         })}
       </svg>
-      <p className="flex justify-between text-[11px] text-stone-500"><span>{dates[0]}</span><span>{dates.length} 天有</span><span>{dates.at(-1)}</span></p>
+      <p className="flex justify-between text-[11px] text-stone-500"><span>{dates[0]}</span><span>{dates.length} 天有数据</span><span>{dates.at(-1)}</span></p>
     </div>
   )
 }

@@ -1,13 +1,56 @@
 @import "tailwindcss";
 
+/* Roles, not colors. */
+@theme inline {
+  --color-ground: var(--ground);
+  --color-surface: var(--surface);
+  --color-well: var(--well);
+  --color-hero: var(--hero);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-mark: var(--mark);
+  --color-level-0: var(--level-0);
+  --color-level-1: var(--level-1);
+  --color-level-2: var(--level-2);
+  --color-level-3: var(--level-3);
+  --color-level-4: var(--level-4);
+  --radius-card: var(--r-card);
+  --radius-control: var(--r-control);
+  --radius-cell: var(--r-cell);
+}
+
+:root {
+  color-scheme: light;
+  /* Warm paper: depth comes from tone alone, round frames hold sharp marks. */
+  --ground: #f3eee3; --surface: #fdfaf3; --well: #ebe4d6; --hero: #e6ead9;
+  --ink: #2b2722; --muted: #716859;
+  --accent: #35694c; --on-accent: #ffffff; --mark: #c9553a;
+  --level-0: #e4ddce; --level-1: #c3d8bf; --level-2: #8fba95; --level-3: #54906a; --level-4: #2a5f42;
+  /* Checked for color blindness in this order; the amber is light, so names stay beside the colors. */
+  --app-1: #3f78b5; --app-2: #d98a1f; --app-3: #1f9c94; --app-4: #c9553a; --app-5: #8b62b5; --app-6: #8a8f1a; --app-other: #aaa294;
+  --idle: #d9d4ca; --agent: #b9a7e6; --audio: #f0c869; --vr: #eba3c4;
+  --r-card: 18px; --r-control: 10px; --r-cell: 3px;
+}
+
+body { background: var(--ground); color: var(--ink); font-variant-numeric: tabular-nums; }
+
+/* Pressing answers with a tint of the ink, whatever the surface underneath. */
+@layer components {
+  .press { transition: background-color 160ms ease-out; }
+  .press:not(:disabled):hover { background-image: linear-gradient(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.05)); }
+  .press:not(:disabled):active { background-image: linear-gradient(rgb(0 0 0 / 0.11), rgb(0 0 0 / 0.11)); }
+}
+
 /* Not recorded: diagonal hatch. A clue (other records exist that day) adds a dot. */
 .bg-hatch {
-  background: repeating-linear-gradient(135deg, #e7e5e4 0 1px, transparent 1px 3px);
+  background: repeating-linear-gradient(135deg, var(--level-0) 0 1px, transparent 1px 3px);
 }
 .bg-hatch.clue {
   background:
-    radial-gradient(circle, #57534e 1.6px, transparent 1.9px),
-    repeating-linear-gradient(135deg, #e7e5e4 0 1px, transparent 1px 3px);
+    radial-gradient(circle, var(--muted) 1.6px, transparent 1.9px),
+    repeating-linear-gradient(135deg, var(--level-0) 0 1px, transparent 1px 3px);
 }
 
 /* Raw tables: a column that could not be read, and one the source said holds nothing. */

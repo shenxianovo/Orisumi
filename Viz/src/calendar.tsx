@@ -92,7 +92,7 @@ function CalendarDay({ row, col, ...props }: { row: number; col: number } & Part
   return usePart(calendar, "day", { id: `${row}:${col}`, row, col }, props, "div")
 }
 
-const levels = ["bg-emerald-200", "bg-emerald-300", "bg-emerald-500", "bg-emerald-700"]
+const levels = ["bg-level-1", "bg-level-2", "bg-level-3", "bg-level-4"]
 const weekdays = ["一", "二", "三", "四", "五", "六", "日"]
 
 export function ActivityCalendar({
@@ -104,6 +104,7 @@ export function ActivityCalendar({
   describe,
   selected,
   onSelectedChange,
+  size = 12,
 }: {
   label: string
   unit: "ms" | "count"
@@ -113,26 +114,29 @@ export function ActivityCalendar({
   describe: (cell: Cell) => string
   selected: string | null
   onSelectedChange: (date: string | null) => void
+  size?: number // a cell's side in pixels; large cells show the day of the month
 }) {
+  const pitch = size + 2
+  const large = size >= 24
   const days = dateRange(from, to)
   const weeks = Math.ceil((weekday(from) + days.length) / 7)
   const positive = [...values.values()].filter((c) => c.state === "observed" && c.value > 0).map((c) => c.value)
   const level = scaleQuantile<string>().domain(positive.length ? positive : [1]).range(levels)
   // The first partial month is named only when it has room before the next month's label.
   const months = days.filter((d) => d.endsWith("-01") || (d === from && cellOf(from, addDays(from.slice(0, 8) + "01", 40).slice(0, 8) + "01").col >= 3))
-  const swatch = "inline-block size-3 rounded-[2px] align-[-2px]"
+  const swatch = "inline-block size-3 rounded-cell align-[-2px]"
   return (
     <div>
-      <div className="relative h-4 text-[10px] text-stone-500" style={{ width: weeks * 14, marginLeft: gutter }}>
+      <div className="relative h-4 text-[10px] text-muted" style={{ width: weeks * pitch, marginLeft: gutter }}>
         {months.map((d) => (
-          <span key={d} className="absolute" style={{ left: cellOf(from, d).col * 14 }}>
+          <span key={d} className="absolute" style={{ left: cellOf(from, d).col * pitch }}>
             {Number(d.slice(5, 7))}月
           </span>
         ))}
       </div>
       <div className="flex">
-        <div className="grid flex-none grid-rows-7 gap-[2px] pr-2 text-right text-[10px] leading-3 text-stone-500" style={{ width: gutter }}>
-          {weekdays.map((w, i) => <span key={w} className={i % 2 ? "" : "invisible"}>周{w}</span>)}
+        <div className="grid flex-none grid-rows-7 gap-[2px] pr-2 text-right text-[10px] text-muted" style={{ width: gutter, lineHeight: `${size}px` }}>
+          {weekdays.map((w, i) => <span key={w} className={large || i % 2 ? "" : "invisible"}>周{w}</span>)}
         </div>
         <parts.Root
           aria-label={label}
@@ -148,12 +152,12 @@ export function ActivityCalendar({
               {Array.from({ length: weeks }, (_, col) => {
                 const date = dateOf(from, { row, col })
                 const cell = values.get(date)
-                if (!cell) return <span key={col} className="size-3" aria-hidden="true" />
+                if (!cell) return <span key={col} style={{ width: size, height: size }} aria-hidden="true" />
                 const fill = cell.state === "unobserved"
                   ? "bg-hatch"
                   : cell.state === "clue"
                     ? "bg-hatch clue"
-                    : cell.value > 0 ? level(cell.value) : "bg-stone-200"
+                    : cell.value > 0 ? level(cell.value) : "bg-level-0"
                 return (
                   <CalendarDay
                     key={col}
@@ -161,18 +165,19 @@ export function ActivityCalendar({
                     col={col}
                     title={describe(cell)}
                     aria-label={describe(cell)}
-                    className={`size-3 cursor-pointer rounded-[2px] outline-offset-1 hover:outline hover:outline-stone-400 focus-visible:outline-2 focus-visible:outline-stone-900 data-selected:outline-2 data-selected:outline-amber-500 ${fill}`}
-                  />
+                    style={{ width: size, height: size }}
+                    className={`flex cursor-pointer items-center justify-center rounded-cell text-[11px] outline-offset-1 hover:outline hover:outline-muted focus-visible:outline-2 focus-visible:outline-ink data-selected:outline-2 data-selected:outline-mark ${fill} ${fill === levels[2] || fill === levels[3] ? "text-on-accent" : ""}`}
+                  >{large && Number(date.slice(8))}</CalendarDay>
                 )
               })}
             </parts.Row>
           ))}
         </parts.Root>
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-stone-500" style={{ marginLeft: gutter }}>
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted" style={{ marginLeft: large ? 0 : gutter }}>
         <span><i className={`${swatch} bg-hatch`} /> 未采集</span>
-        <span><i className={`${swatch} bg-hatch clue`} /> 这项未采集，当天有别的记录</span>
-        <span><i className={`${swatch} bg-stone-200`} /> 采了，为 0</span>
+        <span><i className={`${swatch} bg-hatch clue`} /> 此项未采集，有其他记录</span>
+        <span><i className={`${swatch} bg-level-0`} /> 已采集，为 0</span>
         {positive.length > 0 && (
           <span>
             少 {levels.map((l) => <i key={l} className={`${swatch} mr-0.5 ${l}`} />)} 多

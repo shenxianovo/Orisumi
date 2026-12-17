@@ -16,11 +16,11 @@ export function Choice<T extends string>({
 }) {
   return (
     <SegmentedControl aria-label={label} value={value} onValueChange={(v) => v !== null && onChange(v as T)}
-      className="relative isolate inline-flex rounded-md bg-stone-100 p-0.5 text-sm">
-      <SegmentedControlIndicator className="absolute -z-10 rounded bg-white shadow-sm transition-[top,left,width,height] duration-200 not-data-visible:hidden top-(--segmented-control-indicator-top) left-(--segmented-control-indicator-left) w-(--segmented-control-indicator-width) h-(--segmented-control-indicator-height)" />
+      className="relative isolate inline-flex flex-wrap rounded-control bg-well p-0.5 text-sm">
+      <SegmentedControlIndicator className="absolute -z-10 rounded-control bg-surface transition-[top,left,width,height] duration-160 ease-out not-data-visible:hidden top-(--segmented-control-indicator-top) left-(--segmented-control-indicator-left) w-(--segmented-control-indicator-width) h-(--segmented-control-indicator-height)" />
       {options.map((o) => (
         <SegmentedControlItem key={o.value} value={o.value}
-          className="rounded px-2.5 py-1 text-stone-500 data-checked:text-stone-950">
+          className="rounded-control px-2.5 py-1 text-muted hover:text-ink data-checked:text-ink">
           {o.label}
         </SegmentedControlItem>
       ))}
@@ -33,7 +33,7 @@ export function Pressable({ label, title, pressed, onChange }: {
 }) {
   return (
     <Toggle pressed={pressed} onPressedChange={onChange} title={title}
-      className="rounded-md border border-dashed border-stone-300 px-2.5 py-1 text-sm text-stone-400 data-pressed:border-solid data-pressed:border-stone-900 data-pressed:bg-stone-900 data-pressed:text-white">
+      className="press rounded-control px-3 py-1 text-sm text-muted line-through decoration-1 data-pressed:bg-well data-pressed:text-ink data-pressed:no-underline">
       {label}
     </Toggle>
   )
@@ -41,10 +41,10 @@ export function Pressable({ label, title, pressed, onChange }: {
 
 export function Flag({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
   return (
-    <label className="inline-flex items-center gap-2 text-sm text-stone-600">
+    <label className="inline-flex items-center gap-2 text-sm text-muted">
       <Switch checked={checked} onCheckedChange={onChange}
-        className="relative h-5 w-9 rounded-full bg-stone-300 data-checked:bg-stone-800">
-        <SwitchThumb className="block size-4 translate-x-0.5 rounded-full bg-white transition-transform data-checked:translate-x-4.5" />
+        className="relative h-5 w-9 rounded-full bg-level-1 data-checked:bg-accent">
+        <SwitchThumb className="block size-4 translate-x-0.5 rounded-full bg-surface transition-transform data-checked:translate-x-4.5" />
       </Switch>
       {label}
     </label>

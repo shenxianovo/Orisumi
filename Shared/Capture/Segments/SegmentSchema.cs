@@ -65,6 +65,8 @@ public sealed record KindSpec(string Name, KindShape Shape, int Version, bool Ca
         }
     }
 
+    internal IEnumerable<string> ColumnNames => Columns().Select(c => c[..c.IndexOf(' ')].Trim('"'));
+
     internal string Ddl => $"CREATE TABLE {SegmentDb.Identifier(Name)} ({string.Join(", ", Columns())})";
 }
 

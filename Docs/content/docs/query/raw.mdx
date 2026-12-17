@@ -26,7 +26,7 @@ orisumi raw state <来源>.<表> [--key <对象>] [--device <设备键>] [--from
 | `--device <设备键>` | 只读一台[设备](./index.mdx#设备) |
 | `--from` / `--to` | 按观测时间 `at` 截取，默认不限，写法见[时间范围](./index.mdx#时间范围)。`_coverage` 按 `start_at`，`_runs` 按 `started_at` |
 
-写下时还没有这个字段的旧分段，不符合这个字段的任何条件，也不计入它的 `rows`。
+`raw` 直接读分段，能分清没有这个字段和字段为空；其他查询经 `SegmentRows.Open` 读，旧分段缺的列当 `NULL`、缺的表当空表。写下时还没有这个字段的旧分段，不符合这个字段的任何条件，也不计入它的 `rows`。
 
 值以 `-` 开头时写成 `--where=字段=值`。
 

@@ -35,6 +35,7 @@ internal static class DayJson
             json.WriteNumber("observed_ms", summary.Observed);
             json.WriteNumber("active_ms", summary.Active);
             json.WriteNumber("remote_ms", summary.Remote);
+            json.WriteNumber("unknown_ms", summary.Unknown);
             Array("apps", DayDevice.AppTotals(attention), app =>
             {
                 App(app.App);

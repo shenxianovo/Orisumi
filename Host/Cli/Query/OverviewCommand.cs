@@ -99,6 +99,7 @@ internal static class OverviewCommand
             json.WriteNumber("observed_ms", summary.Observed);
             json.WriteNumber("active_ms", summary.Active);
             json.WriteNumber("remote_ms", summary.Remote);
+            json.WriteNumber("unknown_ms", summary.Unknown);
             var idle = summary.Presence.Where(s => s.State == "idle").ToArray();
             json.WriteNumber("idle_ms", idle.Sum(s => s.End - s.Start));
             json.WriteStartObject("idle_while");

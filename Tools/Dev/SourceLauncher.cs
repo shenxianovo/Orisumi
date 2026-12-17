@@ -17,24 +17,26 @@ internal static class SourceLauncher
         if (BuiltCheckout() is not null) return null;
 
         var root = Repository.Require();
-        var project = Path.Combine(root, Repository.DevProject);
         return await RunProcess.WithCancellation(async token =>
         {
-            // Keep build diagnostics on stderr and obtain TargetPath from this same evaluation.
-            var result = Path.GetTempFileName();
-            string assembly;
-            try
-            {
-                var build = await RunProcess.Run(RunProcess.Dotnet, ["msbuild", project, "-restore", "-target:Build",
-                    "-property:Configuration=Debug", "-nologo", "-verbosity:quiet", "-consoleLoggerParameters:NoSummary",
-                    "-tl:off", "-getProperty:TargetPath", $"-getResultOutputFile:{result}"], Console.Error, token);
-                if (build != 0) return build;
-                assembly = (await File.ReadAllTextAsync(result, token)).Trim();
-            }
-            finally { File.Delete(result); }
-            if (!File.Exists(assembly))
-                throw new IOException("构建未生成可运行的 Orisumi.Dev 程序。");
-            return await RunProcess.Run(RunProcess.Dotnet, [assembly, .. arguments], output: null, token);
+            var (code, assembly) = await Build(Path.Combine(root, Repository.DevProject), token);
+            return code != 0 ? code : await RunProcess.Run(RunProcess.Dotnet, [assembly, .. arguments], output: null, token);
         });
+    }
+
+    // Keep build diagnostics on stderr and obtain TargetPath from this same evaluation.
+    internal static async Task<(int Code, string Assembly)> Build(string project, CancellationToken token)
+    {
+        var result = Path.GetTempFileName();
+        try
+        {
+            var code = await RunProcess.Run(RunProcess.Dotnet, ["msbuild", project, "-restore", "-target:Build",
+                "-property:Configuration=Debug", "-nologo", "-verbosity:quiet", "-consoleLoggerParameters:NoSummary",
+                "-tl:off", "-getProperty:TargetPath", $"-getResultOutputFile:{result}"], Console.Error, token);
+            if (code != 0) return (code, "");
+            var assembly = (await File.ReadAllTextAsync(result, token)).Trim();
+            return File.Exists(assembly) ? (0, assembly) : throw new IOException($"构建未生成可运行的程序：{project}");
+        }
+        finally { File.Delete(result); }
     }
 }

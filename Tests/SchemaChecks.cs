@@ -44,7 +44,10 @@ try
     // Include streams written by another collector (X) and streams without a collector (statements).
     foreach (var type in typeof(StreamSchema).Assembly.GetTypes())
         if (type.GetProperty("Schema", BindingFlags.Public | BindingFlags.Static)?.GetValue(null) is StreamSchema schema)
+        {
             CheckDrift(schema);
+            Check(DeclaredSchemas.For(schema.Category, schema.Source) == schema, $"{schema.Source} is registered for reading older segments");
+        }
     CheckDrift(DesktopSchema.For("macos"));
     CheckDrift(DesktopSchema.For("windows"));
     var host = Path.Combine(root, "Host/Cli/bin/Debug/net11.0/orisumi.dll");

@@ -96,29 +96,29 @@ export function monthsBetween(first: string, last: string) {
 
 // The columns and tables every segment has, described once by the segment contract.
 const envelope: Record<string, string> = {
-  seq: "这一行在流里的序号，和来源、流 ID 一起组成 ref",
-  obs: "同一次观测写下的几行共用一个",
-  run: "写下这一行的那次采集运行",
-  at: "观测到的时间",
-  via: "怎么得知的",
-  key: "这一行说的是哪个对象",
-  op: "set 写下变化，gone 对象消失，carry 从上一段带来的基线",
-  unknown: "这次读不到的字段名",
-  cleared: "来源明确说没有的字段名",
+  seq: "流内序号，与来源和流 ID 共同组成 ref",
+  obs: "同一次观测写入的批次编号",
+  run: "写入该行的采集运行 ID",
+  at: "观测时间",
+  via: "观测途径",
+  key: "对象标识",
+  op: "操作类型：set 写入变化，gone 对象消失，carry 继承上段基线",
+  unknown: "本次读不到的字段列表",
+  cleared: "来源明确清空的字段列表",
 }
 export const sharedTables: Record<string, string> = {
-  channel: "每个采集通道什么时候可用、什么时候断",
-  _coverage: "快照、缺口、读取失败等覆盖记录",
-  _runs: "采集器每次运行的起止",
-  _progress: "读取游标等采集进度，会原地更新",
+  channel: "各采集通道的可用与中断状态",
+  _coverage: "快照、缺口与读取失败记录",
+  _runs: "采集器每次运行的起止时间",
+  _progress: "读取游标等采集进度（原地更新）",
 }
 export const describe = (field: Field) => field.description || (envelope[field.name] ?? "")
 
 export const shapes: Record<Shape, { label: string; hint: string }> = {
-  state: { label: "状态", hint: "每个对象先写一行初值，之后只写变了的列" },
-  event: { label: "事件", hint: "每发生一次写一行" },
-  attr: { label: "属性", hint: "一行一个对象的一个属性" },
-  shared: { label: "采集", hint: "每个分段都有，记采集本身" },
+  state: { label: "状态", hint: "首行记初值，后续仅记变更字段" },
+  event: { label: "事件", hint: "每次发生记一行" },
+  attr: { label: "属性", hint: "每行记对象的一项属性" },
+  shared: { label: "内置", hint: "各分段内置，记录采集运行本身" },
 }
 
 export const count = (n: number) => n.toLocaleString("zh-CN")
@@ -163,7 +163,7 @@ export const textOf = (value: Scalar, unit = "") =>
 export function readable(where: string) {
   const at = where.search(/[=~:]/)
   const [field, op, value] = [where.slice(0, at), where[at], where.slice(at + 1)]
-  if (op === "~") return `${field} 含 “${value}”`
-  if (op === "=") return value === "" ? `${field} 为空` : `${field} = ${value}`
+  if (op === "~") return `${field} 包含 “${value}”`
+  if (op === "=") return value === "" ? `${field} 明确为空` : `${field} = ${value}`
   return `${field} ${{ value: "有值", null: "没提到", unknown: "读不到", cleared: "明确清空" }[value] ?? value}`
 }

@@ -29,10 +29,25 @@ try
     // A sealed segment keeps the columns it was written with; readers meet it after the declaration has grown.
     var older = ClaudeSchema.Schema with
     {
-        Kinds = [.. ClaudeSchema.Schema.Kinds.Select(k => k.Name == "session" ? k with { Fields = [.. k.Fields.Where(f => f.Name is "parent_session" or "ai_title")] } : k)]
+        Kinds = [.. ClaudeSchema.Schema.Kinds.Where(k => k.Name != "pull_request").Select(k => k.Name switch
+        {
+            "session" => k with { Fields = [.. k.Fields.Where(f => f.Name is "parent_session" or "ai_title")] },
+            "event" => k with { Fields = [.. k.Fields.Where(f => f.Name != "entrypoint")] },
+            _ => k
+        })]
     };
     using (var claude = Writer(older))
-        claude.Run(r => Set(r, "session", "older-segment", ("ai_title", "Before the new columns")));
+    {
+        claude.Run(r =>
+        {
+            Set(r, "session", "older-segment", ("ai_title", "Before the new columns"));
+            return r.WriteEvent("event", now - 86_400_000, Fields(("session", "older-segment"), ("uuid", "older"), ("created_at", now - 86_400_000),
+                ("row_type", "user"), ("block_type", "text"), ("prompt_source", "typed"), ("is_sidechain", 0), ("content", """{"text":"before"}""")));
+        });
+        string[] paths = [.. FactStream.Read(store, "claude").Single(s => s.Id == claude.StreamId).Paths];
+        Check(SegmentRows.Read(paths, "SELECT url FROM pull_request").Count() == 0 &&
+            SegmentRows.Read(paths, "SELECT entrypoint FROM event").Select(r => r.IsDBNull(0)).Single(), "a table or column a segment predates reads as empty or NULL");
+    }
     var copies = new List<string>();
     var aliases = new List<string>();
     for (var i = 0; i < 2; i++)
@@ -51,6 +66,8 @@ try
             Block(r, "interrupt", "user", "text", null, """{"text":"[Request interrupted by user]"}""");
             Block(r, "pasted", "user", "text", null, """{"text":"<html></html>\ncan it sort by date"}""");
             Block(r, "notice", "user", "text", null, """{"text":"[Inbox notice]"}""", entrypoint: "sdk-cli");
+            Block(r, "task", "user", "text", "sdk", """{"text":"dispatched task"}""", session: "claude-exec", entrypoint: "sdk-cli");
+            Block(r, "result", "assistant", "text", null, """{"text":"dispatched answer"}""", session: "claude-exec", entrypoint: "sdk-cli");
             Block(r, "blank", "assistant", "text", null, """{"text":"\n"}""");
             Block(r, "ide", "user", "text", "sdk", """{"text":"<ide_opened_file>x</ide_opened_file>"}""", line: i == 0 ? null :
                 Raw("""{"message":{"content":[{"type":"text","text":"<ide_opened_file>x</ide_opened_file>"},{"type":"text","text":"real words"}]}}"""));
@@ -157,7 +174,7 @@ try
     Check(Str(exact[0], "device") == key && Str(exact[0], "device_name") == host.HostName, "device key and host name");
     var withAgents = await Run(0, ["said", .. dates, "--agents"]);
     Check(withAgents.Where(r => Str(r, "via")?.StartsWith("agent:") == true).Select(r => (Str(r, "session"), Str(r, "via"))).ToHashSet()
-        .SetEquals([("claude-root", "agent:sidechain"), ("root", "agent:subagent"), ("exec", "agent:exec"), ("guardian", "agent:subagent"), ("root", "agent:automation"),
+        .SetEquals([("claude-root", "agent:sidechain"), ("claude-exec", "agent:exec"), ("root", "agent:subagent"), ("exec", "agent:exec"), ("guardian", "agent:subagent"), ("root", "agent:automation"),
             ("ag", "agent:subagent")]), "agent origins");
     Check(withAgents.Where(r => Str(r, "via") == "agent:sidechain").Select(r => Str(r, "text")).SequenceEqual(["side"]), "hidden notices are not agent input");
     Check(withAgents.Count(r => Str(r, "session") == "root" && Str(r, "via") == "agent:subagent") == 1, "child copies of parent messages are not new input");

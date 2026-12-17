@@ -16,7 +16,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `device` / `device_name` / `this_host` | 设备键、主机名、是否本机 |
 | `time_zones` | 这天设备上生效过的时区；可能和查询时区不同 |
 | `databases` | 读了哪些来源的哪条流，`missing` 列出这条流缺的分段，如 `segment 000002` |
-| `summary` | `observed_ms`、扣除远控后的 `active_ms`、`remote_ms`；`apps` 按活跃时长排的应用；`titles` 按应用和标题汇总，只列前台满 1 分钟的 |
+| `summary` | `observed_ms`、扣除远控后的 `active_ms`、`remote_ms`、`unknown_ms`；`apps` 按活跃时长排的应用；`titles` 按应用和标题汇总，只列前台满 1 分钟的 |
 | `presence` | 在不在，见下 |
 | `attention` | 前台在看什么，见下 |
 | `agent_sessions` | 这天有事件的 Claude、Codex、Antigravity 会话 |
@@ -30,7 +30,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 整天连续不重叠，相邻同状态合并后再细分 `idle`。同一时刻按优先级取最高的：
 
-`unobserved`（没有系统采集器运行：macOS 或 Windows）> `asleep`（系统休眠）> `session_inactive`（用户会话切出）> `locked` > `active` / `idle`（离开判定）> `unknown`（离开通道不可用）。锁屏状态未知时往下落。
+`unobserved`（没有系统采集器运行：macOS 或 Windows）> `asleep`（系统休眠）> `session_inactive`（用户会话切出）> `locked` > `active` / `idle`（离开判定）> `unknown`（离开通道不可用，或来源没有记录）。锁屏状态未知时往下落。
 
 `idle` 只表示一段时间没有键鼠输入。按本机同时发生的事实切段，`while` 按下表顺序列出，`while_refs` 逐项对应，可用 `orisumi show` 回查。同类事实重叠时引用最近开始的一条。没有伴随事实时省略这些字段。
 

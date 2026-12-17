@@ -19,7 +19,7 @@ const flags = new Set(["replies"])
 // Matched in full: an argument that starts with "-" or "@" would reach the CLI as an option or a response file.
 const positional: Record<string, RegExp> = { ref: /^[a-z0-9_-]+\/[0-9a-f]{32}\/\d+$/, table: /^[a-z0-9][a-z0-9_-]*\.\w+$/ }
 
-// ORISUMI_BIN is the CLI (default: orisumi on PATH); a .dll runs through dotnet. ORISUMI_STORE picks another store.
+// `orisumi-dev dev viz` sets both: the CLI built from this checkout and the production store. A .dll runs through dotnet.
 function program(): [string, string[]] {
   const bin = process.env.ORISUMI_BIN || "orisumi"
   const store = process.env.ORISUMI_STORE ? ["--store", process.env.ORISUMI_STORE] : []
@@ -63,6 +63,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (name === "refresh" && req.method === "POST") {
     cache.clear()
     return send(200, "{}")
+  }
+  if (name === "about" && req.method === "GET") {
+    const version = await run(["--version"]).catch((error: Error) => `无法运行：${error.message}`)
+    return send(200, JSON.stringify({ version: version.trim(), store: process.env.ORISUMI_STORE || null }))
   }
   const allowed = Object.hasOwn(commands, name) ? commands[name] : undefined
   if (!allowed || req.method !== "GET") return send(404, JSON.stringify({ error: "没有这个读取命令" }))

@@ -62,7 +62,7 @@ internal sealed class AgentMetadata
                 var segNo = SegmentFileName.Parse(Path.GetFileName(path))?.SegmentNo;
                 if (prevSegNo != null && segNo != null && segNo != prevSegNo + 1) live.Clear();
                 prevSegNo = segNo;
-                using var db = SegmentDb.Open(path);
+                using var db = SegmentRows.Open(path);
                 ReplayRetainingHistory(db, spec, live, retained);
             }
             return retained;
@@ -97,17 +97,13 @@ internal sealed class AgentMetadata
         Dictionary<string, SegmentState> live, Dictionary<string, SegmentState> retained)
     {
         var table = SegmentDb.Identifier(spec.Name);
-        // A sealed segment has the columns of the declaration it was written with, not of the current one.
-        var columns = SegmentDb.Columns(db, spec.Name);
-        var fields = spec.Fields.Where(f => columns.ContainsKey(f.Name)).ToArray();
+        var fields = spec.Fields;
         var select = string.Join(',', fields.Select(f => SegmentDb.Identifier(f.Name)));
-        var hasCleared = columns.ContainsKey("cleared");
-        var cleared = hasCleared ? ",cleared" : "";
+        var cleared = spec.HasCleared ? "cleared" : "NULL";
         var prior = live.Keys.ToHashSet(StringComparer.Ordinal);
         using var cmd = db.CreateCommand();
-        cmd.CommandText = $"SELECT seq,run,at,key,op,unknown{cleared}{(fields.Length > 0 ? "," + select : "")} FROM {table} ORDER BY seq";
+        cmd.CommandText = $"SELECT seq,run,at,key,op,unknown,{cleared},{select} FROM {table} ORDER BY seq";
         using var r = cmd.ExecuteReader();
-        var offset = hasCleared ? 7 : 6;
         while (r.Read())
         {
             var seq = r.GetInt64(0);
@@ -122,10 +118,10 @@ internal sealed class AgentMetadata
                 continue;
             }
             var unknown = SegmentDb.Names(r.Text(5));
-            var clearedNames = hasCleared ? SegmentDb.Names(r.Text(6)) : [];
+            var clearedNames = SegmentDb.Names(r.Text(6));
             var values = new Dictionary<string, object?>();
-            for (var i = 0; i < fields.Length; i++)
-                if (!r.IsDBNull(offset + i)) values[fields[i].Name] = r.GetValue(offset + i);
+            for (var i = 0; i < fields.Count; i++)
+                if (!r.IsDBNull(i + 7)) values[fields[i].Name] = r.GetValue(i + 7);
             var next = StatePatch.Apply(live.GetValueOrDefault(key), run, at, seq, values, unknown, clearedNames);
             live[key] = next;
             retained[key] = next;

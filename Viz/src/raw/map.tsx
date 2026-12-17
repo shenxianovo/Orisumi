@@ -31,15 +31,14 @@ export function TableMap({ tables, onOpen }: { tables: Table[]; onOpen: (table: 
     <div className="space-y-6">
       <p className="text-sm text-stone-600">
         {sources.length} 个来源、{business.length} 张表、{devices} 台设备，共 {short(business.reduce((s, t) => s + rowsOf(t.parts), 0))} 行。
-        这里是写下来的原样：没去重，没合并，也没沿用旧值。
       </p>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <Legend />
-        <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="找表名或字段名" aria-label="找表名或字段名"
+        <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="筛选表名或字段名" aria-label="筛选表名或字段名"
           className="w-48 rounded border border-stone-300 px-2 py-1 text-xs" />
         <label className="text-xs text-stone-600">
           <input type="checkbox" checked={withShared} onChange={(e) => setWithShared(e.target.checked)} className="mr-1.5 align-[-1px]" />
-          也列出采集自己的表（运行、覆盖、通道、进度）
+          显示采集内置表
         </label>
       </div>
       <div className="overflow-x-auto">
@@ -49,7 +48,7 @@ export function TableMap({ tables, onOpen }: { tables: Table[]; onOpen: (table: 
               <th className="pb-1 font-normal">表</th>
               <th className="pb-1 font-normal">类型</th>
               <th className="pb-1 pr-4 text-right font-normal">行数</th>
-              <th className="pb-1 font-normal">每个字段一格，填得越高越满</th>
+              <th className="pb-1 font-normal">字段填写情况</th>
               <th className="pb-1 font-normal">
                 <span className="flex items-end">{months.map((m, i) => (
                   <span key={m} className="w-8 flex-none text-center whitespace-nowrap">
@@ -73,7 +72,7 @@ export function TableMap({ tables, onOpen }: { tables: Table[]; onOpen: (table: 
       </div>
       {silent.length > 0 && (
         <details className="text-sm">
-          <summary className="cursor-pointer text-stone-700">{silent.length} 个字段有行却从没写过值</summary>
+          <summary className="cursor-pointer text-stone-700">{silent.length} 个字段从未写入值</summary>
           <ul className="mt-2 columns-1 gap-8 md:columns-2">
             {silent.map(({ table, field, m }) => (
               <li key={table + field.name} className="break-inside-avoid py-0.5">
@@ -109,7 +108,7 @@ function MapRow({ table, months, peak, wanted, onOpen }: { table: Table; months:
           {table.fields.filter((f) => f.declared || table.shape === "shared").map((f) => {
             const m = makeupOf(f, table.parts)
             return (
-              <span key={f.name} title={`${f.name}：${describe(f)}\n${m.base ? makeupText(m, table.shape) : "没有行"}`}
+              <span key={f.name} title={`${f.name}：${describe(f)}\n${m.base ? makeupText(m, table.shape) : "无数据"}`}
                 className={wanted && f.name.includes(wanted) ? "outline-2 outline-offset-1 outline-amber-500" : ""}>
                 <MakeupBar makeup={m} shape={table.shape} vertical />
               </span>

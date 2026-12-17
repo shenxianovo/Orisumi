@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
@@ -110,12 +111,45 @@ internal sealed record FactStream(string Id, string[] Paths, DatabaseHost Host, 
 
 internal static class SegmentRows
 {
+    // A segment keeps the tables and columns it was written with, while queries name those of the current declaration.
+    // Temporary views named after the tables fill the difference: a missing column reads as NULL, a missing table as empty.
+    // Code that must tell "not declared yet" from NULL (raw tables) opens the segment itself.
+    internal static SqliteConnection Open(string path)
+    {
+        var db = SegmentDb.Open(path);
+        try
+        {
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT category,source FROM _segment";
+            StreamSchema? schema;
+            using (var row = cmd.ExecuteReader())
+                schema = row.Read() ? DeclaredSchemas.For(row.GetString(0), row.GetString(1)) : null;
+            if (schema == null) return db;
+
+            cmd.CommandText = "SELECT t.name,c.name FROM sqlite_schema t, pragma_table_xinfo(t.name) c WHERE t.type='table'";
+            var stored = new HashSet<(string Table, string Column)>();
+            using (var rows = cmd.ExecuteReader())
+                while (rows.Read()) stored.Add((rows.GetString(0), rows.GetString(1)));
+            foreach (var kind in schema.Kinds)
+            {
+                var missing = kind.ColumnNames.Where(c => !stored.Contains((kind.Name, c)))
+                    .Select(c => $"NULL AS {SegmentDb.Identifier(c)}").ToArray();
+                if (missing.Length == 0) continue;
+                var table = SegmentDb.Identifier(kind.Name);
+                var rest = stored.Contains((kind.Name, "seq")) ? $",* FROM main.{table}" : " WHERE 0";
+                cmd.Execute($"CREATE TEMP VIEW {table} AS SELECT {string.Join(',', missing)}{rest}");
+            }
+            return db;
+        }
+        catch { db.Dispose(); throw; }
+    }
+
     // Consume each row before advancing the reader. Only one segment is opened at a time.
     internal static IEnumerable<SqliteDataReader> Read(IEnumerable<string> paths, string sql, long? from = null, long? to = null)
     {
         foreach (var path in paths)
         {
-            using var db = SegmentDb.Open(path);
+            using var db = Open(path);
             using var cmd = db.CreateCommand();
             cmd.CommandText = sql;
             if (from.HasValue) cmd.Parameters.AddWithValue("$from", from.Value);

@@ -5,7 +5,8 @@ using Orisumi.Capture.Segments;
 namespace Orisumi.Cli;
 
 internal sealed record SaidMessage(string Session, string Key, long At, bool Reply, string? Via, string Text,
-    FactRef Ref, long Observed, bool Anchor, bool Sidechain = false, bool Whole = false, bool Automation = false);
+    FactRef Ref, long Observed, bool Anchor, bool Sidechain = false, bool Whole = false, bool Automation = false,
+    bool Dispatched = false);
 
 internal static class SaidMessages
 {
@@ -20,7 +21,7 @@ internal static class SaidMessages
             // Codex marks some threads (e.g. the guardian reviewer) as subagents without recording a parent.
             var agent = message.Sidechain ? "sidechain" : message.Automation ? "automation" :
                 root != message.Session || message.Via?.StartsWith("{\"subagent\"", StringComparison.Ordinal) == true ? "subagent" :
-                source == "codex" && message.Via == "exec" ? "exec" : null;
+                message.Dispatched ? "exec" : null;
             var via = agent == null ? message.Via : "agent:" + agent;
             var visible = (replies || !message.Reply) && (agents || agent == null);
             if (visible || message.Anchor)
@@ -61,7 +62,7 @@ internal static class SaidMessages
             SELECT session,uuid,created_at,seq,cwd,row_type,block_type,prompt_source,is_sidechain,
               -- A hidden harness notice keeps a marker without text.
               CASE WHEN block_type <> 'text' OR json_extract(content,'$.text') IS NOT NULL THEN content END,
-              {AgentEvents.ClaudePromptSql},raw_zstd,at
+              {AgentEvents.ClaudePromptSql},raw_zstd,at,coalesce(entrypoint='sdk-cli',0)
             FROM event WHERE created_at >= $from AND created_at < $to ORDER BY seq
             """, range.From, range.To))
         {
@@ -91,7 +92,8 @@ internal static class SaidMessages
             var text = whole ? RawText(RawJson.Read((byte[])r.GetValue(11)))
                 : type is "image" or "document" ? $"[{type}]" : MessageText(r.Text(9), claude: true);
             if (!blocks.TryGetValue((session, uuid), out var group)) blocks.Add((session, uuid), group = []);
-            group.Add(new(session, uuid, at, reply, via, text, address, r.GetInt64(12), address == anchor, Sidechain: sidechain, Whole: whole));
+            group.Add(new(session, uuid, at, reply, via, text, address, r.GetInt64(12), address == anchor, Sidechain: sidechain, Whole: whole,
+                Dispatched: r.GetBoolean(13)));
         }
         return blocks.Values.Select(group => group[0] with
         {
@@ -117,7 +119,7 @@ internal static class SaidMessages
             var reply = r.GetString(6) == "AgentMessage";
             var text = MessageText(r.Text(7), claude: false);
             yield return new(session, key, at, reply, via, reply ? text : CodexInput(text), address, r.GetInt64(8), address == anchor,
-                Automation: !reply && text.TrimStart().StartsWith("<heartbeat>", StringComparison.Ordinal));
+                Automation: !reply && text.TrimStart().StartsWith("<heartbeat>", StringComparison.Ordinal), Dispatched: via == "exec");
         }
     }
 

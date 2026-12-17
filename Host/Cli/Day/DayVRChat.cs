@@ -86,7 +86,7 @@ internal static class DayVRChat
         foreach (var stream in ordered)
         foreach (var path in stream.Paths)
         {
-            using var db = SegmentDb.Open(path);
+            using var db = SegmentRows.Open(path);
             using var cmd = db.CreateCommand();
             cmd.CommandText = """
                 SELECT launch,line,kind,logged_at,player_id,player_name,location,content,at,seq
@@ -110,36 +110,25 @@ internal static class DayVRChat
     private static IEnumerable<Launch> ReadLaunches(string source, FactStream stream)
     {
         var launches = new Dictionary<string, Launch>();
-        foreach (var path in stream.Paths)
+        foreach (var r in SegmentRows.Read(stream.Paths, """
+            SELECT key,seq,at,op,started_at,quit_at,mode,hmd_model,user_id,user_name,environment_json FROM launch ORDER BY seq
+            """))
         {
-            using var db = SegmentDb.Open(path);
-            var columns = SegmentDb.Columns(db, "launch");
-            string Field(string name) => columns.ContainsKey(name) ? name : "NULL";
-            using var cmd = db.CreateCommand();
-            cmd.CommandText = $"""
-                SELECT key,seq,at,op,{Field("started_at")},{Field("quit_at")},{Field("mode")},{Field("hmd_model")},
-                    {Field("user_id")},{Field("user_name")},{Field("environment_json")}
-                FROM launch ORDER BY seq
-                """;
-            using var r = cmd.ExecuteReader();
-            while (r.Read())
+            var key = r.GetString(0);
+            var address = new FactRef(source, stream.Id, r.GetInt64(1));
+            if (!launches.TryGetValue(key, out var launch))
             {
-                var key = r.GetString(0);
-                var address = new FactRef(source, stream.Id, r.GetInt64(1));
-                if (!launches.TryGetValue(key, out var launch))
-                {
-                    if (r.Number(4) is not long start) continue;
-                    launches.Add(key, launch = new(key, start, new(r.GetInt64(2), address)));
-                }
-                else if (r.GetString(3) == "carry") continue;
-                if (r.Number(5) is long quit) launch.Quit = new(quit, address);
-                if (r.Text(6) is { } mode) (launch.Mode, launch.ModeRef) = (mode, address);
-                launch.Headset = r.Text(7) ?? launch.Headset;
-                launch.UserId = r.Text(8) ?? launch.UserId;
-                launch.UserName = r.Text(9) ?? launch.UserName;
-                if (r.Text(10) is { } environment)
-                    launch.Build = JsonNode.Parse(environment)?["VRChat Build"]?.GetValue<string>();
+                if (r.Number(4) is not long start) continue;
+                launches.Add(key, launch = new(key, start, new(r.GetInt64(2), address)));
             }
+            else if (r.GetString(3) == "carry") continue;
+            if (r.Number(5) is long quit) launch.Quit = new(quit, address);
+            if (r.Text(6) is { } mode) (launch.Mode, launch.ModeRef) = (mode, address);
+            launch.Headset = r.Text(7) ?? launch.Headset;
+            launch.UserId = r.Text(8) ?? launch.UserId;
+            launch.UserName = r.Text(9) ?? launch.UserName;
+            if (r.Text(10) is { } environment)
+                launch.Build = JsonNode.Parse(environment)?["VRChat Build"]?.GetValue<string>();
         }
         return launches.Values;
     }
@@ -264,7 +253,8 @@ internal static class DayVRChat
             {
                 ["launch"] = launch, ["world_id"] = room.WorldId, ["world_name"] = room.Name,
                 ["instance"] = joining.Location, ["entered_at"] = room.Entered is long at ? days.Range.Format(at) : null,
-                ["players"] = room.Players.DistinctBy(p => p.Joined.PlayerKey).Count(),
+                ["players"] = room.Players.Where(p => p.Span(room.End).Clip(days.Range) != null)
+                    .DistinctBy(p => p.Joined.PlayerKey).Count(),
                 ["end_estimated"] = span.EndEstimated, ["end_ref"] = span.EndRef?.ToString()
             }, span.End);
         if (!events.Wants("player")) return;

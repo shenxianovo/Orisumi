@@ -77,7 +77,7 @@ internal static class SaidCommand
             if (anchor != null)
             {
                 if (source != anchor.Source || streams.FirstOrDefault(s => s.Id == anchor.Stream)?.SegmentFor(anchor.Seq) is not { } path) continue;
-                using var db = SegmentDb.Open(path);
+                using var db = SegmentRows.Open(path);
                 using var cmd = db.CreateCommand();
                 var sql = source switch
                 {
