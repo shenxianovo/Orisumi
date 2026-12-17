@@ -28,13 +28,22 @@ internal static class RawCommand
 
     private static Option<string?> DeviceOption() => new("--device") { Description = "只读一台设备，用设备键，默认全部。" };
 
+    // Map items in parallel and keep their order. PLINQ's ordered operators fail under NativeAOT.
+    private static List<TResult> Gather<TSource, TResult>(IEnumerable<TSource> source, Func<TSource, IEnumerable<TResult>> map)
+    {
+        var items = source.ToArray();
+        var parts = new List<TResult>[items.Length];
+        Parallel.For(0, items.Length, i => parts[i] = map(items[i]).ToList());
+        return [.. parts.SelectMany(part => part)];
+    }
+
     private static Command Tables(Option<string?> store, TextWriter output)
     {
         var command = new Command("tables", "列出每张表的声明，以及各分段里每个字段的填写数，输出 JSON Lines。");
         command.SetAction(result =>
         {
             var tables = new SortedDictionary<string, List<TablePart>>(StringComparer.Ordinal);
-            foreach (var part in RawTable.Segments(Location(result, store)).AsParallel().AsOrdered().SelectMany(Parts))
+            foreach (var part in Gather(RawTable.Segments(Location(result, store)), Parts))
             {
                 var name = $"{part.Table.Source}.{part.Table.Name}";
                 if (!tables.TryGetValue(name, out var list)) tables.Add(name, list = []);
@@ -181,7 +190,7 @@ internal static class RawCommand
                 fields = fields.Where(f => names.Contains(f.Key)).ToDictionary();
             }
             var counts = fields.Select(f => new ValueCount(f.Key, f.Value.Unit, f.Value.Type == "BLOB")).ToArray();
-            segments.AsParallel().ForAll(segment => Count(source, segment, filter, counts));
+            Parallel.ForEach(segments, segment => Count(source, segment, filter, counts));
             foreach (var count in counts)
                 JsonLine.Write(output, json => WriteValues(json, count, range, result.GetValue(limit)));
         });
@@ -384,7 +393,7 @@ internal static class RawCommand
             var start = result.GetValue(after) is { } text ? RawCursor.Parse(text) : (RawCursor?)null;
             var time = source.Time ?? "0";
             // Addresses first: a page holds few rows, and most columns of the rest never need reading.
-            var page = segments.AsParallel().SelectMany(segment =>
+            var page = Gather(segments, segment =>
             {
                 var found = new List<(RawCursor Cursor, RawSegment Segment)>();
                 using var db = SegmentDb.Open(segment.Path);
@@ -495,7 +504,7 @@ internal static class RawCommand
                     fields.AddRange(RawTable.Units(db, source.Name).Keys.Except(fields));
                 }
                 var context = SegmentFolder.LoadStreamContext(paths, range.From, range.To);
-                var spans = fields.AsParallel().SelectMany(field => SegmentFolder.FoldField<object>(paths, context, source.Name, field,
+                var spans = Gather(fields, field => SegmentFolder.FoldField<object>(paths, context, source.Name, field,
                     range.From, range.To, (row, i) => row.GetValue(i), Unknown, only).Select(span => (Field: field, Span: span)));
                 foreach (var (field, span) in spans.OrderBy(s => s.Span.Key, StringComparer.Ordinal).ThenBy(s => s.Span.Start)
                     .ThenBy(s => fields.IndexOf(s.Field)))
