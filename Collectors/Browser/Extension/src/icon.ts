@@ -3,7 +3,7 @@
 export type Health = "ok" | "attention" | "offline";
 
 const sizes = [16, 32];
-const titles = { ok: "", attention: "：上次 X 补读有失败", offline: "：未连接" };
+const titles = { ok: "", attention: "：有采集需要注意，点开查看", offline: "：未连接" };
 
 async function draw(size: number, health: Health) {
   const response = await fetch(chrome.runtime.getURL(`icons/${size}.png`));

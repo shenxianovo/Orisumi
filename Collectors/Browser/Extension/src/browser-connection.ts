@@ -1,7 +1,7 @@
 import { readHistory, type Range } from "./history.js";
 import { openOutbox, type Scope } from "./outbox.js";
 
-type Reply = { ok: boolean; sequence?: number; history?: Range; error?: string; receiverVersion?: string; reload?: boolean };
+type Reply = { ok: boolean; sequence?: number; rejected?: boolean; history?: Range; error?: string; receiverVersion?: string; reload?: boolean };
 
 export const report = (error: unknown) => console.error("Orisumi browser capture", error);
 
@@ -27,7 +27,9 @@ export async function readConfig() {
   return { instance: instance as string, port: port as number };
 }
 
-export function browserConnection(onReady: () => void, onConnection: (connected: boolean) => void) {
+export type Delivered = (scope: Scope, kind: string, rejected: boolean, data: unknown) => void;
+
+export function browserConnection(onReady: () => void, onConnection: (connected: boolean) => void, onDelivered: Delivered = () => {}) {
   let identity: ReturnType<typeof initialize> | undefined;
   const loadIdentity = () => identity ??= initialize().catch(error => {
     identity = undefined;
@@ -35,11 +37,13 @@ export function browserConnection(onReady: () => void, onConnection: (connected:
   });
   let port: number | undefined;
   let connected = false;
+  let receiver: string | undefined;
   let wake = () => {};
   let poll = true;
   let readingHistory = false;
   let retryDelay = 1000;
   let reloading = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
   async function enqueue(scope: Scope, kind: string, data: unknown, observedAtUtcMs = Date.now()) {
     const { outbox, browserSession } = await loadIdentity();
     await outbox.add({ scope, kind, data, observedAtUtcMs, browserSession });
@@ -98,6 +102,7 @@ export function browserConnection(onReady: () => void, onConnection: (connected:
       await ready;
       const extensionVersion = chrome.runtime.getManifest().version_name ?? null;
       const { receiverVersion, reload } = await request({ type: "open", browserSession, profileId, queueId, extensionVersion });
+      receiver = typeof receiverVersion === "string" ? receiverVersion : undefined;
       if (reload === true && typeof receiverVersion === "string") {
         const key = `reload:${receiverVersion}`;
         if (!(await chrome.storage.local.get(key))[key]) {
@@ -120,6 +125,7 @@ export function browserConnection(onReady: () => void, onConnection: (connected:
           if (reply.sequence !== entry.sequence) throw new Error("Orisumi confirmed a different sequence");
           // The host confirms both committed facts and durably recorded rejections.
           await outbox.remove(entry.sequence);
+          onDelivered(entry.scope, entry.kind, reply.rejected === true, entry.data);
           retryDelay = 1000;
           if (reply.history && !readingHistory && !closed) void history(reply.history).catch(report);
         } else if (poll && !readingHistory) {
@@ -141,13 +147,21 @@ export function browserConnection(onReady: () => void, onConnection: (connected:
     void connect().catch(report).finally(() => {
       if (reloading) return;
       onConnection(false);
-      setTimeout(start, retryDelay);
+      retry = setTimeout(() => { retry = undefined; start(); }, retryDelay);
       retryDelay = Math.min(2 * retryDelay, 30_000);
     });
   }
   async function status() {
     const { outbox } = await loadIdentity();
-    return { connected, pending: await outbox.count() };
+    return { connected, pending: await outbox.count(), receiverVersion: receiver };
   }
-  return { enqueue, start, status, pollHistory: () => { poll = true; wake(); } };
+  // An open popup should not wait out the backoff after the user starts Orisumi.
+  function retryNow() {
+    if (retry === undefined) return;
+    clearTimeout(retry);
+    retry = undefined;
+    retryDelay = 1000;
+    start();
+  }
+  return { enqueue, start, status, retryNow, pollHistory: () => { poll = true; wake(); } };
 }

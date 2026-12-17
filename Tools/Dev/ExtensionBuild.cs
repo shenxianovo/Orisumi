@@ -16,7 +16,8 @@ internal static class ExtensionBuild
             var icons = Directory.CreateDirectory(Path.Combine(target, "icons")).FullName;
             foreach (var size in new[] { 16, 32, 48, 128 })
                 File.Copy(Path.Combine(source, "icons", $"{platform}-{size}.png"), Path.Combine(icons, $"{size}.png"), true);
-            File.Copy(Path.Combine(source, "popup.html"), Path.Combine(target, "popup.html"), true);
+            foreach (var page in new[] { "popup.html", "status.html", "ui.css" })
+                File.Copy(Path.Combine(source, page), Path.Combine(target, page), true);
             var manifest = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(source, "manifest.json"), token))!.AsObject();
             manifest["version_name"] = version;
             await File.WriteAllTextAsync(Path.Combine(target, "manifest.json"),

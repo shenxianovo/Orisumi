@@ -197,7 +197,7 @@ test("startup creates installation identity and forwards full snapshots and abso
   assert.equal(extensionVersion, null);
   assert.match(profileId, /^[0-9a-f-]{36}$/);
   assert.deepEqual(h.storage.local.saved, { profileId });
-  assert.deepEqual(h.storage.session.saved, { browserSession: port.messages[0].browserSession });
+  assert.equal(h.storage.session.saved.browserSession, port.messages[0].browserSession);
   assert.deepEqual(deliveries(port).map(message => message.scope).sort(), ["bookmarks", "downloads", "tabs"]);
   for (const delivery of deliveries(port)) assert.equal(delivery.kind, "snapshot");
   const bookmarkSnapshot = deliveries(port).find(message => message.scope === "bookmarks");
@@ -667,14 +667,14 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
   await eventually(() => h.navigated.length === 2);
   h.list("posts", []);
   assert.equal((await h.complete()).result, "failed");
-  await eventually(() => h.action.title === "Orisumi：上次 X 补读有失败");
+  await eventually(() => h.action.title === "Orisumi：有采集需要注意，点开查看");
   assert.deepEqual(h.action.icon, { filter: "none", dot: true });
 
   h.ports[0].close();
   await eventually(() => h.action.title === "Orisumi：未连接");
   assert.deepEqual(h.action.icon, { filter: "grayscale(1)", dot: false });
   (await eventually(() => h.retries.find(t => t.delay === 1000))).callback();
-  await eventually(() => h.action.title === "Orisumi：上次 X 补读有失败");
+  await eventually(() => h.action.title === "Orisumi：有采集需要注意，点开查看");
 
   h.alarms.onAlarm.emit({ name: "orisumi-x" });
   await eventually(() => h.opened.length === 2);
@@ -686,4 +686,39 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
   h.list("posts", []);
   await eventually(() => h.action.title === "Orisumi");
   assert.deepEqual(h.action.icon, { filter: "none", dot: false });
+});
+
+test("status reports per-channel deliveries, rejections, read failures and open counts to both extension pages", async t => {
+  const h = await harness(t);
+  h.controls.manifest = { version_name: "dev+ext" };
+  h.controls.openReply = { ok: true, receiverVersion: "dev+receiver" };
+  const port = await h.ready();
+  const ask = (url, sender = {}) => new Promise(resolve =>
+    chrome.runtime.onMessage.emit({ type: "status" }, { url, ...sender }, resolve));
+  let status = await eventually(async () => {
+    const value = await ask("chrome-extension://fixture/status.html#x");
+    return value?.activity.channels.bookmarks?.confirmed && value;
+  });
+  assert.equal(status.extensionVersion, "dev+ext");
+  assert.equal(status.receiverVersion, "dev+receiver");
+  assert.deepEqual(status.open, { windows: 1, tabs: 1, downloads: 1, bookmarks: 0 });
+  assert.deepEqual(status.bilibili, { endpoints: [] });
+  assert.equal(status.activity.channels.tabs.confirmed, 1);
+  assert.equal(Object.values(status.activity.channels.tabs.minutes).reduce((a, b) => a + b), 1);
+  // The receiver rejects the next tab event.
+  h.controls.hold = request => request.type === "delivery" && request.scope === "tabs" && request.kind === "tab_updated";
+  chrome.tabs.onUpdated.emit(7, { title: "B" }, tab(7, 1, false, "B"));
+  const held = await eventually(() => deliveries(port).find(m => m.kind === "tab_updated"));
+  port.reply({ ok: true, rejected: true, sequence: held.sequence });
+  status = await eventually(async () => { const value = await ask("chrome-extension://fixture/popup.html");
+    return value.activity.channels.tabs.rejected && value; });
+  assert.equal(status.activity.channels.tabs.confirmed, 1);
+  assert.ok(status.activity.channels.tabs.lastRejectedAt);
+  // A rejection within the last hour marks the toolbar icon.
+  await eventually(() => h.action.title === "Orisumi：有采集需要注意，点开查看");
+  // Web pages and content scripts get no answer.
+  let answered = false;
+  chrome.runtime.onMessage.emit({ type: "status" }, { url: "https://x.com/home", tab: { id: 7 } }, () => { answered = true; });
+  await sleep(20);
+  assert.equal(answered, false);
 });

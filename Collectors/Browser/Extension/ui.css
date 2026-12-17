@@ -1,0 +1,79 @@
+:root {
+  color-scheme: light dark;
+  --fg: #111827; --muted: #6b7280; --line: #e5e7eb; --card: #f9fafb; --bg: #ffffff;
+  --ok: #16a34a; --bad: #dc2626; --idle: #9ca3af; --accent: #2563eb; --dev: #5856d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --fg: #f3f4f6; --muted: #9ca3af; --line: #2f3542; --card: #1b1f27; --bg: #13161c; --bad: #f87171; --ok: #22c55e; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--fg); background: var(--bg); font: 13px/1.5 system-ui, -apple-system, "Segoe UI", "PingFang SC", sans-serif; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+p { margin: 0; }
+.muted { color: var(--muted); }
+.bad { color: var(--bad); }
+[hidden] { display: none !important; }
+
+/* Brand and connection state */
+.brand { display: flex; align-items: center; gap: 8px; }
+.brand img { width: 24px; height: 24px; }
+.brand strong { font-size: 14px; }
+.tag { font-size: 11px; line-height: 18px; padding: 0 6px; border-radius: 4px; background: var(--dev); color: white; }
+.state { margin-left: auto; display: flex; align-items: center; gap: 7px; color: var(--muted); }
+.state.offline { color: var(--bad); }
+
+/* Status dots. A live dot breathes; a channel dot rings when a delivery is confirmed. */
+.dot { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.dot.idle { background: var(--idle); }
+.dot.bad { background: var(--bad); }
+.dot.live::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--ok);
+  animation: breathe var(--breathe, 2.4s) ease-out infinite;
+}
+.offline .dot { background: var(--bad); }
+.offline .dot::after { display: none; }
+.dot { --ring: var(--ok); }
+.dot.idle { --ring: var(--idle); }
+.dot.bad { --ring: var(--bad); }
+.dot.ring { animation: ring 0.7s ease-out; }
+@keyframes breathe { from { transform: scale(1); opacity: 0.45; } to { transform: scale(2.2); opacity: 0; } }
+@keyframes ring {
+  from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ring) 55%, transparent); }
+  to { box-shadow: 0 0 0 6px transparent; }
+}
+
+/* Indeterminate progress while X syncs */
+.progress { height: 2px; border-radius: 1px; overflow: hidden; background: var(--line); }
+.progress::before {
+  content: ""; display: block; width: 35%; height: 100%; background: var(--accent); border-radius: 1px;
+  animation: slide var(--slide, 1.2s) ease-in-out infinite;
+}
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+
+button {
+  font: inherit; padding: 4px 12px; border-radius: 6px; border: 0; background: var(--accent); color: white; cursor: pointer;
+  transition: filter 0.15s, transform 0.1s;
+}
+button:hover:not(:disabled) { filter: brightness(1.1); }
+button:active:not(:disabled) { transform: scale(0.97); }
+button:disabled { background: var(--line); color: var(--muted); cursor: default; }
+button.quiet { background: transparent; color: var(--accent); padding: 2px 8px; }
+button.quiet:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 12%, transparent); filter: none; }
+button.quiet:disabled { background: transparent; color: var(--muted); }
+label { display: flex; align-items: center; gap: 5px; }
+
+/* Minutes of the last hour, oldest on the left */
+.bars { display: flex; align-items: flex-end; gap: 1px; height: 28px; }
+.bars span { flex: 1; min-height: 1px; border-radius: 1px 1px 0 0; background: color-mix(in srgb, var(--ok) 70%, transparent); }
+/* Only the current minute grows; older bars shift without animating. */
+.bars span:last-child { transition: height 0.4s ease-out; }
+.bars span.none { background: var(--line); }
+
+/* Shown while disconnected */
+.notice { padding: 7px 10px; border-radius: 8px; color: var(--fg);
+  background: color-mix(in srgb, var(--bad) 12%, transparent); border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

@@ -1,3 +1,4 @@
+import { activityLog } from "./activity.js";
 import { browserConnection, readConfig, report } from "./browser-connection.js";
 import { showHealth, type Health } from "./icon.js";
 import type { Scope } from "./outbox.js";
@@ -6,13 +7,37 @@ import { attachX, closeOrphanSync, xCapture } from "./x.js";
 const alarm = "orisumi-capture";
 const xAlarm = "orisumi-x";
 const x = xCapture((kind, data) => send("x", kind, data));
-const link = browserConnection(() => sample(true), value => { connected = value; updateIcon(); });
+const activity = activityLog();
+const link = browserConnection(() => sample(true), value => { connected = value; updateIcon(); },
+  (scope, kind, rejected, data) => void activity.record(scope, kind, rejected, data)
+    .then(() => { if (rejected || kind === "read_failed" || kind === "snapshot" || kind === "range") updateIcon(); }).catch(report));
+// Counts stay unknown until the first snapshot of their kind.
+const sampled = { tabs: false, downloads: false };
+// Popup summaries. Bookmarks are counted from the last snapshot; B站 endpoints per browser session.
+let bookmarkCount: number | undefined;
+let bilibiliEndpoints: Promise<Set<string>> | undefined;
+const loadEndpoints = () => bilibiliEndpoints ??= chrome.storage.session.get<{ bilibiliEndpoints?: string[] }>("bilibiliEndpoints")
+  .then(saved => new Set(saved.bilibiliEndpoints ?? []));
+async function noteEndpoints(data: unknown) {
+  const variants = (data as { schema?: { variants?: { path?: unknown; value?: unknown }[] } })?.schema?.variants ?? [];
+  const seen = await loadEndpoints();
+  const before = seen.size;
+  for (const { path, value } of variants) if (path === "endpoint" && typeof value === "string") seen.add(value);
+  if (seen.size > before) await chrome.storage.session.set({ bilibiliEndpoints: [...seen] });
+}
 let connected = false;
 let shown: Health | undefined;
 let icon = Promise.resolve();
+// Attention: the last X sync failed, or a channel failed to read or had a rejection in the last hour.
+async function attention() {
+  if ((await x.lastSync())?.result === "failed") return true;
+  const hourAgo = Date.now() - 3600_000;
+  return Object.values((await activity.read()).channels)
+    .some(channel => channel.failure || (channel.lastRejectedAt ?? 0) > hourAgo);
+}
 function updateIcon() {
   icon = icon.then(async () => {
-    const health = !connected ? "offline" : (await x.lastSync())?.result === "failed" ? "attention" : "ok";
+    const health = !connected ? "offline" : await attention() ? "attention" : "ok";
     if (health === shown) return;
     await showHealth(health);
     shown = health;
@@ -133,8 +158,10 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   if (message?.type === "x" && sender.origin === "https://x.com")
     x.observe(sender.tab.id!, message.kind, message.data);
   if (message?.type === "bilibili" && bilibiliOrigin(sender.origin) &&
-      (message.kind === "schema" || message.kind === "diagnostic"))
+      (message.kind === "schema" || message.kind === "diagnostic")) {
     send("bilibili", message.kind, message.data);
+    if (message.kind === "schema") void noteEndpoints(message.data).catch(report);
+  }
 });
 
 const windowFilter = { populate: true, windowTypes: ["normal", "popup", "panel", "app", "devtools"] } satisfies chrome.windows.QueryOptions;
@@ -149,6 +176,7 @@ function sampleData(scope: SnapshotScope, value: Awaited<ReturnType<typeof reade
     const open = normal.flatMap(window => window.tabs ?? []).filter(tabId);
     windows.clear();
     tabs.clear();
+    sampled.tabs = true;
     normal.forEach(window => windows.add(window.id!));
     open.forEach(tab => tabs.add(tab.id!));
     return { windows: normal.map(describeWindow), tabs: open.map(describeTab),
@@ -158,6 +186,7 @@ function sampleData(scope: SnapshotScope, value: Awaited<ReturnType<typeof reade
     const normal = (value as chrome.downloads.DownloadItem[]).filter(item => !item.incognito);
     downloads.clear();
     normal.forEach(item => downloads.add(item.id));
+    sampled.downloads = true;
     return normal;
   }
   const pending = [...value as chrome.bookmarks.BookmarkTreeNode[]];
@@ -167,6 +196,7 @@ function sampleData(scope: SnapshotScope, value: Awaited<ReturnType<typeof reade
     nodes.push(bookmark(node));
     if (node.children) pending.push(...node.children);
   }
+  bookmarkCount = nodes.filter(node => node.url).length;
   return nodes;
 }
 const sampling = new Set<SnapshotScope>();
@@ -215,7 +245,7 @@ async function alarms() {
   else if (!await chrome.alarms.get(xAlarm)) await chrome.alarms.create(xAlarm, { periodInMinutes: 240 });
 }
 
-// The popup is the only extension page. It reads status and starts or schedules X syncs.
+// The popup and the status page read status and start or schedule X syncs.
 async function popup(message: { type?: string; value?: unknown }) {
   switch (message.type) {
     case "x-sync":
@@ -227,14 +257,21 @@ async function popup(message: { type?: string; value?: unknown }) {
       await alarms();
       return true;
     case "status": {
-      const [config, state, sync, auto, next] = await Promise.all([loadConfig().catch(() => undefined), link.status(),
-        x.status(), autoSync(), chrome.alarms.get(xAlarm)]);
-      return { instance: config?.instance, ...state, x: { ...sync, auto, nextAt: next?.scheduledTime } };
+      const [config, state, sync, auto, next, log, endpoints] = await Promise.all([loadConfig().catch(() => undefined),
+        link.status(), x.status(), autoSync(), chrome.alarms.get(xAlarm), activity.read(), loadEndpoints()]);
+      return { instance: config?.instance, extensionVersion: chrome.runtime.getManifest().version_name, ...state,
+        activity: log, open: { windows: sampled.tabs ? windows.size : undefined, tabs: sampled.tabs ? tabs.size : undefined,
+          downloads: sampled.downloads ? downloads.size : undefined, bookmarks: bookmarkCount },
+        bilibili: { endpoints: [...endpoints].sort() }, x: { ...sync, auto, nextAt: next?.scheduledTime } };
     }
+    case "reconnect":
+      link.retryNow();
+      return true;
   }
 }
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (sender.id !== chrome.runtime.id || sender.tab || sender.url !== chrome.runtime.getURL("popup.html")) return;
+  if (sender.id !== chrome.runtime.id || ![chrome.runtime.getURL("popup.html"), chrome.runtime.getURL("status.html")]
+    .includes(sender.url?.split("#")[0] ?? "")) return;
   void popup(message).then(respond, error => { report(error); respond(undefined); });
   return true;
 });

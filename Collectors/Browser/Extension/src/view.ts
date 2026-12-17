@@ -1,0 +1,156 @@
+/// <reference lib="dom" />
+import type { Activity, Channel } from "./activity.js";
+import type { Scope } from "./outbox.js";
+import type { ListSummary, SyncSummary } from "./x.js";
+
+// Shared by the popup and the status page. Counts start when Chrome opens or the extension updates.
+export type Status = {
+  instance?: string;
+  extensionVersion?: string;
+  receiverVersion?: string;
+  connected: boolean;
+  pending: number;
+  activity: Activity;
+  open: { windows?: number; tabs?: number; downloads?: number; bookmarks?: number };
+  bilibili: { endpoints: string[] };
+  x: { viewer?: { id: string; handle?: string }; running: boolean; current?: ListSummary; last?: SyncSummary;
+    auto: boolean; nextAt?: number };
+};
+export type Tone = "ok" | "idle" | "bad";
+
+export const channels: { scope: Scope; name: string; about: string }[] = [
+  { scope: "tabs", name: "标签与窗口", about: "变化时记，每分钟核对一次" },
+  { scope: "history", name: "浏览记录", about: "每分钟从 Chrome 历史读一次新访问" },
+  { scope: "downloads", name: "下载", about: "变化时记，每 5 分钟核对一次" },
+  { scope: "bookmarks", name: "书签", about: "变化时记，每 5 分钟核对一次" },
+  { scope: "x", name: "X", about: "记下浏览时的操作，可定时补读列表" },
+  { scope: "bilibili", name: "B站", about: "观察阶段，只记接口结构" },
+];
+
+export const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+export function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = "", ...children: Node[]) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  node.append(...children);
+  return node;
+}
+
+export function time(at: number) {
+  const date = new Date(at);
+  const clock = date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const days = Math.round((new Date(date).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
+  const day = { [-1]: "昨天 ", 0: "", 1: "明天 " }[days] ?? `${date.getMonth() + 1}月${date.getDate()}日 `;
+  return day + clock;
+}
+
+export function ago(at: number, now = Date.now()) {
+  const seconds = Math.max(0, Math.round((now - at) / 1000));
+  if (seconds < 10) return "刚刚";
+  if (seconds < 60) return `${seconds} 秒前`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`;
+  return time(at);
+}
+
+export function connection(status: Status) {
+  const dev = !!status.instance && status.instance !== "prod";
+  const target = "本机 Orisumi" + (dev ? ` ${status.instance}` : "");
+  return {
+    dev,
+    state: status.connected ? "已连接" : "未连接",
+    notice: status.connected ? "" : status.pending
+      ? `未连上${target}，${status.pending.toLocaleString("zh-CN")} 条暂存待发，连上后自动补发。`
+      : `未连上${target}，请确认它已启动。`,
+  };
+}
+
+const names: Record<string, string> = { bookmarks: "书签", likes: "点赞", posts: "帖子与回复", folder: "书签文件夹" };
+const errors: Record<string, string> = {
+  timeout: "超时", account_switched: "中途切换了账号", folders_unread: "列表读取失败",
+  status_401: "未登录", status_403: "未登录", status_429: "被限流",
+};
+export const reason = (error?: string) => error ? errors[error] ?? error.replace("status_", "HTTP ") : "失败";
+export const listName = (item: ListSummary) => item.list === "folder" ? `书签文件夹「${item.name ?? ""}」` : names[item.list];
+
+export function outcome(last: SyncSummary): [string, Tone] {
+  switch (last.result) {
+    case "skipped_no_account": return ["已跳过：未认出账号", "idle"];
+    case "skipped_no_window": return ["已跳过：没有普通窗口", "idle"];
+    case "anchor_missing": return ["完成，没翻到上次的位置", "idle"];
+    case "failed": return last.lists.some(item => item.ok) ? ["部分失败", "bad"] : ["失败", "bad"];
+    default: return ["完成", "ok"];
+  }
+}
+
+// Folders are many and alike. Show them as one line, naming each failed one with its reason.
+export function lines(lists: ListSummary[]): [string, string, boolean][] {
+  const rows = lists.filter(item => item.list !== "folder")
+    .map(item => [names[item.list], item.ok ? `${item.posts} 条` : reason(item.error), !item.ok] as [string, string, boolean]);
+  const folders = lists.filter(item => item.list === "folder");
+  const unread = folders.find(item => item.error === "folders_unread");
+  if (unread) rows.splice(1, 0, [names.folder, reason(unread.error), true]);
+  else if (folders.length) {
+    const failed = folders.filter(item => !item.ok);
+    const posts = folders.reduce((sum, item) => sum + item.posts, 0);
+    rows.splice(1, 0, [`${folders.length} 个书签文件夹`,
+      failed.length ? failed.map(item => `${item.name ?? ""}${reason(item.error)}`).join("、") : `${posts} 条`, failed.length > 0]);
+  }
+  return rows;
+}
+
+export const channel = (status: Status, scope: Scope): Channel | undefined => status.activity.channels[scope];
+const recentRejection = (data?: Channel, now = Date.now()) => (data?.lastRejectedAt ?? 0) > now - 3600_000;
+
+// One line under each channel name. The X line in the status page leaves the sync result to the sync block.
+export function summary(status: Status, scope: Scope, place: "popup" | "page" = "popup"): [string, Tone] {
+  const data = channel(status, scope);
+  if (data?.failure) return [`读取失败：${data.failure.message}`, "bad"];
+  if (recentRejection(data)) return [`被拒收 ${data!.rejected} 条，最近 ${ago(data!.lastRejectedAt!)}`, "bad"];
+  const { open, x } = status;
+  switch (scope) {
+    case "tabs":
+      return open.tabs === undefined ? ["等待首次核对", "idle"] : [`${open.windows} 个窗口 · ${open.tabs} 个标签`, "ok"];
+    case "history": {
+      const range = data?.range;
+      if (!range) return ["等待首次读取", "idle"];
+      if (range.direction === "backfill") return [`正在补读更早的历史 · 上一段 ${range.visits} 次访问`, "ok"];
+      return [range.visits ? `上一次读到 ${range.visits} 次新访问` : "上一次没有新访问", "ok"];
+    }
+    case "downloads":
+      return open.downloads === undefined ? ["等待首次核对", "idle"] : [open.downloads ? `下载列表 ${open.downloads} 条` : "下载列表为空", "ok"];
+    case "bookmarks":
+      return open.bookmarks === undefined ? ["等待首次核对", "idle"] : [`${open.bookmarks} 个书签`, "ok"];
+    case "x": {
+      if (!x.viewer?.handle) return ["未认出账号 · 打开 x.com 后可补读", "idle"];
+      const account = "@" + x.viewer.handle;
+      if (x.running) return [`${account} · 正在补读${x.current ? listName(x.current) : ""}`, "ok"];
+      if (!x.last || place === "page") return [account, "ok"];
+      const [text, tone] = outcome(x.last);
+      return [`${account} · ${time(x.last.endedAt)} ${text}`, tone];
+    }
+    case "bilibili": {
+      const count = status.bilibili.endpoints.length;
+      return [count ? `仅记结构 · 已发现 ${count} 个接口` : "仅记结构 · 打开 B站后开始", count ? "ok" : "idle"];
+    }
+  }
+}
+
+// Offline keeps red dots: a channel problem stays visible while deliveries wait.
+export function dot(status: Status, tone: Tone) {
+  return "dot " + (tone === "bad" ? "bad" : !status.connected || tone === "idle" ? "idle" : "ok");
+}
+
+// Ring a channel's dot when it has new confirmed deliveries, at most once every few seconds.
+export function ringer() {
+  const seen = new Map<string, { count: number; at: number }>();
+  return (key: string, node: HTMLElement, count: number) => {
+    const last = seen.get(key);
+    const now = Date.now();
+    if (last && count > last.count && now - last.at > 2500) {
+      node.classList.remove("ring");
+      void node.offsetWidth;
+      node.classList.add("ring");
+      seen.set(key, { count, at: now });
+    } else seen.set(key, { count: last && count > last.count && now - last.at <= 2500 ? last.count : count, at: last?.at ?? 0 });
+  };
+}

@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Orisumi 浏览器采集</title>
+<link rel="icon" href="icons/32.png">
+<link rel="stylesheet" href="ui.css">
+<style>
+  body { font-size: 14px; --breathe: 3.6s; --slide: 1.7s; }
+  main { max-width: 920px; margin: 0 auto; padding: 32px 24px 48px; }
+  header.brand img { width: 32px; height: 32px; }
+  header.brand strong { font-size: 18px; }
+  .connection { margin: 20px 0 0; padding: 14px 18px; border-radius: 12px; background: var(--card);
+    display: flex; flex-wrap: wrap; gap: 10px 40px; }
+  .connection span { display: block; font-size: 12px; color: var(--muted); }
+  .connection b { font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .connection b.bad { color: var(--bad); }
+  .notice { margin: 12px 0 0; }
+  h3 { margin: 28px 0 10px; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.04em; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 16px; }
+  .sites { display: grid; gap: 16px; }
+  article { border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; scroll-margin-top: 24px; }
+  article.flash { animation: flash 1.6s ease-out; }
+  @keyframes flash { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: 0 0 0 3px transparent; } }
+  article h2 { margin: 0; font-size: 15px; display: flex; align-items: baseline; gap: 9px; }
+  article h2 .dot { align-self: center; }
+  article h2 small { font-size: 12px; font-weight: normal; color: var(--muted); }
+  article h2 .when { margin-left: auto; font-size: 12px; font-weight: normal; color: var(--muted); white-space: nowrap; }
+  .summary { margin: 6px 0 12px 17px; }
+  .summary.bad { color: var(--bad); }
+  .bars { margin-left: 17px; }
+  .axis { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0 0 17px; font-size: 11px; color: var(--muted); }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 16px; margin: 12px 0 0 17px; font-size: 13px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  dd.bad { color: var(--bad); }
+  /* Site cards: delivery on the left, site specifics on the right */
+  .wide { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; }
+  .wide > .extra { border-left: 1px solid var(--line); padding-left: 24px; }
+  @media (max-width: 760px) { .wide { grid-template-columns: 1fr; } .wide > .extra { border: 0; padding: 14px 0 0 17px; } }
+  .extra p + p { margin-top: 2px; }
+  .extra ul { margin: 6px 0 0; padding: 0 0 0 10px; list-style: none; border-left: 2px solid var(--line); font-size: 13px; }
+  .extra li { display: flex; justify-content: space-between; gap: 8px; }
+  .extra .controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
+  .extra .progress { margin: 8px 0; }
+  .extra button { margin-top: 12px; }
+  .endpoints { max-height: 220px; overflow: auto; margin-top: 6px; font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+  footer { margin-top: 32px; font-size: 12px; color: var(--muted); }
+  code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <header class="brand">
+    <img src="icons/32.png" alt="">
+    <strong>Orisumi 浏览器采集</strong>
+    <span class="tag" id="instance" hidden></span>
+    <span class="state" id="state"><span class="dot live"></span><span id="stateText">…</span></span>
+  </header>
+  <section class="connection" id="connection"></section>
+  <p class="notice" id="notice" hidden></p>
+  <h3>浏览器</h3>
+  <div class="grid" id="browser"></div>
+  <h3>网站</h3>
+  <div class="sites" id="sites"></div>
+  <footer>
+    <p>以上是这个浏览器的投递统计，从 <span id="since"></span> 起算，重启 Chrome 或扩展更新后清零。隐身窗口不采集。</p>
+    <p>库里实际记下的内容和覆盖，用 <code class="cli">orisumi</code><code> capture status</code>、<code class="cli">orisumi</code><code> capture coverage</code> 看。</p>
+  </footer>
+</main>
+<script type="module" src="status.js"></script>
+</body>
+</html>

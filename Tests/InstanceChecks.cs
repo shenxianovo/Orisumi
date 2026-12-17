@@ -214,6 +214,8 @@ async Task<string> Identity()
     Write("Collectors/Browser/Extension/manifest.json", """{"name":"Browser"}""");
     Write("Collectors/Browser/Extension/test/test.mjs", "test");
     Write("Collectors/Browser/Extension/popup.html", "popup");
+    Write("Collectors/Browser/Extension/status.html", "status");
+    Write("Collectors/Browser/Extension/ui.css", "css");
     foreach (var platform in new[] { "macos", "windows" })
     foreach (var size in new[] { 16, 32, 48, 128 })
         Write($"Collectors/Browser/Extension/icons/{platform}-{size}.png", $"{platform} {size}");
@@ -414,7 +416,8 @@ async Task Deployment(string source)
         Check(File.Exists(Path.Combine(ChromeExtension.DirectoryFor(instance), "worker.js")), "the extension was built");
         var platformIcon = Platforms.CurrentRid.StartsWith("win", StringComparison.Ordinal) ? "windows" : "macos";
         Check(File.ReadAllText(Path.Combine(ChromeExtension.DirectoryFor(instance), "icons", "16.png")) == $"{platformIcon} 16" &&
-            File.Exists(Path.Combine(ChromeExtension.DirectoryFor(instance), "popup.html")), "the extension carries this platform's icons and the popup");
+            new[] { "popup.html", "status.html", "ui.css" }.All(page => File.Exists(Path.Combine(ChromeExtension.DirectoryFor(instance), page))),
+            "the extension carries this platform's icons, the popup and the status page");
         var extensionManifest = Path.Combine(ChromeExtension.DirectoryFor(instance), "manifest.json");
         using var builtExtension = JsonDocument.Parse(File.ReadAllText(extensionManifest));
         Check(builtExtension.RootElement.GetProperty("version_name").GetString() == manifest.Components["browser"].Version,
