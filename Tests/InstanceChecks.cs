@@ -402,6 +402,21 @@ async Task Install()
     using var status = new StringWriter();
     await CaptureStatus.Write(instance, jobs, false, status, default);
     Check(status.ToString().Contains("work 0123456 dirty"), "text status reports the installed dev source");
+    if (OperatingSystem.IsMacOS())
+    {
+        await Apply(Package("optional", instance, null, ("xiaomi", '1', "capture")));
+        using var optional = new StringWriter();
+        await CaptureStatus.Write(instance, jobs, true, optional, default);
+        Check(jobs.Changes.Count == 0 && !optional.ToString().Contains("\"xiaomi\""),
+            "an unconfigured optional collector stays off and out of status on install");
+        File.WriteAllText(instance.Store.XiaomiConfig, """{"from":"2026-12-18"}""");
+        await CaptureStartup.Start(instance, jobs, TextWriter.Null, default);
+        Check(jobs.Jobs["xiaomi"].Supervised, "configured collector is running");
+        File.Delete(instance.Store.XiaomiConfig);
+        await Apply(Package("disabled", instance, null, ("xiaomi", '2', "capture")));
+        Check(!jobs.Jobs["xiaomi"].Supervised && jobs.Jobs["browser"].Supervised,
+            "update removes a disabled registration without stopping other collectors");
+    }
     await CaptureStartup.Stop(instance, jobs, TextWriter.Null, default);
     Check(jobs.Jobs.Values.All(job => !job.Supervised), "stop removes every active job");
 }

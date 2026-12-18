@@ -17,6 +17,7 @@ try
     var programs = await CollectorPrograms.Read(store.Root, default, host);
     List<string> expected = ["antigravity", "browser", "claude", "codex", "sync", Platforms.Current];
     if (OperatingSystem.IsWindows()) expected.Add("vrchat");
+    else expected.Add("xiaomi");
     Check(programs.Select(program => program.Description.Name).Order().SequenceEqual(expected.Order()), "collector discovery");
     var extension = ChromeExtension.DirectoryFor(instance);
     Directory.CreateDirectory(extension);
@@ -24,6 +25,12 @@ try
     ChromeExtension.Configure(extension, instance);
 
     var jobs = new MemoryJobs();
+    if (OperatingSystem.IsMacOS())
+    {
+        await CaptureStartup.Start(instance, jobs, TextWriter.Null, default, host);
+        Check(!jobs.Jobs.TryGetValue("xiaomi", out var optional) || optional.Spec is null, "unconfigured Xiaomi stays off");
+        File.WriteAllText(store.XiaomiConfig, """{"from":"2026-12-18"}""");
+    }
     await CaptureStartup.Start(instance, jobs, TextWriter.Null, default, host);
     foreach (var program in programs)
     {
@@ -32,6 +39,13 @@ try
         Check(job.Command.SequenceEqual([RunProcess.Dotnet, program.Path, "--store", store.Root, .. program.Description.Arguments!]) &&
             job.WorkingDirectory == store.Root && job.StandardOutput == Path.Combine(store.Logs, name + ".out.log") &&
             job.StandardError == Path.Combine(store.Logs, name + ".err.log"), "job command and paths for " + name);
+    }
+    if (OperatingSystem.IsMacOS())
+    {
+        File.Delete(store.XiaomiConfig);
+        await CaptureStartup.Start(instance, jobs, TextWriter.Null, default, host);
+        Check(jobs.Jobs["xiaomi"].Spec is null && jobs.Jobs["macos"].Spec is not null,
+            "removing the local opt-in and restarting stops only Xiaomi");
     }
     await CaptureStartup.Stop(instance, jobs, TextWriter.Null, default);
     Check(jobs.Jobs.Values.All(job => job.Spec is null), "all collectors stopped");

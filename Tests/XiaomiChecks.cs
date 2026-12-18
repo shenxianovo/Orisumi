@@ -1,0 +1,147 @@
+#:project ../Collectors/Xiaomi/Orisumi.Collectors.Xiaomi.csproj
+#:project ../Host/Cli/Orisumi.Cli.csproj
+#:property AssemblyName=XiaomiChecks
+#:property PublishAot=false
+
+using System.Net;
+using System.Text.Json;
+using System.Security.Cryptography;
+using Orisumi.Capture.Schemas;
+using Orisumi.Capture.Segments;
+using Orisumi.Cli;
+using Orisumi.Collectors.Xiaomi;
+using Orisumi.Core;
+
+static void Check(bool ok, string name)
+{
+    if (!ok) throw new Exception(name);
+}
+
+static JsonElement Json(string text) => JsonSerializer.Deserialize<JsonElement>(text);
+
+var key = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
+var form = Cloud.Sign(Cloud.Fitness, """{"key":"steps"}""", new byte[12], key);
+Check(form["data"] == "zUo7iUnRxtks1Z4OGXYe" && form["signature"] == "2V2duaPibFfOS2pBNbkO6PZFqEI=", "wire format");
+foreach (var url in new[] { "http://account.xiaomi.com/", "https://hlth.io.mi.com.example.org", "https://example.org" })
+{
+    try { Login.XiaomiUrl(Json(JsonSerializer.Serialize(url))); throw new Exception("redirect escaped Xiaomi"); }
+    catch (InvalidDataException) { }
+}
+
+const long start = 1797523200;
+var sample = Json("""{"key":"heart_rate","sid":"A","time":1797523440,"zone_offset":28800,"zone_name":"Asia/Shanghai","update_time":1797523445,"value":"{\"bpm\":88}"}""");
+var second = Json("""{"key":"heart_rate","sid":"B","time":1797523440,"value":{"bpm":91}}""");
+var correction = Json("""{"key":"heart_rate","sid":"A","time":1797523440,"update_time":1797523446,"value":{"bpm":87}}""");
+var delayed = Json("""{"key":"heart_rate","sid":"A","time":1797523260,"value":{"bpm":99},"new_field":"private-value"}""");
+var temp = Directory.CreateTempSubdirectory("orisumi-xiaomi-");
+try
+{
+    var store = new Store(temp.FullName);
+    var time = DateTimeOffset.Parse("2026-12-18T10:00:00Z");
+    var account = new string('a', 64);
+    SegmentStreamWriter Open() => new(store.Root, XiaomiSchema.Schema, "test", clockUtcMs: () => time.ToUnixTimeMilliseconds());
+    Task Pull(SegmentStreamWriter writer, long now, params JsonElement[] records) =>
+        XiaomiCollector.Pull(writer, account, "heart_rate", start, now, (_, _, _, _) => Task.FromResult(new Batch(records.ToList())), default);
+
+    using (var writer = Open())
+    {
+        await Pull(writer, start + 300, sample, sample, second);
+        await Pull(writer, start + 350, sample, second);
+        var previous = writer.Run(r => r.GetProgress(account + ":heart_rate"));
+        await Pull(writer, start + 360, correction, Json("""{"time":123}"""));
+        Check(previous == writer.Run(r => r.GetProgress(account + ":heart_rate")), "broken response cannot advance cursor");
+        var truncated = new Pages([new { has_more = 1, next_key = "abc", data_list = new[] { correction } },
+            new { has_more = 1, next_key = "abc", data_list = Array.Empty<JsonElement>() }]);
+        using var client = new HttpClient(truncated);
+        var api = new Cloud(client, new(account, "test=session", "AQID"));
+        await XiaomiCollector.Pull(writer, account, "heart_rate", start, start + 365, api.Fetch, default);
+        Check(previous == writer.Run(r => r.GetProgress(account + ":heart_rate")), "incomplete pagination cannot advance cursor");
+        Check(!await XiaomiCollector.Pull(writer, account, "steps", start, start + 370,
+            (_, _, _, _) => throw new ServiceError("501"), default), "one service error is isolated");
+        Check(writer.Run(r => r.GetProgress(account + ":steps")) == null, "failed key has no progress");
+        using var rejected = new HttpClient(new Pages([], HttpStatusCode.Unauthorized));
+        try
+        {
+            await XiaomiCollector.Pull(writer, account, "steps", start, start + 370,
+                new Cloud(rejected, new(account, "test=session", "AQID")).Fetch, default);
+            throw new Exception("401 should stop the authenticated round");
+        }
+        catch (LoginRequired) { }
+        Check(await XiaomiCollector.Pull(writer, account, "spo2", start, start + 370,
+            (_, _, _, _) => Task.FromResult(new Batch([])), default), "other metrics still advance");
+    }
+    time = time.AddMonths(1);
+    using (var writer = Open())
+    {
+        var pages = new Pages([new { has_more = true, next_key = "next", data_list = new[] { delayed, sample } },
+            new { has_more = false, data_list = new[] { correction, second } }]);
+        using var client = new HttpClient(pages);
+        var api = new Cloud(client, new(account, "test=session", "AQID"));
+        await XiaomiCollector.Pull(writer, account, "heart_rate", start, start + 420, api.Fetch, default);
+        await Pull(writer, start + 440, correction, delayed, second);
+        await Pull(writer, start + 460, sample);
+    }
+    var stream = FactStream.Read(store, "xiaomi").Single();
+    Check(stream.Paths.Length == 2, "month rollover");
+    Check(stream.Paths.All(p => SegmentChecker.Check(p).Valid), "valid segments");
+    var facts = SegmentRows.Read(stream.Paths, "SELECT content FROM sample ORDER BY seq").Select(r => r.GetString(0)).ToArray();
+    Check(facts.Length == 4 && facts[^1].Contains("87"), "late record, correction, independent sources and replay across restart");
+    var diagnostics = SegmentRows.Read(stream.Paths, "SELECT evidence,detail FROM _coverage")
+        .Select(r => (Evidence: r.GetString(0), Detail: r.GetString(1))).ToArray();
+    Check(diagnostics.Any(d => d.Evidence == "schema_broken") && diagnostics.Any(d => d.Evidence == "read_failed") &&
+        diagnostics.Any(d => d.Evidence == "unknown_field") && diagnostics.All(d => !d.Detail.Contains("private-value")), "drift without values");
+    var range = new QueryRange(TimeZoneInfo.Utc, start * 1000, (start + 600) * 1000);
+    var events = SourceReaders.Events(store, range, ["xiaomi"], ["heart_rate"], null).ToArray();
+    Check(events.Length == 3 && events.All(e => e.Ref != null) &&
+        events.Count(e => e.At == 1797523440000) == 2 &&
+        events.Any(e => e.Data["value"]!["bpm"]!.GetValue<int>() == 87) && events.All(e => !e.Summary.Contains("88")),
+        "events use source time, latest revision per SID and ref");
+    var sport = Json("""{"key":"running","time":1797523440,"value":{"duration":123}}""");
+    var prior = Json("""{"key":"walking","time":1796915040,"value":{"duration":456}}""");
+    var calls = new List<(long First, long Last)>();
+    Task<Batch> Sports(string metric, long first, long last, CancellationToken _)
+    {
+        calls.Add((first, last));
+        Check(metric == "sport" && first <= last && last - first < 86400, "bounded requests");
+        return Task.FromResult(new Batch(new[] { sport, prior }.Where(row =>
+            row.GetProperty("time").GetInt64() is var at && first <= at && at <= last).ToList()));
+    }
+    using (var writer = Open())
+    {
+        var earlier = start - 169 * 3600;
+        await XiaomiCollector.Pull(writer, account, "sport", start, start + 300, Sports, default);
+        calls.Clear();
+        await XiaomiCollector.Pull(writer, account, "sport", earlier, start + 400, Sports, default);
+        Check(calls[0] == (start, start + 400) && calls[^1].First == earlier &&
+            calls.Zip(calls.Skip(1)).All(pair => pair.First.First == pair.Second.Last + 1), "contiguous history extension");
+        calls.Clear();
+        await XiaomiCollector.Pull(writer, account, "sport", earlier, start + 500, Sports, default);
+        Check(calls.Count == 1 && calls[0].First == start + 401 - 7200, "only short lookback on next poll");
+        calls.Clear();
+        await XiaomiCollector.Pull(writer, account, "sport", earlier, start + 23000, Sports, default);
+        Check(calls[0].First == start + 501 - 7 * 86400 && calls[^1].Last == start + 23000, "weekly reconciliation");
+    }
+    var sports = SegmentRows.Read(stream.Paths, "SELECT sport_key FROM sample WHERE metric='sport' ORDER BY seq")
+        .Select(r => r.GetString(0)).ToArray();
+    Check(sports.SequenceEqual(["running", "walking"]), "old backfill preserves current hour slot and sport keys");
+    Console.WriteLine("PASS: Xiaomi protocol, paging, recovery, drift, rollover, backfill, auth and query");
+}
+finally { temp.Delete(true); }
+
+sealed class Pages(object[] pages, HttpStatusCode status = HttpStatusCode.OK) : HttpMessageHandler
+{
+    private int index;
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        if (status != HttpStatusCode.OK) return new(status);
+        var form = System.Web.HttpUtility.ParseQueryString(await request.Content!.ReadAsStringAsync(token));
+        var key = SHA256.HashData([1, 2, 3, .. Convert.FromBase64String(form["_nonce"]!)]);
+        var bytes = Convert.FromBase64String(form["data"]!);
+        Cloud.Transform(bytes, key);
+        using var data = JsonDocument.Parse(bytes);
+        if (index > 0 && !data.RootElement.TryGetProperty("next_key", out _)) throw new Exception("missing cursor");
+        bytes = JsonSerializer.SerializeToUtf8Bytes(new { code = 0, result = pages[index++] });
+        Cloud.Transform(bytes, key);
+        return new(HttpStatusCode.OK) { Content = new StringContent(Convert.ToBase64String(bytes)) };
+    }
+}

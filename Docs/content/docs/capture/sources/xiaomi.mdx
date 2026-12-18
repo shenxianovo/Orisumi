@@ -1,0 +1,27 @@
+---
+title: 小米运动健康
+description: 在一台 Mac 上扫码，从国区运动健康云补读手环和手机的记录。
+---
+
+1. 在手机「小米运动健康」里绑定手环，打开「我的 → APP 设置 → 运动健康云服务」，确认手机同步完成。只有传到云端的记录可读。
+2. 在一台 Mac 上运行 `orisumi xiaomi login`。用手机「设置 → 小米账号 → 扫一扫」确认同一账号。使用[非官方接口](https://github.com/HUAYUE1024/mi-fitness-mcp-cn)，登录页可能显示米家。只把运动健康会话保存在本机登录钥匙串，失效时重新扫码。
+3. 首次登录在实例目录生成 `xiaomi.json`，`from` 为北京时间当天的日期。运行 `orisumi capture start` 启动采集。要停用这一来源，移走该文件并重新运行 `capture start`。开发实例使用 `orisumi-dev`，和生产实例分别登录。
+4. 用 `orisumi events --source xiaomi --kind heart_rate --time-zone Asia/Shanghai` 查心率，去掉 `--kind heart_rate` 查看所有指标。健康记录随事实库[同步](../../overview/devices.mdx#同步)和导出，登录会话和配置只留在本机。
+
+每轮读完等 3 分钟，补读范围见[覆盖与恢复](../recovery.mdx#恢复边界)。要补更早的历史，把 `xiaomi.json` 的 `from` 改为更早的日期（如 `2026-12-01`），重新运行 `capture start`。同一账号只在一台 Mac 上启用，多台分别采集会在查询中重复出现。
+
+## 怎么读
+
+| 内容 | `events --kind` |
+| --- | --- |
+| 心率、静息心率、单次心率、异常心跳 | `heart_rate`、`resting_heart_rate`、`single_heart_rate`、`abnormal_heart_beat` |
+| 血氧、压力 | `spo2`、`stress` |
+| 睡眠、睡眠心率变异性、心率变异性 | `sleep`、`sleep_hrv`、`hrv` |
+| 步数、热量、活动强度、有效站立、活力 | `steps`、`calories`、`intensity`、`valid_stand`、`vitality` |
+| 运动记录 | `sport`，小米返回的运动类型键在 `data.sport_key` |
+
+以心率为例，`events` 的 `at` 是小米给的记录时刻，`data.value.bpm` 是每分钟心跳次数。用 `show <ref>` 查看原始行，`row.at` 是 Mac 收到的时刻。小米返回的 `update_time` 有时早于记录时刻，不能据此判断手机何时上传。
+
+查询的设备是拉取数据的 Mac，`data.sid` 是小米给的记录来源。同一分钟两路计步可能指同一次行走，分来源保留，不相加。
+
+同一账号、指标、来源和记录时刻的更正追加到 `sample`，`events` 只列最新修订，`day` 按指标统计记录数。原始版本可用 [raw](../../query/raw.mdx) 回查。空白时段无法区分没佩戴、没测到和尚未同步。

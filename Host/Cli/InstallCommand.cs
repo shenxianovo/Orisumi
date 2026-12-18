@@ -95,6 +95,15 @@ internal static class InstallCommand
                     else
                     {
                         var previous = previousJobs![name];
+                        if (!store.CollectorEnabled(name))
+                        {
+                            if (previous.Supervised || previous.Registered)
+                            {
+                                registrations.Push((name, ct => jobs.Restore(previous, ct)));
+                                await jobs.Set(name, null, token);
+                            }
+                            continue;
+                        }
                         if (!previous.Supervised && (!captureEnabled || installed?.Components.ContainsKey(name) == true)) continue;
                         registrations.Push((name, ct => jobs.Restore(previous, ct)));
                         var program = new CollectorProgram(Path.Combine(destination, ProgramDescription.ExecutableName(name, Platforms.CurrentRid)),

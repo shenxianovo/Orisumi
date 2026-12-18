@@ -50,6 +50,7 @@ public static partial class DriftSchemas
         "codex" => Codex,
         "antigravity" => Antigravity,
         "x" => X,
+        "xiaomi" => Xiaomi,
         "bilibili" => Bilibili,
         "vrchat" => new DriftPolicy.BreakingOnly("The collector parses selected log lines without an exhaustive event vocabulary."),
         "macos" or "windows" => new DriftPolicy.BreakingOnly("Native probes report failures of required platform contracts."),

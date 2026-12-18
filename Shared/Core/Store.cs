@@ -11,6 +11,8 @@ public sealed partial class Store(string root)
     public string Root { get; } = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
     public string State => Path.Combine(Root, "state");
     public string SyncConfig => Path.Combine(Root, "sync.json");
+    public string XiaomiConfig => Path.Combine(Root, "xiaomi.json");
+    public bool CollectorEnabled(string name) => name != "xiaomi" || File.Exists(XiaomiConfig);
     public string Logs => Path.Combine(Root, "logs");
 
     public string App => Path.Combine(Root, "app");

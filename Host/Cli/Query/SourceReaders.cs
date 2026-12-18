@@ -21,7 +21,8 @@ internal static class SourceReaders
         ["claude"] = new(DayAgents.Read, ["event", "session"]),
         ["codex"] = new(DayAgents.Read, ["item", "thread"]),
         ["antigravity"] = new(DayAgents.Read, ["step", "conversation"]),
-        ["vrchat"] = new(DayVRChat.Read, ["launch", "event"])
+        ["vrchat"] = new(DayVRChat.Read, ["launch", "event"]),
+        ["xiaomi"] = new(XiaomiSamples.Read, ["sample"])
     };
 
     internal static bool Interprets(string source, string table) =>

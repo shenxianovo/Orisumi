@@ -35,6 +35,7 @@ internal static partial class CaptureStatus
         var collectors = new List<CollectorStatus>();
         foreach (var (name, job) in snapshot.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
+            if (!store.CollectorEnabled(name) && !job.Supervised) continue;
             var agent = new AgentStatus(job.State, job.Pid, job.LastExitCode);
             var drift = new CaptureDrift(now);
             var (runs, failures, recentFailures) = ReadHistory(streams[name], now - 3_600_000, now, drift);

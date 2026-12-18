@@ -14,11 +14,12 @@ internal static class CaptureCommand
         coverage.SetAction(async (result, token) =>
         {
             var location = result.GetValue(store) ?? Instance.DefaultRoot();
-            var manifest = ReleaseManifest.ReadInstalled(new Store(location));
+            var local = new Store(location);
+            var manifest = ReleaseManifest.ReadInstalled(local);
             var names = manifest is null ? (await CollectorPrograms.Read(location, token, baseDirectory)).Select(p => p.Description.Name)
                 : manifest.Components.Keys.Where(name => name != "host" && Platforms.Runs(name, Platforms.CurrentRid));
             CaptureCoverage.Write(location, result.GetValue(from), result.GetValue(to),
-                names, output, result.GetValue(thisHost));
+                names.Where(local.CollectorEnabled), output, result.GetValue(thisHost));
         });
         var capture = new Command("capture", "管理本机采集器。");
         if (desktop is not null) AddManagement(capture, store, desktop, output, baseDirectory);

@@ -9,6 +9,7 @@ internal static partial class Platforms
         ["macos"] = "macos",
         ["windows"] = "windows",
         ["vrchat"] = "windows",
+        ["xiaomi"] = "macos",
     };
 
     internal static string Current => Name(CurrentRid);

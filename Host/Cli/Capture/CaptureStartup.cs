@@ -18,7 +18,7 @@ internal static class CaptureStartup
 
         try
         {
-            foreach (var program in programs)
+            foreach (var program in programs.Where(p => store.CollectorEnabled(p.Description.Name)))
             {
                 var registration = await jobs.StartStopped(program.Description.Name, program.Job(store), token);
                 output.WriteLine($"Started {registration}");

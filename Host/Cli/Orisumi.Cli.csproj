@@ -30,6 +30,7 @@
     <InternalsVisibleTo Include="ExportChecks" />
     <InternalsVisibleTo Include="DayChecks" />
     <InternalsVisibleTo Include="VRChatQueryChecks" />
+    <InternalsVisibleTo Include="XiaomiChecks" />
     <InternalsVisibleTo Include="SaidChecks" />
     <InternalsVisibleTo Include="RawChecks" />
     <InternalsVisibleTo Include="RulesChecks" />

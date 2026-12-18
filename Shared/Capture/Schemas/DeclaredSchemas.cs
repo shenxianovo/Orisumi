@@ -9,7 +9,7 @@ public static class DeclaredSchemas
     [
         AntigravitySchema.Schema, BilibiliSchema.Schema, BrowserSchema.Schema, ClaudeSchema.Schema, CodexSchema.Schema,
         DesktopSchema.For("macos"), DesktopSchema.For("windows"), StatementsSchema.Schema, SyncSchema.Schema, VRChatSchema.Schema,
-        XSchema.Schema
+        XSchema.Schema, XiaomiSchema.Schema
     ];
 
     public static StreamSchema? For(string category, string source) =>

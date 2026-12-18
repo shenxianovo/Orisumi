@@ -17,6 +17,7 @@ description: 存储目录的位置与结构，以及每个来源写哪个流。
 | `archive/` | 被更高修订取代的分段 | 旧版本丢失 | 否 |
 | `derived/` | 确定性派生的缓存，能从权威流原样重建（未实现，[查询](../query/index.mdx)现在直接读各库） | 重建 | 不 |
 | `sync.json` | 本机的同步监听地址和对端，见[同步](./devices.mdx#配置与拓扑) | 重新配置 | 不 |
+| `xiaomi.json` | [小米运动健康](../capture/sources/xiaomi.mdx)的启用标记和补读起始日 | 需重新启用 | 不 |
 | `instance.json` | 实例名，见[实例](../development/release.mdx#实例) | 程序找不到所属实例 | 不 |
 | `app/` | 装好的宿主和采集器，`manifest.json` 记各组件的标识和版本 | 重新安装 | 不 |
 | `backups/` | 生产 `update` 前的库快照，保留最近两份，见[更新](../development/release.mdx#更新) | 无影响 | 不 |
