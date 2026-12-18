@@ -218,6 +218,8 @@ public static partial class ClaudeCollector
                 if (ReadString(row, "interruptedMessageId") is { } interrupted) writer.WriteString("interrupted_message_id", interrupted);
                 if (IsTrue(row, "interruptedByCancel")) writer.WriteBoolean("interrupted_by_cancel", true);
                 if (apiError?.IsIgnored == false) writer.WriteString("api_error", apiError.Value);
+                // Another session or program supplied this prompt through the host app.
+                if (kind == "user" && IsTrue(row, "hostSaysNotTyped")) writer.WriteBoolean("not_typed", true);
             }),
             ("user", "text") when ReadString(row, "usageLimitNote") is { } note => Payload(writer => writer.WriteString("usage_limit_note", note)),
             (_, "image") when visible => Pick(block, "source"),

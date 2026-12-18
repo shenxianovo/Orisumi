@@ -11,30 +11,36 @@ public static partial class DriftSchemas
             "isSidechain", "agentId", "isMeta", "message", "version"];
         // Request bookkeeping, rendering, attribution, queueing and retries. Undecided keys stay undeclared.
         string[] internals = ["userType", "slug", "session_id", "sessionKind", "dataFlowOn", "toolLimits"];
-        string[] userKeys = [.. internals, "brief", "imagePasteIds", "isVisibleInTranscriptOnly", "ownNote", "promptId",
+        // promptSource and entrypoint already say how a prompt was entered and in which client.
+        string[] userKeys = [.. internals, "acceptedSuggestion", "bashEditDiff", "brief", "clientPlatform", "imagePasteIds", "invokedSkill",
+            "isVisibleInTranscriptOnly", "mayBeFromLink", "mcpCallNotReadOnly", "mcpMeta", "ownNote", "promptId",
             "queuePriority", "queueSkipAttachments", "queueSkipSlashCommands", "queueTranscriptOnly", "refusedMessageId",
             "retractedMessageUuids", "retractedWireUuids", "rowSource", "sandboxed", "scheduledFireId", "scheduledTaskId",
             "sentAtMs", "serverClassifierContext", "sourceToolAssistantUUID", "sourceToolUseID", "summarizedTurnPromptUuids",
-            "toolCallEnded", "toolResultFileRefusal", "toolResultRemedy", "toolResultScreened", "toolUseResult",
-            "turnCompanion", "turnOrigin", "turnPosition", "turnPromptId", "wakeupSource", "wakeupText"];
+            "textAuthors", "toolCallEnded", "toolResultFileRefusal", "toolResultRemedy", "toolResultScreened",
+            "toolResultWriteKind", "toolUseResult",
+            "turnAttributionKey", "turnCompanion", "turnOrigin", "turnPosition", "turnPromptId", "wakeupSource", "wakeupText"];
         string[] assistantKeys = [.. internals, "advisorModel", "apiBlockIndex", "apiErrorParams", "apiErrorStatus",
-            "apiErrorType", "attributionAgent", "attributionSkill", "effort", "error", "failedResponseHadNoToolCall",
+            "apiErrorType", "attributionAgent", "attributionMcpServer", "attributionMcpTool", "attributionPlugin", "attributionSkill",
+            "effort", "error", "failedResponseHadNoToolCall",
             "isAbortedMidStream", "isApiErrorMessage", "isUnmetered", "madeBy", "perTurnEffort", "promptCacheRequested",
             "quotaLimits", "requestId", "requestRef", "requestSessionId", "requestedModel", "serverClassifierRequest",
             "staysIfReplyIsCut", "streamCutCause", "supersedesLimitRefusals", "supersedesUuids", "thinkingDisplay",
             "thinkingDurationMs", "toolInputStreamMs", "truncatedAfterOutput", "wireIngestContext", "wireToolInputs"];
         string[] systemKeys = [.. internals, "commandRun", "compactMetadata", "content", "cron", "cronKind", "durationMs",
-            "error", "isDisplayOnly", "level", "logicalParentUuid", "maxRetries", "messageCount",
-            "pendingBackgroundAgentCount", "prompt", "retryAttempt", "retryInMs", "source", "tag", "taskId", "taskKind"];
+            "error", "failedHookErrorIndexes", "hasOutput", "hookAdditionalContext", "hookCount", "hookErrors", "hookInfos",
+            "isDisplayOnly", "level", "logicalParentUuid", "maxRetries", "messageCount",
+            "pendingBackgroundAgentCount", "preventedContinuation", "prompt", "retryAttempt", "retryInMs", "source", "stopReason",
+            "tag", "taskId", "taskKind", "toolUseID"];
         string[] attachmentKeys = [.. internals, "rendered", "renderedBesideToolResult", "renderedInHumanTurn", "renderedRole"];
-        string[] metadataOnly = ["agent_listing_delta", "auto_mode", "command_permissions", "compact_file_reference",
+        string[] metadataOnly = ["agent_listing_delta", "auto_mode", "auto_mode_rules", "command_permissions", "compact_file_reference",
             "credential_org", "critical_system_reminder", "date", "deferred_tools_delta", "deferred_tools_record",
             "diagnostics", "edited_text_file", "environment", "file", "hook_additional_context", "hook_system_message",
             "instructions", "invoked_skills", "mcp_instructions_delta", "model", "prompt_snapshot", "queued_command",
             "read_truncation_notice", "remote_session_change", "session_context", "session_cron_carry",
             "silent_turn_reminder", "skill_listing", "task_reminder", "task_status", "thinking_drop", "total_tokens_reminder"];
         string[] subtypes = ["api_error", "away_summary", "compact_boundary", "informational", "local_command",
-            "scheduled_task_fire", "turn_duration"];
+            "scheduled_task_fire", "stop_hook_summary", "turn_duration"];
         return new([
             new("type", "custom-title", "Updates the title chosen by the user.", [.. session, "customTitle"]),
             new("type", "ai-title", "Updates the automatically generated title.", [.. session, "aiTitle"]),
@@ -43,7 +49,7 @@ public static partial class DriftSchemas
                 [.. session, "prUrl", "prRepository", "prNumber", "timestamp"]),
             new("type", "user", "Records prompts and tool results.",
                 [.. entry, "origin", "isCompactSummary", "promptSource", "permissionMode", "permissionDecision",
-                    "toolDenialKind", "interruptedMessageId", "interruptedByCancel", "usageLimitNote"], userKeys),
+                    "toolDenialKind", "interruptedMessageId", "interruptedByCancel", "usageLimitNote", "hostSaysNotTyped"], userKeys),
             new("type", "assistant", "Records responses, tool calls and usage.", [.. entry, "apiError"], assistantKeys),
             new("type", "system", "Records system event metadata and subtype.", [.. entry, "subtype"], systemKeys),
             new("type", "attachment", "Records attachment metadata and type.", [.. entry, "attachment"], attachmentKeys),
@@ -58,6 +64,8 @@ public static partial class DriftSchemas
             Variant.Ignore("type", "last-prompt", "Copy of the last prompt."),
             Variant.Ignore("type", "call-started", "Written ahead of the tool_use event with the same ID and input."),
             Variant.Ignore("type", "mode", "Observed only as normal."),
+            Variant.Ignore("type", "relocated", "Events already carry their working directory."),
+            Variant.Ignore("type", "denial-counts", "Running totals; each denial is recorded with its tool result."),
             Variant.Ignore("type", "tools-used", "Derivable from tool_use events."),
             Variant.Ignore("type", "cost-state", "Dollar cost and totals; token usage is captured and cost is computed at read time."),
             Variant.Ignore("type", "continued-in", "The later session's derived-from names this one."),

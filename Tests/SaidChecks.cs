@@ -67,6 +67,7 @@ try
             Block(r, "pasted", "user", "text", null, """{"text":"<html></html>\ncan it sort by date"}""");
             Block(r, "notice", "user", "text", null, """{"text":"[Inbox notice]"}""", entrypoint: "sdk-cli");
             Block(r, "task", "user", "text", "sdk", """{"text":"dispatched task"}""", session: "claude-exec", entrypoint: "sdk-cli");
+            Block(r, "brief", "user", "text", "sdk", """{"text":"brief from another session","not_typed":true}""", session: "claude-brief", entrypoint: "claude-desktop");
             Block(r, "result", "assistant", "text", null, """{"text":"dispatched answer"}""", session: "claude-exec", entrypoint: "sdk-cli");
             Block(r, "blank", "assistant", "text", null, """{"text":"\n"}""");
             Block(r, "ide", "user", "text", "sdk", """{"text":"<ide_opened_file>x</ide_opened_file>"}""", line: i == 0 ? null :
@@ -174,7 +175,7 @@ try
     Check(Str(exact[0], "device") == key && Str(exact[0], "device_name") == host.HostName, "device key and host name");
     var withAgents = await Run(0, ["said", .. dates, "--agents"]);
     Check(withAgents.Where(r => Str(r, "via")?.StartsWith("agent:") == true).Select(r => (Str(r, "session"), Str(r, "via"))).ToHashSet()
-        .SetEquals([("claude-root", "agent:sidechain"), ("claude-exec", "agent:exec"), ("root", "agent:subagent"), ("exec", "agent:exec"), ("guardian", "agent:subagent"), ("root", "agent:automation"),
+        .SetEquals([("claude-root", "agent:sidechain"), ("claude-exec", "agent:exec"), ("claude-brief", "agent:exec"), ("root", "agent:subagent"), ("exec", "agent:exec"), ("guardian", "agent:subagent"), ("root", "agent:automation"),
             ("ag", "agent:subagent")]), "agent origins");
     Check(withAgents.Where(r => Str(r, "via") == "agent:sidechain").Select(r => Str(r, "text")).SequenceEqual(["side"]), "hidden notices are not agent input");
     Check(withAgents.Count(r => Str(r, "session") == "root" && Str(r, "via") == "agent:subagent") == 1, "child copies of parent messages are not new input");

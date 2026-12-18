@@ -5,6 +5,7 @@
 - `orisumi-dev release` 支持 macOS 和 Windows 并行发布，检出 `origin/main` 对应提交的 detached HEAD 也能发布。发布包和清单保留在 `bin/release/`，上传中断后重跑会复用校验通过的文件。构建机可在上传期间用 `orisumi update --from` 离线更新。发布说明只取对应版本的变更记录。
 - 新增 `orisumi-dev on`，同步当前工作树到另一台设备，核对 tree 后可在远端运行开发命令。
 - `orisumi-dev check` 支持按名称筛选，末尾汇总通过数、失败项和总耗时。新增 NativeAOT 发布验证（可用 `orisumi-dev dev aot` 单独运行），macOS 还会检查可视化页面和文档站的类型。
+- 修复：别的 Claude 会话派来的任务说明被 `said` 算成人说的话；现在默认不列，`--agents` 下标为 `agent:exec`。只对升级后新读到的日志生效。
 
 ## [6.2.0] - 2026-12-17
 

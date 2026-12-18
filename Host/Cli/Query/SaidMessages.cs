@@ -62,7 +62,7 @@ internal static class SaidMessages
             SELECT session,uuid,created_at,seq,cwd,row_type,block_type,prompt_source,is_sidechain,
               -- A hidden harness notice keeps a marker without text.
               CASE WHEN block_type <> 'text' OR json_extract(content,'$.text') IS NOT NULL THEN content END,
-              {AgentEvents.ClaudePromptSql},raw_zstd,at,coalesce(entrypoint='sdk-cli',0)
+              {AgentEvents.ClaudePromptSql},raw_zstd,at,coalesce(entrypoint='sdk-cli',0) OR (block_type='text' AND json_extract(content,'$.not_typed') IS 1)
             FROM event WHERE created_at >= $from AND created_at < $to ORDER BY seq
             """, range.From, range.To))
         {

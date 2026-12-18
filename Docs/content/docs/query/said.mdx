@@ -17,7 +17,7 @@ orisumi show <ref>…
 
 | 来源 | 算 | 不算 |
 | --- | --- | --- |
-| Claude | 主会话里有 `prompt_source` 的输入 | 子 Agent（sidechain）、`entrypoint = sdk-cli` 的输入（别的程序用 `claude -p` 或 SDK 派的活）、斜杠命令、中断提示、注入的上下文 |
+| Claude | 主会话里有 `prompt_source` 的输入 | 子 Agent（sidechain）、`entrypoint = sdk-cli` 的输入（别的程序用 `claude -p` 或 SDK 派的活）、`content.not_typed` 的输入（别的会话经 Claude 桌面应用派来的任务说明）、斜杠命令、中断提示、注入的上下文 |
 | Codex | 根线程里的 `UserMessage` | 子线程（开头复制了父线程的消息，有的如 guardian 审查不记父线程，只在 `source` 里标 `subagent`）、`source = exec` 的线程（其他 Agent 用 `codex exec` 派的活）、以 `<heartbeat>` 开头的定时唤醒 |
 | Antigravity | 根会话里 `USER_INPUT` 步的 `<USER_REQUEST>` 部分 | 附加的元数据（如本地时间） |
 
