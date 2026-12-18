@@ -96,7 +96,9 @@ test("X merges repeated IDs, unwraps reposts and visibility and projects just re
   copy.article = { article_results: { result: { title: "article" } } };
   copy.edit_control = { edit_tweet_ids: ["88", original.rest_id] };
   const shell = author => tweet(author, { user_id_str: author, retweeted_status_result: { result: visible(original) } });
-  await load("HomeTimeline", { timeline: timeline(shell("15"), shell("90"), copy, tweet("4"),
+  const own = shell("15");
+  own.source = original.source = '<a href="https://example.test" rel="nofollow">Client</a>';
+  await load("HomeTimeline", { timeline: timeline(own, shell("90"), copy, tweet("4"),
     { __typename: "TweetTombstone", rest_id: "77" }) });
   assert.equal(messages.length, 1);
   const { posts, account, viewer } = messages[0].data;
@@ -105,6 +107,7 @@ test("X merges repeated IDs, unwraps reposts and visibility and projects just re
   assert.equal(posts.length, 5);
   const byId = Object.fromEntries(posts.map(p => [p.id, p]));
   assert.equal(byId["15"].content.retweetOfId, original.rest_id);
+  assert.equal(byId["15"].content.client, "Client");
   assert.equal(byId["90"].content, undefined);
   assert.deepEqual(byId["4"], { id: "4", liked: false, bookmarked: false });
   assert.equal(byId["7"].content.text, "body 7");
@@ -215,6 +218,46 @@ test("X keeps list order, cursor and folder identity and accepts empty timelines
   assert.deepEqual(messages.slice(2).map(m => [m.data.list, m.data.folderId, m.data.firstPage, m.data.postIds]),
     [["folder", "99", false, ["8", "1"]], ["bookmarks", undefined, true, []],
      ["likes", undefined, true, []], ["posts", undefined, true, []]]);
+});
+
+test("X reads the viewer's profile tabs as posts and reposts, without the pinned post's position", async () => {
+  const { messages, load } = setup();
+  const own = id => tweet(id, { user_id_str: "15" });
+  const posts = timeline(own("30"), own("29"));
+  posts.instructions.unshift({ type: "TimelinePinEntry", entry: timeline(own("3")).instructions[0].entries[0] });
+  const repost = tweet("28", { user_id_str: "15", retweeted: true, retweeted_status_result: { result: tweet("7", { retweeted: true }) } });
+  const profile = (op, timeline, userId = "15") =>
+    load(op, { user: { result: { __typename: "User", timeline: { timeline } } } }, { userId });
+  await profile("UserOriginalsTimeline", posts);
+  await profile("UserRepostsTimeline", timeline(repost));
+  await profile("UserOriginalsTimeline", timeline(tweet("40")), "98");
+  const lists = messages.filter(m => m.kind === "list_read").map(m => m.data);
+  assert.deepEqual(lists.map(l => [l.list, l.postIds]), [["posts", ["30", "29"]], ["reposts", ["28"]]]);
+  const pages = messages.filter(m => m.kind === "page").map(m => m.data.posts);
+  assert.deepEqual(pages[0].map(p => [p.id, p.content.text]), [["3", "body 3"], ["30", "body 30"], ["29", "body 29"]]);
+  assert.deepEqual(pages[1].map(p => [p.id, p.reposted, p.content.text]), [["28", undefined, "body 28"], ["7", true, "body 7"]]);
+});
+
+test("X notifications keep only posts that reply to, quote or mention the viewer", async () => {
+  const { messages, load } = setup();
+  const mentions = { entities: { user_mentions: [{ id_str: "15" }, { id_str: "98" }] } };
+  const quote = tweet("33", mentions);
+  quote.quoted_status_result = { result: tweet("10", { user_id_str: "15" }) };
+  const notifications = timeline(
+    tweet("31", { in_reply_to_user_id_str: "15", in_reply_to_status_id_str: "10", ...mentions }),
+    tweet("32", { in_reply_to_user_id_str: "98", in_reply_to_status_id_str: "97", ...mentions }),
+    quote, tweet("34"), tweet("35", { user_id_str: "15", ...mentions }));
+  // Someone liked the viewer's post: the notification only points at that post.
+  notifications.instructions[0].entries.push({ content: { itemContent: { __typename: "TimelineNotification",
+    rich_message: { text: "private" }, template: { target_objects: [{ tweet_results: { result: tweet("10", { user_id_str: "15" }) } }] } } } });
+  await load("NotificationsTimeline", { viewer_v2: { user_results: { result: { __typename: "User",
+    notification_timeline: { timeline: notifications } } } } }, { timeline_type: "All", count: 20 });
+  assert.equal(messages.length, 1);
+  const posts = new Map(messages[0].data.posts.map(p => [p.id, p]));
+  assert.deepEqual([...posts].map(([id, p]) => [id, p.inbox, p.content?.text]), [["31", "reply", "body 31"],
+    ["32", "mention", "body 32"], ["33", "quote", "body 33"], ["10", undefined, "body 10"],
+    ["34", undefined, undefined], ["35", undefined, "body 35"]]);
+  assert.ok(!JSON.stringify(messages).includes("private"));
 });
 
 test("X viewer identity must match the profile link and in-flight account", async () => {

@@ -117,7 +117,22 @@ try
     Check(!(await Items()).Any(i => i.GetProperty("severity").GetString() == "silent"), "Failed read prevents silent");
 
     using (var site = new SegmentStreamWriter(store.Root, BilibiliSchema.Schema, "browser"))
-        site.Run(r => new DriftProbe(r, "x.web-interface.wbi.view").Variant("endpoint", "x.web-interface.wbi.view"));
+        site.Run(r =>
+        {
+            var probe = new DriftProbe(r, "x.web-interface.wbi.view");
+            probe.Variant("endpoint", "x.web-interface.wbi.view");
+            probe.Field("data=x.web-interface.nav", "future");
+            foreach (var (name, value) in new[] { ("request", "future"), ("initial_state", "www.video"),
+                ("data", "x.relation.fans"), ("item", "x.web-interface.history.cursor.list"), ("item", "future.items") })
+                r.WriteCoverage("bilibili", "drift", clock, clock, "unknown_variant",
+                    $$"""{"fp":"bilibili:variant:{{name}}={{value}}","path":"{{name}}","value":"{{value}}","shape":{},"at":"fixture"}""");
+            return 0;
+        });
+    var remaining = (await Items()).Where(i => i.GetProperty("source").GetString() == "bilibili")
+        .Select(i => i.GetProperty("fp").GetString()).ToHashSet();
+    Check(remaining.SetEquals(["bilibili:variant:endpoint=x.web-interface.wbi.view",
+        "bilibili:field:data=x.web-interface.nav.future", "bilibili:variant:item=future.items"]),
+        "only retire the observation hook's obsolete paths and shapes with declared owners");
     Check((await Invoke()).Contains("additive open bilibili:variant:endpoint=x.web-interface.wbi.view"),
         "capture drift lists unclassified Bilibili endpoints");
 

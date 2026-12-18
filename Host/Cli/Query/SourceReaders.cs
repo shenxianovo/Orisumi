@@ -63,9 +63,9 @@ internal static class SourceReaders
     {
         if (range.From >= range.To) yield break;
         var titles = new Lazy<DayTitles>(() => DayTitles.Read(store));
-        // Source filters restrict output. Browser visits also need X syncs, desktop entries need tabs and peer activity.
+        // Source filters restrict output. Browser visits also need site syncs, desktop entries need tabs and peer activity.
         var opened = sources.ToList();
-        if (sources.Contains("browser") && (kinds.Length == 0 || kinds.Contains("visit"))) opened.Add("x");
+        if (sources.Contains("browser") && (kinds.Length == 0 || kinds.Contains("visit"))) opened.AddRange(["x", "bilibili"]);
         if (sources.Any(s => Readers.GetValueOrDefault(s)?.Read == DaySystem.Read))
         {
             if (kinds.Length == 0 || kinds.Contains("attention")) opened.AddRange(["browser", "macos", "windows"]);

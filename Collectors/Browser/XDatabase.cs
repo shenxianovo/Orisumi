@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Orisumi.Capture.Segments;
+using static Orisumi.Collectors.Browser.SiteData;
 using Observation = Orisumi.Collectors.Browser.BrowserDatabase.Observation;
 using Fields = System.Collections.Generic.Dictionary<string, object?>;
 
@@ -8,19 +9,6 @@ namespace Orisumi.Collectors.Browser;
 
 internal static class XDatabase
 {
-    private static InvalidDataException Invalid(string field) => new(field);
-    private static bool IsId(string? value) => value is { Length: > 0 and <= 20 } && value[0] != '0' && value.All(char.IsAsciiDigit);
-    private static string Id(JsonElement data, string field)
-        => data.Text(field) is string value && IsId(value) ? value : throw Invalid(field);
-    private static string? OptionalId(JsonElement data, string field) => data.Has(field) ? Id(data, field) : null;
-    private static string Uuid(JsonElement data, string field)
-        => Guid.TryParseExact(data.Text(field), "D", out var value) ? value.ToString() : throw Invalid(field);
-    private static long Number(JsonElement data, string field)
-        => data.Field(field) is { ValueKind: JsonValueKind.Number } n && n.TryGetInt64(out var value) && value >= 0
-            ? value : throw Invalid(field);
-    private static bool? Flag(JsonElement data, string field) => data.Has(field) ? data.Flag(field) ?? throw Invalid(field) : null;
-    private static JsonElement.ArrayEnumerator Array(JsonElement data, string field)
-        => data.Field(field) is { ValueKind: JsonValueKind.Array } a ? a.EnumerateArray() : throw Invalid(field);
     private static bool IsHandle(string? value)
         => value is { Length: > 0 and <= 15 } && value.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
     private static bool Https(string? value) => value != null && value.StartsWith("https://", StringComparison.Ordinal)
@@ -69,7 +57,7 @@ internal static class XDatabase
         if (kind == "diagnostic")
             return data.Field("evidence") is { ValueKind: JsonValueKind.String } evidence && evidence.ValueEquals("schema_broken")
                 ? SiteSignals.Signal(data, Diagnostic, "graphql") : Diagnostic(data);
-        if (kind == "sync") return Sync(data);
+        if (kind == "sync") return Sync(data, "x");
         var account = Id(data, "account");
         var viewer = data.Has("viewer") ? User.Parse(data.Field("viewer")) : null;
         if (viewer != null && viewer.Id != account) throw Invalid("viewer");
@@ -77,7 +65,7 @@ internal static class XDatabase
         Action<Observation> capture = kind switch
         {
             "page" => Page(data, account, started),
-            "action" => ActionEvent(data, account),
+            "action" => ActionEvent(data, account, started),
             "folders" => Folders(data, account, started),
             "list_read" => ListRead(data, account, started),
             _ => throw Invalid("kind")
@@ -95,18 +83,11 @@ internal static class XDatabase
         {
             var handle = user.Text("handle");
             if (user.Has("handle") && !IsHandle(handle)) throw Invalid("handle");
-            return new(XDatabase.Id(user, "id"), handle, user.Text("name"));
+            return new(SiteData.Id(user, "id"), handle, user.Text("name"));
         }
 
         internal void Write(Observation o) => o.Patch("user", Id, new(new Fields
             { ["user_id"] = Id, ["handle"] = Handle, ["name"] = Name }));
-    }
-
-    private static string Json(JsonElement data, string field)
-    {
-        var json = data.Field(field).GetRawText();
-        if (Encoding.UTF8.GetByteCount(json) > 64 * 1024) throw Invalid(field);
-        return json;
     }
 
     private static string? ContentJson(JsonElement data, string field)
@@ -151,7 +132,7 @@ internal static class XDatabase
                 ["in_reply_to_id"] = OptionalId(data, "inReplyToId"), ["quoted_id"] = OptionalId(data, "quotedId"),
                 ["retweet_of_id"] = OptionalId(data, "retweetOfId"), ["urls_json"] = ContentJson(data, "urls"),
                 ["media_json"] = ContentJson(data, "media"), ["card_json"] = ContentJson(data, "card"),
-                ["article_title"] = data.Text("articleTitle"), ["edit_ids"] = ContentJson(data, "editIds")
+                ["article_title"] = data.Text("articleTitle"), ["client"] = data.Text("client"), ["edit_ids"] = ContentJson(data, "editIds")
             });
         }
 
@@ -181,7 +162,7 @@ internal static class XDatabase
             var id = Id(post, "id");
             var tweet = post.Has("content") ? Tweet.Parse(id, post.Field("content")) : null;
             return (id, tweet, liked: Flag(post, "liked"), bookmarked: Flag(post, "bookmarked"),
-                reposted: Flag(post, "reposted"), inFolder: Flag(post, "inFolder") == true);
+                reposted: Flag(post, "reposted"), inFolder: Flag(post, "inFolder") == true, inbox: Inbox(post));
         }).ToArray();
         var users = data.Has("users") ? Array(data, "users").Select(User.Parse).ToArray() : [];
         return o =>
@@ -191,11 +172,17 @@ internal static class XDatabase
             foreach (var p in posts)
             {
                 var known = Engagement(o, account, p.id, started, p.liked, p.bookmarked, p.reposted);
-                if (known || p.inFolder || p.tweet?.Author?.Id == account) related.Add(p.id);
+                if (p.inbox != null)
+                    o.Patch("inbox_message", $"{account}/{p.id}", new(new Fields {
+                        ["account"] = account, ["kind"] = p.inbox, ["post_id"] = p.id }));
+                if (known || p.inFolder || p.inbox != null || p.tweet?.Author?.Id == account) related.Add(p.id);
             }
             WriteTweets(o, account, posts.Select(p => p.tweet).OfType<Tweet>(), related);
         };
     }
+
+    private static string? Inbox(JsonElement post) => !post.Has("inbox") ? null :
+        post.Text("inbox") is ("reply" or "quote" or "mention") and var kind ? kind : throw Invalid("inbox");
 
     private static void WriteTweets(Observation o, string account, IEnumerable<Tweet> tweets, HashSet<string> roots)
     {
@@ -225,21 +212,21 @@ internal static class XDatabase
 
         void Set(string field, bool? value)
         {
-            if (value.HasValue && !(old?.FieldAt(field) > Math.Min(started, o.Time))) values[field] = value.Value ? 1L : 0L;
+            if (value.HasValue && Accept(o, "engagement", key, field, started)) values[field] = value.Value ? 1L : 0L;
         }
     }
 
     private static void Folder(Observation o, string account, string id, string name, long started)
     {
         var key = $"{account}/{id}";
-        if (o.Round.GetState("folder", key)?.FieldAt("name") > Math.Min(started, o.Time)) return;
+        if (!Accept(o, "folder", key, "name", started)) return;
         o.Patch("folder", key, new(new Fields { ["account"] = account, ["folder_id"] = id, ["name"] = name }));
     }
 
     private static void Item(Observation o, string account, string folder, string post, bool present, long started)
     {
         var key = $"{account}/{folder}/{post}";
-        if (o.Round.GetState("folder_item", key)?.FieldAt("present") > Math.Min(started, o.Time)) return;
+        if (!Accept(o, "folder_item", key, "present", started)) return;
         o.Patch("folder_item", key, new(new Fields {
             ["account"] = account, ["folder_id"] = folder, ["post_id"] = post, ["present"] = present ? 1L : 0L }));
     }
@@ -253,7 +240,7 @@ internal static class XDatabase
         };
     }
 
-    private static Action<Observation> ActionEvent(JsonElement data, string account)
+    private static Action<Observation> ActionEvent(JsonElement data, string account, long started)
     {
         var action = data.Text("action");
         var post = action switch
@@ -275,13 +262,16 @@ internal static class XDatabase
             switch (action)
             {
                 case "like": case "unlike": case "bookmark": case "unbookmark": case "repost": case "unrepost":
-                    Engagement(o, account, post!, o.Time, action is "like" or "unlike" ? action == "like" : null,
+                    Engagement(o, account, post!, started, action is "like" or "unlike" ? action == "like" : null,
                         action is "bookmark" or "unbookmark" ? action == "bookmark" : null,
                         action is "repost" or "unrepost" ? action == "repost" : null, action: true);
                     break;
-                case "folder_create": case "folder_rename": Folder(o, account, folder!, name!, o.Time); break;
-                case "folder_delete": o.Round.WriteState("folder", $"{account}/{folder}", "gone", o.Time, o.Kind); break;
-                case "folder_add": case "folder_remove": Item(o, account, folder!, post!, action == "folder_add", o.Time); break;
+                case "folder_create": case "folder_rename": Folder(o, account, folder!, name!, started); break;
+                case "folder_delete":
+                    if (Accept(o, "folder", $"{account}/{folder}", "name", started))
+                        o.Round.WriteState("folder", $"{account}/{folder}", "gone", o.Time, o.Kind);
+                    break;
+                case "folder_add": case "folder_remove": Item(o, account, folder!, post!, action == "folder_add", started); break;
             }
             if (post != null)
             {
@@ -296,7 +286,7 @@ internal static class XDatabase
     private static Action<Observation> ListRead(JsonElement data, string account, long started)
     {
         var list = data.Text("list");
-        if (list is not ("likes" or "bookmarks" or "posts" or "folder")) throw Invalid("list");
+        if (list is not ("likes" or "bookmarks" or "posts" or "reposts" or "folder")) throw Invalid("list");
         var folder = list == "folder" ? Id(data, "folderId") : null;
         var first = data.Flag("firstPage") ?? throw Invalid("firstPage");
         var ids = Array(data, "postIds").Select(p => p.ValueKind == JsonValueKind.String && IsId(p.GetString())
@@ -309,27 +299,6 @@ internal static class XDatabase
                 ["folder_id"] = folder, ["first_page"] = first ? 1L : 0L, ["post_ids"] = json, ["sync_id"] = sync }, via: "web");
             if (folder != null) foreach (var id in ids) Item(o, account, folder, id, true, started);
         };
-    }
-
-    private static Action<Observation> Sync(JsonElement data)
-    {
-        var sync = Uuid(data, "syncId");
-        var trigger = data.Text("trigger");
-        var result = data.Text("result");
-        if (trigger is not ("alarm" or "manual")) throw Invalid("trigger");
-        if (result is not ("skipped_no_account" or "skipped_no_window" or "failed" or "anchor_missing" or "anchor_reached" or "empty"))
-            throw Invalid("result");
-        var start = Number(data, "startedAt");
-        var end = Number(data, "endedAt");
-        if (end < start) throw Invalid("endedAt");
-        long? tab = data.Has("tabId") ? Number(data, "tabId") : null;
-        foreach (var url in Array(data, "urls"))
-            if (url.ValueKind != JsonValueKind.String || !Https(url.GetString()) ||
-                !url.GetString()!.StartsWith("https://x.com/", StringComparison.Ordinal)) throw Invalid("urls");
-        var urls = Json(data, "urls");
-        return o => o.Round.WriteEvent("sync", o.Time, new Fields {
-            ["sync_id"] = sync, ["trigger"] = trigger, ["browser_session"] = o.Session, ["tab_id"] = tab,
-            ["started_at"] = start, ["ended_at"] = end, ["urls_json"] = urls, ["result"] = result }, via: "web");
     }
 
     private static Action<Observation> Diagnostic(JsonElement data)

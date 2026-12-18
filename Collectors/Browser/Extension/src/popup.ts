@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import type { Scope } from "./outbox.js";
-import { $, ago, badge, channel, channels, delivered, el, paintBadge, problem, renderHero, ringer, summary, time, type Status, type Tone } from "./view.js";
+import { $, account, ago, badge, channel, channels, delivered, el, isSite, paintBadge, problem, reads, renderHero, ringer, summary, time, unknownAccount, type Site, type Status, type Tone } from "./view.js";
 
 // Reuse an open status page instead of piling up tabs.
 async function openDetails(scope?: Scope) {
@@ -18,12 +18,17 @@ async function openDetails(scope?: Scope) {
 type Row = { badge: HTMLElement; small: HTMLElement; when: HTMLElement; progress: HTMLElement };
 const rows = new Map<Scope, Row>();
 const ring = ringer();
-const syncButton = el("button", "button tonal press sync", "补读");
-syncButton.addEventListener("click", async () => {
-  syncButton.disabled = true;
-  await chrome.runtime.sendMessage({ type: "x-sync" });
-  await refresh();
-});
+const syncButtons = new Map<Site, HTMLButtonElement>();
+function syncButton(site: Site) {
+  const button = el("button", "button tonal press sync", "补读");
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    await chrome.runtime.sendMessage({ type: site + "-sync" });
+    await refresh();
+  });
+  syncButtons.set(site, button);
+  return button;
+}
 for (const { scope, name } of channels) {
   const row: Row = { badge: badge(scope), small: el("small"), when: el("span", "when"), progress: el("div", "progress") };
   const link = el("a", "channel press", "", row.badge, el("div", "text", "", el("b", "", name), row.small), row.when);
@@ -31,7 +36,7 @@ for (const { scope, name } of channels) {
   link.addEventListener("click", event => { event.preventDefault(); void openDetails(scope); });
   row.progress.hidden = true;
   const item = el("li", "", "", link, row.progress);
-  if (scope === "x") { item.classList.add("has-sync"); item.append(syncButton); }
+  if (isSite(scope)) { item.classList.add("has-sync"); item.append(syncButton(scope)); }
   rows.set(scope, row);
   $("channels").append(item);
 }
@@ -53,16 +58,18 @@ function render(status: Status) {
     const [text, tone]: [string, Tone] = trouble ? [trouble, "bad"] : summary(status, scope, "popup");
     row.small.textContent = row.small.title = text;
     row.small.className = tone === "bad" ? "bad" : "";
-    row.when.textContent = scope === "x" ? "" : data?.lastConfirmedAt ? ago(data.lastConfirmedAt, now) : "—";
+    row.when.textContent = isSite(scope) ? "" : data?.lastConfirmedAt ? ago(data.lastConfirmedAt, now) : "—";
     paintBadge(row.badge, status, scope);
     ring(scope, row.badge, data?.confirmed ?? 0);
   }
-  const x = rows.get("x")!;
-  x.progress.hidden = !status.x.running;
-  const known = !!status.x.viewer?.handle;
-  syncButton.disabled = status.x.running || !known;
-  syncButton.textContent = status.x.running ? "补读中" : "补读";
-  syncButton.title = status.x.running ? "正在补读" : known ? "立即补读 X 的书签、点赞和帖子" : "先在普通窗口打开 x.com，认出账号后才能补读";
+  for (const [site, button] of syncButtons) {
+    const { running } = status[site];
+    const known = !!account(status, site);
+    rows.get(site)!.progress.hidden = !running;
+    button.disabled = running || !known;
+    button.textContent = running ? "补读中" : "补读";
+    button.title = running ? "正在补读" : known ? "立即补读 " + reads(site) : unknownAccount(site);
+  }
 
   const pending = status.connected && status.pending ? ` · 待发 ${status.pending.toLocaleString("zh-CN")} 条` : "";
   $("total").textContent = delivered(status).toLocaleString("zh-CN");

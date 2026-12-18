@@ -1,5 +1,5 @@
 import { readHistory, type Range } from "./history.js";
-import { openOutbox, type Scope } from "./outbox.js";
+import { openOutbox, type Playback, type Scope } from "./outbox.js";
 
 type Reply = { ok: boolean; sequence?: number; rejected?: boolean; history?: Range; error?: string; receiverVersion?: string; reload?: boolean };
 
@@ -44,10 +44,34 @@ export function browserConnection(onReady: () => void, onConnection: (connected:
   let retryDelay = 1000;
   let reloading = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
-  async function enqueue(scope: Scope, kind: string, data: unknown, observedAtUtcMs = Date.now()) {
+  async function enqueue(scope: Scope, kind: string, data: unknown, observedAtUtcMs = Date.now(), session?: string) {
     const { outbox, browserSession } = await loadIdentity();
-    await outbox.add({ scope, kind, data, observedAtUtcMs, browserSession });
+    await outbox.add({ scope, kind, data, observedAtUtcMs, browserSession: session ?? browserSession });
     wake();
+  }
+  const session = async () => (await loadIdentity()).browserSession;
+  async function playback(tabId: number, documentId: string, data: Playback) {
+    const { outbox, browserSession } = await loadIdentity();
+    await outbox.playback(browserSession, tabId, documentId, data);
+    if (data.phase === "end") wake();
+  }
+  async function closePlayback(tabId: number) {
+    const { outbox, browserSession } = await loadIdentity();
+    await outbox.finishPlayback(browserSession, tabId);
+    wake();
+  }
+  async function recoverPlayback(tabId?: number, currentDocument?: string) {
+    const { outbox, browserSession } = await loadIdentity();
+    for (const saved of await outbox.active()) {
+      if (tabId !== undefined && saved.tabId !== tabId) continue;
+      if (saved.browserSession === browserSession) {
+        const live = currentDocument ?? await chrome.webNavigation.getFrame({ tabId: saved.tabId, frameId: 0 })
+          .then(frame => frame?.documentId, () => undefined);
+        if (live === saved.documentId) continue;
+      }
+      await outbox.finishPlayback(saved.browserSession, saved.tabId, saved.documentId);
+      wake();
+    }
   }
   async function history(range: Range) {
     readingHistory = true;
@@ -163,5 +187,5 @@ export function browserConnection(onReady: () => void, onConnection: (connected:
     retryDelay = 1000;
     start();
   }
-  return { enqueue, start, status, retryNow, pollHistory: () => { poll = true; wake(); } };
+  return { session, playback, closePlayback, recoverPlayback, enqueue, start, status, retryNow, pollHistory: () => { poll = true; wake(); } };
 }

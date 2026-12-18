@@ -7,26 +7,53 @@ const script = name => readFile(new URL("../bin/test-extension/bilibili-" + name
 const [page, bridge] = await Promise.all([script("page"), script("bridge")]);
 const api = "https://api.bilibili.com/";
 const secret = "sensitiveValue";
+const event = "orisumi:bilibili:v2";
+const like = "x/web-interface/archive/like";
+const nav = "x/web-interface/nav";
+const ok = data => ({ code: 0, data });
+const logged = (mid = 15) => ok({ isLogin: true, mid, uname: "A", wbi_img: { img_url: secret } });
 
-function setup(href = "https://www.bilibili.com/video/BV1xx411c7mD") {
-  const document = new EventTarget();
-  const messages = [], events = [], beacons = [];
-  document.addEventListener("orisumi:bilibili", e => events.push(structuredClone(e.detail)));
+function setup(status = 200) {
+  const document = new EventTarget(), window = new EventTarget(), video = new EventTarget();
+  const messages = [], events = [], beacons = [], timers = new Map();
+  let now = 1000, serial = 0;
+  const tick = ms => {
+    now += ms;
+    for (const [key, timer] of timers) if (timer.at <= now) {
+      timers.delete(key);
+      timer.fn();
+    }
+  };
+  Object.assign(video, { currentTime: 0, duration: 60, readyState: 4, paused: true, playbackRate: 1.25, muted: false });
+  Object.assign(document, { querySelector: () => video, visibilityState: "visible", readyState: "loading" });
+  window.setTimeout = (fn, delay) => { timers.set(++serial, { at: now + delay, fn }); return serial; };
+  window.clearTimeout = key => timers.delete(key);
+  document.addEventListener(event, e => events.push(structuredClone(e.detail)));
   class XHR extends EventTarget {
     open(method, url) { this.url = url; }
     send(body) { this.body = body; }
-    finish(response, type = "json") {
+    finish(response, type = "json", status = 200) {
+      this.status = status;
       this.responseType = type;
       if (type === "text") this.responseText = response;
       else this.response = response;
       this.dispatchEvent(new Event("loadend"));
     }
   }
+  function xhr(path, body) {
+    const x = new XHR();
+    x.open("POST", api + path);
+    x.send(body);
+    return x;
+  }
   const navigator = { sendBeacon(url, body) { beacons.push([url, body]); return true; } };
-  const window = { fetch: () => window.pending };
-  const context = createContext({ document, window, navigator, location: new URL(href), CustomEvent, XMLHttpRequest: XHR,
-    URL, URLSearchParams, FormData, Blob, Request });
-  const isolated = createContext({ window: {}, document, TextEncoder, chrome: {
+  window.fetch = () => window.pending;
+  window[Symbol.for("orisumi.bilibili.observer")] = true;
+  const context = createContext({ document, window, navigator, location: new URL("https://www.bilibili.com/ja/video/BV1xx411c7mD"),
+    CustomEvent, XMLHttpRequest: XHR, URL, URLSearchParams, FormData, Blob, Request, Promise, crypto,
+    MutationObserver: class { observe() {} }, Date: { now: () => now },
+    performance: { getEntriesByType: () => [{ responseStatus: status }] } });
+  const isolated = createContext({ window: {}, document, Event, TextEncoder, chrome: {
     runtime: { id: "fixture", sendMessage: async message => messages.push(structuredClone(message)) },
   } });
   for (let i = 0; i < 2; i++) {
@@ -41,114 +68,181 @@ function setup(href = "https://www.bilibili.com/video/BV1xx411c7mD") {
     await new Promise(resolve => setImmediate(resolve));
   }
   const variants = () => messages.flatMap(m => m.data.schema?.variants ?? []);
-  return { messages, events, variants, load, XHR, document, window, navigator, beacons };
+  return { messages, events, variants, load, xhr, document, window, navigator, beacons, video, tick };
 }
 
-test("Bilibili normalizes endpoints, filters hosts and emits only key names and JSON types in MAIN", async () => {
+test("Unknown endpoints keep parameter names first, normalize IDs and expose no values", async () => {
   const { events, messages, load, variants } = setup();
-  const name = "x.web-interface.wbi.view";
   const body = { code: 987654321, message: secret, data: { title: secret, active: true, missing: null,
-    pages: [null, 3, { part: secret, owner: { name: secret } }, { ignored: true }], "invalid/key": secret } };
+    pages: [{ part: secret }], "invalid/key": secret, BV1xx411c7mD: secret, "0123456789abcdef": secret } };
   const original = Response.json(body);
   await load(api + "x/web-interface/wbi/view?bvid=" + secret, original, JSON.stringify({ token: secret }));
   assert.deepEqual(await original.json(), body);
-  assert.deepEqual(variants(), [
-    { path: "request", value: name, shape: { bvid: "", token: "" } },
-    { path: "endpoint", value: name, shape: { code: 0, message: "", data: {} } },
-    { path: "data", value: name, shape: { title: "", active: false, missing: null, pages: [] } },
-    { path: "item", value: name + ".pages", shape: { part: "", owner: {} } },
-  ]);
+  assert.deepEqual(variants(), [{ path: "endpoint", value: "x.web-interface.wbi.view", shape: {
+    "request.bvid": "", "request.token": "", code: 0, message: "", data: {}, "data.title": "", "data.active": false,
+    "data.missing": null, "data.pages": [] } }]);
+  assert.equal(Object.keys(variants()[0].shape)[0], "request.bvid");
   await load("https://api.vc.bilibili.com/feed/12345/BV1xx411c7mD/0123456789abcdef", new Response("binary"));
   assert.deepEqual(variants().at(-1), { path: "endpoint", value: "vc.feed._id._id._id", shape: {} });
-  const before = events.length;
   for (const url of [api + "x/$invalid", api + "9invalid", api + "g".repeat(81), "https://evilbilibili.com/a",
+    api + "x/web-interface/archive/related", api + "x/v2/dm/web/view", api + "x/vip/order",
     "https://api.bilibili.com.example.test/a", ...["live", "api.live", "pay", "cm", "data", "passport"]
       .map(host => "https://" + host + ".bilibili.com/view")]) await load(url, Response.json(body));
-  assert.equal(events.length, before);
-  await load(api + "x/keyed", Response.json({ data: { BV1xx411c7mD: { title: secret }, ["0123456789abcdef"]: [{ a: 1 }],
-    kept: 1 } }));
-  assert.deepEqual(variants().filter(v => v.value.startsWith("x.keyed")).map(v => [v.path, v.shape]),
-    [["request", {}], ["endpoint", { data: {} }], ["data", { kept: 0 }]]);
-  assert.ok(messages.every(m => m.type === "bilibili" && m.kind === "schema"));
-  assert.deepEqual(events, messages.map(({ kind, data }) => ({ kind, data })));
+  assert.equal(events.length, 2);
+  assert.ok(messages.every(m => m.type === "bilibili" && m.version === 2 && m.kind === "schema"));
   assert.doesNotMatch(JSON.stringify([events, messages]), /sensitiveValue|987654321|https:|BV1xx411c7mD|0123456789abcdef/);
 });
 
-test("Bilibili beacon and XHR project form, JSON and opaque bodies, deduplicating by new keys", () => {
-  const { variants, navigator, beacons, XHR, events } = setup();
-  const form = new FormData();
-  form.append("upload", secret);
+test("Beacon, XHR and fetch support form and JSON bodies, ignore binary player responses", async () => {
+  const { variants, navigator, beacons, xhr, events, messages, load } = setup();
   const blob = new Blob([secret]);
-  blob.text = () => assert.fail("must not read a Blob");
-  const bodies = ["key=" + secret + "&key=" + secret, new URLSearchParams({ token: secret }), form,
-    JSON.stringify({ nested: { key: secret } }), blob, secret, JSON.stringify(["&" + secret + "=1"])];
-  for (const [index, body] of bodies.entries())
-    assert.equal(navigator.sendBeacon(api + "report" + index + "?q=" + secret, body), true);
-  assert.deepEqual(beacons.map(([, body]) => body), bodies);
-  assert.deepEqual(variants().map(v => [v.path, v.shape]), [
-    ["request", { q: "", key: "" }], ["request", { q: "", token: "" }], ["request", { q: "", upload: "" }],
-    ["request", { q: "", nested: "" }], ["request", { q: "", _body: "" }], ["request", { q: "" }], ["request", { q: "" }],
-  ]);
-  const xhr = new XHR();
-  for (const body of ["one=1", "one=2", "two=3", "one=4&two=5"]) {
-    xhr.open("POST", api + "feed");
-    xhr.send(body);
-    assert.equal(xhr.body, body);
-    xhr.finish({ data: [null, { name: secret }, { ignored: secret }] });
-  }
-  assert.deepEqual(variants().slice(bodies.length), [
-    { path: "request", value: "feed", shape: { one: "" } },
-    { path: "endpoint", value: "feed", shape: { data: [] } },
-    { path: "data", value: "feed", shape: { name: "" } },
-    { path: "request", value: "feed", shape: { two: "" } },
-  ]);
-  xhr.open("GET", api + "binary");
-  xhr.send();
-  xhr.finish(new ArrayBuffer(1), "arraybuffer");
-  assert.deepEqual(variants().at(-1), { path: "endpoint", value: "binary", shape: {} });
+  blob.text = () => assert.fail("must not read undeclared Blob");
+  assert.equal(navigator.sendBeacon(api + "report?q=" + secret, blob), true);
+  assert.equal(beacons[0][1], blob);
+  assert.deepEqual(variants()[0].shape, { "request.q": "", "request._body": "" });
+  for (const body of ["one=1", "one=2", "two=3", "one=4&two=5"])
+    xhr("feed", body).finish({ data: [null, { name: secret }] });
+  assert.equal(variants().length, 3);
+  xhr(nav).finish(logged());
+  const form = new FormData();
+  form.append("aid", "45"); form.append("like", "1"); form.append("csrf", secret);
+  for (const body of [form, new URLSearchParams(form), JSON.stringify({ aid: 45, like: 1 }), "aid=45&like=1"])
+    xhr(like, body).finish(JSON.stringify(ok(null)), "text");
+  const request = new Request(api + like, { method: "POST", body: "aid=45&like=2" });
+  await load(request, Response.json(ok(null)));
+  assert.equal(await request.text(), "aid=45&like=2");
+  const binary = new Response(secret, { headers: { "content-type": "application/octet-stream" } });
+  binary.clone = () => assert.fail("must not read binary responses");
+  await load(api + "x/player/wbi/v2?aid=45&cid=81", binary);
+  xhr("x/player/wbi/playurl?aid=45&cid=81").finish(new ArrayBuffer(5), "arraybuffer");
+  navigator.sendBeacon(api + "x/click-interface/web/heartbeat", "aid=45&cid=81");
+  assert.deepEqual(messages.flatMap(m => m.data.actions ?? []).map(a => a.action), ["like", "like", "like", "like", "unlike"]);
+  assert.ok(!messages.some(m => m.kind === "diagnostic"));
   assert.doesNotMatch(JSON.stringify(events), /sensitiveValue/);
 });
 
-test("Bilibili reads the initial state once and up to five direct item arrays", async () => {
-  const { variants, window, document, load, events } = setup();
-  window.__INITIAL_STATE__ = { title: secret, videoData: { aid: 987654321, title: secret } };
-  document.dispatchEvent(new Event("DOMContentLoaded"));
-  assert.deepEqual(variants(), [
-    { path: "initial_state", value: "www.video", shape: { title: "", videoData: {} } },
-    { path: "initial_state", value: "www.video.videoData", shape: { aid: 0, title: "" } },
-  ]);
-  const data = Object.fromEntries(Array.from({ length: 6 }, (_, i) => ["list" + i, [{ name: secret }]]));
-  await load(api + "view", Response.json({ data }));
-  assert.deepEqual(variants().filter(v => v.path === "item").map(v => v.value),
-    ["view.list0", "view.list1", "view.list2", "view.list3", "view.list4"]);
-  assert.doesNotMatch(JSON.stringify(events), /sensitiveValue|987654321/);
-  const space = setup("https://space.bilibili.com/123456");
-  space.window.__INITIAL_STATE__ = { user: secret };
-  space.document.dispatchEvent(new Event("DOMContentLoaded"));
-  assert.equal(space.variants()[0].value, "space");
+test("Late nav preserves observation time, account changes invalidate pending requests and stale nav", () => {
+  const { xhr, messages, tick, events } = setup();
+  const req = xhr(like, "aid=8&like=1");
+  tick(100);
+  req.finish(ok(null));
+  assert.equal(messages.length, 0);
+  tick(3000);
+  xhr(nav).finish(logged());
+  const likeMessage = messages.at(-1);
+  assert.deepEqual([likeMessage.data.account, likeMessage.data.startedAt, likeMessage.observedAt], ["15", 1000, 1100]);
+  const stale = xhr(nav), oldLike = xhr(like, "aid=8&like=2");
+  xhr(nav).finish(logged(17));
+  stale.finish(logged());
+  oldLike.finish(ok(null));
+  assert.equal(messages.at(-1).data.evidence, "account_mismatch");
+  xhr(like, "aid=8&like=2").finish(ok(null));
+  assert.equal(messages.at(-1).data.account, "17");
+  xhr(nav).finish({ code: -101, data: { isLogin: false } });
+  const before = events.length;
+  xhr(like, "aid=9&like=2").finish(ok(null));
+  tick(6000);
+  assert.equal(events.length, before);
+  const other = setup();
+  other.xhr(like, "aid=8&like=2").finish(ok(null));
+  other.tick(5000);
+  other.xhr(nav).finish(logged());
+  assert.deepEqual(other.messages.map(m => m.data.evidence), ["account_unresolved", undefined]);
 });
 
-test("Bilibili bridge reprojects forged events and excludes invalid paths and oversized signals", () => {
+test("A response delivers facts and shapes together, ignores foreign lists, and rejects missing or unsafe identifiers", () => {
+  const { xhr, messages, events } = setup();
+  xhr(nav).finish(logged());
+  xhr("x/space/like/video?vmid=2").finish(ok([{ aid: 1, title: secret }]));
+  assert.equal(messages.length, 1);
+  xhr("x/web-interface/history/cursor").finish(ok({ list: [{ title: "A", history: { business: "archive", oid: 8 },
+    view_at: 12, extra: secret }] }));
+  assert.equal(messages.length, 2);
+  assert.deepEqual(messages[1].data.schema.variants.map(v => v.path), ["endpoint", "data", "item"]);
+  assert.equal(messages[1].data.history[0].viewed_at, 12000);
+  xhr("x/v3/fav/resource/deal", "type=2&rid=45&add_media_ids=6,7&del_media_ids=8").finish(ok(null));
+  assert.equal(messages.at(-1).data.actions.length, 3);
+  xhr(like, "aid=8&like=1").finish({ code: 65006 });
+  assert.deepEqual(messages.at(-1).data.codes, [65006]);
+  xhr(like, "aid=8&like=3").finish(ok(null));
+  xhr(like, "like=2").finish(ok(null));
+  xhr("x/v2/reply/del", JSON.stringify({ oid: 8, type: 1, rpid: 123456789012345678 })).finish(ok(null));
+  assert.deepEqual(messages.slice(-4).map(m => m.data.evidence), ["action_failed", "schema_broken", "schema_broken", "schema_broken"]);
+  assert.equal(messages.flatMap(m => m.data.actions ?? []).length, 3);
+  assert.doesNotMatch(JSON.stringify(events), /sensitiveValue/);
+});
+
+test("Risk preempts account and schema processing including main navigation failures", () => {
+  const { xhr, document, messages } = setup(412);
+  document.dispatchEvent(new Event("DOMContentLoaded"));
+  xhr(like).finish(null, "text", 429);
+  xhr(like).finish({ code: -352 });
+  xhr(like).finish(ok({ v_voucher: secret }));
+  assert.deepEqual(messages.map(m => m.data.evidence), Array(4).fill("risk_blocked"));
+  assert.doesNotMatch(JSON.stringify(messages), /sensitiveValue/);
+});
+
+test("Only playback exposes initial metadata, not recommendations or credentials", () => {
+  const { window, document, video, messages, events, xhr } = setup();
+  window.__INITIAL_STATE__ = { videoData: { aid: 8, bvid: "BV1xx411c7mD", cid: 9, title: "Title",
+    pages: [{ cid: 9, page: 1, part: "Clip", duration: 60 }] }, related: [{ title: secret }] };
+  document.dispatchEvent(new Event("DOMContentLoaded"));
+  assert.deepEqual(messages, []);
+  xhr(nav).finish(logged());
+  xhr("x/click-interface/click/web/h5", "aid=8&cid=9&part=1").finish(ok(null));
+  video.paused = false;
+  video.dispatchEvent(new Event("playing"));
+  const start = messages.at(-1).data;
+  assert.deepEqual([start.phase, start.media_key, start.rate, start.account, start.media[0].title], ["start", "av:8", 1.25, "15", "Title"]);
+  xhr(nav).finish(logged(27));
+  const end = messages.at(-2).data;
+  assert.deepEqual([end.end, end.account], ["leave", "15"]);
+  assert.doesNotMatch(JSON.stringify(events), /sensitiveValue/);
+});
+
+test("Bridge reprojects forged signals, excludes old protocol and rejects invalid or oversized attachments", () => {
   const { document, messages } = setup();
-  const emit = (kind, data) => document.dispatchEvent(new CustomEvent("orisumi:bilibili", { detail: { kind, data } }));
+  const emit = (kind, data, name = event) => document.dispatchEvent(new CustomEvent(name, { detail: { kind, data, observedAt: 1000 } }));
   const send = (path, shape) => emit("schema", { schema: { variants: [{ path, value: "view", shape, extra: secret }] } });
+  emit("schema", { schema: { variants: [] } }, "orisumi:bilibili");
   emit("action", { body: secret });
   emit("diagnostic", { evidence: "schema_broken", reason: secret });
-  send("operation", {});
+  send("request", {});
   send("item", Object.fromEntries(Array.from({ length: 6000 }, (_, i) => ["field" + i, secret])));
   send("data", { title: secret, nested: { body: secret }, "invalid/key": secret });
-  assert.deepEqual(messages, [{ type: "bilibili", kind: "schema", data: {
-    schema: { variants: [{ path: "data", value: "view", shape: { title: "", nested: {} } }] },
-  } }]);
+  assert.deepEqual(messages.map(m => m.data), [{ schema: { variants: [{ path: "data", value: "view", shape: { title: "", nested: {} } }] } }]);
+  emit("observation", { operation: "fixture", account: "1", startedAt: 1, body: secret, users: [{ mid: "9", token: secret }] });
+  assert.deepEqual(messages.at(-1).data.users, [{ mid: "9" }]);
+  assert.doesNotMatch(JSON.stringify(messages), /sensitiveValue/);
 });
 
-test("Bilibili hook errors never prevent requests and report only a fixed diagnostic", async () => {
+test("Hook errors never prevent requests and report only a fixed diagnostic", async () => {
   const { load, window, messages, navigator, beacons } = setup();
   Object.defineProperty(window, "__INITIAL_STATE__", { get() { throw new Error(secret); } });
   await load(api + "view", Response.json({}));
   assert.equal(navigator.sendBeacon(api + "view", secret), true);
   assert.equal(beacons.length, 1);
-  assert.deepEqual(messages.filter(m => m.kind === "diagnostic"), [
-    { type: "bilibili", kind: "diagnostic", data: { evidence: "schema_broken", reason: "hook" } },
+  assert.deepEqual(messages.filter(m => m.kind === "diagnostic").map(m => m.data), [
+    { evidence: "schema_broken", operation: "hook", reason: "hook" },
   ]);
+});
+
+test("Foreign space responses cannot consume drift signals or surface another account's failed request", () => {
+  const { messages, xhr } = setup();
+  xhr(nav).finish(logged());
+  const likes = mid => xhr("x/space/like/video?vmid=" + mid);
+  likes(66).finish(ok([{ aid: 7, future_key: 1 }]));
+  likes(66).finish({ code: -403, data: null });
+  likes(15).finish(ok([{ aid: 7, future_key: 1 }]));
+  assert.equal(messages.length, 2);
+  assert.ok(messages[1].data.schema.variants.some(v => v.path === "item" && "future_key" in v.shape));
+});
+
+test("Risk signals stop processing even if the request body has not finished reading", () => {
+  const { xhr, messages } = setup();
+  const body = new Blob(["aid=7"]);
+  body.text = () => new Promise(() => {});
+  xhr(like, body).finish(null, "text", 412);
+  xhr(like, body).finish({ code: -352 });
+  assert.deepEqual(messages.map(m => m.data.evidence), ["risk_blocked", "risk_blocked"]);
 });

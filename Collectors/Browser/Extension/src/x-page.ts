@@ -22,7 +22,8 @@ declare const xActions: [string, [string, string]][];
   type User = { id: string; handle?: string; name?: string };
   type Content = { author?: User; text?: string; textComplete?: boolean; quotedId?: string;
     inReplyToId?: string; retweetOfId?: string; [key: string]: unknown };
-  type Post = { id: string; liked?: boolean; bookmarked?: boolean; reposted?: boolean; inFolder?: boolean; content: Content };
+  type Post = { id: string; liked?: boolean; bookmarked?: boolean; reposted?: boolean; inFolder?: boolean; inbox?: Inbox; content: Content };
+  type Inbox = "reply" | "quote" | "mention";
   const recent = new Map<string, Content>();
   const isName = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z_][A-Za-z0-9_.-]{0,79}$/.test(v);
   const id = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{0,19}$/.test(v);
@@ -138,17 +139,19 @@ declare const xActions: [string, [string, string]][];
     const content = post.content;
     const author = user(tweet.core?.user_results?.result, legacy.user_id_str, content.author);
     if (author) content.author = author;
-    for (const [key, flag] of [["liked", "favorited"], ["bookmarked", "bookmarked"], ["reposted", "retweeted"]] as const)
+    const original = unwrap(legacy.retweeted_status_result?.result);
+    // A repost repeats its original's flags. They belong to the original alone.
+    if (!original) for (const [key, flag] of [["liked", "favorited"], ["bookmarked", "bookmarked"], ["reposted", "retweeted"]] as const)
       if (typeof legacy[flag] === "boolean") post[key] ??= legacy[flag];
     const text = note?.text ?? legacy.full_text;
     const createdAt = Date.parse(legacy.created_at);
-    const original = unwrap(legacy.retweeted_status_result?.result);
     merge(content, {
       createdAt: Number.isFinite(createdAt) ? createdAt : undefined, lang: legacy.lang,
       conversationId: legacy.conversation_id_str, inReplyToId: legacy.in_reply_to_status_id_str,
       quotedId: legacy.quoted_status_id_str ?? unwrap(tweet.quoted_status_result?.result)?.rest_id,
       retweetOfId: original?.rest_id ?? legacy.retweeted_status_id_str,
       articleTitle: tweet.article?.article_results?.result?.title,
+      client: typeof tweet.source === "string" ? tweet.source.replace(/<[^>]*>/g, "") || undefined : undefined,
       editIds: tweet.edit_control?.edit_tweet_ids ?? tweet.edit_control?.edit_control_initial?.edit_tweet_ids,
     });
     if (typeof text === "string" && (!content.textComplete || typeof note?.text === "string")) {
@@ -180,7 +183,7 @@ declare const xActions: [string, [string, string]][];
 
   // Keep response order for top-level timeline entries. Embedded quotes and originals
   // contribute flags and content, but do not turn into extra entries in list_read.
-  function parse(data: Raw, mismatch: (field: string) => void) {
+  function parse(data: Raw, mismatch: (field: string) => void, entry?: (tweet: Raw, post: Post) => void) {
     const posts = new Map<string, Post>();
     const postIds: string[] = [];
     const users: User[] = [];
@@ -189,9 +192,12 @@ declare const xActions: [string, [string, string]][];
     let hasFavorited = false, hasBookmarked = false;
     function visit(node: Raw, embedded: boolean) {
       if (!node || typeof node !== "object") return;
+      // A pinned post comes first at any age. Keep its content, but not as a position in the list.
+      embedded ||= node.type === "TimelinePinEntry";
       if (Array.isArray(node.instructions) || Array.isArray(node.entries)) timeline = true;
       if (Array.isArray(node.bookmark_collections_slice?.items)) folders = node.bookmark_collections_slice.items;
-      if (node.__typename === "User" && !embedded && !node.timeline && !node.timeline_v2) {
+      if (node.__typename === "User" && !embedded &&
+          !node.timeline && !node.timeline_v2 && !node.notification_timeline) {
         const u = user(node);
         if (u) users.push(u);
         return;
@@ -208,6 +214,7 @@ declare const xActions: [string, [string, string]][];
         hasBookmarked ||= Object.hasOwn(tweet.legacy ?? {}, "bookmarked");
         project(tweet, post);
         posts.set(tid, post);
+        if (!embedded) entry?.(tweet, post);
         visit(tweet.quoted_status_result?.result, true);
         visit(tweet.legacy?.retweeted_status_result?.result, true);
         return;
@@ -231,7 +238,8 @@ declare const xActions: [string, [string, string]][];
     function include(tid: string) {
       const content = posts.get(tid)?.content ?? recent.get(tid);
       if (!content || content.text === undefined || (content.retweetOfId && content.author?.id !== account)) return;
-      selected.set(tid, content);
+      // The posting client describes a person's device; keep only the viewer's own.
+      selected.set(tid, content.author?.id === account ? content : { ...content, client: undefined });
       if (recent.has(tid)) {
         recent.delete(tid);
         recent.set(tid, content);
@@ -245,17 +253,30 @@ declare const xActions: [string, [string, string]][];
     return selected;
   }
 
+  // Why a post reached the viewer's notifications. Likes of the viewer's own posts stay undefined.
+  function inbox(tweet: Raw, account: string): Inbox | undefined {
+    const legacy = tweet.legacy ?? {};
+    const mentions = legacy.entities?.user_mentions;
+    const author = (t?: Raw) => t?.core?.user_results?.result?.rest_id ?? t?.legacy?.user_id_str;
+    if (author(tweet) === account) return;
+    return legacy.in_reply_to_user_id_str === account ? "reply" :
+      author(unwrap(tweet.quoted_status_result?.result)) === account ? "quote" :
+      Array.isArray(mentions) && mentions.some(m => m?.id_str === account) ? "mention" : undefined;
+  }
+
   function read(operation: string, variables: Raw, data: Raw, base: Raw, bytes: number, emit: Emit) {
     const { account } = base;
     const own = variables.userId === account;
     if (!own && (operation === "Following" || replies(operation))) return;
     const mismatch = (field: string) => emit("diagnostic", { evidence: "schema_broken", reason: "schema_mismatch", operation, field });
-    const { posts, postIds, users, folders, timeline, hasFavorited, hasBookmarked } = parse(data, mismatch);
+    const { posts, postIds, users, folders, timeline, hasFavorited, hasBookmarked } = parse(data, mismatch,
+      operation === "NotificationsTimeline" ? (tweet, post) => { post.inbox = inbox(tweet, account); } : undefined);
     const folderId = variables.bookmark_collection_id;
     const list = operation === "Likes" && own ? "likes" :
       operation === "Bookmarks" || operation === "BookmarksTimeline" ? "bookmarks" :
       operation === "BookmarkFolderTimeline" ? "folder" :
-      own && (operation === "UserTweets" || replies(operation)) ? "posts" : undefined;
+      own && operation === "UserRepostsTimeline" ? "reposts" :
+      own && (operation === "UserOriginalsTimeline" || replies(operation)) ? "posts" : undefined;
     if (operation === "BookmarkFoldersSlice") {
       if (folders) emit("folders", { ...base, folders: folders.map(({ id, name }) => ({ id, name })) });
       else if (bytes > 2048) mismatch("bookmark_collections_slice");
@@ -279,7 +300,7 @@ declare const xActions: [string, [string, string]][];
     if (list === "folder") for (const tid of postIds) posts.get(tid)!.inFolder = true;
     const roots = new Set<string>();
     for (const p of entries) {
-      if (p.liked || p.bookmarked || p.reposted || p.inFolder || p.content.author?.id === account) roots.add(p.id);
+      if (p.liked || p.bookmarked || p.reposted || p.inFolder || p.inbox || p.content.author?.id === account) roots.add(p.id);
       if (p.content.author?.id === account && p.content.retweetOfId) roots.add(p.content.retweetOfId);
     }
     const selected = related(roots, posts, account);

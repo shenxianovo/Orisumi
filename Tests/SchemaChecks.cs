@@ -48,7 +48,7 @@ try
         Check(check.Valid && check.Segment is { Category: "facts", Source: "bilibili" },
             $"bilibili segment: {string.Join(", ", check.Errors)}");
         using var db = Open(writer.CurrentPath);
-        Check(Number(db, "SELECT count(*) FROM _kinds") == 0, "Bilibili observes drift without fact tables");
+        Check(Number(db, "SELECT count(*) FROM _kinds") == 14, "Bilibili fact kinds");
     }
     // Include streams written by another collector and streams without a collector (statements).
     foreach (var type in typeof(StreamSchema).Assembly.GetTypes())

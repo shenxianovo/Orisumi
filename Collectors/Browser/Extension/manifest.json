@@ -4,7 +4,7 @@
   "version": "0.7.0",
   "minimum_chrome_version": "116",
   "incognito": "not_allowed",
-  "permissions": ["alarms", "bookmarks", "downloads", "history", "scripting", "storage", "tabs", "unlimitedStorage"],
+  "permissions": ["alarms", "bookmarks", "downloads", "history", "scripting", "storage", "tabs", "unlimitedStorage", "webNavigation"],
   "host_permissions": ["https://x.com/*", "https://*.bilibili.com/*"],
   "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
   "action": { "default_title": "Orisumi", "default_popup": "popup.html", "default_icon": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" } },

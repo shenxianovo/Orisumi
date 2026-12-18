@@ -17,10 +17,9 @@ public abstract record DriftPolicy
 {
     public sealed record BreakingOnly(string Reason) : DriftPolicy;
     public sealed record NotApplicable(string Reason) : DriftPolicy;
-    public sealed record Declared(Variant[] Variants, KnownObject[] Objects, CapturedKind[] Kinds,
-        string[]? UnclassifiedPaths = null) : DriftPolicy
+    public sealed record Declared(Variant[] Variants, KnownObject[] Objects, CapturedKind[] Kinds) : DriftPolicy
     {
-        public IEnumerable<string> Paths => Variants.Select(v => v.Path).Union(UnclassifiedPaths ?? []);
+        public IEnumerable<string> Paths => Variants.Select(v => v.Path).Distinct();
         private readonly Dictionary<(string, string), Variant> exact = Variants.Where(v => !v.Value.EndsWith('*'))
             .ToDictionary(v => (v.Path, v.Value));
         private readonly Variant[] prefixes = Variants.Where(v => v.Value.EndsWith('*')).OrderByDescending(v => v.Value.Length).ToArray();

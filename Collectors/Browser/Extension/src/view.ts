@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import type { Activity, Channel } from "./activity.js";
 import type { Scope } from "./outbox.js";
-import type { ListSummary, SyncSummary } from "./x.js";
+import type { ListSummary, SyncSummary } from "./sync.js";
 
 // Shared by the popup and the status page. Counts start when Chrome opens or the extension updates.
 export type Status = {
@@ -12,10 +12,10 @@ export type Status = {
   pending: number;
   activity: Activity;
   open: { windows?: number; tabs?: number; downloads?: number; bookmarks?: number };
-  bilibili: { endpoints: string[] };
-  x: { viewer?: { id: string; handle?: string }; running: boolean; current?: ListSummary; last?: SyncSummary;
-    auto: boolean; nextAt?: number };
+  bilibili: SyncState & { account?: string };
+  x: SyncState & { viewer?: { id: string; handle?: string } };
 };
+type SyncState = { running: boolean; current?: ListSummary; last?: SyncSummary; auto: boolean; nextAt?: number };
 export type Tone = "ok" | "idle" | "bad";
 
 export const channels: { scope: Scope; name: string; about: string }[] = [
@@ -24,7 +24,7 @@ export const channels: { scope: Scope; name: string; about: string }[] = [
   { scope: "downloads", name: "下载", about: "变化时记，每 5 分钟核对一次" },
   { scope: "bookmarks", name: "书签", about: "变化时记，每 5 分钟核对一次" },
   { scope: "x", name: "X", about: "记下浏览时的操作，可定时补读列表" },
-  { scope: "bilibili", name: "B站", about: "观察阶段，只记接口结构" },
+  { scope: "bilibili", name: "B站", about: "记下播放和操作，可定时补读列表" },
 ];
 
 export const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -79,35 +79,55 @@ function connection(status: Status) {
   };
 }
 
-const names: Record<string, string> = { bookmarks: "书签", likes: "点赞", posts: "帖子与回复", folder: "书签文件夹" };
-const errors: Record<string, string> = {
-  timeout: "超时", account_switched: "中途切换了账号", folders_unread: "列表读取失败",
-  status_401: "未登录", status_403: "未登录", status_429: "被限流",
+// What each site calls its account, lists and favorites.
+export type Site = "x" | "bilibili";
+const texts: Record<Site, { home: string; reads: string; folder: string; lists: Record<string, string> }> = {
+  x: { home: "x.com", reads: "X 的书签、点赞和帖子", folder: "书签文件夹",
+    lists: { bookmarks: "书签", likes: "点赞", posts: "帖子与回复", reposts: "转帖" } },
+  bilibili: { home: "B站", reads: "B站的观看历史、点赞、投币、追番、关注和收藏夹", folder: "收藏夹",
+    lists: { history: "观看历史", likes: "最近点赞", coins: "最近投币", seasons: "追番追剧", followings: "关注", folders: "收藏夹目录" } },
 };
-export const reason = (error?: string) => error ? errors[error] ?? error.replace("status_", "HTTP ") : "失败";
-export const listName = (item: ListSummary) => item.list === "folder" ? `书签文件夹「${item.name ?? ""}」` : names[item.list];
+export const isSite = (scope: Scope): scope is Site => scope in texts;
+export function account(status: Status, site: Site) {
+  if (site === "bilibili") return status.bilibili.account && "UID " + status.bilibili.account;
+  return status.x.viewer?.handle && "@" + status.x.viewer.handle;
+}
+export const unknownAccount = (site: Site) => `在普通窗口打开并登录${site === "x" ? " x.com" : " B站"}，认出账号后即可补读。`;
+export const reads = (site: Site) => texts[site].reads;
+
+const errors: Record<string, string> = {
+  timeout: "超时", account_switched: "中途切换了账号", folders_unread: "列表读取失败", invisible: "不可见",
+  risk_blocked: "被风控拦下", schema_broken: "格式变了", status_401: "未登录", status_403: "未登录", status_429: "被限流",
+};
+const reason = (error?: string) => error ? errors[error] ?? error.replace("status_", "HTTP ") : "失败";
+export const listName = (site: Site, item: ListSummary) =>
+  item.list === "folder" ? `${texts[site].folder}「${item.name ?? ""}」` : texts[site].lists[item.list];
 
 export function outcome(last: SyncSummary): [string, Tone] {
   switch (last.result) {
     case "skipped_no_account": return ["已跳过：未认出账号", "idle"];
     case "skipped_no_window": return ["已跳过：没有普通窗口", "idle"];
     case "anchor_missing": return ["完成，没翻到上次的位置", "idle"];
+    case "risk_blocked": return ["被风控拦下，本轮已停", "bad"];
     case "failed": return last.lists.some(item => item.ok) ? ["部分失败", "bad"] : ["失败", "bad"];
     default: return ["完成", "ok"];
   }
 }
 
 // Folders are many and alike. Show them as one line, naming each failed one with its reason.
-export function lines(lists: ListSummary[]): [string, string, boolean][] {
-  const rows = lists.filter(item => item.list !== "folder")
-    .map(item => [names[item.list], item.ok ? `${item.posts} 条` : reason(item.error), !item.ok] as [string, string, boolean]);
+export function lines(site: Site, lists: ListSummary[]): [string, string, boolean][] {
+  const { folder, lists: names } = texts[site];
+  const rows = lists.filter(item => item.list !== "folder" && !(item.list === "folders" && item.ok))
+    .map(item => [names[item.list], item.ok ? `${item.posts} 条` : reason(item.error),
+      !item.ok && item.error !== "invisible"] as [string, string, boolean]);
   const folders = lists.filter(item => item.list === "folder");
   const unread = folders.find(item => item.error === "folders_unread");
-  if (unread) rows.splice(1, 0, [names.folder, reason(unread.error), true]);
+  const at = site === "x" ? 1 : rows.length;
+  if (unread) rows.splice(at, 0, [folder, reason(unread.error), true]);
   else if (folders.length) {
     const failed = folders.filter(item => !item.ok);
     const posts = folders.reduce((sum, item) => sum + item.posts, 0);
-    rows.splice(1, 0, [`${folders.length} 个书签文件夹`,
+    rows.splice(at, 0, [`${folders.length} 个${folder}`,
       failed.length ? failed.map(item => `${item.name ?? ""}${reason(item.error)}`).join("、") : `${posts} 条`, failed.length > 0]);
   }
   return rows;
@@ -136,10 +156,10 @@ export function problem(status: Status, scope: Scope): string | undefined {
   if (recentRejection(data)) return `被拒收 ${data!.rejected} 条，最近 ${ago(data!.lastRejectedAt!)}`;
 }
 
-// One line on what a channel sees. The X line in the status page leaves the sync result to the sync block.
+// One line on what a channel sees. A site's line in the status page leaves the sync result to the sync block.
 export function summary(status: Status, scope: Scope, place: "popup" | "page"): [string, Tone] {
   const data = channel(status, scope);
-  const { open, x } = status;
+  const { open } = status;
   switch (scope) {
     case "tabs":
       return open.tabs === undefined ? ["等待首次核对", "idle"] : [`${open.windows} 个窗口 · ${open.tabs} 个标签`, "ok"];
@@ -153,17 +173,14 @@ export function summary(status: Status, scope: Scope, place: "popup" | "page"): 
       return open.downloads === undefined ? ["等待首次核对", "idle"] : [open.downloads ? `下载列表 ${open.downloads} 条` : "下载列表为空", "ok"];
     case "bookmarks":
       return open.bookmarks === undefined ? ["等待首次核对", "idle"] : [`${open.bookmarks.toLocaleString("zh-CN")} 个书签`, "ok"];
-    case "x": {
-      if (!x.viewer?.handle) return ["打开 x.com 以认出账号", "idle"];
-      const account = "@" + x.viewer.handle;
-      if (x.running) return [`正在补读${x.current ? listName(x.current) : ""} · ${account}`, "ok"];
-      if (!x.last || place === "page") return [account, "ok"];
-      const [text, tone] = outcome(x.last);
-      return [`${time(x.last.endedAt)} ${text} · ${account}`, tone];
-    }
-    case "bilibili": {
-      const count = status.bilibili.endpoints.length;
-      return [count ? `仅记结构 · 已发现 ${count} 个接口` : "仅记结构 · 打开 B站后开始", count ? "ok" : "idle"];
+    case "x": case "bilibili": {
+      const name = account(status, scope);
+      if (!name) return [`打开 ${texts[scope].home} 以认出账号`, "idle"];
+      const { running, current, last } = status[scope];
+      if (running) return [`正在补读${current ? listName(scope, current) : ""} · ${name}`, "ok"];
+      if (!last || place === "page") return [name, "ok"];
+      const [text, tone] = outcome(last);
+      return [`${time(last.endedAt)} ${text} · ${name}`, tone];
     }
   }
 }

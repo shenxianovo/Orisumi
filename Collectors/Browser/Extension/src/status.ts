@@ -1,30 +1,53 @@
 /// <reference lib="dom" />
 import type { Scope } from "./outbox.js";
-import { $, ago, badge, channel, channels, delivered, el, lines, listName, outcome, paintBadge, problem, renderHero, ringer, summary, time, type Status } from "./view.js";
+import { $, account, ago, badge, channel, channels, delivered, el, isSite, lines, listName, outcome, paintBadge, problem, renderHero, ringer, summary, time, unknownAccount, type Site, type Status } from "./view.js";
 
 type Card = { article: HTMLElement; badge: HTMLElement; when: HTMLElement; summary: HTMLElement; count: HTMLElement;
   bars: HTMLElement[]; axis: HTMLElement; problems: HTMLElement };
 const cards = new Map<Scope, Card>();
 const ring = ringer();
 
-// X: the sync result and controls. B站: the endpoints seen so far.
-const sync = {
-  progress: el("div", "progress"), state: el("p"), lists: el("ul"),
-  auto: Object.assign(el("input", "switch"), { type: "checkbox" }), next: el("small"), run: el("button", "button press", "立即补读"),
-};
-sync.run.addEventListener("click", async () => {
-  sync.run.disabled = true;
-  await chrome.runtime.sendMessage({ type: "x-sync" });
-  await refresh();
-});
-sync.auto.addEventListener("change", async () => {
-  await chrome.runtime.sendMessage({ type: "x-auto", value: sync.auto.checked });
-  await refresh();
-});
-const endpoints = el("div", "endpoints");
+// The last sync and its controls, one block per site.
+function syncBlock(site: Site) {
+  const progress = el("div", "progress"), state = el("p"), list = el("ul"), next = el("small");
+  const auto = Object.assign(el("input", "switch"), { type: "checkbox" }), run = el("button", "button press", "立即补读");
+  run.addEventListener("click", async () => {
+    run.disabled = true;
+    await chrome.runtime.sendMessage({ type: site + "-sync" });
+    await refresh();
+  });
+  auto.addEventListener("change", async () => {
+    await chrome.runtime.sendMessage({ type: site + "-auto", value: auto.checked });
+    await refresh();
+  });
+  const node = el("div", "well", "", el("h4", "", "列表补读"), progress, state, list,
+    el("div", "controls", "", el("label", "", "", auto, el("span", "", "每 4 小时自动补读", next)), run));
+
+  function render(status: Status) {
+    const { running, current, last, auto: on, nextAt } = status[site];
+    const known = !!account(status, site);
+    progress.hidden = !running;
+    list.hidden = running || !last;
+    if (running) state.replaceChildren(el("span", "muted", `正在补读${current ? listName(site, current) : ""}…`));
+    else if (!known) state.replaceChildren(el("span", "muted", unknownAccount(site)));
+    else if (!last) state.replaceChildren(el("span", "muted", "还没有补读过。"));
+    else {
+      const [text, tone] = outcome(last);
+      state.replaceChildren(el("span", "muted", `上次${last.trigger === "manual" ? "手动" : "自动"}补读 `),
+        document.createTextNode(time(last.endedAt) + " · "), el("span", tone === "bad" ? "bad" : "", text));
+      list.replaceChildren(...lines(site, last.lists).map(([name, value, failed]) =>
+        el("li", "", "", el("span", "muted", name), el("span", failed ? "bad" : "", value))));
+    }
+    auto.checked = on;
+    next.textContent = !on ? "已关闭" : !known ? "认出账号后生效" : nextAt ? `下次 ${time(nextAt)}` : "";
+    run.disabled = running || !known;
+    run.textContent = running ? "补读中…" : "立即补读";
+  }
+  return { node, render };
+}
+const syncs: ReturnType<typeof syncBlock>[] = [];
 
 for (const { scope, name, about } of channels) {
-  const site = scope === "x" || scope === "bilibili";
   const card: Card = { article: el("article"), badge: badge(scope), when: el("span", "when"), summary: el("p"), count: el("b"),
     bars: Array.from({ length: 60 }, () => el("span", "none")), axis: el("span"), problems: el("dl", "problems") };
   const delivery = el("div", "", "",
@@ -32,17 +55,15 @@ for (const { scope, name, about } of channels) {
     el("div", "line", "", card.summary, card.count),
     el("div", "bars", "", ...card.bars), el("div", "axis", "", card.axis, el("span", "", "现在")), card.problems);
   card.article.id = scope;
-  if (!site) card.article.append(delivery);
+  if (!isSite(scope)) card.article.append(delivery);
   else {
     card.article.className = "wide";
-    const extra = scope === "x"
-      ? el("div", "well", "", el("h4", "", "列表补读"), sync.progress, sync.state, sync.lists,
-        el("div", "controls", "", el("label", "", "", sync.auto, el("span", "", "每 4 小时自动补读", sync.next)), sync.run))
-      : el("div", "well", "", el("h4", "", "已发现的接口"), endpoints);
-    card.article.append(delivery, extra);
+    const sync = syncBlock(scope);
+    syncs.push(sync);
+    card.article.append(delivery, sync.node);
   }
   cards.set(scope, card);
-  $(site ? "sites" : "browser").append(card.article);
+  $(isSite(scope) ? "sites" : "browser").append(card.article);
 }
 
 // Highlight the card the popup pointed at, then let it fade.
@@ -100,28 +121,7 @@ function render(status: Status) {
     card.problems.hidden = !card.problems.childElementCount;
   }
 
-  const { viewer, running, current, last, auto, nextAt } = status.x;
-  const known = !!viewer?.handle;
-  sync.progress.hidden = !running;
-  sync.lists.hidden = running || !last;
-  if (running) sync.state.replaceChildren(el("span", "muted", `正在补读${current ? listName(current) : ""}…`));
-  else if (!known) sync.state.replaceChildren(el("span", "muted", "在普通窗口打开并登录 x.com，认出账号后即可补读。"));
-  else if (!last) sync.state.replaceChildren(el("span", "muted", "还没有补读过。"));
-  else {
-    const [text, tone] = outcome(last);
-    sync.state.replaceChildren(el("span", "muted", `上次${last.trigger === "manual" ? "手动" : "自动"}补读 `),
-      document.createTextNode(time(last.endedAt) + " · "), el("span", tone === "bad" ? "bad" : "", text));
-    sync.lists.replaceChildren(...lines(last.lists).map(([name, value, failed]) =>
-      el("li", "", "", el("span", "muted", name), el("span", failed ? "bad" : "", value))));
-  }
-  sync.auto.checked = auto;
-  sync.next.textContent = !auto ? "已关闭" : !known ? "认出账号后生效" : nextAt ? `下次 ${time(nextAt)}` : "";
-  sync.run.disabled = running || !known;
-  sync.run.textContent = running ? "补读中…" : "立即补读";
-
-  const names = status.bilibili.endpoints;
-  endpoints.className = "endpoints" + (names.length ? " found" : "");
-  endpoints.replaceChildren(...(names.length ? names.map(name => el("div", "", name)) : [el("span", "", "打开 B站页面后，这里列出页面请求过的接口。")]));
+  for (const sync of syncs) sync.render(status);
 }
 
 let first = true;

@@ -107,9 +107,9 @@ internal static class DayBrowser
     private static Dictionary<Page, List<(long Start, long End)>> ReadSyncVisits(DeviceDays days)
     {
         var intervals = new Dictionary<Page, List<(long Start, long End)>>();
-        if (!days.Facts.Sources.TryGetValue("x", out var streams)) return intervals;
-        // History has no tab ID. Match the profile from the X run and the time Chrome visited each URL.
-        foreach (var stream in streams)
+        // History has no tab ID. Match the profile from the site run and the time Chrome visited each URL.
+        foreach (var source in new[] { "x", "bilibili" })
+        foreach (var stream in days.Facts.Sources.GetValueOrDefault(source) ?? [])
         foreach (var r in SegmentRows.Read(stream.Paths, """
             SELECT json_extract(config_json,'$.browser'),json_extract(config_json,'$.profileId'),
                    url.value,s.started_at,s.ended_at

@@ -1,0 +1,271 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+
+const script = await readFile(new URL("../bin/test-extension/bilibili-player.js", import.meta.url), "utf8");
+const view = { aid: 11, bvid: "BV1xx411c7mD", cid: 81, p: 1,
+  pages: [{ cid: 81, page: 1, duration: 400 }, { cid: 82, page: 2, duration: 400 }] };
+const click = "x.click-interface.click.web.h5";
+const beat = "x.click-interface.web.heartbeat";
+const stream = "x.player.wbi.playurl";
+const player = "x.player.wbi.v2";
+const part1 = { aid: "11", cid: "81", part: "1" };
+const part2 = { aid: "11", cid: "82", part: "2" };
+function video() {
+  return Object.assign(new EventTarget(), {
+    currentTime: 0, duration: 400, muted: false, playbackRate: 1, paused: true, readyState: 4,
+    fire(name, fields) { Object.assign(this, fields); this.dispatchEvent(new Event(name)); },
+    play() { this.fire("playing", { paused: false }); },
+    pause() { this.fire("pause", { paused: true }); },
+  });
+}
+function setup(path = "/zh-Hans/video/" + view.bvid, main = video()) {
+  const window = new EventTarget(), document = new EventTarget(), timers = new Map();
+  const location = new URL("https://www.bilibili.com" + path);
+  let changed, id = 0, now = 1000;
+  class MutationObserver {
+    constructor(fn) { changed = fn; }
+    observe() {}
+  }
+  function tick(ms) {
+    const end = now + ms;
+    for (;;) {
+      const next = [...timers].sort(([, a], [, b]) => a.at - b.at)[0];
+      if (!next || next[1].at > end) break;
+      timers.delete(next[0]);
+      now = next[1].at;
+      next[1].fn();
+    }
+    now = end;
+  }
+  window.setTimeout = (fn, delay) => (timers.set(++id, { fn, at: now + delay }), id);
+  window.clearTimeout = id => timers.delete(id);
+  document.visibilityState = "visible";
+  const preview = video();
+  document.querySelector = selector => selector === "video" ? preview : main;
+  const records = [], issues = [];
+  const hook = runInNewContext(script + "\nbilibiliPlayer", { window, document, location, URL,
+    MutationObserver, Date: { now: () => now }, crypto })(r => records.push(structuredClone(r)), r => issues.push(r));
+  return { hook, window, document, issues, records, location, main, preview, tick,
+    ends: () => records.filter(r => r.phase === "end"),
+    replace(newVideo) { main = newVideo; changed(); } };
+}
+
+test("Bilibili ignores hover previews, reports a missing main player after 10 seconds and detects late insertion", () => {
+  const home = setup("/");
+  home.main.play();
+  home.hook.request(click, part1);
+  home.tick(10_000);
+  assert.deepEqual([home.records, home.issues], [[], []]);
+  const { hook, preview, records, issues, tick, replace } = setup(undefined, null);
+  hook.request(click, part1);
+  preview.play();
+  tick(9999);
+  assert.deepEqual([records, issues], [[], []]);
+  tick(1);
+  assert.deepEqual(issues, ["player_not_found"]);
+  const v = video();
+  replace(v);
+  v.play();
+  assert.equal(records[0].cid, "81");
+});
+
+test("Bilibili cuts at the last valid position, checkpoints at 15 s and keeps one play ID across segment changes", () => {
+  const { hook, main, tick, document, records, ends, window, issues } = setup();
+  hook.detail(view, true);
+  main.play();
+  main.currentTime = 15;
+  tick(15_000);
+  assert.deepEqual(records.map(r => [r.phase, r.from_ms, r.to_ms, r.ended_at]), [
+    ["start", 0, 0, 1000], ["progress", 0, 15000, 16000],
+  ]);
+  main.fire("timeupdate", { currentTime: 30 });
+  main.fire("seeking", { currentTime: 300, seeking: true });
+  main.fire("seeked", { seeking: false });
+  main.fire("ratechange", { playbackRate: 1.25, currentTime: 303 });
+  main.fire("volumechange");
+  main.fire("volumechange", { muted: true, currentTime: 304 });
+  document.visibilityState = "hidden";
+  document.dispatchEvent(new Event("visibilitychange"));
+  main.pause();
+  main.play();
+  window.dispatchEvent(new Event("pagehide"));
+  tick(60_000);
+  assert.deepEqual(ends().map(r => [r.end, r.from_ms, r.to_ms, r.rate, r.muted, r.visible]), [
+    ["seek", 0, 30000, 1, false, true], ["rate", 300000, 303000, 1, false, true],
+    ["muted", 303000, 304000, 1.25, false, true], ["visibility", 304000, 304000, 1.25, true, true],
+    ["pause", 304000, 304000, 1.25, true, false], ["leave", 304000, 304000, 1.25, true, false],
+  ]);
+  assert.equal(new Set(records.map(r => r.play_id)).size, 1);
+  assert.equal(new Set(ends().map(r => r.segment)).size, 6);
+  assert.deepEqual(issues, []);
+});
+
+test("Bilibili ties delayed request bodies to their original source and rejects the last heartbeat of an equally long part", () => {
+  const { main, records, hook, location, tick, ends } = setup();
+  hook.detail(view, true);
+  main.play();
+  const old = hook.token();
+  hook.request(stream, part1);
+  for (const name of ["emptied", "loadstart", "loadedmetadata"]) main.fire(name);
+  assert.equal(hook.token(), old + 1);
+  main.play();
+  hook.request(click, part1, old);
+  hook.request(beat, part1);
+  main.fire("ratechange", { playbackRate: 1.5 });
+  main.pause();
+  tick(1000);
+  assert.equal(records.length, 2);
+  location.search = "?p=2";
+  hook.request(player, { aid: "11", cid: "82" });
+  assert.deepEqual(records.map(r => [r.phase, r.end, r.cid, r.page]), [
+    ["start", undefined, "81", 1], ["end", "source", "81", 1],
+    ["start", undefined, "82", 2], ["end", "rate", "82", 2],
+    ["start", undefined, "82", 2], ["end", "pause", "82", 2],
+  ]);
+  assert.notEqual(ends()[0].play_id, ends()[1].play_id);
+  assert.equal(ends()[1].play_id, ends()[2].play_id);
+  assert.equal(ends()[1].ended_at, 1000);
+});
+
+test("Bilibili replacing the node detaches the old player and a confirmed quality change keeps the play ID", () => {
+  const { hook, main, replace, ends, records } = setup("/ja/list/ml3?oid=11");
+  hook.request(click, part1);
+  main.play();
+  const next = video();
+  replace(next);
+  main.play();
+  main.pause();
+  hook.request(click, part1);
+  next.play();
+  next.fire("pause", { paused: true, ended: true });
+  next.fire("ended");
+  assert.equal(records.length, 4);
+  assert.deepEqual(ends().map(r => r.end), ["source", "ended"]);
+  assert.equal(ends()[0].play_id, ends()[1].play_id);
+});
+
+test("Bilibili duration conflicts retain only the media and unknown sources report once after five seconds", () => {
+  const { hook, main, records, tick, issues, ends } = setup();
+  hook.detail(view, true);
+  main.duration = 403;
+  main.play();
+  main.pause();
+  main.play();
+  tick(4999);
+  assert.deepEqual(records, []);
+  tick(1);
+  main.pause();
+  assert.deepEqual(ends().map(r => [r.media_key, r.cid, r.page]), [
+    ["av:11", undefined, undefined], ["av:11", undefined, undefined],
+  ]);
+  assert.deepEqual(issues, ["identity_unresolved"]);
+  const next = setup("/list/ml3");
+  next.hook.request(stream, part1);
+  next.main.play();
+  next.tick(5000);
+  assert.equal(next.records[0].media_key, undefined);
+  assert.deepEqual(next.issues, ["identity_unresolved"]);
+});
+
+test("Bilibili resets page-specific evidence on account change and uses the episode ID on bangumi", () => {
+  const { hook, main, records, tick, ends } = setup();
+  hook.detail(view, true);
+  main.play();
+  hook.reset();
+  main.pause();
+  assert.equal(ends()[0].end, "leave");
+  hook.detail(view, true);
+  main.play();
+  tick(5000);
+  assert.equal(records.at(-1).media_key, undefined);
+  const episode = setup("/bangumi/play/ep345");
+  episode.hook.request(click, part1);
+  episode.main.play();
+  assert.equal(episode.records[0].media_key, "ep:345");
+});
+
+test("Bilibili does not reuse a still-visible old ?p= route before the new route is committed", () => {
+  const { hook, main, records, location } = setup("/video/" + view.bvid + "?p=1");
+  hook.detail(view, true);
+  main.play();
+  main.fire("loadstart");
+  hook.request(beat, part1);
+  main.play();
+  assert.equal(records.length, 2);
+  location.search = "?p=2";
+  hook.request(click, part2);
+  assert.equal(records.at(-1).cid, "82");
+});
+
+test("Bilibili does not assign a new route to an unresolved outgoing source on a rapid switch", () => {
+  const { hook, main, records, location } = setup("/list/ml3");
+  main.play();
+  location.search = "?oid=11&p=1";
+  main.fire("emptied");
+  hook.request(click, part1);
+  main.play();
+  assert.deepEqual(records.map(r => r.media_key), [undefined, undefined, "av:11"]);
+});
+
+test("Bilibili conflicting player and click requests do not supply mismatched part IDs", () => {
+  const { hook, main, records, tick, issues } = setup();
+  hook.detail(view, true);
+  hook.request(player, part1);
+  hook.request(click, part2);
+  main.play();
+  tick(5000);
+  assert.deepEqual([records[0].media_key, records[0].cid], ["av:11", undefined]);
+  assert.deepEqual(issues, ["identity_unresolved"]);
+});
+
+test("Bilibili leaves a new source unidentified when only the previous route and its trailing heartbeat remain", () => {
+  const { hook, main, records, issues, tick } = setup("/video/" + view.bvid + "?p=1");
+  hook.detail(view, true);
+  main.play();
+  hook.request(stream, part1);
+  main.fire("emptied");
+  hook.request(beat, part1);
+  main.play();
+  tick(5000);
+  assert.equal(records.at(-1).media_key, undefined);
+  assert.equal(records.at(-1).cid, undefined);
+  assert.notEqual(records.at(-1).play_id, records[0].play_id);
+  assert.deepEqual(issues, ["identity_unresolved"]);
+});
+
+test("Bilibili a prefetch needs corroboration from the new playback before identifying another part", () => {
+  const { hook, main, records } = setup();
+  hook.detail(view, true);
+  main.play();
+  hook.request(stream, { aid: "11", cid: "82" });
+  main.fire("emptied");
+  main.play();
+  hook.request(beat, { aid: "11", cid: "81" });
+  assert.equal(records.length, 2);
+  hook.request(beat, { aid: "11", cid: "82" });
+  assert.deepEqual([records.at(-1).cid, records.at(-1).page], ["82", 2]);
+});
+
+test("Bilibili validates duration in seconds including fractional parts", () => {
+  const { hook, main, records, tick } = setup();
+  hook.detail({ ...view, pages: [{ cid: 81, page: 1, duration: 402.25 }] }, true);
+  main.play();
+  tick(5000);
+  assert.deepEqual([records[0].media_key, records[0].cid], ["av:11", undefined]);
+});
+
+test("Bilibili continues in a new segment when an updated extension attaches during playback", () => {
+  const { hook, main, tick, document, records } = setup();
+  document.dispatchEvent(new Event("orisumi:bilibili:v2:attached"));
+  assert.deepEqual(records, []);
+  hook.request(click, part1);
+  main.play();
+  tick(5000);
+  main.currentTime = 5;
+  document.dispatchEvent(new Event("orisumi:bilibili:v2:attached"));
+  assert.deepEqual(records.map(r => [r.segment, r.phase, r.from_ms, r.to_ms]),
+    [[1, "start", 0, 0], [1, "end", 0, 5000], [2, "start", 5000, 5000]]);
+  assert.equal(records[2].play_id, records[0].play_id);
+});

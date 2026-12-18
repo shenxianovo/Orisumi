@@ -113,10 +113,23 @@ internal sealed partial class CaptureDrift(long now)
         }
     }
 
-    private static bool Declared(Observation o) =>
-        DriftSchemas.For(o.Source) is DriftPolicy.Declared schema && o.Detail.Value is string value &&
-        (o.Evidence == "unknown_variant" ? schema.Match(o.Detail.Path, value) != null :
-            schema.KnowsObject(o.Detail.Path) && (!schema.ChecksFields(o.Detail.Path) || schema.Knows(o.Detail.Path, value)));
+    private static bool Declared(Observation o)
+    {
+        if (DriftSchemas.For(o.Source) is not DriftPolicy.Declared schema || o.Detail.Value is not string value) return false;
+        var path = o.Detail.Path;
+        if (o.Evidence != "unknown_variant")
+            return schema.KnowsObject(path) && (!schema.ChecksFields(path) || schema.Knows(path, value));
+        if (schema.Match(path, value) != null) return true;
+        if (o.Source != "bilibili") return false;
+        // The observation-only hook named array shapes endpoint.arrayKey.
+        return path switch
+        {
+            "request" or "initial_state" => true,
+            "data" => schema.Match("endpoint", value) != null,
+            "item" when value.LastIndexOf('.') is var dot && dot > 0 => schema.Match("endpoint", value[..dot]) != null,
+            _ => false
+        };
+    }
 
     // Union confirmed intervals; multiple browser profiles can be running simultaneously.
     private long Confirmed(IEnumerable<FactStream.Run> runs)

@@ -33,4 +33,10 @@ var operations = new JsonArray(DriftSchemas.X.Variants.Where(v => v.Path == "ope
 var actions = new JsonArray(DriftSchemas.XActions.Select(a => new JsonArray(a.Operation, new JsonArray(a.Action, a.Result))).ToArray());
 var page = Path.Combine(output, "x-page.js");
 File.WriteAllText(page, $"((xOperations, xActions) => {{\n{File.ReadAllText(page)}\n}})({operations.ToJsonString()}, {actions.ToJsonString()});\n");
+var endpoints = new JsonArray(DriftSchemas.Bilibili.Variants.Where(v => v.Path == "endpoint")
+    .Select(v => new JsonArray(v.Value, v.IsIgnored)).ToArray());
+var bilibili = Path.Combine(output, "bilibili-page.js");
+var player = File.ReadAllText(Path.Combine(output, "bilibili-player.js"));
+var facts = File.ReadAllText(Path.Combine(output, "bilibili-facts.js"));
+File.WriteAllText(bilibili, $"((bilibiliEndpoints) => {{\n{player}\n{facts}\n{File.ReadAllText(bilibili)}\n}})({endpoints.ToJsonString()});\n");
 return 0;

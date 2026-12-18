@@ -17,7 +17,7 @@
   const content = object({
     author: optional(user), createdAt: optional(number), text: bounded(string, false), textComplete: bool,
     lang: optional(string), conversationId: optional(id), inReplyToId: optional(id), quotedId: optional(id),
-    retweetOfId: optional(id), articleTitle: optional(string), editIds: optional(bounded(array(id))),
+    retweetOfId: optional(id), articleTitle: optional(string), client: optional(string), editIds: optional(bounded(array(id))),
     urls: optional(bounded(array(url))),
     media: optional(bounded(array(object({ type: optional(string), url, alt: optional(string) })))),
     card: optional(bounded(object({ title: optional(string), description: optional(string), url: optional(url) }))),
@@ -33,11 +33,12 @@
   const schemas = new Map<string, Check>([
     ["page", object({ ...base, users: optional(array(user)), posts: array(object({
       id, liked: optional(bool), bookmarked: optional(bool), reposted: optional(bool),
-      inFolder: optional(bool), content: optional(content),
+      inFolder: optional(bool), inbox: optional(check(v => v === "reply" || v === "quote" || v === "mention")),
+      content: optional(content),
     })) })],
     ["folders", object({ ...base, folders: array(object({ id, name: string })) })],
     ["list_read", object({ ...base, firstPage: bool, postIds: bounded(array(id)), folderId: optional(id),
-      list: check(v => ["bookmarks", "likes", "posts", "folder"].includes(v)) })],
+      list: check(v => ["bookmarks", "likes", "posts", "reposts", "folder"].includes(v)) })],
     ["action", object({ ...base, action: token, postId: optional(id), folderId: optional(id), name: optional(string),
       user: optional(user), posts: optional(array(object({ id, content }))) })],
     ["schema", object({})],

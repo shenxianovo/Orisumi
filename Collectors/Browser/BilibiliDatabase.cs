@@ -1,27 +1,302 @@
+using System.Text;
 using System.Text.Json;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
+using static Orisumi.Collectors.Browser.SiteData;
 using Observation = Orisumi.Collectors.Browser.BrowserDatabase.Observation;
+using Fields = System.Collections.Generic.Dictionary<string, object?>;
 
 namespace Orisumi.Collectors.Browser;
 
 internal static class BilibiliDatabase
 {
-    internal static Action<Observation> Prepare(string kind, JsonElement data) => kind switch
+    private static readonly Dictionary<string, KindSpec> Kinds = BilibiliSchema.Schema.Kinds.ToDictionary(k => k.Name);
+
+    internal static Action<Observation> Prepare(string kind, JsonElement data)
     {
-        "schema" when data.Has("schema") => SiteSignals.Signal(data.Field("schema"), Schema),
-        "diagnostic" => SiteSignals.Signal(data, Diagnostic),
-        _ => throw new InvalidDataException("kind")
-    };
+        if (kind == "sync") return Sync(data, "bilibili");
+        var writes = new List<Action<Observation>>();
+        if (data.Has("schema"))
+            writes.Add(SiteSignals.Signal(data.Field("schema"), Schema, kind == "schema" ? null : "bilibili"));
+        if (data.Has("issues"))
+            writes.Add(SiteSignals.Signal(data.Field("issues"), items =>
+            {
+                var issues = items.Elements().Select(Diagnostic).ToArray();
+                return o => { foreach (var issue in issues) issue(o); };
+            }, "bilibili"));
+        switch (kind)
+        {
+            case "schema" when data.Has("schema"): break;
+            case "diagnostic": writes.Add(Diagnostic(data)); break;
+            case "observation" or "playback":
+                var account = Id(data, "account");
+                void Rows(string field, Func<JsonElement, Action<Observation>> parse)
+                {
+                    if (data.Has(field)) writes.AddRange(Array(data, field).Select(parse));
+                }
+                Rows("users", r => State("user", r, Id(r, "mid")));
+                Rows("media", r => State("media", r, Media(r)));
+                Rows("parts", r => State("part", r, Id(r, "cid")));
+                if (kind == "playback")
+                {
+                    writes.Add(Playback(data, account));
+                    break;
+                }
+                var started = Number(data, "startedAt");
+                var operation = data.Text("operation");
+                if (!DriftProbe.IsName(operation)) throw Invalid("operation");
+                Rows("history", r => History(r, account, started));
+                Rows("engagements", r => Engagement(r, account, started));
+                Rows("folders", r => Folder(r, account, started));
+                Rows("items", r => Membership(r, account, started, folder: true, operation == "x.v3.fav.resource.deal"));
+                Rows("follows", r => Membership(r, account, started, folder: false, operation is "x.relation.modify" or "pgc.web.follow.add"));
+                Rows("comments", Comment);
+                Rows("messages", r => Message(r, account));
+                Rows("actions", r => ActionEvent(r, account));
+                if (data.Has("list") && Flag(data, "invisible") != true) writes.Add(ListRead(data, account));
+                break;
+            default: throw Invalid("kind");
+        }
+
+        // Parse the complete response before opening the write transaction.
+        return o => { foreach (var write in writes) write(o); };
+    }
+
+    private static bool Key(string? key, string type)
+    {
+        if (key == null) return false;
+        var split = key.IndexOf(':');
+        if (split < 1 || !IsId(key[(split + 1)..])) return false;
+        var prefix = key[..split];
+        return type switch
+        {
+            "media" => prefix is "av" or "ep" or "pgc" or "cv" || prefix.StartsWith("fav", StringComparison.Ordinal) && IsId(prefix[3..]),
+            "target" => prefix is "mid" or "pgc",
+            "history" => prefix != "live" && DriftProbe.IsName(prefix),
+            _ => prefix == type
+        };
+    }
+
+    private static string Media(JsonElement data) => data.Text("media_key") is string key && Key(key, "media") ? key : throw Invalid("media_key");
+
+    // Only fields declared by this kind enter SQLite. The account and session
+    // always come from the enclosing observation, never from an item in a list.
+    private static Fields Project(string kind, JsonElement data, string? account = null)
+    {
+        var values = new Fields();
+        if (account != null) values["account"] = account;
+        foreach (var field in Kinds[kind].Fields)
+        {
+            var name = field.Name;
+            if (name is "account" or "browser_session") continue;
+            if (name == "tags_json")
+            {
+                if (!data.Has("tags")) continue;
+                if (Array(data, "tags").Any(t => t.ValueKind != JsonValueKind.String)) throw Invalid("tags");
+                values[name] = Json(data, "tags");
+                continue;
+            }
+            if (!field.NotNull && !data.Has(name)) continue;
+            values[name] = name switch
+            {
+                "media_key" => Media(data),
+                "target" => data.Text(name) is string target && Key(target, "target") ? target : throw Invalid(name),
+                "root_id" or "parent_id" when data.Text(name) == "" => "",
+                "mid" or "author_id" or "season_id" or "cid" or "oid" or "folder_id" or "comment_id" or "rpid"
+                    or "root_id" or "parent_id" or "sender_id" or "message_id" or "source_id" or "target_id" => Id(data, name),
+                "play_id" => Uuid(data, name),
+                "rate" => data.Field(name) is { ValueKind: JsonValueKind.Number } n && n.TryGetDouble(out var rate)
+                    && double.IsFinite(rate) && rate > 0 ? rate : throw Invalid(name),
+                "finished" or "liked" or "favorited" or "private" or "present" or "following" or "muted" or "visible"
+                    => (Flag(data, name) ?? throw Invalid(name)) ? 1L : 0L,
+                "coins" => Number(data, name) is <= 2 and var coins ? coins : throw Invalid(name),
+                _ when field.SqlType == "INTEGER" => Number(data, name),
+                _ => data.Text(name) is string s && Encoding.UTF8.GetByteCount(s) <= 100 * 1024 ? s : throw Invalid(name)
+            };
+        }
+        return values;
+    }
+
+    private static Action<Observation> State(string kind, JsonElement row, string key, string? account = null)
+    {
+        var values = Project(kind, row, account);
+        return o => o.Patch(kind, key, new(values));
+    }
+
+    private static Action<Observation> History(JsonElement row, string account, long started)
+    {
+        var business = row.Text("business");
+        if (!DriftProbe.IsName(business) || business == "live") throw Invalid("business");
+        var key = $"{account}/{business}:{Id(row, "oid")}";
+        var viewed = Number(row, "viewed_at");
+        var values = Project("history_item", row, account);
+        return o =>
+        {
+            // history_item does not carry. Keep both ordering components across segments.
+            var marker = "viewed:" + key;
+            if (o.Round.GetProgress(marker) is string last)
+            {
+                using var pair = JsonDocument.Parse(last);
+                var time = pair.RootElement[0].GetInt64();
+                if (viewed < time || viewed == time && started < pair.RootElement[1].GetInt64()) return;
+            }
+            o.Round.SetProgress(marker, FormattableString.Invariant($"[{viewed},{started}]"));
+            var noPosition = values.GetValueOrDefault("finished") is 1L && !values.ContainsKey("progress_ms");
+            o.Patch("history_item", key, new(values, noPosition ? ["progress_ms"] : null));
+        };
+    }
+
+    private static Action<Observation> Engagement(JsonElement row, string account, long started)
+    {
+        var media = Media(row);
+        var key = $"{account}/{media}";
+        var values = Project("engagement", row, account);
+        var attention = Flag(row, "attention");
+        var delta = row.Has("coin_delta") ? Number(row, "coin_delta") : 0;
+        if (delta > 2 || delta > 0 && values.ContainsKey("coins")) throw Invalid("coin_delta");
+        return o =>
+        {
+            var patch = new Fields { ["account"] = account, ["media_key"] = media };
+            foreach (var field in new[] { "liked", "favorited", "coins", "coined_at" })
+                if (values.TryGetValue(field, out var value) && Accept(o, "engagement", key, field, started))
+                    patch[field] = value;
+            if (delta > 0 && Accept(o, "engagement", key, "coins", started)
+                && o.Round.GetState("engagement", key)?.Values.GetValueOrDefault("coins") is long previous)
+                patch["coins"] = Math.Min(2L, previous + delta);
+            if (patch.Count > 2) o.Patch("engagement", key, new(patch));
+            if (attention.HasValue && o.Round.GetState("media", media)?.Values.GetValueOrDefault("author_id") is string author)
+                WriteMembership(o, new Fields { ["account"] = account, ["target"] = "mid:" + author,
+                    ["following"] = attention.Value ? 1L : 0L }, $"{account}/mid:{author}", started, folder: false);
+        };
+    }
+
+    private static Action<Observation> Folder(JsonElement row, string account, long started)
+    {
+        var key = $"{account}/{Id(row, "folder_id")}";
+        var values = Project("folder", row, account);
+        return o =>
+        {
+            var patch = new Fields { ["account"] = account, ["folder_id"] = values["folder_id"] };
+            foreach (var field in new[] { "name", "private" })
+                if (values.TryGetValue(field, out var value) && Accept(o, "folder", key, field, started))
+                    patch[field] = value;
+            if (patch.Count > 2) o.Patch("folder", key, new(patch));
+        };
+    }
+
+    private static Action<Observation> Membership(JsonElement row, string account, long started, bool folder, bool action)
+    {
+        var values = Project(folder ? "folder_item" : "follow", row, account);
+        if (!values.ContainsKey(folder ? "present" : "following") || !folder && !values.ContainsKey("target")) throw Invalid("membership");
+        var key = folder ? $"{account}/{Id(row, "folder_id")}/{Media(row)}" : $"{account}/{values["target"]}";
+        return o => WriteMembership(o, values, key, started, folder, action);
+    }
+
+    private static void WriteMembership(Observation o, Fields values, string key, long started, bool folder, bool action = false)
+    {
+        var (kind, field, time) = folder ? ("folder_item", "present", "favorited_at") : ("follow", "following", "followed_at");
+        var patch = new Fields(values);
+        var accepted = Accept(o, kind, key, field, started);
+        if (!accepted) patch.Remove(field);
+        var present = values[field] is 1L;
+        var knownMember = o.Round.GetState(kind, key)?.Values.GetValueOrDefault(field) is 1L;
+        var sourceTime = present && values.ContainsKey(time);
+        // An explicit addition starts a new membership even if a removal on
+        // another device was never observed. A list lacking the time does not.
+        var updateTime = (sourceTime || accepted && (action || !present || !knownMember)) && Accept(o, kind, key, time, started);
+        if (!updateTime || !sourceTime) patch.Remove(time);
+        if (accepted || updateTime)
+            o.Patch(kind, key, new(patch, updateTime && present && !sourceTime ? [time] : null, updateTime && !present ? [time] : null));
+    }
+
+    private static Action<Observation> Comment(JsonElement row)
+    {
+        var id = Id(row, "rpid");
+        var values = Project("comment", row);
+        return o =>
+        {
+            if (o.Round.GetProgress("deleted:" + id) == null) o.Patch("comment", id, new(values));
+        };
+    }
+
+    private static Action<Observation> Message(JsonElement row, string account)
+    {
+        var kind = row.Text("kind");
+        if (kind is not ("reply" or "at")) throw Invalid("kind");
+        return State("inbox_message", row, $"{account}/{kind}/{Id(row, "message_id")}", account);
+    }
+
+    private static Action<Observation> ActionEvent(JsonElement row, string account)
+    {
+        var values = Project("action", row, account);
+        var action = row.Text("action");
+        var valid = action switch
+        {
+            "like" or "unlike" or "coin" or "triple" => values.ContainsKey("media_key"),
+            "favorite" or "unfavorite" => values.ContainsKey("media_key") && values.ContainsKey("folder_id"),
+            "follow" or "unfollow" => Key(row.Text("target"), "mid"),
+            "follow_season" or "unfollow_season" => Key(row.Text("target"), "pgc"),
+            "comment" or "reply" or "comment_delete" => values.ContainsKey("comment_id"),
+            _ => false
+        };
+        if (!valid) throw Invalid("action");
+        return o =>
+        {
+            o.Round.WriteEvent("action", o.Time, values, via: "web");
+            if (action != "comment_delete") return;
+            var id = (string)values["comment_id"]!;
+            o.Round.SetProgress("deleted:" + id, "1");
+            o.Round.WriteState("comment", id, "gone", o.Time, o.Kind);
+        };
+    }
+
+    private static Action<Observation> ListRead(JsonElement data, string account)
+    {
+        var list = data.Text("list");
+        if (list is not ("history" or "folders" or "folder" or "likes" or "coins" or "seasons" or "followings" or "reply" or "at"))
+            throw Invalid("list");
+        var folder = list == "folder" ? Id(data, "folderId") : null;
+        foreach (var item in Array(data, "keys"))
+        {
+            var key = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+            if (!(list switch
+            {
+                "history" => Key(key, "history"),
+                "folder" or "likes" or "coins" => Key(key, "media"),
+                "seasons" => Key(key, "pgc"),
+                "followings" => Key(key, "mid"),
+                _ => IsId(key)
+            })) throw Invalid("keys");
+        }
+        var keys = Json(data, "keys");
+        var first = Flag(data, "firstPage") ?? throw Invalid("firstPage");
+        var sync = data.Has("syncId") ? Uuid(data, "syncId") : null;
+        return o => o.Round.WriteEvent("list_read", o.Time, new Fields {
+            ["account"] = account, ["list"] = list, ["folder_id"] = folder, ["first_page"] = first ? 1L : 0L,
+            ["keys_json"] = keys, ["sync_id"] = sync }, via: "web");
+    }
+
+    private static Action<Observation> Playback(JsonElement data, string account)
+    {
+        var values = Project("playback", data, account);
+        if (data.Text("end") is not ("pause" or "seek" or "rate" or "muted" or "visibility" or "source" or "ended" or "leave" or "lost"))
+            throw Invalid("end");
+        if (Number(data, "ended_at") < Number(data, "started_at")) throw Invalid("ended_at");
+        return o =>
+        {
+            values["browser_session"] = o.Session;
+            o.Round.WriteEvent("playback", o.Time, values, via: "web");
+        };
+    }
 
     private static Action<Observation> Schema(JsonElement schema)
     {
-        var variants = schema.Field("variants").Elements().Select(item =>
+        var variants = Array(schema, "variants").Select(item =>
         {
             var path = item.Text("path");
             var value = item.Text("value");
-            if (path == null || !DriftSchemas.Bilibili.Paths.Contains(path)) throw new InvalidDataException("path");
-            if (!DriftProbe.IsName(value)) throw new InvalidDataException("value");
+            if (path == null || !DriftSchemas.Bilibili.Paths.Contains(path)) throw Invalid("path");
+            if (!DriftProbe.IsName(value)) throw Invalid("value");
             return (path, value, shape: SiteSignals.Shape(item));
         }).ToArray();
         return o =>
@@ -33,8 +308,26 @@ internal static class BilibiliDatabase
 
     private static Action<Observation> Diagnostic(JsonElement data)
     {
-        if (data.Text("evidence") != "schema_broken" || data.Text("reason") != "hook")
-            throw new InvalidDataException("diagnostic");
-        return o => new DriftProbe(o.Round, "hook", observedAt: o.Time).Broken("hook");
+        var evidence = data.Text("evidence");
+        var reason = data.Text("reason");
+        var operation = data.Text("operation") ?? (reason == "hook" ? "hook" : null);
+        var field = data.Text("field");
+        if (!DriftProbe.IsName(operation) || field != null && !DriftProbe.IsName(field)) throw Invalid("diagnostic");
+        if (evidence == "schema_broken")
+        {
+            if (reason is not ("hook" or "invalid_json" or "schema_mismatch" or "identity_unresolved" or "player_not_found"))
+                throw Invalid("reason");
+            var path = field == null ? reason : $"{reason}.{field}";
+            return o => new DriftProbe(o.Round, operation, observedAt: o.Time).Broken(path, value: reason == "hook" ? null : operation);
+        }
+        if (evidence is not ("http_error" or "action_failed" or "hook_silent" or "account_unresolved" or "account_mismatch"
+            or "sync_failed" or "risk_blocked" or "delivery_rejected")) throw Invalid("evidence");
+        var extra = "";
+        if (data.Has("codes"))
+        {
+            var codes = Array(data, "codes").Select(c => c.ValueKind == JsonValueKind.Number && c.TryGetInt32(out var n) ? n : throw Invalid("codes"));
+            extra = " codes=" + string.Join(",", codes);
+        }
+        return o => SiteSignals.Coverage(o.Round, "bilibili", o.Profile, o.Session, o.Time, evidence, operation, field, extra);
     }
 }

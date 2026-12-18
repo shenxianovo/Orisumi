@@ -45,6 +45,7 @@ async function harness(t, { session = {} } = {}) {
   const items = [{ id: 3, incognito: false, filename: "/tmp/A", state: "in_progress" },
     { id: 44, incognito: true, filename: "/tmp/private" }];
   const base = {
+    webNavigation: { onCommitted: event(), getFrame: async () => null },
     storage: {
       local: storage(),
       session: storage(session),
@@ -371,7 +372,7 @@ test("Bilibili messages require a matching site, extension and normal top-level 
   const port = await h.ready();
   chrome.runtime.id = "fixture";
   const sender = { id: "fixture", frameId: 0, origin: "https://www.bilibili.com", tab: { id: 7, incognito: false } };
-  const message = { type: "bilibili", kind: "schema", data: { schema: { variants: [] } } };
+  const message = { type: "bilibili", version: 2, kind: "schema", data: { schema: { variants: [] } } };
   for (const origin of ["https://x.com", "https://bilibili.com", "http://www.bilibili.com", "https://evilbilibili.com",
     "https://www.bilibili.com.example.test", "https://live.bilibili.com", "https://passport.bilibili.com", "https://pay.bilibili.com"])
     chrome.runtime.onMessage.emit(message, { ...sender, origin });
@@ -385,18 +386,24 @@ test("Bilibili messages require a matching site, extension and normal top-level 
     [["bilibili", "schema", message.data]]);
 });
 
-test("an extension update reattaches both scripts to open normal X documents", async t => {
+test("an extension update reattaches both scripts to open normal X and Bilibili documents", async t => {
   const h = await harness(t);
   await h.ready();
   chrome.tabs.query = async filter => {
+    if (filter.url === "https://*.bilibili.com/*") return [
+      { id: 5, url: "https://www.bilibili.com/video/1" }, { id: 6, url: "https://live.bilibili.com/1" },
+      { id: 7, incognito: true, url: "https://www.bilibili.com" }];
     assert.deepEqual(filter, { url: "https://x.com/*" });
     return [{ id: 1, incognito: true }, { id: 2, discarded: true }, { id: 3 }];
   };
   const injections = [];
   chrome.scripting = { executeScript: async args => injections.push(args) };
   chrome.runtime.onInstalled.emit();
-  await eventually(() => injections.length === 2);
-  assert.deepEqual(injections, [{ target: { tabId: 3 }, files: ["x-bridge.js"] },
+  await eventually(() => injections.length === 4);
+  assert.deepEqual(injections.filter(i => i.target.tabId === 5), [
+    { target: { tabId: 5 }, files: ["bilibili-bridge.js"] },
+    { target: { tabId: 5 }, files: ["bilibili-page.js"], world: "MAIN" }]);
+  assert.deepEqual(injections.filter(i => i.target.tabId === 3), [{ target: { tabId: 3 }, files: ["x-bridge.js"] },
     { target: { tabId: 3 }, files: ["x-page.js"], world: "MAIN" }]);
 });
 
@@ -484,8 +491,10 @@ test("X runs one background sync, reads folders in order, stops at anchors or fi
   }
   await eventually(() => h.navigated.length === 4);
   h.list("posts", ["10", "9"]);
+  await eventually(() => h.navigated.length === 5);
+  h.list("reposts", []);
   const sync = await h.complete();
-  const urls = ["i/bookmarks", "i/bookmarks/30", "i/bookmarks/31", "Alice/likes", "Alice/with_replies"]
+  const urls = ["i/bookmarks", "i/bookmarks/30", "i/bookmarks/31", "Alice/likes", "Alice/all", "Alice/reposts"]
     .map(path => "https://x.com/" + path);
   assert.deepEqual(h.opened, [{ windowId: 1, active: false, url: urls[0] }]);
   assert.deepEqual(h.navigated, urls.slice(1).map(url => ({ id: 23, url })));
@@ -498,7 +507,7 @@ test("X runs one background sync, reads folders in order, stops at anchors or fi
   assert.ok(sync.endedAt >= sync.startedAt);
   assert.deepEqual(sync.urls, urls);
   assert.ok(sync.syncId);
-  assert.equal(h.messages("list_read").length, 10);
+  assert.equal(h.messages("list_read").length, 11);
   assert.ok(h.messages("list_read").every(m => m.syncId === sync.syncId));
   assert.deepEqual(h.storage.local.saved["xAnchors:15"], { bookmarks: "2", "folder/30": "5", likes: "1", posts: "10" });
   assert.deepEqual(h.storage.local.saved.xViewer, { id: "15", handle: "Alice" });
@@ -519,6 +528,8 @@ test("X ignores other tabs, continues after a page timeout and records a stalled
   await h.timeout(5_000);
   await eventually(() => h.navigated.length === 2);
   h.list("posts", []);
+  await eventually(() => h.navigated.length === 3);
+  h.list("reposts", []);
   assert.equal((await h.complete()).result, "failed");
   assert.deepEqual(h.messages("diagnostic"), [{ evidence: "sync_failed", operation: "Bookmarks", field: "seen_Viewer_BookmarksV2" }]);
   assert.equal(h.messages("list_read")[0].syncId, undefined);
@@ -538,6 +549,8 @@ test("X sync loads saved configuration, recognizes a previous anchor and abandon
   h.list("likes", []);
   await eventually(() => h.navigated.length === 2);
   h.list("posts", []);
+  await eventually(() => h.navigated.length === 3);
+  h.list("reposts", []);
   assert.equal((await h.complete()).result, "anchor_reached");
   await popup({ type: "x-sync" });
   await eventually(() => h.opened.length === 2);
@@ -610,10 +623,12 @@ test("the popup reads connection and X sync status, toggles automatic sync and t
   h.list("likes", []);
   await eventually(() => h.navigated.length === 3);
   h.list("posts", []);
+  await eventually(() => h.navigated.length === 4);
+  h.list("reposts", []);
   await h.complete();
   status = await eventually(async () => { const value = await popup({ type: "status" }); return !value.x.running && value; });
   assert.deepEqual(status.x.last.lists.map(item => [item.list, item.name, item.posts, item.ok]),
-    [["bookmarks", undefined, 1, true], ["folder", "读书", 1, true], ["likes", undefined, 0, true], ["posts", undefined, 0, true]]);
+    [["bookmarks", undefined, 1, true], ["folder", "读书", 1, true], ["likes", undefined, 0, true], ["posts", undefined, 0, true], ["reposts", undefined, 0, true]]);
   assert.equal(answered, false);
   assert.equal(h.opened.length, 1);
 });
@@ -666,6 +681,8 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
   h.list("likes", []);
   await eventually(() => h.navigated.length === 2);
   h.list("posts", []);
+  await eventually(() => h.navigated.length === 3);
+  h.list("reposts", []);
   assert.equal((await h.complete()).result, "failed");
   await eventually(() => h.action.title === "Orisumi：有采集需要注意，点开查看");
   assert.deepEqual(h.action.icon, { filter: "none", dot: true });
@@ -680,10 +697,12 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
   await eventually(() => h.opened.length === 2);
   h.emit("folders", { folders: [] });
   h.list("bookmarks", []);
-  await eventually(() => h.navigated.length === 3);
-  h.list("likes", []);
   await eventually(() => h.navigated.length === 4);
+  h.list("likes", []);
+  await eventually(() => h.navigated.length === 5);
   h.list("posts", []);
+  await eventually(() => h.navigated.length === 6);
+  h.list("reposts", []);
   await eventually(() => h.action.title === "Orisumi");
   assert.deepEqual(h.action.icon, { filter: "none", dot: false });
 });
@@ -702,7 +721,8 @@ test("status reports per-channel deliveries, rejections, read failures and open 
   assert.equal(status.extensionVersion, "dev+ext");
   assert.equal(status.receiverVersion, "dev+receiver");
   assert.deepEqual(status.open, { windows: 1, tabs: 1, downloads: 1, bookmarks: 0 });
-  assert.deepEqual(status.bilibili, { endpoints: [] });
+  assert.equal(status.bilibili.auto, false);
+  assert.equal(status.bilibili.running, false);
   assert.equal(status.activity.channels.tabs.confirmed, 1);
   assert.equal(Object.values(status.activity.channels.tabs.minutes).reduce((a, b) => a + b), 1);
   // The receiver rejects the next tab event.
@@ -721,4 +741,81 @@ test("status reports per-channel deliveries, rejections, read failures and open 
   chrome.runtime.onMessage.emit({ type: "status" }, { url: "https://x.com/home", tab: { id: 7 } }, () => { answered = true; });
   await sleep(20);
   assert.equal(answered, false);
+});
+
+const bili = (tabId, documentId, kind, data, version = 2) => chrome.runtime.onMessage.emit({
+  type: "bilibili", version, kind, data, observedAt: 12345,
+}, { id: chrome.runtime.id, frameId: 0, origin: "https://www.bilibili.com", documentId, tab: { id: tabId, incognito: false } });
+
+test("Bilibili preserves observation time, rejects the old protocol, separates toggles and suppresses sync playback", async t => {
+  const h = await syncHarness(t);
+  const observation = { operation: "x.web-interface.nav", account: "23", startedAt: 12300 };
+  bili(7, "d", "observation", observation, 1);
+  bili(7, "d", "observation", observation);
+  const messages = () => deliveries(h.ports[0]).filter(m => m.scope === "bilibili");
+  await eventually(() => messages().length);
+  assert.deepEqual(messages().map(m => m.observedAtUtcMs), [12345]);
+  await popup({ type: "bilibili-auto", value: true });
+  assert.equal((await popup({ type: "status" })).bilibili.account, "23");
+  assert.equal(h.storage.local.saved.xAutoSync, true);
+  assert.equal(h.storage.local.saved.bilibiliAutoSync, true);
+  await popup({ type: "bilibili-sync" });
+  await eventually(() => h.opened.length);
+  bili(23, "d", "playback", { phase: "start", play_id: "play1", segment: 1, ended_at: 1000, account: "23" });
+  bili(23, "d", "diagnostic", { evidence: "risk_blocked", operation: "navigation" });
+  const done = await eventually(() => messages().find(m => m.kind === "sync"));
+  assert.deepEqual([done.data.result, h.closed, h.navigated], ["risk_blocked", [23], []]);
+  assert.deepEqual(await h.outbox.active(), []);
+});
+
+test("Bilibili checkpoints survive a worker restart and close once on navigation, removal or replacement", async t => {
+  const h = await harness(t);
+  const port = await h.ready();
+  const emit = (tab, doc, phase, time) => bili(tab, doc, "playback", {
+    account: "9", phase, play_id: "play-" + doc, segment: 1, started_at: 1000, ended_at: time, to_ms: time - 1000,
+    ...phase === "end" ? { end: "pause" } : {},
+  });
+  emit(7, "one", "start", 1000);
+  emit(8, "two", "start", 1000);
+  emit(7, "one", "progress", 16000);
+  await eventually(async () => (await h.outbox.active()).length === 2);
+  port.close();
+  // Replace the suspended worker's listeners as Chrome would.
+  chrome.runtime.onMessage = event();
+  chrome.webNavigation.onCommitted = event();
+  chrome.webNavigation.getFrame = async ({ tabId }) => ({ documentId: tabId === 7 ? "one" : "two" });
+  chrome.tabs.onRemoved = event();
+  chrome.tabs.onReplaced = event();
+  await h.worker();
+  const records = () => deliveries(h.ports[1]).filter(m => m.kind === "playback");
+  await eventually(() => h.ports[1]?.messages.some(m => m.type === "history_poll"));
+  assert.deepEqual(records(), []);
+  chrome.webNavigation.onCommitted.emit({ tabId: 7, frameId: 0, documentId: "new" });
+  emit(7, "new", "start", 1000);
+  // The old document reports its own ending after the navigation committed.
+  emit(7, "one", "end", 17000);
+  emit(7, "one", "progress", 18000);
+  chrome.tabs.onRemoved.emit(8, {});
+  await eventually(() => records().length === 1);
+  const expire = () => { for (const r of h.retries) if (r.delay === 2000 && !r.cleared) { r.cleared = true; r.callback(); } };
+  expire();
+  await eventually(() => records().length === 2);
+  assert.deepEqual((await h.outbox.active()).map(s => s.documentId), ["new"]);
+  chrome.tabs.onReplaced.emit(7, 7);
+  expire();
+  await eventually(() => records().length === 3);
+  assert.deepEqual(records().map(m => [m.data.play_id, m.data.end, m.observedAtUtcMs]),
+    [["play-one", "pause", 17000], ["play-two", "lost", 1000], ["play-new", "lost", 1000]]);
+  assert.deepEqual(await h.outbox.active(), []);
+});
+
+test("Bilibili delivers a previous Chrome session's unfinished segment at its last checkpoint", async t => {
+  const h = await harness(t);
+  const outbox = await openOutbox();
+  const previous = crypto.randomUUID();
+  await outbox.playback(previous, 7, "doc", { account: "7", phase: "start", play_id: "old", segment: 1, ended_at: 500 });
+  const port = await h.ready();
+  const record = await eventually(() => deliveries(port).find(m => m.kind === "playback"));
+  assert.notEqual(port.messages[0].browserSession, previous);
+  assert.deepEqual([record.browserSession, record.data.end, record.data.ended_at], [previous, "lost", 500]);
 });

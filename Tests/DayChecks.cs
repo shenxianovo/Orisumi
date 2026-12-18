@@ -804,12 +804,12 @@ try
         samplesInRange.All(e => !e.GetProperty("data").TryGetProperty("payload", out _)),
         "first in-range business time per row, no at substitution, no blobs, excluded source stays closed");
 
-    await CheckXSyncVisits();
+    await CheckSiteSyncVisits();
     await CheckPresence();
     await CheckPresenceBoundaries();
     Console.WriteLine("PASS: daily activity, idle facts, remote activity, events, fact references, source inventory and multi-day overview");
 
-    async Task CheckXSyncVisits()
+    async Task CheckSiteSyncVisits()
     {
         var target = new Store(Path.Combine(temp.FullName, "x-sync"));
         var profile = Guid.NewGuid().ToString();
@@ -823,6 +823,11 @@ try
             x.Run(r => r.WriteEvent("sync", end, Fields(("sync_id", Guid.NewGuid().ToString()), ("trigger", "alarm"),
                 ("browser_session", session), ("tab_id", 17), ("started_at", start), ("ended_at", end),
                 ("urls_json", $"""["{bookmarks}","{likes}"]"""), ("result", "anchor_reached"))));
+        const string bilibili = "https://www.bilibili.com/history";
+        using (var b = new SegmentStreamWriter(target.Root, BilibiliSchema.Schema, "fixture", profile, config, clockUtcMs: () => end))
+            b.Run(r => r.WriteEvent("sync", end, Fields(("sync_id", Guid.NewGuid().ToString()), ("trigger", "manual"),
+                ("browser_session", session), ("tab_id", 18), ("started_at", start), ("ended_at", end),
+                ("urls_json", $"""["{bilibili}"]"""), ("result", "failed"))));
         // Chrome can return history well after the sync tab has closed.
         var observed = end + 60_000;
         using (var browser = new SegmentStreamWriter(target.Root, BrowserSchema.Schema, "fixture", clockUtcMs: () => observed))
@@ -835,6 +840,7 @@ try
                 Visit("2", profile, likes, end);
                 Visit("3", other, bookmarks, start + 1);
                 Visit("4", profile, home, start + 2);
+                Visit("6", profile, bilibili, start + 3);
                 return Visit("5", profile, likes, end + 1);
             });
         var daily = SourceReaders.Read(target, day).Single().Visits;
@@ -843,7 +849,7 @@ try
             && daily.Count == 3, "exclude only matching local profile, URL and inclusive sync interval");
         Check(filtered.All(e => Text(e, "kind") == "visit") &&
             filtered.Select(e => At(e, "at")).SequenceEqual([start + 1, start + 2, end + 1]),
-            "browser-only events use X sync intervals without emitting X events");
+            "browser-only events use both site sync intervals without emitting site events");
         var clippedVisits = await Lines(target, "events", "--source", "browser", "--kind", "visit",
             "--from", day.Format(end), "--to", day.Format(end + 2));
         Equal(end + 1, At(clippedVisits.Single(), "at"), "sync started before query and ended at its lower bound");

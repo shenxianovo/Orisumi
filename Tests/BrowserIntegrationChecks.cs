@@ -27,7 +27,10 @@ await RejectedDelivery();
 await TabFocus();
 await Tabs();
 await BookmarksAndDownloads();
+await XResponseOrder();
 await BilibiliSignals();
+await BilibiliFacts();
+await BilibiliRollover();
 await XInteractions();
 await XTextRollover();
 await XLists();
@@ -361,11 +364,10 @@ static async Task BilibiliSignals()
     await using var port = await fixture.Connect();
     var schema = JsonNode.Parse("""
         {"schema":{"variants":[
-            {"path":"endpoint","value":"x.web-interface.wbi.view","shape":{"code":0,"data":{}}},
-            {"path":"request","value":"x.web-interface.wbi.view","shape":{"bvid":""}},
-            {"path":"data","value":"x.web-interface.wbi.view","shape":{"pages":[]}},
-            {"path":"item","value":"x.web-interface.wbi.view.pages","shape":{"part":""}},
-            {"path":"initial_state","value":"www.video","shape":{"videoData":{}}}
+            {"path":"endpoint","value":"x.new.endpoint","shape":{"request.bvid":"","code":0,"data":{},"data.pages":[]}},
+            {"path":"endpoint","value":"x.web-interface.history.cursor","shape":{"code":0,"data":{}}},
+            {"path":"data","value":"x.web-interface.history.cursor","shape":{"list":[],"new_field":""}},
+            {"path":"item","value":"x.web-interface.history.cursor","shape":{"title":"","new_item":0}}
         ]}}
         """)!;
     await port.Deliver(1, "bilibili", "schema", schema);
@@ -381,12 +383,16 @@ static async Task BilibiliSignals()
     }
     await port.Deliver(5, "bilibili", "diagnostic", JsonNode.Parse("""{"evidence":"schema_broken","reason":"hook"}""")!);
     using var db = fixture.Database(fixture.SitePath("bilibili"));
-    Equal(5L, Value(db, """
+    Equal(1L, Value(db, """
         SELECT count(*) FROM _coverage WHERE scope='bilibili' AND mode='drift' AND evidence='unknown_variant' AND start_at=1001
-        """), "one observation per Bilibili variant");
+        """), "undeclared endpoints report once");
+    Equal(2L, Value(db, """
+        SELECT count(*) FROM _coverage WHERE evidence='unknown_field' AND json_extract(detail,'$.fp') IN
+         ('bilibili:field:data=x.web-interface.history.cursor.new_field','bilibili:field:item=x.web-interface.history.cursor.new_item')
+        """), "captured data and item fields are checked separately");
     Equal("obj", Value(db, """
         SELECT json_extract(detail,'$.shape.data') FROM _coverage WHERE mode='drift'
-            AND json_extract(detail,'$.fp')='bilibili:variant:endpoint=x.web-interface.wbi.view'
+            AND json_extract(detail,'$.fp')='bilibili:variant:endpoint=x.new.endpoint'
         """), "Bilibili endpoint shape");
     Equal(1L, Value(db, "SELECT count(*) FROM _coverage WHERE scope='bilibili' AND evidence='delivery_rejected'"),
         "rejected site deliveries are deduplicated by session");
@@ -397,6 +403,142 @@ static async Task BilibiliSignals()
     using var browser = fixture.Database();
     Equal(0L, Value(browser, "SELECT count(*) FROM rejected_delivery"), "no rejected site payloads in browser facts");
     Console.WriteLine("PASS: Bilibili drift, deduplication, hook diagnostics and rejection");
+}
+
+static async Task BilibiliFacts()
+{
+    using var fixture = new Fixture();
+    await using var port = await fixture.Connect();
+    long seq = 0;
+    async Task Observe(string operation, int started, string json, bool replay = false)
+    {
+        var data = JsonNode.Parse(json)!;
+        data["account"] = "1";
+        data["operation"] = operation;
+        data["startedAt"] = started;
+        var reply = await port.Deliver(++seq, "bilibili", "observation", data);
+        Equal(null, reply["rejected"], $"accepted {operation}");
+        if (replay) await port.Deliver(seq, "bilibili", "observation", data);
+    }
+    const string history = "x.web-interface.history.cursor";
+    await Observe(history, 500, """
+        {"list":"history","firstPage":true,"keys":["archive:8"],
+         "users":[{"mid":"2","name":"author"}],"media":[{"media_key":"av:8","author_id":"2","tags":["song"],"duration_ms":20000}],
+         "parts":[{"media_key":"av:8","cid":"33","page":1}],
+         "history":[{"business":"archive","oid":"8","viewed_at":400,"media_key":"av:8","progress_ms":3,"finished":false,"device_type":3}]}
+        """, replay: true);
+    await Observe(history, 700, """{"history":[{"business":"archive","oid":"8","viewed_at":600,"finished":true}]}""");
+    await Observe(history, 650, """{"history":[{"business":"archive","oid":"8","viewed_at":600,"progress_ms":2}]}""");
+    await Observe(history, 750, """{"history":[{"business":"archive","oid":"8","viewed_at":500,"progress_ms":8}]}""");
+    await Observe("x.web-interface.archive.relation", 500, """
+        {"engagements":[{"media_key":"av:8","attention":true,"liked":false,"coins":1,"favorited":false}]}
+        """);
+    await Observe("x.web-interface.archive.relation", 800, """{"engagements":[{"media_key":"av:8","liked":false}]}""");
+    await Observe("x.web-interface.archive.like", 600, """
+        {"engagements":[{"media_key":"av:8","liked":true}],"actions":[{"action":"like","media_key":"av:8"}]}
+        """);
+    await Observe("x.web-interface.coin.add", 810, """
+        {"engagements":[{"media_key":"av:8","coin_delta":2},{"media_key":"av:9","coin_delta":1}],
+         "actions":[{"action":"coin","media_key":"av:8","coins":2}]}
+        """, replay: true);
+    await Observe("x.web-interface.archive.relation", 800, """{"engagements":[{"media_key":"av:9","coins":0}]}""");
+    await Observe("x.v3.fav.folder.created.list-all", 670, """{"folders":[{"folder_id":"4","name":"new","private":true}]}""");
+    await Observe("x.v3.fav.folder.created.list-all", 600, """{"folders":[{"folder_id":"4","name":"old","private":false}]}""");
+    await Observe("x.v3.fav.resource.deal", 810, """
+        {"engagements":[{"media_key":"av:8","favorited":true}],
+         "items":[{"media_key":"av:8","folder_id":"4","present":true},{"media_key":"av:8","folder_id":"5","present":true},
+                  {"media_key":"av:8","folder_id":"6","present":false}],
+         "actions":[{"action":"favorite","folder_id":"4","media_key":"av:8"},{"action":"favorite","folder_id":"5","media_key":"av:8"},
+                    {"action":"unfavorite","folder_id":"6","media_key":"av:8"}]}
+        """, replay: true);
+    await Observe("x.v3.fav.resource.list", 801, """{"items":[{"media_key":"av:8","folder_id":"6","present":true,"favorited_at":500}]}""");
+    await Observe("x.v3.fav.resource.list", 820, """{"items":[{"media_key":"av:8","folder_id":"4","present":true,"favorited_at":810}]}""");
+    await Observe("x.relation.modify", 890, """{"follows":[{"target":"mid:2","following":false}]}""");
+    await Observe("x.relation.followings", 845, """{"follows":[{"target":"mid:2","following":true,"followed_at":700}]}""");
+    await Observe("x.msgfeed.reply", 900, """
+        {"messages":[{"message_id":"7","kind":"reply","root_id":"","source_id":"9876543210987654321","source_text":"hi"}]}
+        """);
+    var playback = JsonNode.Parse("""
+        {"account":"1","tab_id":12,"play_id":"00000000-0000-0000-0000-000000000001","media_key":"av:8",
+         "started_at":300,"ended_at":800,"from_ms":0,"to_ms":750,"rate":1.5,"visible":true,"muted":false,"end":"lost"}
+        """)!;
+    await port.Deliver(++seq, "bilibili", "playback", playback);
+    await port.Deliver(seq, "bilibili", "playback", playback);
+    var sync = JsonNode.Parse("""
+        {"syncId":"00000000-0000-0000-0000-000000000002","trigger":"manual","tabId":23,"startedAt":500,"endedAt":900,
+         "urls":["https://www.bilibili.com/history","https://space.bilibili.com/1"],"result":"risk_blocked"}
+        """)!;
+    await port.Deliver(++seq, "bilibili", "sync", sync);
+    sync["result"] = "failed";
+    await port.Deliver(++seq, "bilibili", "sync", sync);
+
+    var path = fixture.SitePath("bilibili");
+    using var db = fixture.Database(path);
+    Equal(0L, Value(db, "SELECT count(*) FROM _coverage"), "accepted Bilibili messages");
+    Equal("400,600", Value(db, "SELECT group_concat(viewed_at,',' ORDER BY seq) FROM history_item"), "rewatch and stale history");
+    Equal("progress_ms", Value(db, "SELECT unknown FROM history_item WHERE finished=1"), "finished without a position cannot retain the old progress");
+    Equal(1L, Value(db, "SELECT count(*) FROM list_read WHERE keys_json='[\"archive:8\"]'"), "duplicate list delivery");
+    Equal(1L, Value(db, "SELECT count(*) FROM media JOIN user USING(obs) JOIN part USING(obs) JOIN history_item USING(obs)"), "single observation");
+    Equal("0", Value(db, "SELECT group_concat(liked) FROM engagement"), "unchanged newer like observation");
+    Equal("1,2", Value(db, "SELECT group_concat(coins,',' ORDER BY seq) FROM engagement"), "coin deltas capped and unknown totals omitted");
+    Equal("new", Value(db, "SELECT group_concat(name) FROM folder"), "folder respects request order");
+    Equal(3L, Value(db, "SELECT count(*) FROM action WHERE folder_id IS NOT NULL"), "one action for each folder, even after replay");
+    Equal(2L, Value(db, "SELECT count(*) FROM folder_item WHERE unknown='favorited_at'"), "new favorites have no source time");
+    Equal(810L, Value(db, "SELECT favorited_at FROM folder_item WHERE favorited_at IS NOT NULL"), "only a newer list can supply the time");
+    Equal("1,0", Value(db, "SELECT group_concat(following,',' ORDER BY seq) FROM follow WHERE key='1/mid:2'"), "relation uses known author");
+    Equal("followed_at", Value(db, "SELECT cleared FROM follow WHERE following=0"), "unfollow clears the time");
+    Equal("9876543210987654321", Value(db, "SELECT source_id FROM inbox_message WHERE key='1/reply/7'"), "message reply ID is exact");
+    Equal(1L, Value(db, "SELECT count(*) FROM playback WHERE rate=1.5 AND cid IS NULL AND [end]='lost'"), "fractional playback and replay");
+    Equal("risk_blocked", Value(db, "SELECT group_concat(result) FROM sync"), "sync completion wins over replayed interruption");
+    var check = SegmentChecker.Check(path);
+    Equal(true, check.Valid, string.Join(", ", check.Errors));
+
+    await Observe("x.web-interface.archive.like", 910, """
+        {"issues":[{"evidence":"action_failed","operation":"x.web-interface.archive.like","codes":[-101]}]}
+        """);
+    Equal("x.web-interface.archive.like codes=-101", Value(db, "SELECT detail FROM _coverage WHERE evidence='action_failed'"), "failure includes code");
+    playback["rate"] = 0;
+    Equal(true, (await port.Deliver(++seq, "bilibili", "playback", playback))["rejected"]?.GetValue<bool>(), "zero playback speed rejected");
+    var malformed = JsonNode.Parse("""
+        {"operation":"x.v3.fav.resource.deal","account":"1","startedAt":1,"items":[{"folder_id":"4","media_key":"av:80","present":true}],
+         "actions":[{"action":"favorite","media_key":"av:80"}],"schema":{"variants":[{"path":"endpoint","value":"NoPartial","shape":{}}]}}
+        """)!;
+    Equal(true, (await port.Deliver(++seq, "bilibili", "observation", malformed))["rejected"]?.GetValue<bool>(), "invalid action rejects response");
+    Equal(0L, Value(db, "SELECT count(*) FROM folder_item WHERE media_key='av:80'"), "no partial facts");
+    Equal(0L, Value(db, "SELECT count(*) FROM _coverage WHERE detail LIKE '%NoPartial%'"), "no partial signals");
+    Console.WriteLine("PASS: Bilibili request order, membership, history, actions, playback and sync recovery");
+}
+
+static async Task BilibiliRollover()
+{
+    using var fixture = new Fixture();
+    var comment = JsonNode.Parse("""
+        {"account":"1","operation":"x.v2.reply.add","startedAt":500,"comments":[
+            {"rpid":"9876543210987654321","oid":"8","oid_type":1,"media_key":"av:8","author_id":"1","root_id":"","parent_id":"","text":"original"}],
+         "actions":[{"action":"comment","comment_id":"9876543210987654321","media_key":"av:8"}]}
+        """)!;
+    await using (var first = await fixture.Connect())
+        await first.Deliver(1, "bilibili", "observation", comment);
+    var future = DateTimeOffset.UtcNow.AddMonths(1).ToUnixTimeMilliseconds();
+    using (var rotate = new SegmentStreamWriter(fixture.Store, BilibiliSchema.Schema, "fixture", clockUtcMs: () => future))
+        rotate.Stop();
+    await using (var next = await fixture.Connect())
+    {
+        await next.Deliver(1, "bilibili", "observation", comment);
+        await next.Deliver(2, "bilibili", "observation", JsonNode.Parse("""
+            {"account":"1","operation":"x.v2.reply.del","startedAt":900,"actions":[{"action":"comment_delete","comment_id":"9876543210987654321"}]}
+            """)!);
+        comment.AsObject().Remove("actions");
+        await next.Deliver(3, "bilibili", "observation", comment);
+    }
+    var store = new Store(fixture.Store);
+    var paths = store.LatestSegments("facts", "bilibili", store.FactStreams("bilibili").Single()).Select(s => s.Path).ToArray();
+    Equal(true, paths.Length >= 2, "closed Bilibili segment");
+    Equal("original", SegmentFolder.FoldLatest([paths.First()], "comment")["9876543210987654321"].Values["text"], "initial comment");
+    Equal(0, SegmentFolder.FoldLatest(paths, "comment").Count, "deletion in a new segment survives late content");
+    using var db = fixture.Database(paths.Last());
+    Equal("gone", Value(db, "SELECT group_concat(op) FROM comment"), "one tombstone without a local baseline");
+    Equal("comment_delete", Value(db, "SELECT group_concat(action) FROM action"), "lost acknowledgement replay after rollover is idempotent");
 }
 
 static async Task XInteractions()
@@ -439,6 +581,14 @@ static async Task XInteractions()
         await port.Deliver(12, "x", "action", JsonNode.Parse("""
             {"account":"17","action":"follow","user":{"id":"91","handle":"friend","name":"A friend"}}
             """)!);
+        // The viewer's notifications load the same reply again on every visit.
+        foreach (var sequence in new[] { 13, 14 })
+            await port.Deliver(sequence, "x", "page", JsonNode.Parse("""
+                {"account":"17","posts":[{"id":"700","liked":false,"inbox":"reply",
+                    "content":{"author":{"id":"92"},"text":"incoming","textComplete":true,"inReplyToId":"701"}},
+                  {"id":"701","content":{"author":{"id":"17"},"text":"mine","textComplete":true}},
+                  {"id":"702","content":{"author":{"id":"93"},"text":"unrelated","textComplete":true}}]}
+                """)!);
     }
     var path = fixture.XPath;
     var check = SegmentChecker.Check(path);
@@ -454,6 +604,9 @@ static async Task XInteractions()
     Equal(1L, states["17/123"].Values["bookmarked"], "other flags survive a partial page");
     Equal(0L, states["17/123"].Values["reposted"], "unrepost clears only the repost flag");
     Equal(1L, states["44/123"].Values["liked"], "engagement is account scoped");
+    Equal("17/700=reply", Value(x, "SELECT group_concat(key||'='||kind) FROM inbox_message"), "an incoming reply is recorded once");
+    Equal("incoming,mine", Value(x, "SELECT group_concat(text,',' ORDER BY post_id) FROM tweet WHERE post_id LIKE '70_'"),
+        "an incoming reply keeps its text and the post it answers");
     Equal("bookmark,repost,unrepost,follow", Value(x, "SELECT group_concat(action,',' ORDER BY seq) FROM action"),
         "confirmed operations survive reconnect once and page reads never invent actions");
     Equal("A friend", Value(x, "SELECT name FROM user JOIN action USING(user_id) WHERE action='follow'"), "follow target recorded");
@@ -469,6 +622,33 @@ static async Task XInteractions()
     Equal(false, tweets.ContainsKey("345"), "nested quotes outside the direct relationship are excluded");
     Equal("123", tweets["567"].Values["retweet_of_id"], "viewer's repost has its own publication time and identity");
     Console.WriteLine("PASS: X field-level freshness, cross-device corrections, related content, actions and account isolation");
+}
+
+static async Task XResponseOrder()
+{
+    using var fixture = new Fixture();
+    await using var port = await fixture.Connect();
+    long sequence = 0;
+    async Task Send(string kind, string json)
+    {
+        var reply = await port.Deliver(++sequence, "x", kind, JsonNode.Parse(json)!);
+        Equal(null, reply["rejected"], $"accepted X {kind}");
+    }
+
+    await Send("page", """{"account":"1","startedAt":800,"posts":[{"id":"2","liked":true}]}""");
+    await Send("page", """{"account":"1","startedAt":1002,"posts":[{"id":"2","liked":true}]}""");
+    await Send("page", """{"account":"1","startedAt":1001,"posts":[{"id":"2","liked":false,"bookmarked":true}]}""");
+    await Send("action", """{"account":"1","startedAt":1002,"action":"unbookmark","postId":"2"}""");
+    await Send("action", """{"account":"1","startedAt":1001,"action":"bookmark","postId":"2"}""");
+    await Send("folders", """{"account":"1","startedAt":1005,"folders":[{"id":"3","name":"now"}]}""");
+    await Send("folders", """{"account":"1","startedAt":1004,"folders":[{"id":"3","name":"old"}]}""");
+    await Send("action", """{"account":"1","startedAt":1007,"action":"folder_remove","postId":"2","folderId":"3"}""");
+    await Send("list_read", """{"account":"1","startedAt":1006,"list":"folder","firstPage":true,"folderId":"3","postIds":["2"]}""");
+    using var db = fixture.Database(fixture.XPath);
+    Equal("1", Value(db, "SELECT group_concat(liked,',' ORDER BY seq) FROM engagement"), "unchanged newer response protects liked");
+    Equal("1,0", Value(db, "SELECT group_concat(bookmarked,',' ORDER BY seq) FROM engagement"), "actions respect request order independently per flag");
+    Equal("now", Value(db, "SELECT group_concat(name) FROM folder"), "reversed folder responses");
+    Equal("0", Value(db, "SELECT group_concat(present) FROM folder_item"), "an older list cannot restore membership");
 }
 
 static async Task XTextRollover()
