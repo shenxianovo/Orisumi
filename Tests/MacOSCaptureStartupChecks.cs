@@ -97,8 +97,9 @@ async Task ConfigurationChecks()
 
 async Task ProxyChecks()
 {
-    // Restore default SIGHUP disposition when invoked from nohup / non-interactive runners that ignore SIGHUP.
-    var previousHup = Native.signal(1, IntPtr.Zero);
+    // nohup ignores SIGHUP, and a shell's background jobs ignore SIGINT and SIGQUIT. Children inherit both.
+    int[] inherited = [1, 2, 3];
+    var previous = inherited.Select(signal => Native.signal(signal, IntPtr.Zero)).ToArray();
     try
     {
     string[] literal = ["", "--", "--store", "-h", "literal 'quotes' \"double\" ; $(not-a-command) 中文", "@missing-response-file"];
@@ -138,7 +139,7 @@ async Task ProxyChecks()
     Check(signaled.ExitStatus is { ExitCode: 143, Canceled: false }, "launch preserves a signal-derived exit status");
     Console.WriteLine("PASS: launch preserves literal arguments, stdin/stdout/stderr, process group and exit status and forwards TERM/INT/HUP/QUIT");
     }
-    finally { Native.signal(1, previousHup); }
+    finally { foreach (var (signal, handler) in inherited.Zip(previous)) Native.signal(signal, handler); }
 }
 
 static class Native
