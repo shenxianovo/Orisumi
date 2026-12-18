@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [6.3.0] - 2026-12-18
+
 - macOS 可用 `xiaomi login` 扫码启用国区小米运动健康采集。按实例启用，未配置的设备不启动。用 `events --source xiaomi` 按记录时间查看心率、睡眠、步数等明细，保留不同来源和历史修订。
 - `orisumi-dev release` 支持 macOS 和 Windows 并行发布，检出 `origin/main` 对应提交的 detached HEAD 也能发布。发布包和清单保留在 `bin/release/`，上传中断后重跑会复用校验通过的文件。构建机可在上传期间用 `orisumi update --from` 离线更新。发布说明只取对应版本的变更记录。
 - 新增 `orisumi-dev on`，同步当前工作树到另一台设备，核对 tree 后可在远端运行开发命令。
