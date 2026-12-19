@@ -89,6 +89,12 @@ internal static class Launchd
             .FirstOrDefault(line => line.StartsWith(prefix, StringComparison.Ordinal))?[prefix.Length..];
     }
 
+    // A process ended by a signal has `last terminating signal = Killed: 9` instead of an exit code, and one that
+    // macOS refused to run has `last exit reason = OS_REASON_CODESIGNING`.
+    internal static string? LastExit(string output) =>
+        Field(output, "last exit code") is { } code and not "(never exited)" ? code
+            : Field(output, "last terminating signal") ?? Field(output, "last exit reason");
+
     internal static int? Pid(string output) => int.TryParse(Field(output, "pid"), CultureInfo.InvariantCulture, out var pid) ? pid : null;
 
     internal static IOException Error(string action, string service, string error) =>

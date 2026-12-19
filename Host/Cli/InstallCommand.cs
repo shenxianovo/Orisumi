@@ -75,7 +75,8 @@ internal static class InstallCommand
                 InstalledAtUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             }).Write(manifest);
             var changedCollectors = changes.Where(change => change.Name != "host").Select(change => change.Name).ToArray();
-            var previousJobs = changedCollectors.Length == 0 ? null : await jobs.Inspect(changedCollectors, token);
+            var restartOthers = platform.CollectorsStartFromHost && changes.Any(change => change.Name == "host");
+            var previousJobs = changedCollectors.Length == 0 && !restartOthers ? null : await jobs.Inspect(changedCollectors, token);
             var captureEnabled = previousJobs?.Values.Any(job => job.Supervised) == true;
             var payloads = new Stack<Action>();
             var registrations = new Stack<(string Name, Func<CancellationToken, Task> Restore)>();
@@ -91,6 +92,13 @@ internal static class InstallCommand
                         var login = await platform.PrepareLogin(token);
                         registrations.Push((name, login.Restore));
                         await login.Apply(token);
+                        if (!restartOthers) continue;
+                        foreach (var job in previousJobs!.Values.Where(job =>
+                            job.Supervised && job.Registered && !changedCollectors.Contains(job.Source)))
+                        {
+                            registrations.Push((job.Source, ct => jobs.Restore(job, ct)));
+                            await jobs.Restore(job, token);
+                        }
                     }
                     else
                     {

@@ -12,6 +12,8 @@ internal interface ILoginRegistration
 internal interface IDesktopInstallation
 {
     void CleanRetired() { }
+    // launchd starts every collector through the host app, so replacing the app means registering them again.
+    bool CollectorsStartFromHost => false;
     string HostExecutable(string directory);
     CommandProcess RunHost { get; }
     Task VerifyHost(string directory, bool requireReleaseCertificate, CancellationToken token);

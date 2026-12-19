@@ -92,6 +92,8 @@ pkg\host\orisumi.exe update $v --from .
 
 `orisumi install <发布目录>` 先核对清单（平台、目标实例、文件 SHA-256、宿主签名和 bundle ID），再把标识变了的组件从临时目录原子换入，只重启变了的组件；全部成功后才替换 `app/manifest.json`，中途失败换回旧组件和启动配置。
 
+macOS 上换了宿主，GUI 和所有在运行的采集器都要卸载后重新注册，GUI 没起来就算安装失败。登录时加载的 LaunchAgent 会绑定当时那份 app 的签名（证书没有 Team ID，绑的是 cdhash），换了 app 后 `launchctl kickstart` 返回成功，但进程被系统以 `Launch Constraint Violation` 拦下。
+
 Windows 的生产命令不用链接，而是把 `<存储>\app\host` 加进用户 `Path`：从链接启动时 `AppContext.BaseDirectory` 是链接所在目录，找不到实例。从 SSH 安装时 `WM_SETTINGCHANGE` 广播到不了桌面会话，要用一次性的 `Interactive` 计划任务在桌面会话里再广播一次（或重新登录）。
 
 `capture start` 用各采集器 `describe` 给出的参数把它们装成 LaunchAgent 并启动，登录时启动、退出后 10 秒重启；`capture stop` 停掉并删除它们，每次运行以 `completed` 结束。`capture` 只管采集器，不动 GUI。日志在 `logs/<来源>.{out,err}.log`。

@@ -26,10 +26,8 @@ internal sealed class MacCollectorJobs(Instance instance, SystemLocations locati
             if (details is null)
                 return new Snapshot(name, registration, false, "not_loaded", null, null, null);
             var state = Launchd.Field(details, "state") ?? throw new InvalidDataException($"launchctl print {service}: missing state");
-            // launchd keeps the previous exit while a restarted process runs. A process ended by a signal has
-            // `last terminating signal = Killed: 9` instead of an exit code.
-            var exit = Launchd.Field(details, "last exit code") is { } lastExit and not "(never exited)" ? lastExit
-                : Launchd.Field(details, "last terminating signal");
+            // launchd keeps the previous exit while a restarted process runs.
+            var exit = Launchd.LastExit(details);
             JsonValue? exitCode = exit switch
             {
                 null => null,

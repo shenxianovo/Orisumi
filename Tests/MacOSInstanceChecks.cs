@@ -85,8 +85,26 @@ async Task Install()
     ClearEvents();
     var newHost = Package("new host", instance, null, ("host", '1', "unused"));
     await Apply(newHost);
-    Check(LaunchEvents().SequenceEqual(["kickstart dev.orisumi.dev.app"]) &&
-        File.Exists(Agent("browser") + ".loaded") && File.Exists(Agent("claude") + ".loaded"), "host replacement restarts only the GUI");
+    Check(LaunchEvents().Take(2).SequenceEqual(Registered(instance.AppAgentLabel)) &&
+        LaunchEvents().Skip(2).Chunk(2).OrderBy(pair => pair[0], StringComparer.Ordinal).SelectMany(pair => pair)
+            .SequenceEqual([.. Registered(instance.CaptureAgentLabel("browser")), .. Registered(instance.CaptureAgentLabel("claude"))]) &&
+        PlistFields(Agent("browser"))["ProgramArguments"].Elements().Last().Value == "new-args" && !File.Exists(Agent("codex")),
+        "host replacement registers the GUI and every running collector again, since launchd pins login-loaded jobs to the old signature");
+
+    ClearEvents();
+    await Apply(Package("host and collector", instance, null, ("host", '7', "unused"), ("claude", '8', "newer-args")));
+    Check(LaunchEvents().Count(line => line == "bootstrap " + instance.CaptureAgentLabel("claude")) == 1 &&
+        LaunchEvents().Count(line => line == "bootstrap " + instance.CaptureAgentLabel("browser")) == 1 &&
+        PlistFields(Agent("claude"))["ProgramArguments"].Elements().Last().Value == "newer-args",
+        "a collector replaced together with the host restarts once, with its new arguments");
+
+    ClearEvents();
+    var running = File.ReadAllText(store.Manifest);
+    File.WriteAllText(Path.Combine(fixture, "killed-once"), instance.AppAgentLabel);
+    await ExpectAsync<IOException>(() => Apply(Package("killed GUI", instance, null, ("host", '9', "unused"))), "OS_REASON_CODESIGNING");
+    Check(File.ReadAllText(store.Manifest) == running && File.Exists(gui + ".loaded") && File.Exists(Agent("browser") + ".loaded") &&
+        (await ProgramDescription.Read(store.HostExecutable, [], default, FixtureTools(fixture).Run)).Version == "dev+" + new string('7', 40),
+        "a GUI that macOS kills at launch fails the installation and restores the previous host");
 
     ClearEvents();
     var previous = File.ReadAllText(store.Manifest);
@@ -104,7 +122,7 @@ async Task Install()
     RehashHost();
     await ExpectAsync<InvalidDataException>(() => Apply(badHost), "strict signature verification failed");
     Check(File.ReadAllText(store.Manifest) == previous && LaunchEvents().Length == 0 &&
-        (await ProgramDescription.Read(store.HostExecutable, [], default, FixtureTools(fixture).Run)).Version == "dev+" + new string('1', 40),
+        (await ProgramDescription.Read(store.HostExecutable, [], default, FixtureTools(fixture).Run)).Version == "dev+" + new string('7', 40),
         "invalid releases leave the installed components intact");
 
     var failedStart = Package("failed start", instance, null, ("browser", '6', "capture"));
@@ -136,6 +154,7 @@ async Task Install()
     Task Apply(string release) => InstallCommand.Run(instance, release, new MacCollectorJobs(instance, locations), new MacInstallation(instance, locations, FixtureTools(fixture)), output, default);
     string Agent(string name) => Launchd.CaptureAgentPlist(instance, locations, name);
     string[] LaunchEvents() => File.Exists(Path.Combine(fixture, "launch-events")) ? File.ReadAllLines(Path.Combine(fixture, "launch-events")) : [];
+    string[] Registered(string label) => ["bootout " + label, "bootstrap " + label];
     void ClearEvents() => File.Delete(Path.Combine(fixture, "launch-events"));
     void RehashHost()
     {
@@ -233,16 +252,20 @@ string Prepare(string name)
         set -eu
         root=$(/usr/bin/dirname "$0")
         case "$1" in
-          print) [ -f "$root/agents/${2##*/}.plist.loaded" ] || exit 113; printf 'state = running\n' ;;
+          print) [ -f "$root/agents/${2##*/}.plist.loaded" ] || exit 113
+                 if [ -f "$root/killed-once" ] && [ "$(/bin/cat "$root/killed-once")" = "${2##*/}" ] && [ -f "$root/relaunched" ]; then
+                   /bin/rm "$root/killed-once" "$root/relaunched"
+                   printf 'state = not running\nlast exit reason = OS_REASON_CODESIGNING\n'
+                 else printf 'state = running\n'; fi ;;
           bootout) /bin/rm "$root/agents/${2##*/}.plist.loaded"
                    printf 'bootout %s\n' "${2##*/}" >> "$root/launch-events" ;;
           bootstrap) label=${3##*/}
                      label=${label%.plist}
                      if [ -f "$root/fail-once" ] && [ "$(/bin/cat "$root/fail-once")" = "$label" ]; then /bin/rm "$root/fail-once"; exit 2; fi
                      /usr/bin/touch "$3.loaded"
+                     if [ -f "$root/killed-once" ] && [ "$(/bin/cat "$root/killed-once")" = "$label" ]; then /usr/bin/touch "$root/relaunched"; fi
                      printf 'bootstrap %s\n' "$label" >> "$root/launch-events" ;;
-          kickstart) [ "$2" = '-k' ] && [ -f "$root/agents/${3##*/}.plist.loaded" ]
-                     printf 'kickstart %s\n' "${3##*/}" >> "$root/launch-events" ;;
+          kickstart) printf 'kickstart %s\n' "${3##*/}" >> "$root/launch-events" ;;
           *) exit 2 ;;
         esac
         """);
