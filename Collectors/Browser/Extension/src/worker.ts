@@ -6,9 +6,11 @@ import { attachX, xCapture } from "./x.js";
 import { bilibiliCapture } from "./bilibili.js";
 import { syncQueue } from "./sync.js";
 
+// A cached worker can see a newer manifest. Its own script URL identifies the code actually running.
+const extensionVersion = /^\/worker-(.+)\.js$/.exec(location.pathname)?.[1] ?? null;
 const alarm = "orisumi-capture";
 const activity = activityLog();
-const link = browserConnection(() => sample(true), value => { connected = value; updateIcon(); },
+const link = browserConnection(extensionVersion, () => sample(true), value => { connected = value; updateIcon(); },
   (scope, kind, rejected, data) => void activity.record(scope, kind, rejected, data)
     .then(() => { if (rejected || kind === "read_failed" || kind === "snapshot" || kind === "range") updateIcon(); }).catch(report));
 const queue = syncQueue(link.session);
@@ -279,7 +281,7 @@ async function popup(message: { type?: string; value?: unknown }) {
     case "status": {
       const [config, state, x, bilibili, log] = await Promise.all([loadConfig().catch(() => undefined),
         link.status(), siteStatus("x"), siteStatus("bilibili"), activity.read()]);
-      return { instance: config?.instance, extensionVersion: chrome.runtime.getManifest().version_name, ...state,
+      return { instance: config?.instance, extensionVersion, ...state,
         activity: log, open: { windows: sampled.tabs ? windows.size : undefined, tabs: sampled.tabs ? tabs.size : undefined,
           downloads: sampled.downloads ? downloads.size : undefined, bookmarks: bookmarkCount }, bilibili, x };
     }

@@ -1,7 +1,6 @@
 {
   "manifest_version": 3,
   "name": "Orisumi",
-  "version": "0.7.0",
   "minimum_chrome_version": "116",
   "incognito": "not_allowed",
   "permissions": ["alarms", "bookmarks", "downloads", "history", "scripting", "storage", "tabs", "unlimitedStorage", "webNavigation"],
@@ -9,7 +8,7 @@
   "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
   "action": { "default_title": "Orisumi", "default_popup": "popup.html", "default_icon": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" } },
   "options_page": "status.html",
-  "background": { "service_worker": "worker.js", "type": "module" },
+  "background": { "type": "module" },
   "content_scripts": [
     { "matches": ["https://x.com/*"], "js": ["x-bridge.js"], "run_at": "document_start" },
     { "matches": ["https://x.com/*"], "js": ["x-page.js"], "run_at": "document_start", "world": "MAIN" },

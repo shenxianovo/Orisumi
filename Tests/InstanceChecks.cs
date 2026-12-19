@@ -220,7 +220,7 @@ async Task<string> Identity()
           <ProjectReference Include="$(MSBuildThisFileDirectory)Core/Core.csproj" />
         </ItemGroup></Project>
         """);
-    Write("Collectors/Browser/Extension/manifest.json", """{"name":"Browser"}""");
+    Write("Collectors/Browser/Extension/manifest.json", """{"name":"Browser","background":{"type":"module"}}""");
     Write("Collectors/Browser/Extension/test/test.mjs", "test");
     Write("Collectors/Browser/Extension/panel.html", "panel");
     Write("Collectors/Browser/Extension/theme.css", "theme");
@@ -446,7 +446,6 @@ async Task Deployment(string source)
             manifest.Source.Checkout == source && manifest.Components.Keys.Order().SequenceEqual(["browser", "host"]),
             "deploy installs the dirty working tree for dev and always includes the host");
         Check(manifest.InstalledAtUtcMs is > 0, "install records its time");
-        Check(File.Exists(Path.Combine(ChromeExtension.DirectoryFor(instance), "worker.js")), "the extension was built");
         var platformIcon = Platforms.CurrentRid.StartsWith("win", StringComparison.Ordinal) ? "windows" : "macos";
         var extension = ChromeExtension.DirectoryFor(instance);
         Check(File.ReadAllText(Path.Combine(extension, "icons", "16.png")) == $"{platformIcon} 16" &&
@@ -458,6 +457,10 @@ async Task Deployment(string source)
         using var builtExtension = JsonDocument.Parse(File.ReadAllText(extensionManifest));
         Check(builtExtension.RootElement.GetProperty("version_name").GetString() == manifest.Components["browser"].Version,
             "the deployed extension reports the browser component version");
+        var firstVersion = builtExtension.RootElement.GetProperty("version").GetString();
+        var firstWorker = builtExtension.RootElement.GetProperty("background").GetProperty("service_worker").GetString()!;
+        Check(firstWorker == $"worker-{manifest.Components["browser"].Version}.js" && File.Exists(Path.Combine(extension, firstWorker)),
+            "the registered worker URL identifies the running browser build");
         using var sourceExtension = JsonDocument.Parse(File.ReadAllText(Path.Combine(source, DevCommand.ExtensionDirectory, "manifest.json")));
         Check(!sourceExtension.RootElement.TryGetProperty("version_name", out _), "the source extension manifest stays unlabelled");
         Check(File.ReadAllLines(Path.Combine(fixture, "host-events")).SequenceEqual(["capture start"]) &&
@@ -469,6 +472,14 @@ async Task Deployment(string source)
         File.AppendAllText(dirty, " another edit");
         await Deploy.Run(source, root, [], Platforms.CurrentRid, dotnet, _ => jobs, host, output, default);
         var updated = ReleaseManifest.Read(store.Manifest);
+        using var nextExtension = JsonDocument.Parse(File.ReadAllText(extensionManifest));
+        var nextVersion = nextExtension.RootElement.GetProperty("version").GetString();
+        var nextWorker = nextExtension.RootElement.GetProperty("background").GetProperty("service_worker").GetString()!;
+        Check(nextWorker != firstWorker && File.Exists(Path.Combine(extension, nextWorker)) && !File.Exists(Path.Combine(extension, firstWorker)),
+            "redeploy replaces the script and changes its URL so Chrome cannot reuse the cached worker");
+        Check(nextVersion != firstVersion && Version.TryParse(nextVersion, out var numeric) &&
+            numeric > new Version(0, 0, 0, 0) && nextVersion!.Split('.').All(part => ushort.TryParse(part, out _)),
+            "a changed dev build changes Chrome's numeric service worker registration version");
         Check(File.ReadAllLines(Path.Combine(fixture, "host-events")).Length == 1 &&
             !output.ToString().Contains("Chrome extension") && !output.ToString().Contains("host:") &&
             updated.Components.ContainsKey("codex") && updated.Source.Branch is null,
@@ -839,7 +850,11 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
                     break;
                 case "collectors/browser/extension/manifest.json":
                     using (var extension = JsonDocument.Parse(entry.DataStream!))
+                    {
                         extensionVersion = extension.RootElement.GetProperty("version_name").GetString();
+                        Check(extension.RootElement.GetProperty("version").GetString() == release.Version,
+                            "Chrome registers the packaged service worker under the release version");
+                    }
                     break;
             }
         }

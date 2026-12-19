@@ -6,7 +6,7 @@ import type { ListSummary, SyncSummary } from "./sync.js";
 // Shared by the popup and the status page. Counts start when Chrome opens or the extension updates.
 export type Status = {
   instance?: string;
-  extensionVersion?: string;
+  extensionVersion: string | null;
   receiverVersion?: string;
   connected: boolean;
   pending: number;

@@ -20,10 +20,26 @@ internal static class ExtensionBuild
                 .Where(path => Path.GetExtension(path) is ".html" or ".css").Order(StringComparer.Ordinal))
                 File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
             var manifest = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(source, "manifest.json"), token))!.AsObject();
+            // A numeric version change alone can still start the cached script at the old URL.
+            var worker = $"worker-{version}.js";
+            File.Move(Path.Combine(target, "worker.js"), Path.Combine(target, worker));
+            manifest["background"]!["service_worker"] = worker;
+            manifest["version"] = ChromeVersion(version);
             manifest["version_name"] = version;
             await File.WriteAllTextAsync(Path.Combine(target, "manifest.json"),
                 manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n", token);
         }
         return code;
+    }
+
+    // Chrome reuses a registered service worker when the numeric version is unchanged.
+    // Unpacked dev builds have no release number, so use 48 bits of the component identity.
+    private static string ChromeVersion(string version)
+    {
+        var parts = version.Split('+');
+        if (parts[0] != "dev") return parts[0];
+        var id = parts[1];
+        return new Version(1, Convert.ToUInt16(id[..4], 16), Convert.ToUInt16(id[4..8], 16),
+            Convert.ToUInt16(id[8..12], 16)).ToString();
     }
 }

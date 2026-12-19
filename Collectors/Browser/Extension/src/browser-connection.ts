@@ -29,7 +29,8 @@ export async function readConfig() {
 
 export type Delivered = (scope: Scope, kind: string, rejected: boolean, data: unknown) => void;
 
-export function browserConnection(onReady: () => void, onConnection: (connected: boolean) => void, onDelivered: Delivered = () => {}) {
+export function browserConnection(extensionVersion: string | null, onReady: () => void,
+  onConnection: (connected: boolean) => void, onDelivered: Delivered = () => {}) {
   let identity: ReturnType<typeof initialize> | undefined;
   const loadIdentity = () => identity ??= initialize().catch(error => {
     identity = undefined;
@@ -124,18 +125,20 @@ export function browserConnection(onReady: () => void, onConnection: (connected:
     }
     try {
       await ready;
-      const extensionVersion = chrome.runtime.getManifest().version_name ?? null;
       const { receiverVersion, reload } = await request({ type: "open", browserSession, profileId, queueId, extensionVersion });
       receiver = typeof receiverVersion === "string" ? receiverVersion : undefined;
-      if (reload === true && typeof receiverVersion === "string") {
-        const key = `reload:${receiverVersion}`;
-        if (!(await chrome.storage.local.get(key))[key]) {
-          await chrome.storage.local.set({ [key]: true });
+      if (reload === true && receiver) {
+        const { reloadTarget } = await chrome.storage.local.get("reloadTarget");
+        if (reloadTarget !== receiver) {
+          await chrome.storage.local.set({ reloadTarget: receiver });
           if (socket.readyState < WebSocket.CLOSING) socket.close();
           chrome.runtime.reload();
           reloading = true;
           return;
         }
+      } else if (receiver === extensionVersion) {
+        // A later rollback or redeploy can legitimately request the same build again.
+        await chrome.storage.local.remove("reloadTarget");
       }
       connected = true;
       onConnection(true);

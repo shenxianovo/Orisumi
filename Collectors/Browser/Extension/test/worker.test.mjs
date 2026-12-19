@@ -32,8 +32,10 @@ async function eventually(check) {
   assert.fail("extension did not reach the expected state");
 }
 
-async function harness(t, { session = {} } = {}) {
+async function harness(t, { session = {}, worker = "worker-dev+test.js" } = {}) {
   t.mock.method(console, "error", () => {});
+  globalThis.location = new URL("chrome-extension://fixture/" + worker);
+  t.after(() => { delete globalThis.location; });
   globalThis.indexedDB = new IDBFactory();
   const retries = [];
   t.mock.method(globalThis, "setTimeout", (callback, delay) => retries.push({ callback, delay }));
@@ -135,18 +137,18 @@ async function harness(t, { session = {} } = {}) {
 }
 const deliveries = port => port.messages.filter(message => message.type === "delivery");
 
-test("open reports the build version and follows the receiver's reload decision", async t => {
+test("a cached worker reports its own build even when Chrome has read the new manifest", async t => {
   const h = await harness(t);
-  h.controls.manifest = { version_name: "dev+old" };
+  h.controls.manifest = { version_name: "dev+new" };
   h.controls.openReply = { ok: true, receiverVersion: "dev+new", reload: false };
   const port = await h.ready();
-  assert.equal(port.messages[0].extensionVersion, "dev+old");
+  assert.equal(port.messages[0].extensionVersion, "dev+test");
   assert.equal(h.reload.mock.callCount(), 0);
 });
 
 test("a requested reload closes the socket and preserves the pending outbox for the next worker", async t => {
   const h = await harness(t);
-  h.controls.manifest = { version_name: "dev+old" };
+  h.controls.manifest = { version_name: "dev+new" };
   h.controls.openReply = { ok: true, receiverVersion: "dev+new", reload: true };
   const outbox = await openOutbox();
   await outbox.add({ scope: "tabs", kind: "tab_updated", data: { tabId: 7, change: { title: "Still pending" } },
@@ -164,6 +166,20 @@ test("a requested reload closes the socket and preserves the pending outbox for 
   const replay = await eventually(() => h.ports[1] && deliveries(h.ports[1])[0]);
   assert.deepEqual(replay, { type: "delivery", ...pending });
   assert.equal(h.reload.mock.callCount(), 1);
+});
+
+test("returning to a previous dev build can reload again after a matching connection", async t => {
+  const h = await harness(t);
+  h.controls.openReply = { ok: true, receiverVersion: "dev+new", reload: true };
+  await h.worker();
+  await eventually(() => h.reload.mock.callCount() === 1);
+  h.controls.openReply = { ok: true, receiverVersion: "dev+test", reload: false };
+  await h.worker();
+  await eventually(() => h.ports[1]?.messages.some(m => m.type === "history_poll"));
+  h.controls.openReply = { ok: true, receiverVersion: "dev+new", reload: true };
+  await h.worker();
+  await eventually(() => h.reload.mock.callCount() === 2 || h.ports[2]?.messages.some(m => m.type === "history_poll"));
+  assert.equal(h.reload.mock.callCount(), 2);
 });
 
 test("retryable delivery replies back off without dropping or skipping the queue head", async t => {
@@ -192,7 +208,7 @@ test("retryable delivery replies back off without dropping or skipping the queue
 });
 
 test("startup creates installation identity and forwards full snapshots and absolute events", async t => {
-  const h = await harness(t);
+  const h = await harness(t, { worker: "worker.js" });
   const port = await h.ready();
   const { profileId, extensionVersion } = port.messages[0];
   assert.equal(extensionVersion, null);
@@ -709,7 +725,7 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
 
 test("status reports per-channel deliveries, rejections, read failures and open counts to both extension pages", async t => {
   const h = await harness(t);
-  h.controls.manifest = { version_name: "dev+ext" };
+  h.controls.manifest = { version_name: "dev+receiver" };
   h.controls.openReply = { ok: true, receiverVersion: "dev+receiver" };
   const port = await h.ready();
   const ask = (url, sender = {}) => new Promise(resolve =>
@@ -718,7 +734,7 @@ test("status reports per-channel deliveries, rejections, read failures and open 
     const value = await ask("chrome-extension://fixture/status.html#x");
     return value?.activity.channels.bookmarks?.confirmed && value;
   });
-  assert.equal(status.extensionVersion, "dev+ext");
+  assert.equal(status.extensionVersion, "dev+test");
   assert.equal(status.receiverVersion, "dev+receiver");
   assert.deepEqual(status.open, { windows: 1, tabs: 1, downloads: 1, bookmarks: 0 });
   assert.equal(status.bilibili.auto, false);
