@@ -92,7 +92,7 @@ internal static class InstallCommand
                             job.Supervised && job.Registered && !changedCollectors.Contains(job.Source)))
                         {
                             registrations.Push((job.Source, ct => jobs.Restore(job, ct)));
-                            await jobs.Restore(job, token);
+                            await jobs.MoveToHost(job, token);
                             MustRun(job);
                         }
                     }

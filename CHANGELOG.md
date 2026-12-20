@@ -2,9 +2,11 @@
 
 ## [Unreleased]
 
-- `orisumi update` 改由下载的新版本执行安装。以前由旧版本执行，安装问题的修复要晚一个版本才生效。从 6.3.1 或更早版本升级时仍是旧行为。
+- `orisumi update` 改由下载的新版本执行安装。以前由旧版本执行，安装问题的修复要晚一个版本才生效。Windows 上从 6.3.1 或更早版本升级时仍是旧行为。
+- macOS 上从 6.3.1 或更早版本升级，要直接运行新包里的程序，因为旧版 `orisumi update` 不认识改名后的菜单栏程序，会报 `expected main executable OrisumiApp`，不改动已装的版本。在放安装包和清单的目录里运行：`mkdir pkg && tar -xf orisumi-<版本>-osx-arm64.tar.gz -C pkg && pkg/host/Orisumi.app/Contents/MacOS/orisumi update <版本> --from .`
 - 修复 macOS 上采集器启动后被系统拦下或立即退出，`update`、`install` 和 `capture start` 仍报告成功的问题。更新时会换回旧版本；更新前就没在运行的采集器不会挡住更新。
 - macOS 菜单栏应用崩溃后会自动重新启动，从菜单退出则不会。
+- macOS 系统设置的「登录项」里，各后台项改为显示实例和来源（如 `Orisumi browser`、`Orisumi Dev menu bar`），不再全叫 `orisumi`；「辅助功能」里开发实例显示为 `Orisumi Dev`。已有授权保留。
 - 修复 `orisumi-dev dev loc` 把只引用一个项目的 C# 单文件测试计入 `Cross-module`，以及把 `#:include` 路径中的 `/*.cs` 当成注释开头而漏计后续代码的问题。
 - 修复小米运动健康增量采集跳过整组数据，导致部分心率、血氧、压力、步数、热量和活动强度记录要等到每 6 小时一次的回查才补上的问题。
 - 可视化页面重做，「概览」换成「一天」「项目」「作息」三页：「一天」把心率、睡眠、各设备的前台应用、每个项目的 Agent 对话、X、B站、VRChat 和下载画在同一条时间轴上，可以拖选时段、按行筛选和搜索；「项目」列出每天花在哪些项目、应用和网站上，搜索会重算每一格；「作息」把每天画在同一条 24 小时轴上。一天改从早上 6 点算起。

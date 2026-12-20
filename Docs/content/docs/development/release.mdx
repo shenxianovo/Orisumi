@@ -92,7 +92,7 @@ pkg\host\orisumi.exe update $v --from .
 
 `orisumi install <发布目录>` 先核对清单（平台、目标实例、文件 SHA-256、宿主签名和 bundle ID），再把标识变了的组件从临时目录原子换入，只重启变了的组件；全部成功后才替换 `app/manifest.json`，中途失败换回旧组件和启动配置。
 
-macOS 上换了宿主，GUI 和所有在运行的采集器都要卸载后重新注册。launchd 接受启动请求不代表程序能跑，所以 GUI、新启动的采集器和原本在运行的采集器要连续运行 1 秒，否则算安装失败；原本就没在运行的采集器不检查，免得挡住修复它的更新。登录时加载的 LaunchAgent 会绑定当时那份 app 的签名（证书没有 Team ID，绑的是 cdhash），换了 app 后 `launchctl kickstart` 返回成功，但进程被系统以 `Launch Constraint Violation` 拦下。
+macOS 上换了宿主，GUI 和所有在运行的采集器都要卸载，按新宿主重新生成启动配置后注册。launchd 接受启动请求不代表程序能跑，所以 GUI、新启动的采集器和原本在运行的采集器要连续运行 1 秒，否则算安装失败；原本就没在运行的采集器不检查，免得挡住修复它的更新。登录时加载的 LaunchAgent 会绑定当时那份 app 的签名（证书没有 Team ID，绑的是 cdhash），换了 app 后 `launchctl kickstart` 返回成功，但进程被系统以 `Launch Constraint Violation` 拦下。
 
 Windows 的生产命令不用链接，而是把 `<存储>\app\host` 加进用户 `Path`：从链接启动时 `AppContext.BaseDirectory` 是链接所在目录，找不到实例。从 SSH 安装时 `WM_SETTINGCHANGE` 广播到不了桌面会话，要用一次性的 `Interactive` 计划任务在桌面会话里再广播一次（或重新登录）。
 
@@ -133,7 +133,9 @@ flowchart LR
 - 两个实例的 app 都用钥匙串里名为 `Orisumi Development` 的代码签名证书签名；发布用 Mac mini 上那张（SHA-256 `ABE1CF8B…`，导出 p12 备份，换构建机器时导入同一张），`update` 核对它的 SHA-256。采集器不签名。
 - 没有证书就建一个：钥匙串访问 › 证书助理 › 创建证书，身份类型选「自签名根证书」，证书类型选「代码签名」。构建要求 `security find-identity -v -p codesigning` 能列出它；若只在去掉 `-v` 时出现并标着 `CSSMERR_TP_NOT_TRUSTED`，在钥匙串访问里把这张证书的「信任 › 代码签名」设为「始终信任」（要输登录密码，SSH 里做不了，SSH 会话也用不了登录钥匙串签名）。
 - 这两个 bundle ID 的程序都不得 ad-hoc 签名：macOS 会作废已经给出的权限。不要运行 app 包里没有正确签名的程序，macOS 会弹出「已损坏」并拦下。
-- LaunchAgent 运行的是 `Orisumi.app/Contents/MacOS/orisumi launch -- <采集器命令>`：它把采集器作为子进程拉起，转发停止信号，以采集器的退出码退出。macOS 按发起进程所属的 app 判断系统权限：`Contents/MacOS/` 下的任何程序都算这个 app，它拉起的采集器也继承，所以采集器换版本不用重新授权。嵌套在 app 里、自带 bundle ID 的助手 app 不继承，所以 CLI 和 GUI 放在同一个 `Contents/MacOS/`。
+- LaunchAgent 运行的是 `Orisumi.app/Contents/MacOS/<启动程序> launch -- <采集器命令>`：它把采集器作为子进程拉起，转发停止信号，以采集器的退出码退出。macOS 按发起进程所属的 app 判断系统权限：`Contents/MacOS/` 下的任何程序都算这个 app，它拉起的采集器也继承，所以采集器换版本不用重新授权。嵌套在 app 里、自带 bundle ID 的助手 app 不继承，所以 CLI 和 GUI 放在同一个 `Contents/MacOS/`。
+- 证书没有 Team ID，所以系统设置的「登录项」不按 app 归组，每项只显示程序文件名。启动程序因此按实例和来源命名，如 `Orisumi browser`、`Orisumi Dev browser`，都是 `orisumi` 的硬链接；宿主比采集器旧、还没有对应的启动程序时用 `orisumi`。菜单栏程序叫 `Orisumi menu bar` 和 `Orisumi Dev menu bar`。
+- 两个实例的 app 目录都叫 `Orisumi.app`，「辅助功能」里靠 `en.lproj/InfoPlist.strings` 的 `CFBundleDisplayName` 区分。系统只在 `Info.plist` 的 `CFBundleDisplayName` 和目录名一致时才用本地化的名字，所以开发实例的 `Info.plist` 里也写 `Orisumi`。
 - 首次安装后，在系统设置 › 隐私与安全性 › 辅助功能里加入 `<实例目录>/app/host/Orisumi.app` 并打开（列表不会自动出现它，把 app 拖进去）。两个实例各授权一次；授权跟 bundle ID 和证书走，重装和重签都保留，两者互不影响（macOS 27 实测）。有辅助功能就能监听键盘和鼠标，「输入监控」里不需要条目。缺权限时 macOS 采集只停用对应通道。
 
 ## Chrome 扩展

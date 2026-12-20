@@ -14,7 +14,7 @@ internal static class AppStartup
         var plist = Launchd.Plist(instance, new XElement("dict",
             new XElement("key", "Label"), new XElement("string", label),
             new XElement("key", "ProgramArguments"), new XElement("array",
-                new XElement("string", HostBundle.AppExecutable(instance.Store.Host)), new XElement("string", "--menu-bar")),
+                new XElement("string", HostBundle.AppExecutable(instance.Store.Host, instance.Name)), new XElement("string", "--menu-bar")),
             new XElement("key", "RunAtLoad"), new XElement("true"),
             // Start the GUI again after a crash, but not after Quit.
             new XElement("key", "KeepAlive"), new XElement("dict",

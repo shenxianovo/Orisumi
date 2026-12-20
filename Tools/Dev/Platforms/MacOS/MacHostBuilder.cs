@@ -7,6 +7,7 @@ namespace Orisumi.Dev;
 
 internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuilder
 {
+    private const string AppProduct = "OrisumiApp";
     internal const string AppPackage = "Host/Platforms/MacOS/App";
     internal const string AppIconMaster = AppPackage + "/Icon/AppIcon.png";
 
@@ -18,20 +19,20 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
         var scratch = Directory.CreateTempSubdirectory("orisumi-build-");
         try
         {
-            var app = await BuildApp(checkout, directory, scratch.FullName, token);
+            var app = await BuildApp(checkout, directory, instance, scratch.FullName, token);
             await BuildAppIcon(checkout, directory, scratch.FullName, app, instance, token);
             var publish = Path.GetDirectoryName(HostBundle.Executable(directory))!;
-            await SignHost(directory, publish, instance, projectVersion, version, tools.Codesign, token);
+            await SignHost(checkout, directory, publish, instance, projectVersion, version, tools.Codesign, token);
             await HostBundle.Verify(directory, instance, token, tools);
         }
         finally { scratch.Delete(recursive: true); }
     }
 
     // Returns the built GUI outside the bundle, so it can run before the bundle is signed.
-    private static async Task<string> BuildApp(string checkout, string directory, string scratch, CancellationToken token)
+    private static async Task<string> BuildApp(string checkout, string directory, string instance, string scratch, CancellationToken token)
     {
         string[] arguments = ["build", "-c", "release", "--package-path", AppPackage,
-            "--product", HostBundle.AppExecutableName, "--scratch-path", Path.Combine(scratch, "swift-build")];
+            "--product", AppProduct, "--scratch-path", Path.Combine(scratch, "swift-build")];
         using var output = new StringWriter();
         using var errors = new StringWriter();
         var code = await RunProcess.Run("swift", [.. arguments, "-Xswiftc", "-warnings-as-errors"], output, token,
@@ -43,8 +44,8 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
             throw new IOException($"host: Swift Release build failed (exit {code})");
 
         var bin = (await Repository.Query("swift", checkout, token, [.. arguments, "--show-bin-path"])).Trim();
-        var app = Path.Combine(bin, HostBundle.AppExecutableName);
-        File.Copy(app, HostBundle.AppExecutable(directory));
+        var app = Path.Combine(bin, AppProduct);
+        File.Copy(app, HostBundle.AppExecutable(directory, instance));
         return app;
     }
 
@@ -79,7 +80,7 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
             "-o", Path.Combine(resources.FullName, "AppIcon.icns")]);
     }
 
-    private static async Task SignHost(string directory, string publish, string instance, string projectVersion, string version,
+    private static async Task SignHost(string checkout, string directory, string publish, string instance, string projectVersion, string version,
         string codesign, CancellationToken token)
     {
         var bundle = Path.Combine(directory, HostBundle.Name);
@@ -88,8 +89,9 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
             new XElement("plist", new XAttribute("version", "1.0"), new XElement("dict",
                 new XElement("key", "CFBundleIdentifier"), new XElement("string", Instance.BundleIdentifierFor(instance)),
                 new XElement("key", "CFBundleName"), new XElement("string", Instance.AppNameFor(instance)),
-                new XElement("key", "CFBundleDisplayName"), new XElement("string", Instance.AppNameFor(instance)),
-                new XElement("key", "CFBundleExecutable"), new XElement("string", HostBundle.AppExecutableName),
+                new XElement("key", "CFBundleDisplayName"), new XElement("string", Path.GetFileNameWithoutExtension(HostBundle.Name)),
+                new XElement("key", "LSHasLocalizedDisplayName"), new XElement("true"),
+                new XElement("key", "CFBundleExecutable"), new XElement("string", Path.GetFileName(HostBundle.AppExecutable(directory, instance))),
                 new XElement("key", "CFBundleIconFile"), new XElement("string", "AppIcon.icns"),
                 new XElement("key", "CFBundlePackageType"), new XElement("string", "APPL"),
                 new XElement("key", "CFBundleShortVersionString"), new XElement("string", projectVersion),
@@ -104,6 +106,14 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
             if (Path.GetExtension(file) == ".pdb") File.Delete(file);
             else if (IsMachO(file)) await Sign(file);
         }
+        // Signed once and linked, so every launcher is the CLI under another name.
+        foreach (var (source, _) in Repository.CollectorProjects(checkout, Platforms.CurrentRid))
+            File.CreateHardLink(HostBundle.CollectorLauncher(directory, instance, source), HostBundle.Executable(directory));
+        // Both instances' bundles have the same file name. The system shows a localized name instead only if
+        // CFBundleDisplayName equals the file name.
+        var strings = Directory.CreateDirectory(Path.Combine(bundle, "Contents", "Resources", "en.lproj"));
+        File.WriteAllText(Path.Combine(strings.FullName, "InfoPlist.strings"),
+            $"CFBundleDisplayName = \"{Instance.AppNameFor(instance)}\";\n");
         info.Save(Path.Combine(bundle, "Contents", "Info.plist"));
         await Sign(bundle);
 

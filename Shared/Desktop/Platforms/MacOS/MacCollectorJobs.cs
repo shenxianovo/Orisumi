@@ -79,11 +79,27 @@ internal sealed class MacCollectorJobs(Instance instance, SystemLocations locati
         return Launchd.Restore(Launchd.CaptureAgentPlist(instance, locations, job.Source), locations, job.Plist, job.Supervised, token);
     }
 
+    // The new host can name or start its launchers differently, so only the collector's own command is kept.
+    public async Task MoveToHost(SavedJob previous, CancellationToken token)
+    {
+        using var plist = new MemoryStream(((Snapshot)previous).Plist!);
+        var fields = XDocument.Load(plist).Root!.Element("dict")!.Elements("key")
+            .ToDictionary(key => key.Value, key => key.ElementsAfterSelf().First());
+        var command = fields["ProgramArguments"].Elements().Select(argument => argument.Value).ToArray();
+        if (command is [_, LaunchCommand.Name, "--", .. var collector]) command = collector;
+        await Set(previous.Source, new(command, fields["WorkingDirectory"].Value,
+            fields["StandardOutPath"].Value, fields["StandardErrorPath"].Value), token);
+    }
+
     internal static XDocument LaunchAgent(Instance instance, string name, JobSpec spec)
     {
         var command = spec.Command;
         if (File.Exists(instance.Store.HostExecutable))
-            command = [instance.Store.HostExecutable, LaunchCommand.Name, "--", .. command];
+        {
+            // A collector can be newer than the installed host, which then has no launcher for it.
+            var launcher = HostBundle.CollectorLauncher(instance.Store.Host, instance.Name, name);
+            command = [File.Exists(launcher) ? launcher : instance.Store.HostExecutable, LaunchCommand.Name, "--", .. command];
+        }
         return Launchd.Plist(instance, new XElement("dict",
             new XElement("key", "Label"), new XElement("string", instance.CaptureAgentLabel(name)),
             new XElement("key", "ProgramArguments"), new XElement("array", command.Select(value => new XElement("string", value))),

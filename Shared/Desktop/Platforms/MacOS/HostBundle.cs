@@ -7,7 +7,6 @@ namespace Orisumi.Desktop;
 internal static class HostBundle
 {
     internal const string Name = "Orisumi.app";
-    internal const string AppExecutableName = "OrisumiApp";
     internal const string Authority = "Orisumi Development";
     internal const string ReleaseCertificateSha256 = "ABE1CF8B06D225BA737B8E1C84F8923A9705526964CF9B48AF1A47ED8CA552BE";
     internal sealed record Tools(string Codesign, CommandProcess Run)
@@ -18,8 +17,12 @@ internal static class HostBundle
     internal static string Executable(string release) =>
         Store.HostExecutableIn(release);
 
-    internal static string AppExecutable(string release) =>
-        Path.Combine(release, Name, "Contents", "MacOS", AppExecutableName);
+    // System Settings lists background items by file name, so each one is named after its instance and what it runs.
+    internal static string AppExecutable(string release, string instance) => Executable(release, instance, "menu bar");
+    internal static string CollectorLauncher(string release, string instance, string source) => Executable(release, instance, source);
+
+    private static string Executable(string release, string instance, string role) =>
+        Path.Combine(release, Name, "Contents", "MacOS", $"{Instance.AppNameFor(instance)} {role}");
 
     internal static async Task Verify(string release, string instance, CancellationToken token, Tools tools)
     {
@@ -37,11 +40,11 @@ internal static class HostBundle
         if (code != 0 || !metadata.Contains($"Identifier={identifier}") ||
             metadata.FirstOrDefault(line => line.StartsWith("Authority=", StringComparison.Ordinal)) != $"Authority={Authority}")
             throw new InvalidDataException($"{bundle}: expected identifier {identifier} and signing authority {Authority}");
-        var app = AppExecutable(release);
+        var app = AppExecutable(release, instance);
         if (!metadata.Any(line => line.StartsWith("Executable=", StringComparison.Ordinal) &&
-                line.EndsWith($"/Contents/MacOS/{AppExecutableName}", StringComparison.Ordinal)) ||
+                line.EndsWith($"/Contents/MacOS/{Path.GetFileName(app)}", StringComparison.Ordinal)) ||
             !File.Exists(app) || (File.GetUnixFileMode(app) & UnixFileMode.UserExecute) == 0)
-            throw new InvalidDataException($"{bundle}: expected main executable {AppExecutableName}");
+            throw new InvalidDataException($"{bundle}: expected main executable {Path.GetFileName(app)}");
     }
 
     internal static async Task VerifyCertificate(string release, string instance, string expected,

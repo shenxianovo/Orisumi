@@ -20,6 +20,8 @@ internal interface ICollectorJobs
     Task StopSources(string[] sources, CancellationToken token) =>
         Task.WhenAll(sources.Select(source => Set(source, null, token)));
     Task Restore(SavedJob previous, CancellationToken token);
+    // Registers a job again after the host it starts from was replaced.
+    Task MoveToHost(SavedJob job, CancellationToken token) => Restore(job, token);
 }
 
 internal static class CollectorJobs

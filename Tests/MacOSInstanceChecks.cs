@@ -57,7 +57,7 @@ async Task Install()
     var fields = PlistFields(gui);
     Check(fields["RunAtLoad"].Name == "true" && fields["KeepAlive"].Name == "dict" && fields["SuccessfulExit"].Name == "false" &&
         fields["AssociatedBundleIdentifiers"].Elements().Single().Value == instance.BundleIdentifier &&
-        fields["ProgramArguments"].Elements().Select(value => value.Value).SequenceEqual([HostBundle.AppExecutable(store.Host), "--menu-bar"]),
+        fields["ProgramArguments"].Elements().Select(value => value.Value).SequenceEqual([HostBundle.AppExecutable(store.Host, "dev"), "--menu-bar"]),
         "dev GUI agent uses its signed bundle, starts at login and comes back after a crash but not after Quit");
     await CaptureStartup.Start(instance, new MacCollectorJobs(instance, locations), output, default);
     Check(output.ToString().Contains($"Started {instance.CaptureAgentLabel("browser")}") &&
@@ -82,6 +82,8 @@ async Task Install()
     var newCollector = Package("another collector", instance, null, ("claude", 'f', "capture"));
     await Apply(newCollector);
     Check(LaunchEvents().SequenceEqual(["bootstrap dev.orisumi.dev.capture.claude"]), "a new collector starts while any collector is loaded");
+    Check(Launcher("browser") == "Orisumi Dev browser" && Launcher("claude") == "orisumi",
+        "each collector runs under its own name in System Settings, or under the CLI's when the installed host is older than the collector");
     ClearEvents();
     var newHost = Package("new host", instance, null, ("host", '1', "unused"));
     await Apply(newHost);
@@ -90,6 +92,7 @@ async Task Install()
             .SequenceEqual([.. Registered(instance.CaptureAgentLabel("browser")), .. Registered(instance.CaptureAgentLabel("claude"))]) &&
         PlistFields(Agent("browser"))["ProgramArguments"].Elements().Last().Value == "new-args" && !File.Exists(Agent("codex")),
         "host replacement registers the GUI and every running collector again, since launchd pins login-loaded jobs to the old signature");
+    Check(Launcher("claude") == "Orisumi Dev claude", "host replacement moves running collectors to the launchers of the new host");
 
     ClearEvents();
     await Apply(Package("host and collector", instance, null, ("host", '7', "unused"), ("claude", '8', "newer-args")));
@@ -180,6 +183,7 @@ async Task Install()
     Task Apply(string release) => InstallCommand.Run(instance, release, new MacCollectorJobs(instance, locations), new MacInstallation(instance, locations, FixtureTools(fixture)), output, default);
     string Agent(string name) => Launchd.CaptureAgentPlist(instance, locations, name);
     string[] LaunchEvents() => File.Exists(Path.Combine(fixture, "launch-events")) ? File.ReadAllLines(Path.Combine(fixture, "launch-events")) : [];
+    string Launcher(string name) => Path.GetFileName(PlistFields(Agent(name))["ProgramArguments"].Elements().First().Value);
     string[] Registered(string label) => ["bootout " + label, "bootstrap " + label];
     void ClearEvents() => File.Delete(Path.Combine(fixture, "launch-events"));
     void RehashHost()
@@ -222,12 +226,14 @@ async Task BuildBundle()
         await new MacHostBuilder(FixtureTools(fixture)).Complete(checkout, store.Host, instance.Name, "1.0", "dev+fixture", default);
         var hostFields = PlistFields(Path.Combine(store.Host, HostBundle.Name, "Contents", "Info.plist"));
         Check(hostFields["CFBundleIdentifier"].Value == instance.BundleIdentifier &&
-            hostFields["CFBundleExecutable"].Value == HostBundle.AppExecutableName &&
+            hostFields["CFBundleExecutable"].Value == "Orisumi Dev menu bar" &&
             hostFields["CFBundleIconFile"].Value == "AppIcon.icns" && hostFields["LSUIElement"].Name == "true" &&
             hostFields["CFBundleVersion"].Value == "dev+fixture" &&
-            hostFields["CFBundleName"].Value == "Orisumi Dev" && hostFields["CFBundleDisplayName"].Value == "Orisumi Dev" &&
+            hostFields["CFBundleName"].Value == "Orisumi Dev" && SystemName(Path.Combine(store.Host, HostBundle.Name)) == "Orisumi Dev.app" &&
+            Repository.CollectorProjects(checkout, Platforms.CurrentRid).All(item => ReleaseManifest.HashFile(HostBundle.CollectorLauncher(store.Host, "dev", item.Component)) ==
+                ReleaseManifest.HashFile(store.HostExecutable)) &&
             File.Exists(Path.Combine(store.Host, HostBundle.Name, "Contents", "Resources", "AppIcon.icns")) &&
-            File.Exists(Path.Combine(store.Host, HostBundle.Name, "Contents", "Resources", "Mascot.png")), "deploy builds the dev app name, badged icon, menu bar mascot");
+            File.Exists(Path.Combine(store.Host, HostBundle.Name, "Contents", "Resources", "Mascot.png")), "deploy builds the dev app name, badged icon, menu bar mascot and a launcher for each collector");
     }
     finally { Environment.SetEnvironmentVariable("PATH", path); }
 }
@@ -247,12 +253,16 @@ string Package(string directory, Instance instance, string? release, params (str
         if (name == "host")
         {
             File.Copy("/usr/bin/true", executable);
-            File.Copy("/usr/bin/true", HostBundle.AppExecutable(component));
+            File.Copy("/usr/bin/true", HostBundle.AppExecutable(component, instance.Name));
+            // The first host predates the claude collector.
+            foreach (var source in id == 'a' ? ["browser", "codex"] : new[] { "browser", "claude", "codex" })
+                File.Copy("/usr/bin/true", HostBundle.CollectorLauncher(component, instance.Name, source));
             var resources = Directory.CreateDirectory(Path.Combine(component, HostBundle.Name, "Contents", "Resources"));
             File.WriteAllText(Path.Combine(resources.FullName, "describe.json"), description);
             File.WriteAllText(Path.Combine(component, HostBundle.Name, "Contents", "Info.plist"), $$"""
                 <plist version="1.0"><dict>
                 <key>CFBundleIdentifier</key><string>{{instance.BundleIdentifier}}</string>
+                <key>CFBundleExecutable</key><string>{{Path.GetFileName(HostBundle.AppExecutable(component, instance.Name))}}</string>
                 </dict></plist>
                 """);
         }
@@ -308,7 +318,8 @@ string Prepare(string name)
           --display)
             case "$2" in
               --verbose=4) identifier=$(/usr/bin/plutil -extract CFBundleIdentifier raw "$3/Contents/Info.plist")
-                           printf 'Executable=%s/Contents/MacOS/OrisumiApp\nIdentifier=%s\nAuthority=Orisumi Development\n' "$3" "$identifier" >&2 ;;
+                           executable=$(/usr/bin/plutil -extract CFBundleExecutable raw "$3/Contents/Info.plist")
+                           printf 'Executable=%s/Contents/MacOS/%s\nIdentifier=%s\nAuthority=Orisumi Development\n' "$3" "$executable" "$identifier" >&2 ;;
               --extract-certificates=*) /bin/cp "$(/usr/bin/dirname "$0")/certificate.der" "${2#*=}0" ;;
               *) exit 2 ;;
             esac ;;
@@ -335,6 +346,10 @@ static SystemLocations Locations(string root) => new(Path.Combine(root, "agents"
 
 static Dictionary<string, XElement> PlistFields(string path) => XDocument.Load(path).Descendants("key")
     .ToDictionary(key => key.Value, key => key.ElementsAfterSelf().First());
+
+// The name Finder and System Settings show for a bundle.
+string SystemName(string path) => Repository.Query("/usr/bin/osascript", checkout, default,
+    ["-l", "JavaScript", "-e", "ObjC.unwrap($.NSFileManager.defaultManager.displayNameAtPath(" + JsonSerializer.Serialize(path) + "))"]).Result.Trim();
 
 static string Quote(string value) => "'" + value.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
 
