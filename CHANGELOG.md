@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [6.4.0] - 2026-12-20
+
 - `orisumi update` 改由下载的新版本执行安装。以前由旧版本执行，安装问题的修复要晚一个版本才生效。Windows 上从 6.3.1 或更早版本升级时仍是旧行为。
 - macOS 上从 6.3.1 或更早版本升级，要直接运行新包里的程序，因为旧版 `orisumi update` 不认识改名后的菜单栏程序，会报 `expected main executable OrisumiApp`，不改动已装的版本。在放安装包和清单的目录里运行：`mkdir pkg && tar -xf orisumi-<版本>-osx-arm64.tar.gz -C pkg && pkg/host/Orisumi.app/Contents/MacOS/orisumi update <版本> --from .`
 - 修复 macOS 上采集器启动后被系统拦下或立即退出，`update`、`install` 和 `capture start` 仍报告成功的问题。更新时会换回旧版本；更新前就没在运行的采集器不会挡住更新。
