@@ -1,34 +1,16 @@
-// Shapes of `orisumi overview --from --to` lines; see Docs/content/docs/query/overview.mdx.
-export type IdleWhile = { audio_playing: number; agent_running: number; in_vr: number }
+// Dates, names and numbers as every page writes them.
 
-export type OverviewRow = {
-  date: string
-  device: string
-  device_name: string | null
-  desktop?: {
-    observed_ms: number
-    active_ms: number
-    remote_ms: number
-    unknown_ms: number
-    idle_ms: number
-    idle_while: IdleWhile
-    key_presses: number
-    mouse_presses: number
-    app_switches: number
-    apps: { app: string | null; app_id: string | null; active_ms: number }[]
-  }
-  browser?: { visits: number; downloads: number; bookmarks_added: number; bookmarks_used: number }
-  agents?: Record<string, { sessions: number; prompts: number }>
-  vrchat?: { launches: number; game_ms: number; rooms: number; room_ms: number; worlds: number; players: number }
+// A day runs from six to six, so a late evening and the sleep after it stay together.
+export const dayHour = 6
+export const startOfDay = (date: string) => new Date(`${date}T0${dayHour}:00`).getTime()
+export function dayOf(ms: number) {
+  const d = new Date(ms)
+  d.setHours(d.getHours() - dayHour) // by the clock, not by elapsed time: the two differ when clocks change
+  return localDate(d)
 }
+export const thisDay = () => dayOf(Date.now())
 
-// Without input capture nobody can tell whether the person was there or typing: the zeros are unknown, not zero.
-// Seconds before the first reading after a start do not make a day unknown.
-type Desktop = NonNullable<OverviewRow["desktop"]>
-export const told = (d: Desktop) => d.active_ms + d.remote_ms + d.idle_ms > 0 || d.unknown_ms < 60_000
-export const typed = (d: Desktop) => d.key_presses + d.mouse_presses > 0 || told(d)
-
-export type Device = { key: string; name: string; short: string; thisHost: boolean }
+export type Device = { key: string; name: string; short: string }
 
 // `overview` without a range: per device, source and table, the earliest and latest value of each time field.
 export type Inventory = {
@@ -62,120 +44,35 @@ function months(device: Inventory["devices"][number]) {
   return a.y === year ? span : `${a.y.slice(2)}年${span}`
 }
 
-export function devicesOf(inventory: Inventory): Device[] {
-  const list = inventory.devices.map((d) => ({ key: d.device, name: d.device_name ?? d.device, thisHost: d.this_host }))
-  const short = shortNames(list.map((d) => d.name))
-  return list
-    .map((d, i) => ({ ...d, short: short.filter((n) => n === short[i]).length > 1 ? `${short[i]} ${months(inventory.devices[i])}` : short[i] }))
-    .sort((a, b) => Number(b.thisHost) - Number(a.thisHost) || a.short.localeCompare(b.short))
+export function devicesOf(inventory: Inventory): Map<string, Device> {
+  const short = shortNames(inventory.devices.map((d) => d.device_name ?? d.device))
+  return new Map(inventory.devices.map((d, i) => [d.device, {
+    key: d.device, name: d.device_name ?? d.device,
+    short: short.filter((n) => n === short[i]).length > 1 ? `${short[i]} ${months(d)}` : short[i],
+  }]))
 }
 
-export type Metric = "active" | "keys" | "prompts" | "visits" | "saved" | "vrchat"
+// Posts and videos carry other people's dates; on the sites only these tables hold the person's own.
+const own: Record<string, string[]> = { x: [], sync: [], bilibili: ["history_item", "engagement", "folder_item"] }
 
-type MetricSpec = {
-  label: string
-  unit: "ms" | "count"
-  // The number for one device-day, or undefined when this device did not observe it that day.
-  value: (row: OverviewRow) => number | undefined
-  // The device recorded this metric's day, but cannot tell the number (no input capture).
-  unsure?: (row: OverviewRow) => boolean
-  // Desktop numbers exist only where a desktop collector ran (per day). History-backed sources are complete
-  // from the first record of these tables, read from the inventory.
-  since?: { source: (s: string) => boolean; kinds: string[] }
+export function yearsOf(inventory: Inventory) {
+  const first = inventory.devices.flatMap((d) => d.sources.flatMap((s) => s.kinds.filter((k) => own[s.source]?.includes(k.kind) ?? true)
+    .flatMap((k) => k.times.map((t) => t.min.slice(0, 4))))).filter((y) => y >= "2000").sort()[0]
+  const last = Number(thisDay().slice(0, 4))
+  return Array.from({ length: last - Number(first ?? last) + 1 }, (_, i) => String(last - i))
 }
 
-const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
-const agentSources = (s: string) => s === "claude" || s === "codex" || s === "antigravity"
+// Names differ between systems only by ".exe" and case.
+export const appName = (app: string | null | undefined, id: string | null | undefined) => (app ?? id ?? "?").replace(/\.exe$/i, "")
 
-export const metrics: Record<Metric, MetricSpec> = {
-  active: { label: "活跃时长", unit: "ms", value: (r) => (r.desktop && told(r.desktop) ? r.desktop.active_ms : undefined), unsure: (r) => !!r.desktop && !told(r.desktop) },
-  keys: { label: "按键", unit: "count", value: (r) => (r.desktop && typed(r.desktop) ? r.desktop.key_presses : undefined), unsure: (r) => !!r.desktop && !typed(r.desktop) },
-  prompts: {
-    label: "对助手说",
-    unit: "count",
-    value: (r) => (r.agents ? sum(Object.values(r.agents).map((a) => a.prompts)) : 0),
-    since: { source: agentSources, kinds: ["event", "item", "step"] },
-  },
-  visits: { label: "网页访问", unit: "count", value: (r) => r.browser?.visits ?? 0, since: { source: (s) => s === "browser", kinds: ["visit"] } },
-  saved: {
-    label: "下载和书签",
-    unit: "count",
-    value: (r) => (r.browser ? r.browser.downloads + r.browser.bookmarks_added : 0),
-    since: { source: (s) => s === "browser", kinds: ["download", "bookmark"] },
-  },
-  vrchat: { label: "VRChat", unit: "ms", value: (r) => r.vrchat?.game_ms ?? 0, since: { source: (s) => s === "vrchat", kinds: ["launch"] } },
-}
+const agents: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" }
+export const agent = (key: string) => agents[key] ?? key
 
-// The first local date any selected device has a business time in the metric's tables.
-export function startOf(inventory: Inventory, metric: Metric, devices: Set<string>): string | undefined {
-  const since = metrics[metric].since
-  if (!since) return undefined
-  const dates = inventory.devices.filter((d) => devices.has(d.device)).flatMap((d) =>
-    d.sources.filter((s) => since.source(s.source)).flatMap((s) =>
-      s.kinds.filter((k) => since.kinds.includes(k.kind)).flatMap((k) =>
-        k.times.filter((t) => t.field !== "at" || k.times.length === 1).map((t) => t.min.slice(0, 10)))))
-  return dates.filter((d) => d >= "2000").sort()[0]
-}
+const clocks = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+export const clock = (ms: number) => clocks.format(ms)
 
-// unobserved: nothing recorded this metric yet (or the desktop collector did not run);
-// clue: unobserved, but the day has other records; unsure: recorded, but the number cannot be told;
-// zero / value: observed.
-export type Cell = { date: string; state: "unobserved" | "clue" | "unsure" | "observed"; value: number }
-
-export function cells(rows: OverviewRow[], metric: Metric, devices: Set<string>, dates: string[], start: string | undefined): Map<string, Cell> {
-  const spec = metrics[metric]
-  const byDate = new Map<string, OverviewRow[]>()
-  for (const row of rows) {
-    if (!devices.has(row.device)) continue
-    const list = byDate.get(row.date)
-    if (list) list.push(row)
-    else byDate.set(row.date, [row])
-  }
-  const result = new Map<string, Cell>()
-  for (const date of dates) {
-    const list = byDate.get(date) ?? []
-    const values = list.map(spec.value).filter((v): v is number => v !== undefined)
-    const observed = spec.since ? start !== undefined && date >= start : values.length > 0
-    result.set(date, observed
-      ? { date, state: "observed", value: sum(values) }
-      : { date, state: spec.unsure && list.some(spec.unsure) ? "unsure" : list.length > 0 ? "clue" : "unobserved", value: 0 })
-  }
-  return result
-}
-
-export type Source = "desktop" | "visits" | "saved" | "agents" | "vrchat"
-
-export const sources: { key: Source; label: string; metric: Metric; has: (r: OverviewRow) => boolean }[] = [
-  { key: "desktop", label: "桌面", metric: "active", has: (r) => !!r.desktop },
-  { key: "visits", label: "网页访问", metric: "visits", has: (r) => (r.browser?.visits ?? 0) > 0 },
-  { key: "saved", label: "下载书签", metric: "saved", has: (r) => !!r.browser && r.browser.downloads + r.browser.bookmarks_added > 0 },
-  { key: "agents", label: "助手", metric: "prompts", has: (r) => !!r.agents },
-  { key: "vrchat", label: "VRChat", metric: "vrchat", has: (r) => !!r.vrchat },
-]
-
-// What a day held, for a cell whose metric was not collected yet.
-export function held(rows: OverviewRow[], date: string, devices: Set<string>) {
-  const list = rows.filter((r) => r.date === date && devices.has(r.device))
-  const parts: string[] = []
-  const total = (f: (r: OverviewRow) => number) => sum(list.map(f))
-  const desktops = list.flatMap((r) => r.desktop ?? [])
-  if (desktops.some(told)) parts.push(`活跃 ${duration(sum(desktops.map((d) => d.active_ms)))}`)
-  else if (desktops.length) parts.push(`桌面 ${duration(sum(desktops.map((d) => d.unknown_ms)))}，无法判断是否活跃`)
-  if (total((r) => r.browser?.visits ?? 0)) parts.push(`网页访问 ${total((r) => r.browser?.visits ?? 0)} 次`)
-  if (total((r) => r.browser?.downloads ?? 0)) parts.push(`下载 ${total((r) => r.browser?.downloads ?? 0)}`)
-  if (total((r) => r.browser?.bookmarks_added ?? 0)) parts.push(`新增书签 ${total((r) => r.browser?.bookmarks_added ?? 0)}`)
-  if (total(promptsOf)) parts.push(`对助手说 ${total(promptsOf)} 句`)
-  if (list.some((r) => r.vrchat)) parts.push(`VRChat ${duration(total((r) => r.vrchat?.game_ms ?? 0))}`)
-  return parts.join("，")
-}
-
-export function promptsOf(r: OverviewRow) {
-  return r.agents ? sum(Object.values(r.agents).map((a) => a.prompts)) : 0
-}
-
-export function formatValue(value: number, unit: "ms" | "count") {
-  return unit === "count" ? value.toLocaleString("zh-CN") : duration(value)
-}
+// The clock a five-minute bin stands for on an ordinary day.
+export const atBin = (bin: number) => `${String(Math.floor(bin / 12 + dayHour) % 24).padStart(2, "0")}:${String(Math.floor(bin % 12) * 5).padStart(2, "0")}`
 
 // One duration format for the whole page: "5 小时 6 分", "54 分", "<1 分".
 export function duration(ms: number) {
@@ -186,11 +83,10 @@ export function duration(ms: number) {
   return `${Math.floor(minutes / 60)} 小时${m ? ` ${m} 分` : ""}`
 }
 
-const assistantNames: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" }
-export const assistant = (key: string) => assistantNames[key] ?? key
-
-export function hours(ms: number) {
-  return `${(ms / 3_600_000).toFixed(1)} 小时`
+// For columns of durations, where they are compared: "3:11".
+export function span(ms: number) {
+  const minutes = Math.round(ms / 60_000)
+  return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`
 }
 
 // Local calendar dates as YYYY-MM-DD without time zone arithmetic.
@@ -206,18 +102,12 @@ export function dateRange(from: string, to: string) {
   return out
 }
 
-export function weekday(date: string) {
-  return (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7 // Monday = 0
-}
+export const monthDay = (date: string) => `${Number(date.slice(5, 7))}/${Number(date.slice(8))}`
+export const weekday = (date: string) => (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7 // Monday = 0
+export const weekdayName = (date: string) => `周${"一二三四五六日"[weekday(date)]}`
 
-export function weekdayName(date: string) {
-  return `周${"一二三四五六日"[weekday(date)]}`
-}
-
-export function today() {
-  const now = new Date()
-  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
-}
+const localDate = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
+export const today = () => localDate(new Date())
 
 // A real calendar date: Date.parse rolls "2026-02-30" over to March 2.
 export function isDate(value: string) {

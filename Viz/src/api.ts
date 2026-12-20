@@ -13,3 +13,19 @@ const exact = (_: string, value: unknown, context?: { source?: string }) =>
   typeof value === "number" && !Number.isSafeInteger(value) && /^-?\d+$/.test(context?.source ?? "") ? context!.source : value
 
 export const lines = <T>(text: string) => text.split("\n").filter(Boolean).map((l) => JSON.parse(l, exact) as T)
+
+// Hands over JSON Lines as they arrive: a year of them is over 300 MB, so the caller keeps only what it needs.
+export async function each<T>(url: string, take: (line: T) => void, signal?: AbortSignal) {
+  const res = await fetch(url, { signal })
+  if (!res.ok) throw new Error((await res.json()).error)
+  const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
+  let rest = ""
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    const parts = (rest + value).split("\n")
+    rest = parts.pop()!
+    for (const part of parts) if (part) take(JSON.parse(part))
+  }
+  if (rest) take(JSON.parse(rest))
+}

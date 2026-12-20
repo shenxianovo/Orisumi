@@ -45,8 +45,8 @@ export function RawPage() {
   }
 
   return (
-    <main className="mx-auto max-w-7xl space-y-5 p-6 text-ink">
-      <Header current="raw" onRefresh={refresh}>{tables.isFetching && "读取中…"}</Header>
+    <main className="mx-auto max-w-[80rem] space-y-5 px-8 pb-10 text-ink">
+      <Header onRefresh={refresh}>{tables.isFetching && "读取中…"}</Header>
       {tables.error && <p className="rounded bg-red-50 p-3 text-sm text-red-700">读取失败：{tables.error.message}</p>}
       {tables.data && !search.table && (
         <>
@@ -62,7 +62,7 @@ export function RawPage() {
 }
 
 function DayNote({ day, onClear }: { day: string; onClear: () => void }) {
-  return <p className="text-sm text-stone-700">已筛选日期：{day}（打开任意表仅显示当天数据）。<button type="button" onClick={onClear} className="ml-2 text-sky-800 hover:underline">清除日期</button></p>
+  return <p className="text-sm text-stone-700">已筛选日期：{day} 0–24 点（打开任意表仅显示当天数据）。<button type="button" onClick={onClear} className="ml-2 text-sky-800 hover:underline">清除日期</button></p>
 }
 
 function TablePage({ table, search, go }: { table: Table; search: RawView; go: (change: Partial<RawView>) => void }) {
@@ -100,7 +100,7 @@ function TablePage({ table, search, go }: { table: Table; search: RawView; go: (
           {table.key_meaning && <> · key：<span className="font-mono text-xs">{table.key_meaning}</span></>}
           {" · "}
           {filled.length ? `${count(rowsOf(scoped.parts))} 行` : "暂无数据"}
-          {table.shape !== "shared" && (table.has_reader ? " · 概览已使用" : " · 概览未直接读取")}
+          {table.shape !== "shared" && (table.has_reader ? " · 有读取器" : " · 无读取器")}
         </p>
       </div>
       {view !== "object" ? (
@@ -161,7 +161,7 @@ function Filters({ where, day, table, onChange, children }: {
   const remove = (label: string, onClick: () => void) => <button type="button" aria-label={`移除筛选 ${label}`} onClick={onClick} className="ml-1.5 px-1 text-stone-400 hover:text-white">×</button>
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
-      {day && <span className={chip}>{timeOf(table)}：{day}{remove(day, () => onChange({ day: undefined }))}</span>}
+      {day && <span className={chip}>{timeOf(table)}：{day} 0–24 点{remove(day, () => onChange({ day: undefined }))}</span>}
       {where.map((w) => (
         <span key={w} className={chip}><span className="inline-block max-w-96 truncate align-bottom" title={readable(w)}>{readable(w)}</span>
           {remove(readable(w), () => onChange({ where: where.filter((o) => o !== w) }))}</span>
