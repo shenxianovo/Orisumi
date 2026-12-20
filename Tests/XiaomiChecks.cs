@@ -96,6 +96,37 @@ try
         events.Count(e => e.At == 1797523440000) == 2 &&
         events.Any(e => e.Data["value"]!["bpm"]!.GetValue<int>() == 87) && events.All(e => !e.Summary.Contains("88")),
         "events use source time, latest revision per SID and ref");
+    // A 09:15 sample arrives after the 10:27 poll. Asking Xiaomi from 08:27 skips the entire 08:00 block.
+    var block = start + 8 * 3600;
+    var late = block + 75 * 60;
+    var poll = block + 2 * 3600 + 27 * 60;
+    var row = JsonSerializer.SerializeToElement(new { time = late, value = new { time = late } });
+    using (var writer = Open())
+    foreach (var metric in new[] { "heart_rate", "spo2", "stress", "steps", "calories", "intensity" })
+    {
+        Task<bool> Read(long now) => XiaomiCollector.Pull(writer, account, metric, start, now,
+            (_, first, last, _) => Task.FromResult(new Batch(first <= block && last > poll ? [row] : [])), default);
+        Check(await Read(poll) && await Read(poll + 180) && await Read(poll + 360), "poll " + metric);
+        Check(SegmentRows.Read(stream.Paths, "SELECT metric FROM sample WHERE sampled_at=$from", late * 1000)
+            .Count(r => r.GetString(0) == metric) == 1, "recover late two-hour block once: " + metric);
+    }
+    // A week later, 09:15 is still in range but the 08:00 revision slot has already been reused.
+    var through = block + 7 * 86400 + 3600;
+    using (var writer = Open())
+    {
+        Task<bool> Reconcile(long now) => XiaomiCollector.Pull(writer, account, "hrv", start, now,
+            (_, first, last, _) =>
+            {
+                Check(first % 7200 == 0 && last - first < 86400, "aligned fitness pages of at most a day");
+                var times = new[] { block, through }.Where(t => first <= t && t <= last).ToList();
+                if (now > through && first <= block && block <= last) times.Add(late);
+                return Task.FromResult(new Batch(times.Select(t => JsonSerializer.SerializeToElement(new { time = t, value = new { time = t } })).ToList()));
+            }, default);
+        Check(await Reconcile(through) && await Reconcile(through + 21600), "reconcile fitness");
+    }
+    Check(SegmentRows.Read(stream.Paths, "SELECT sampled_at FROM sample WHERE metric='hrv' ORDER BY sampled_at")
+        .Select(r => r.GetInt64(0)).SequenceEqual([block * 1000, late * 1000, through * 1000]),
+        "recover inside the boundary block without replaying the expired hour");
     var sport = Json("""{"key":"running","time":1797523440,"value":{"duration":123}}""");
     var prior = Json("""{"key":"walking","time":1796915040,"value":{"duration":456}}""");
     var calls = new List<(long First, long Last)>();

@@ -14,6 +14,7 @@ internal static class XiaomiCollector
 {
     internal static readonly Collector Collector = new("xiaomi", typeof(XiaomiCollector).Assembly);
     private const long Day = 86400;
+    private const long FitnessBlock = 2 * 3600;
     internal static DateTimeOffset Midnight(DateTimeOffset now) =>
         new(now.ToOffset(TimeSpan.FromHours(8)).Date, TimeSpan.FromHours(8));
 
@@ -69,17 +70,19 @@ internal static class XiaomiCollector
         if (now < from || now < cursor.Through) return false;
         // Advance a contiguous range. Extending "from" into the past fills only the missing prefix.
         var reconcile = now - cursor.Reconciled >= 21600;
-        var start = Math.Max(Math.Max(from, cursor.From), cursor.Through + 1 - (reconcile ? 7 * Day : 7200));
+        var start = Math.Max(Math.Max(from, cursor.From), cursor.Through + 1 - (reconcile ? 7 * Day : FitnessBlock));
         try
         {
             while (start <= now)
             {
-                var end = Math.Min(now, start + Day - 1);
-                await Read(start, end, cursor with
+                // Fitness selects by block start: 08:00:01 already excludes the whole 08:00–09:59 block.
+                var first = metric == "sport" ? start : start - start % FitnessBlock;
+                var end = Math.Min(now, first + Day - 1);
+                await Read(first, end, cursor with
                 {
                     Through = Math.Max(cursor.Through, end),
                     Reconciled = end == now && reconcile ? now : cursor.Reconciled
-                });
+                }, keepFrom: reconcile && first < start ? start : 0);
                 start = end + 1;
             }
             while (from < cursor.From)
@@ -111,12 +114,13 @@ internal static class XiaomiCollector
         }
         return false;
 
-        async Task Read(long first, long last, Cursor next)
+        async Task Read(long first, long last, Cursor next, long keepFrom = 0)
         {
             var batch = await fetch(metric, first, last, stop);
             stop.ThrowIfCancellationRequested();
             var observed = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var samples = batch.Rows.Select(row => Sample.Parse(row, metric)).ToArray();
+            // The extra prefix of a seven-day read can fall outside the revision cache.
+            var samples = batch.Rows.Select(row => Sample.Parse(row, metric)).Where(s => s.Time >= keepFrom).ToArray();
             writer.Run(r =>
             {
                 var probe = new DriftProbe(r, metric, metric, observed);
