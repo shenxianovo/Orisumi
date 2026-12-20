@@ -15,6 +15,8 @@ internal interface ICollectorJobs
     Task<IReadOnlyDictionary<string, SavedJob>> Status(IEnumerable<string> sources, CancellationToken token) => Inspect(sources, token);
     Task<string> Set(string source, JobSpec? desired, CancellationToken token);
     Task<string> StartStopped(string source, JobSpec spec, CancellationToken token) => Set(source, spec, token);
+    // Fails unless every job started by Set or Restore keeps running. Windows already waits for that in both.
+    Task WaitUntilRunning(IEnumerable<string> sources, CancellationToken token) => Task.CompletedTask;
     Task StopSources(string[] sources, CancellationToken token) =>
         Task.WhenAll(sources.Select(source => Set(source, null, token)));
     Task Restore(SavedJob previous, CancellationToken token);

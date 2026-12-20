@@ -74,6 +74,26 @@ internal static class Launchd
         if (result.Code != 0) throw Error("bootstrap", $"{domain} {plist}", result.Error);
     }
 
+    // launchctl succeeds once the start is requested, and a program that macOS refuses to run still shows as running
+    // for a moment, so the first process has to stay up.
+    internal static async Task WaitUntilRunning(SystemLocations locations, string label, CancellationToken token)
+    {
+        var service = Service(label);
+        var elapsed = Stopwatch.StartNew();
+        var running = new Stopwatch();
+        while (true)
+        {
+            var details = await Print(locations, service, token) ?? "";
+            var exit = LastExit(details);
+            if (exit is not null || elapsed.Elapsed >= TimeSpan.FromSeconds(30))
+                throw new IOException($"{service} 未能启动：{exit ?? "等待超时"}");
+            if (Field(details, "state") != "running") running.Reset();
+            else if (running.Elapsed >= TimeSpan.FromSeconds(1)) return;
+            else running.Start();
+            await Task.Delay(100, token);
+        }
+    }
+
     internal static async Task<string?> Print(SystemLocations locations, string service, CancellationToken token)
     {
         var result = await Run(locations, token, "print", service);

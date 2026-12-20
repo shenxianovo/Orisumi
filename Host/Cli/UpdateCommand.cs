@@ -17,13 +17,13 @@ internal static class UpdateCommand
         {
             var instance = result.GetValue(store) is { } root ? Instance.Open(root) :
                 Instance.Find(baseDirectory ?? AppContext.BaseDirectory) ?? Instance.Create(productionRoot ?? Instance.ProductionRoot(), "prod");
-            return Run(instance, result.GetValue(version), result.GetValue(from), desktop.Jobs(instance), desktop.Installation(instance), output, token);
+            return Run(instance, result.GetValue(version), result.GetValue(from), desktop.Installation(instance), output, token);
         });
         return command;
     }
 
-    internal static async Task Run(Instance instance, string? requested, string? from, ICollectorJobs jobs,
-        IDesktopInstallation platform, TextWriter output, CancellationToken token)
+    internal static async Task Run(Instance instance, string? requested, string? from, IDesktopInstallation platform,
+        TextWriter output, CancellationToken token)
     {
         if (instance.Name != "prod") throw new ArgumentException("update 只用于 prod 实例。请用 orisumi-dev deploy 更新开发实例。");
         var store = instance.Store;
@@ -61,17 +61,31 @@ internal static class UpdateCommand
                 throw new InvalidDataException("安装包中的清单与发布清单不符。");
             await platform.VerifyHost(ReleaseManifest.ComponentDirectory(extracted, "host"), requireReleaseCertificate: true, token);
 
-            using var guard = Store.WaitLock(store.AppLock);
-            var installed = ReleaseManifest.ReadInstalled(store);
-            if (IsCurrent(release, installed)) return;
-            // A first install has no earlier version to go back to.
-            var previous = installed?.Version;
-            if (previous is not null)
+            string? previous;
+            using (Store.WaitLock(store.AppLock))
             {
-                ReleaseVersion.Require(previous);
-                Backup(store, previous, platform, token);
+                var installed = ReleaseManifest.ReadInstalled(store);
+                if (IsCurrent(release, installed)) return;
+                // A first install has no earlier version to go back to.
+                previous = installed?.Version;
+                if (previous is not null)
+                {
+                    ReleaseVersion.Require(previous);
+                    Backup(store, previous, platform, token);
+                }
             }
-            await InstallCommand.RunLocked(instance, extracted, jobs, platform, output, token);
+
+            // Each release installs itself, so a fix to the installer already applies to the release that brings it.
+            // It writes to this console itself: passing its UTF-8 output through would garble it on a Windows code page.
+            // Ctrl-C reaches it directly; canceling here would kill it while it rolls back.
+            token.ThrowIfCancellationRequested();
+            var host = platform.HostExecutable(ReleaseManifest.ComponentDirectory(extracted, "host"));
+            var code = await platform.RunHost(host, ["--store", store.Root, "install", extracted], null, CancellationToken.None);
+            if (code != 0)
+            {
+                token.ThrowIfCancellationRequested();
+                throw new IOException($"安装 {version} 失败，退出码 {code}。");
+            }
             output.WriteLine(previous is null ? $"Installed {version}." : $"Updated {previous} -> {version}.");
         }
         catch (HttpRequestException error)

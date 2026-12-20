@@ -18,11 +18,13 @@ internal static class CaptureStartup
 
         try
         {
-            foreach (var program in programs.Where(p => store.CollectorEnabled(p.Description.Name)))
+            var enabled = programs.Where(program => store.CollectorEnabled(program.Description.Name)).ToArray();
+            foreach (var program in enabled)
             {
                 var registration = await jobs.StartStopped(program.Description.Name, program.Job(store), token);
                 output.WriteLine($"Started {registration}");
             }
+            await jobs.WaitUntilRunning(enabled.Select(program => program.Description.Name), token);
         }
         catch
         {

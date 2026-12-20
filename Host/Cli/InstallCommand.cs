@@ -11,12 +11,6 @@ internal static class InstallCommand
         TextWriter output, CancellationToken token)
     {
         using var guard = Store.WaitLock(instance.Store.AppLock);
-        await RunLocked(instance, directory, jobs, platform, output, token);
-    }
-
-    internal static async Task RunLocked(Instance instance, string directory, ICollectorJobs jobs, IDesktopInstallation platform,
-        TextWriter output, CancellationToken token)
-    {
         var store = instance.Store;
         var source = DirectoryPaths.Resolve(directory);
         var app = DirectoryPaths.Resolve(store.App);
@@ -80,6 +74,7 @@ internal static class InstallCommand
             var captureEnabled = previousJobs?.Values.Any(job => job.Supervised) == true;
             var payloads = new Stack<Action>();
             var registrations = new Stack<(string Name, Func<CancellationToken, Task> Restore)>();
+            var started = new List<string>();
             try
             {
                 foreach (var (_, staged, destination) in changes)
@@ -98,6 +93,7 @@ internal static class InstallCommand
                         {
                             registrations.Push((job.Source, ct => jobs.Restore(job, ct)));
                             await jobs.Restore(job, token);
+                            MustRun(job);
                         }
                     }
                     else
@@ -117,8 +113,10 @@ internal static class InstallCommand
                         var program = new CollectorProgram(Path.Combine(destination, ProgramDescription.ExecutableName(name, Platforms.CurrentRid)),
                             false, descriptions[name]);
                         await jobs.Set(name, program.Job(store), token);
+                        MustRun(previous);
                     }
                 }
+                await jobs.WaitUntilRunning(started, token);
                 AtomicFile.Replace(manifest, store.Manifest);
             }
             catch
@@ -133,6 +131,12 @@ internal static class InstallCommand
                     }
                 }
                 throw;
+            }
+
+            // A collector that was already failing must not block the update that may fix it.
+            void MustRun(SavedJob previous)
+            {
+                if (!previous.Supervised || previous.State == "running") started.Add(previous.Source);
             }
 
             if (components.ContainsKey("host")) platform.LinkCommand();

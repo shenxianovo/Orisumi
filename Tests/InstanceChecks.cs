@@ -667,7 +667,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         File.ReadAllText(Path.Combine(published, "notes")) == "- 首个受控正式发布。",
         "detached HEAD publishes prod with only the selected changelog notes");
     var prod = Instance.Create(Under("offline prod"), "prod");
-    await UpdateCommand.Run(prod, "6.0.0", local, new MemoryJobs(), new FixtureInstallation(), TextWriter.Null, default);
+    await UpdateCommand.Run(prod, "6.0.0", local, new FixtureInstallation(new MemoryJobs()), TextWriter.Null, default);
     Check(ReleaseManifest.Read(prod.Store.Manifest).Version == "6.0.0", "the retained release installs offline");
 
     builds = Builds();
@@ -867,7 +867,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
 async Task Update()
 {
     var jobs = new MemoryJobs();
-    var platform = new FixtureInstallation();
+    var platform = new FixtureInstallation(jobs);
     var prod = Instance.Create(Under("update prod"), "prod");
     var dev = Instance.Create(Under("update dev"), "dev");
     var store = prod.Store;
@@ -892,7 +892,7 @@ async Task Update()
     await Assets("5.10.0", 'd', 'c');
     await FirstUpdate();
     using var output = new StringWriter();
-    await ExpectAsync<ArgumentException>(() => UpdateCommand.Run(dev, null, assets, jobs, platform, output, default), "prod");
+    await ExpectAsync<ArgumentException>(() => UpdateCommand.Run(dev, null, assets, platform, output, default), "prod");
     var archive = Asset("5.0.1", "tar.gz");
     File.Move(archive, archive + ".original");
     File.WriteAllText(archive, "tampered");
@@ -907,6 +907,8 @@ async Task Update()
     Check(prodStatus.RootElement.GetProperty("version").GetString() == "5.0.1", "status reports the installed release version");
     Check(output.ToString().Contains("Installed 5.0.1.") && ReleaseManifest.ReadInstalled(store)?.InstalledAtUtcMs is > 0 &&
         !Directory.Exists(store.Backups), "a first install has no earlier version to back up");
+    Check(platform.Installers is [var installer] && !DirectoryPaths.Contains(DirectoryPaths.Resolve(store.App), installer),
+        "the downloaded host installs its own release");
     await CaptureStartup.Start(prod, jobs, output, default);
     jobs.Changes.Clear();
 
@@ -926,6 +928,13 @@ async Task Update()
         "updating a collector snapshots current observations, including WAL contents, and restarts only the changed collector");
     Check(Snapshot("5.0.1", "claude", secondId) == "first", "backup includes the second source");
     Check(Directory.GetDirectories(store.Backups).Length == 1, "the backup is retained");
+
+    platform.InstallCode = 1;
+    var installed = File.ReadAllText(store.Manifest);
+    output.GetStringBuilder().Clear();
+    await ExpectAsync<IOException>(() => Apply("5.10.0"), "5.10.0");
+    Check(File.ReadAllText(store.Manifest) == installed && !output.ToString().Contains("Updated"), "a failed installer fails the update");
+    platform.InstallCode = 0;
 
     Sql(writer, "INSERT INTO _progress VALUES ('third','123')");
     await Apply(null);
@@ -948,7 +957,7 @@ async Task Update()
         "export only reads observations, excluding all backup databases");
     Console.WriteLine("PASS: local updates, up-to-date shortcut, hash refusals, backups, pruning, downgrade and export");
 
-    Task Apply(string? version) => UpdateCommand.Run(prod, version, assets, jobs, platform, output, default);
+    Task Apply(string? version) => UpdateCommand.Run(prod, version, assets, platform, output, default);
     string Asset(string version, string extension) => Path.Combine(assets, $"orisumi-{version}-{Platforms.CurrentRid}.{extension}");
 
     async Task Assets(string version, char hostId, char collectorId)
@@ -966,7 +975,7 @@ async Task Update()
     {
         var root = Under("first production install");
         using var log = new StringWriter();
-        var desktop = new DesktopServices(_ => new MemoryJobs(), _ => new FixtureInstallation());
+        var desktop = new DesktopServices(_ => new MemoryJobs(), _ => new FixtureInstallation(new MemoryJobs(), log));
         var extractedHost = Path.GetDirectoryName(Store.HostExecutableIn(Under("update-release-5.0.1/host")))!;
         var cli = Commands.Create(desktop, log, extractedHost, root);
         var config = new InvocationConfiguration { EnableDefaultExceptionHandler = false };
@@ -1141,10 +1150,21 @@ sealed class FixtureAppTask(ScheduledTaskState? previous) : IWindowsScheduledTas
     public void Delete(CancellationToken token) => State = null;
 }
 
-sealed class FixtureInstallation : IDesktopInstallation, ILoginRegistration
+sealed class FixtureInstallation(ICollectorJobs? jobs = null, TextWriter? console = null) : IDesktopInstallation, ILoginRegistration
 {
+    // The fixture host cannot install, so `install` runs in this process.
+    public List<string> Installers { get; } = [];
+    public int InstallCode { get; set; }
+
     public string HostExecutable(string directory) => Store.HostExecutableIn(directory);
-    public CommandProcess RunHost => RunProcess.RunCommand;
+    public CommandProcess RunHost => async (executable, arguments, output, token) =>
+    {
+        if (arguments is not ["--store", var root, "install", var release])
+            return await RunProcess.RunCommand(executable, arguments, output, token);
+        Installers.Add(executable);
+        if (InstallCode == 0) await InstallCommand.Run(Instance.Open(root), release, jobs!, this, console ?? TextWriter.Null, token);
+        return InstallCode;
+    };
     public Task VerifyHost(string directory, bool requireReleaseCertificate, CancellationToken token) => Task.CompletedTask;
     public async Task ExtractPackage(string archive, string directory, CancellationToken token)
     {

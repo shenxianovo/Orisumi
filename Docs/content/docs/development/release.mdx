@@ -75,7 +75,7 @@ orisumi update [版本] [--from <目录>]
 
 只用于生产。`release` 只打印更新命令，由你手动执行。构建机用 `--from` 从本地目录读取清单和包，全程离线。其他设备默认从 GitHub Release 读取，不给版本时取已有本平台清单的最新 v6 正式发布。
 
-各组件标识都和已装的相同就结束。否则核对包的 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），把生产分段备份到 `backups/<旧版本>/`（封存段原样复制，热段用 `VACUUM INTO`；第一次安装没有旧版本，不备份；保留最近两份），再按[安装](#安装与启停)只替换和重启变了的组件。v6 结构变更通过封存旧段并开启新段演进，历史段始终可读。
+各组件标识都和已装的相同就结束。否则核对包的 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），把生产分段备份到 `backups/<旧版本>/`（封存段原样复制，热段用 `VACUUM INTO`；第一次安装没有旧版本，不备份；保留最近两份），再运行解包出的新宿主的 `install`，按[安装](#安装与启停)只替换和重启变了的组件。安装逻辑总是随目标版本走，修好的安装问题在升到那一版时就生效。v6 结构变更通过封存旧段并开启新段演进，历史段始终可读。
 
 没给 `--store`、而程序所在目录往上找不到 `instance.json` 时，`update` 在默认生产目录建 `prod` 实例，所以新机器直接运行解包出的宿主即可：
 
@@ -92,11 +92,11 @@ pkg\host\orisumi.exe update $v --from .
 
 `orisumi install <发布目录>` 先核对清单（平台、目标实例、文件 SHA-256、宿主签名和 bundle ID），再把标识变了的组件从临时目录原子换入，只重启变了的组件；全部成功后才替换 `app/manifest.json`，中途失败换回旧组件和启动配置。
 
-macOS 上换了宿主，GUI 和所有在运行的采集器都要卸载后重新注册，GUI 没起来就算安装失败。登录时加载的 LaunchAgent 会绑定当时那份 app 的签名（证书没有 Team ID，绑的是 cdhash），换了 app 后 `launchctl kickstart` 返回成功，但进程被系统以 `Launch Constraint Violation` 拦下。
+macOS 上换了宿主，GUI 和所有在运行的采集器都要卸载后重新注册。launchd 接受启动请求不代表程序能跑，所以 GUI、新启动的采集器和原本在运行的采集器要连续运行 1 秒，否则算安装失败；原本就没在运行的采集器不检查，免得挡住修复它的更新。登录时加载的 LaunchAgent 会绑定当时那份 app 的签名（证书没有 Team ID，绑的是 cdhash），换了 app 后 `launchctl kickstart` 返回成功，但进程被系统以 `Launch Constraint Violation` 拦下。
 
 Windows 的生产命令不用链接，而是把 `<存储>\app\host` 加进用户 `Path`：从链接启动时 `AppContext.BaseDirectory` 是链接所在目录，找不到实例。从 SSH 安装时 `WM_SETTINGCHANGE` 广播到不了桌面会话，要用一次性的 `Interactive` 计划任务在桌面会话里再广播一次（或重新登录）。
 
-`capture start` 用各采集器 `describe` 给出的参数把它们装成 LaunchAgent 并启动，登录时启动、退出后 10 秒重启；`capture stop` 停掉并删除它们，每次运行以 `completed` 结束。`capture` 只管采集器，不动 GUI。日志在 `logs/<来源>.{out,err}.log`。
+`capture start` 用各采集器 `describe` 给出的参数把它们装成 LaunchAgent 并启动，登录时启动、退出后 10 秒重启；macOS 上有采集器没能连续运行 1 秒就报错，并停掉全部采集器。`capture stop` 停掉并删除它们，每次运行以 `completed` 结束。`capture` 只管采集器，不动 GUI。日志在 `logs/<来源>.{out,err}.log`。
 
 `capture status` 给每个采集器一个健康状态：`stopped`、`attention`（附问题代码）或 `ok`。读取失败只计数，不影响健康：AX 超时这类短暂失败每小时都有。`drift` 给出待处理的[结构漂移](../capture/index.mdx#结构漂移)计数，其中只有解析失败（`drift_broken`）影响健康；X 的流算在 `browser` 下。
 
@@ -142,7 +142,7 @@ flowchart LR
 
 ## GUI
 
-GUI 不含采集逻辑、不读库：状态来自 `capture status --json`，时段和通道来自 `capture coverage`，启停调用 `capture start` / `capture stop`。它从自己所在的 app 找到旁边的 `orisumi` 和所属实例。退出 GUI 不影响采集。窗口除了健康状态还读通道：来源在运行而某个通道断开时，窗口把它算作需要注意；菜单栏和托盘只按 CLI 报的健康状态显示。
+GUI 不含采集逻辑、不读库：状态来自 `capture status --json`，时段和通道来自 `capture coverage`，启停调用 `capture start` / `capture stop`。它从自己所在的 app 找到旁边的 `orisumi` 和所属实例。退出 GUI 不影响采集。macOS 上 GUI 崩溃后由 launchd 重启，从菜单退出则不再启动。窗口除了健康状态还读通道：来源在运行而某个通道断开时，窗口把它算作需要注意；菜单栏和托盘只按 CLI 报的健康状态显示。
 
 Windows 上是托盘 `orisumi-app.exe` 和 WinUI 3 窗口 `orisumi-window.exe`，共用 `Host/Platforms/Windows/AppCore`：
 

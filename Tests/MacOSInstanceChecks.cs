@@ -55,10 +55,10 @@ async Task Install()
         LaunchEvents().SequenceEqual(["bootstrap dev.orisumi.dev.app"]), "new host loads only the GUI when capture is stopped");
     var gui = Path.Combine(locations.Agents, instance.AppAgentLabel + ".plist");
     var fields = PlistFields(gui);
-    Check(fields["RunAtLoad"].Name == "true" && !fields.ContainsKey("KeepAlive") &&
+    Check(fields["RunAtLoad"].Name == "true" && fields["KeepAlive"].Name == "dict" && fields["SuccessfulExit"].Name == "false" &&
         fields["AssociatedBundleIdentifiers"].Elements().Single().Value == instance.BundleIdentifier &&
         fields["ProgramArguments"].Elements().Select(value => value.Value).SequenceEqual([HostBundle.AppExecutable(store.Host), "--menu-bar"]),
-        "dev GUI agent uses its signed bundle and keeps the login behavior");
+        "dev GUI agent uses its signed bundle, starts at login and comes back after a crash but not after Quit");
     await CaptureStartup.Start(instance, new MacCollectorJobs(instance, locations), output, default);
     Check(output.ToString().Contains($"Started {instance.CaptureAgentLabel("browser")}") &&
         output.ToString().Contains($"Started {instance.CaptureAgentLabel("codex")}"), "start prints the native registration names");
@@ -105,6 +105,32 @@ async Task Install()
     Check(File.ReadAllText(store.Manifest) == running && File.Exists(gui + ".loaded") && File.Exists(Agent("browser") + ".loaded") &&
         (await ProgramDescription.Read(store.HostExecutable, [], default, FixtureTools(fixture).Run)).Version == "dev+" + new string('7', 40),
         "a GUI that macOS kills at launch fails the installation and restores the previous host");
+
+    foreach (var (release, programs) in new[]
+    {
+        ("killed collector after host", new[] { ("host", '9', "unused") }),
+        ("killed replaced collector", [("browser", '9', "refused-args")]),
+    })
+    {
+        File.WriteAllText(Path.Combine(fixture, "killed-once"), instance.CaptureAgentLabel("browser"));
+        await ExpectAsync<IOException>(() => Apply(Package(release, instance, null, programs)), "OS_REASON_CODESIGNING");
+        Check(File.ReadAllText(store.Manifest) == running && File.Exists(Agent("browser") + ".loaded") && File.Exists(Agent("claude") + ".loaded") &&
+            PlistFields(Agent("browser"))["ProgramArguments"].Elements().Last().Value == "new-args",
+            "a collector that macOS kills at launch fails the installation and restores the previous release");
+    }
+
+    File.WriteAllText(Path.Combine(fixture, "down"), instance.CaptureAgentLabel("browser"));
+    await Apply(Package("host while a collector is down", instance, null, ("host", 'b', "unused")));
+    Check(ReleaseManifest.Read(store.Manifest).Components["host"].Identity == new string('b', 40) && File.Exists(Agent("browser") + ".loaded"),
+        "a collector that was already failing does not block an update");
+    File.Delete(Path.Combine(fixture, "down"));
+    await Apply(Package("host restored", instance, null, ("host", '7', "unused")));
+
+    File.WriteAllText(Path.Combine(fixture, "killed-once"), instance.CaptureAgentLabel("claude"));
+    await ExpectAsync<IOException>(() => CaptureStartup.Start(instance, new MacCollectorJobs(instance, locations), output, default), "OS_REASON_CODESIGNING");
+    Check(!File.Exists(Agent("browser")) && !File.Exists(Agent("claude")), "capture start reports a collector that macOS kills and stops the others");
+    await CaptureStartup.Start(instance, new MacCollectorJobs(instance, locations), output, default);
+    await Launchd.StopAgent(Agent("codex"), locations, default);
 
     ClearEvents();
     var previous = File.ReadAllText(store.Manifest);
@@ -253,8 +279,12 @@ string Prepare(string name)
         root=$(/usr/bin/dirname "$0")
         case "$1" in
           print) [ -f "$root/agents/${2##*/}.plist.loaded" ] || exit 113
-                 if [ -f "$root/killed-once" ] && [ "$(/bin/cat "$root/killed-once")" = "${2##*/}" ] && [ -f "$root/relaunched" ]; then
-                   /bin/rm "$root/killed-once" "$root/relaunched"
+                 if [ -f "$root/down" ] && [ "$(/bin/cat "$root/down")" = "${2##*/}" ]; then
+                   printf 'state = spawn scheduled\nlast exit code = 1\n'
+                 elif [ -f "$root/killed-once" ] && [ "$(/bin/cat "$root/killed-once")" = "${2##*/}" ] && [ -f "$root/relaunched" ]; then
+                   # launchd shows the process as running for a moment before macOS kills it.
+                   if [ ! -f "$root/seen" ]; then /usr/bin/touch "$root/seen"; printf 'state = running\n'; exit; fi
+                   /bin/rm "$root/killed-once" "$root/relaunched" "$root/seen"
                    printf 'state = not running\nlast exit reason = OS_REASON_CODESIGNING\n'
                  else printf 'state = running\n'; fi ;;
           bootout) /bin/rm "$root/agents/${2##*/}.plist.loaded"

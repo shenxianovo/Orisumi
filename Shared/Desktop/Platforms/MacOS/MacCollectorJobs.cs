@@ -70,6 +70,9 @@ internal sealed class MacCollectorJobs(Instance instance, SystemLocations locati
         return instance.CaptureAgentLabel(source);
     }
 
+    public Task WaitUntilRunning(IEnumerable<string> sources, CancellationToken token) =>
+        Task.WhenAll(sources.Select(source => Launchd.WaitUntilRunning(locations, instance.CaptureAgentLabel(source), token)));
+
     public Task Restore(SavedJob previous, CancellationToken token)
     {
         var job = (Snapshot)previous;
