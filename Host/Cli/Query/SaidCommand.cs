@@ -89,7 +89,7 @@ internal static class SaidCommand
                 if (anchorSession == null) continue;
             }
             var metadata = new AgentMetadata();
-            metadata.Read(source, streams.Select(s => s.Paths));
+            metadata.Read(source, [.. streams.Select(s => s.Paths)]);
             var filter = session == null ? null : metadata.Root(session);
             if (anchorSession != null)
             {

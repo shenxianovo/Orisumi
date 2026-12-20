@@ -124,6 +124,24 @@ try
     var sports = SegmentRows.Read(stream.Paths, "SELECT sport_key FROM sample WHERE metric='sport' ORDER BY seq")
         .Select(r => r.GetString(0)).ToArray();
     Check(sports.SequenceEqual(["running", "walking"]), "old backfill preserves current hour slot and sport keys");
+    // In bed 23:00, up 01:30: filed under 01:30 of the second day, read as a span on both.
+    var midnight = start + 86400 - start % 86400;
+    var night = Json($$"""
+        {"key":"sleep","sid":"A","time":{{midnight + 5400}},"value":{"bedtime":{{midnight - 3600}},"wake_up_time":{{midnight + 5400}},"items":[
+        {"start_time":{{midnight - 3600}},"end_time":{{midnight + 600}},"state":3},{"start_time":{{midnight + 600}},"end_time":{{midnight + 5400}},"state":2}]} }
+        """);
+    using (var writer = Open())
+        await XiaomiCollector.Pull(writer, account, "sleep", midnight, midnight + 6000,
+            (_, _, _, _) => Task.FromResult(new Batch([night])), default);
+    EventEntry[] Sleep(long first, long last) =>
+        SourceReaders.Events(store, new(TimeZoneInfo.Utc, first * 1000, last * 1000), ["xiaomi"], ["sleep"], null).ToArray();
+    var evening = Sleep(midnight - 86400, midnight).Single();
+    var morning = Sleep(midnight, midnight + 86400).Single();
+    Check((evening.At, evening.End) == ((midnight - 3600) * 1000, midnight * 1000) &&
+        (morning.At, morning.End) == (midnight * 1000, (midnight + 5400) * 1000), "a night is a span cut at the range");
+    Check(new[] { evening, morning }.All(e => e.Data["stages"]!.AsArray().Select(s => s!["stage"]!.GetValue<string>()).SequenceEqual(["light", "deep"])),
+        "both days carry every named stage");
+    Check(Sleep(midnight - 86400, midnight - 3600).Length == 0 && Sleep(midnight + 5400, midnight + 86400).Length == 0, "no night outside its span");
     Console.WriteLine("PASS: Xiaomi protocol, paging, recovery, drift, rollover, backfill, auth and query");
 }
 finally { temp.Delete(true); }

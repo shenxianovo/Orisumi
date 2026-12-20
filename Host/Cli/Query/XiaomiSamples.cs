@@ -17,11 +17,12 @@ internal static class XiaomiSamples
         foreach (var stream in streams)
         foreach (var row in SegmentRows.Read(stream.Paths, """
             SELECT seq,at,account,metric,sid,sampled_at,updated_at,zone_name,zone_offset,content,sport_key
-            FROM sample WHERE sampled_at >= $from AND sampled_at < $to ORDER BY seq
+            FROM sample WHERE sampled_at >= $from AND (sampled_at < $to OR metric='sleep' AND sampled_at < $to + 86400000) ORDER BY seq
             """, days.Range.From, days.Range.To))
         {
             var metric = row.GetString(3);
-            if (sink?.Wants(metric) == false) continue;
+            // Sleep is filed under the time of waking, so a night under way at the end of the range is filed after it.
+            if (sink == null ? row.GetInt64(5) >= days.Range.To : !sink.Wants(metric)) continue;
             var id = (row.GetString(2), metric, row.Text(4), row.GetInt64(5), row.Text(10));
             var stamp = new FactStamp(row.GetInt64(1), new(source, stream.Id, row.GetInt64(0)));
             var updated = row.Number(6);
@@ -38,11 +39,43 @@ internal static class XiaomiSamples
                 metrics[id.Metric] = metrics.GetValueOrDefault(id.Metric) + 1;
                 continue;
             }
-            sink.Add(source, id.Metric, id.Time, $"{id.Metric} · {record.Content}", record.Stamp, new()
+            var value = JsonNode.Parse(record.Content);
+            var data = new JsonObject
             {
                 ["account"] = id.Account, ["sid"] = id.Sid, ["sport_key"] = id.SportKey, ["updated_at"] = record.Updated,
-                ["zone_name"] = record.Zone, ["zone_offset"] = record.Offset, ["value"] = JsonNode.Parse(record.Content)
-            });
+                ["zone_name"] = record.Zone, ["zone_offset"] = record.Offset, ["value"] = value
+            };
+            var (at, end) = (id.Time, (long?)null);
+            if (id.Metric == "sleep" && Time(value, "bedtime") is { } asleep && Time(value, "wake_up_time") is { } awake && asleep < awake)
+            {
+                (at, end) = (Math.Max(asleep, days.Range.From), Math.Min(awake, days.Range.To));
+                if (at >= end) continue;
+                // The whole night, also where the range cuts it.
+                data["stages"] = Stages(value!, days.Range);
+            }
+            else if (at >= days.Range.To) continue;
+            sink.Add(source, id.Metric, at, $"{id.Metric} · {record.Content}", record.Stamp, data, end);
         }
     }
+
+    private static JsonArray Stages(JsonNode value, QueryRange range)
+    {
+        var stages = new JsonArray();
+        foreach (var item in value["items"] as JsonArray ?? [])
+        {
+            if (Time(item, "start_time") is not { } start || Time(item, "end_time") is not { } end) continue;
+            var state = Number(item, "state");
+            stages.Add((JsonNode)new JsonObject
+            {
+                ["at"] = range.Format(start), ["end"] = range.Format(end),
+                ["stage"] = state switch { 2 => "deep", 3 => "light", 4 => "rem", 5 => "awake", _ => $"unknown:{state}" }
+            });
+        }
+        return stages;
+    }
+
+    private static long? Number(JsonNode? node, string field) =>
+        node is JsonObject item && item[field] is JsonValue value && value.TryGetValue<long>(out var number) ? number : null;
+
+    private static long? Time(JsonNode? node, string field) => Number(node, field) * 1000;
 }

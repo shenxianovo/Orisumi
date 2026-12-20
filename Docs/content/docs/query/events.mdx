@@ -28,10 +28,12 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 | macOS、Windows | `presence`、`attention` | 同 [`day`](./day.mdx) 的同名列表，但跨零点不切开；没有系统采集器的设备不列 |
 | 浏览器 | `visit`、`download` | 同 [`day`](./day.mdx#visits)，访问用后补标题时附 `data.title_observed_at` |
 | 浏览器 | `bookmark_added`、`bookmark_used` | 书签的添加时刻、最近使用时刻 |
-| [小米运动健康](../capture/sources/xiaomi.mdx) | `heart_rate`、`steps`、`sleep` 等指标名 | 按小米记录时间列出每个来源的最新修订，`data.value` 为指标内容 |
+| [小米运动健康](../capture/sources/xiaomi.mdx) | `heart_rate`、`steps`、`sleep` 等指标名 | 按小米记录时间列出每个来源的最新修订，`data.value` 为指标内容。`sleep` 是从入睡到醒来的时段，`data.stages` 列出整晚的分期 |
 | Claude、Codex、Antigravity | `message` | 同 `said --replies`：人说的话和助手的回复，不含子 Agent。`data` 里没有全文，用 `said --around <ref>` 取 |
 | Claude、Codex、Antigravity | `tool` | 每次[工具调用](#工具调用)一条，含派发任务和子 Agent |
 | Claude、Codex、Antigravity | `session` | 同 `day.agent_sessions`，按天分开 |
+| X | `post`、`received`、`like`、`bookmark` | 本人发的帖、别人对本人的回复等、本人的赞和书签，见 [X 和 B站](#x-和-b站) |
+| B站 | `watch`、`like`、`coin`、`favorite`、`comment`、`received` | 本人看过、赞过、投币、收藏、评论的，和别人的回复，见 [X 和 B站](#x-和-b站) |
 | VRChat | `launch`、`room`、`player` | 启动、房间、同场玩家的时段，口径同 [`day.vrchat`](./day.mdx#vrchat)，但跨零点不切开；`data.end_ref` 指向结束的那一行 |
 | VRChat | 事件种类，如 `screenshot`、`video`、`notification`、`avatar_changed` | 每条一个时刻；`data.content` 是采集到的明细，`data.world_name` 是当时所在的世界。进出房间和玩家进出已并进上面的时段，不单独列 |
 | 没有专用读取器的来源；保留通用读取的表（`--kind` 点名才列） | 表名 | 每行一条，`at` 取第一个落在范围内的业务时间字段，见[来源读取器](./index.mdx#来源读取器) |
@@ -39,6 +41,19 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 [`presence`](./day.mdx#presence) 的 `idle` 段按本机伴随事实切开，`data.while` 和 `data.while_refs` 一一对应，有音频输出时附 `data.while_apps`。[`attention`](./day.mdx#attention) 的 `data.remote` 标出推定的被控设备。`--kind audio_session` 按业务时间 `launched_at` 筛选。只写了输出变化的行用 `while_refs` 交给 `orisumi show` 回查。
 
 按键和点击（`key_press`、`mouse_press`）默认不列，用 `--kind` 点名才列，每次一条。
+
+## X 和 B站
+
+列的是本人在什么时候做了什么，不是帖子或视频自己的时间。几台设备补读同一个账号时，同一件事只列一条，归最早观测到它的设备；标题、作者和正文可以来自任何一台。
+
+| `kind` | `at` | `data` 里要留意的 |
+| --- | --- | --- |
+| `post`、`comment`、`received` | 网站记录的发布时间 | X 的 `type` 是 `post`、`reply`、`quote`、`repost`，`to` 是回复、引用或转帖的对象；`received` 的 `from` 是对方，`post` 是被回复的原文 |
+| `watch` | B站记录的最近观看时间 | 看的过程中这个时间一直更新，所以同一条目每个当地日只留最后一次；`client` 是 `phone`、`web`、`pad` 或 `tv` |
+| `coin`、`favorite` | B站记录的时间，还没补读到时用本机操作的时刻 | `coins` 是枚数，`folder` 是收藏夹名。三连不带收藏夹，按随后读到的收藏记录对应 |
+| `like`、`bookmark` | 本机操作的时刻，否则是第一次读到的时刻 | 有 `after` 时，实际发生在 `after` 和 `at` 之间 |
+
+不知道时间的赞和书签不列：首次补读到的整份列表，以及一直没翻到以前读过的条目的那次补读。
 
 ## 工具调用
 

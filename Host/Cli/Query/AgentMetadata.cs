@@ -10,7 +10,7 @@ internal sealed class AgentMetadata
     internal sealed class Session
     {
         internal string? Parent, Title, Cwd, Branch, ThreadSource;
-        internal long CwdAt = long.MinValue, BranchAt = long.MinValue;
+        internal long CwdAt = long.MaxValue, BranchAt = long.MinValue;
     }
 
     private readonly Dictionary<string, Session> sessions = new(StringComparer.Ordinal);
@@ -36,15 +36,27 @@ internal sealed class AgentMetadata
     internal HashSet<string> Family(string root) =>
         sessions.Keys.Where(id => Root(id) == root).Append(root).ToHashSet(StringComparer.Ordinal);
 
-    internal void ObserveClaude(string id, long at, string? cwd, string? branch)
+    internal void ObserveBranch(string id, long at, string? branch)
     {
         var session = Get(id);
-        if (cwd != null && at >= session.CwdAt) (session.Cwd, session.CwdAt) = (cwd, at);
         if (branch != null && at >= session.BranchAt) (session.Branch, session.BranchAt) = (branch, at);
     }
 
-    internal void Read(string source, IEnumerable<string[]> groups)
+    // An Agent may change directory mid-session, so only the first one says what the session is about.
+    private void ReadClaudeFolders(IEnumerable<string[]> groups)
     {
+        foreach (var r in SegmentRows.Read(groups.SelectMany(g => g),
+            "SELECT session,cwd,min(created_at) FROM event WHERE cwd IS NOT NULL AND created_at IS NOT NULL GROUP BY session"))
+        {
+            var session = Get(r.GetString(0));
+            var at = r.GetInt64(2);
+            if (at < session.CwdAt) (session.Cwd, session.CwdAt) = (r.GetString(1), at);
+        }
+    }
+
+    internal void Read(string source, IReadOnlyCollection<string[]> groups)
+    {
+        if (source == "claude") ReadClaudeFolders(groups);
         var (schema, kind) = source switch
         {
             "claude" => (ClaudeSchema.Schema, "session"),

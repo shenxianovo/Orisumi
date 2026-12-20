@@ -1,0 +1,196 @@
+#:project ../Host/Cli/Orisumi.Cli.csproj
+#:property AssemblyName=SiteQueryChecks
+#:property PublishAot=false
+
+using System.CommandLine;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Schemas;
+using Orisumi.Capture.Segments;
+using Orisumi.Cli;
+using Orisumi.Core;
+
+static void Check(bool ok, string name) { if (!ok) throw new Exception(name); }
+static Dictionary<string, object?> Fields(params (string Key, object? Value)[] fields) => fields.ToDictionary(p => p.Key, p => p.Value);
+var temp = Directory.CreateTempSubdirectory("orisumi-sites-");
+try
+{
+    var store = new Store(temp.FullName);
+    var start = DateTimeOffset.Parse("2026-07-02T00:00:00+09:00").ToUnixTimeMilliseconds();
+    const long day = 86_400_000;
+    var range = new QueryRange(TimeZoneInfo.FindSystemTimeZoneById("Asia/Tokyo"), start, start + 2 * day);
+    const string config = """{"browser":"chrome","profileId":"p"}""";
+    void Write(StreamSchema schema, Action<SegmentRound, string> write, bool peer = false)
+    {
+        if (peer) File.Delete(store.SegmentPointerFile("facts", schema.Source));
+        string path;
+        using (var writer = new SegmentStreamWriter(store.Root, schema, "fixture", configJson: config, clockUtcMs: () => start))
+        {
+            writer.Run(r => { write(r, writer.StreamId); return 0; });
+            path = writer.CurrentPath;
+        }
+        if (!peer) return;
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            UPDATE _segment SET platform='windows',hardware_uuid='peer',machine_guid='peer';
+            UPDATE _runs SET host_json='{"host_name":"peer"}'
+            """;
+        cmd.ExecuteNonQuery();
+    }
+    long Set(SegmentRound r, int t, string kind, string key, params (string, object?)[] fields) =>
+        r.WriteState(kind, key, "set", start + t, null, Fields(fields));
+    void List(SegmentRound r, int t, string ids, int first = 1, string list = "likes") => r.WriteEvent("list_read", start + t,
+        Fields(("account", "1"), ("list", list), ("first_page", first), ("post_ids", ids)));
+    void Sync(SegmentRound r, string url) => r.WriteEvent("sync", start + 30, Fields(("sync_id", "s"), ("trigger", "alarm"),
+        ("browser_session", "b"), ("started_at", start), ("ended_at", start + 30), ("urls_json", $"""["{url}"]"""), ("result", "empty")));
+    const string xUrl = "https://x.com/me/likes", biliUrl = "https://www.bilibili.com/history";
+    string postRef = "", watchRef = "", tripleRef = "";
+    Write(XSchema.Schema, (r, stream) =>
+    {
+        List(r, -30, """["10","11"]""");
+        List(r, -20, """["12"]""", 0);
+        Set(r, -10, "engagement", "1/21", ("account", "1"), ("post_id", "21"), ("liked", 0));
+        List(r, 1, """["10","11","12","13"]""");
+        Set(r, 2, "engagement", "1/20", ("account", "1"), ("post_id", "20"), ("liked", 1));
+        // The collector can deliver the list a millisecond after its engagement flags.
+        List(r, 3, """["20","10","14"]""");
+        Set(r, 4, "engagement", "1/21", ("liked", 1));
+        Set(r, 4, "engagement", "1/22", ("account", "1"), ("post_id", "22"), ("liked", 1));
+        r.WriteEvent("action", start + 5, Fields(("account", "1"), ("action", "like"), ("post_id", "23")));
+        Set(r, 5, "engagement", "1/23", ("account", "1"), ("post_id", "23"), ("liked", 1), ("bookmarked", 0));
+        Set(r, 6, "engagement", "1/23", ("liked", 0));
+        Set(r, 7, "engagement", "1/23", ("liked", 1), ("bookmarked", 1));
+        long Tweet(string id, string body, string? field = null) => Set(r, 10, "tweet", id, ("post_id", id),
+            ("author_id", "1"), ("created_at", start + 8), ("text", body), ("client", "web"), (field ?? "lang", field == null ? "en" : "20"));
+        var seq = Tweet("30", "A &amp; B https://t.co/a https://t.co/b");
+        postRef = $"x/{stream}/{seq}";
+        Set(r, 11, "tweet", "30", ("urls_json", """["https://example.org/"]"""));
+        Tweet("31", "@other @more reply", "in_reply_to_id");
+        Tweet("32", "https://t.co/c", "quoted_id");
+        Tweet("33", "RT @other: short", "retweet_of_id");
+        Set(r, 12, "inbox_message", "1/40", ("account", "1"), ("post_id", "40"), ("kind", "reply"));
+        // Two devices page through the same list at once.
+        List(r, -40, """["90"]""", list: "bookmarks");
+        List(r, 50, """["91","92"]""", list: "bookmarks");
+        List(r, 52, """["93","90"]""", 0, "bookmarks");
+        Sync(r, xUrl);
+    });
+    Write(XSchema.Schema, (r, _) =>
+    {
+        List(r, 13, """["20","10"]""");
+        List(r, 51, """["91","92","93","90"]""", list: "bookmarks");
+        Set(r, 14, "engagement", "1/21", ("account", "1"), ("post_id", "21"), ("liked", 1));
+        Set(r, 15, "tweet", "30", ("post_id", "30"), ("author_id", "1"), ("created_at", start + 8));
+        Set(r, 16, "user", "2", ("user_id", "2"), ("handle", "other"), ("name", "Other"));
+        Set(r, 17, "tweet", "20", ("post_id", "20"), ("author_id", "2"), ("text", "Long &lt;body&gt;"), ("text_complete", 1));
+        Set(r, 18, "tweet", "40", ("post_id", "40"), ("created_at", start + 9), ("author_id", "2"), ("text", "@me hi"), ("in_reply_to_id", "30"));
+    }, peer: true);
+    Write(BilibiliSchema.Schema, (r, stream) =>
+    {
+        const string key = "1/archive:7";
+        void Likes(int t, int first, string ids) => r.WriteEvent("list_read", start + t,
+            Fields(("account", "1"), ("list", "likes"), ("first_page", first), ("keys_json", ids)));
+        Likes(-1, 1, """["av:1"]""");
+        Likes(1, 1, """["av:3"]""");
+        Likes(2, 0, """["av:2","av:1","av:4"]""");
+        var triple = r.WriteEvent("action", start + 4, Fields(("action", "triple"), ("account", "1"), ("media_key", "av:7"), ("coins", 2)));
+        tripleRef = $"bilibili/{stream}/{triple}";
+        Set(r, 20, "history_item", key, ("account", "1"), ("business", "archive"), ("media_key", "av:7"), ("page", 2),
+            ("viewed_at", start + 1), ("progress_ms", 123), ("device_type", 5), ("finished", 0));
+        var seq = Set(r, 21, "history_item", key, ("viewed_at", start + 2));
+        watchRef = $"bilibili/{stream}/{seq}";
+        Set(r, 24, "engagement", "1/av:7", ("account", "1"), ("media_key", "av:7"), ("coined_at", start + 3), ("coins", 2));
+        Set(r, 25, "folder", "1/8", ("account", "1"), ("folder_id", "8"), ("name", "Music"));
+        Set(r, 26, "folder_item", "1/8/av:7", ("account", "1"), ("folder_id", "8"), ("media_key", "av:7"), ("favorited_at", start + 3), ("present", 1));
+        r.WriteState("folder_item", "1/8/av:7", "set", start + 27, null, Fields(("present", 0)), clearedFields: ["favorited_at"]);
+        r.WriteEvent("action", start + 28, Fields(("action", "favorite"), ("account", "1"), ("media_key", "av:7"), ("folder_id", "8")));
+        r.WriteEvent("action", start + 29, Fields(("action", "coin"), ("account", "1"), ("media_key", "ep:3"), ("coins", 1)));
+        Set(r, 30, "comment", "9", ("rpid", "9"), ("media_key", "av:7"), ("author_id", "1"), ("text", "ok"), ("created_at", start + 5), ("parent_id", "10"));
+        Set(r, 31, "comment", "10", ("rpid", "10"), ("author_id", "2"), ("text", "parent"), ("created_at", start + 4));
+        Set(r, 32, "inbox_message", "1/at/11", ("account", "1"), ("kind", "at"), ("message_id", "11"), ("media_key", "cv:1"),
+            ("sender_id", "2"), ("happened_at", start + 6), ("source_text", "hello"));
+        // Added again today, but the first list read afterwards only has the folder it has been in for months.
+        r.WriteEvent("action", start + 33, Fields(("action", "favorite"), ("account", "1"), ("media_key", "av:50")));
+        Set(r, 34, "folder_item", "1/8/av:50", ("account", "1"), ("folder_id", "8"), ("media_key", "av:50"), ("favorited_at", start - 90 * day), ("present", 1));
+        Sync(r, biliUrl);
+        r.WriteState("history_item", key, "set", start + day + 10, null, Fields(("viewed_at", start + day), ("finished", 1)), ["progress_ms"]);
+    });
+    Write(BilibiliSchema.Schema, (r, _) =>
+    {
+        Set(r, 40, "history_item", "1/archive:7", ("account", "1"), ("business", "archive"), ("media_key", "av:7"), ("viewed_at", start + 2));
+        Set(r, 41, "media", "av:7", ("media_key", "av:7"), ("bvid", "BV7"), ("title", "Title"), ("author_id", "2"), ("duration_ms", 300));
+        Set(r, 42, "user", "2", ("mid", "2"), ("name", "Up"));
+        Set(r, 43, "engagement", "1/av:7", ("account", "1"), ("media_key", "av:7"), ("coined_at", start + 3));
+        Set(r, 44, "engagement", "1/av:9", ("account", "1"), ("media_key", "av:9"), ("coined_at", start + 31));
+        Set(r, 45, "engagement", "1/av:9", ("coins", 1));
+    }, peer: true);
+    Write(BrowserSchema.Schema, (r, _) =>
+    {
+        foreach (var (id, at, url) in new[] { ("1", 10, xUrl), ("2", 20, biliUrl), ("3", 40, xUrl) })
+            r.WriteEvent("visit", start + 50, Fields(("browser", "chrome"), ("profile_id", "p"), ("visit_id", id), ("url", url),
+                ("visited_at", start + at), ("is_local", 1), ("transition", "link")));
+    });
+
+    var events = SourceReaders.Events(store, range, ["x", "bilibili"], [], null).OrderBy(e => e.At).ToArray();
+    EventEntry[] Kind(string source, string kind) => events.Where(e => e.Source == source && e.Kind == kind).ToArray();
+    var posts = Kind("x", "post").ToDictionary(e => e.Data["type"]!.ToString());
+    Check(posts.Count == 4 && posts["post"].Ref == postRef && posts["post"].Summary == "A & B https://example.org/" &&
+        !posts["post"].Data.ContainsKey("to") && posts["reply"].Summary == "reply" && posts["quote"].Summary.Contains("Other") &&
+        posts["repost"].Summary == "Long <body>" && posts.Values.Where(e => e != posts["post"]).All(e =>
+            e.Data["to"]!["id"]!.ToString() == "20" && e.Data["to"]!["handle"]!.ToString() == "other"), "post types, text and cross-device targets");
+    var received = Kind("x", "received").Single();
+    Check(received.Summary == "hi" && received.Data["post"]!["text"]!.ToString() == posts["post"].Summary, "incoming reply");
+    var likes = Kind("x", "like");
+    Check(likes.Select(e => e.At - start).SequenceEqual([2, 4, 5, 7]) && likes[0].Summary == "Long <body>" &&
+        likes[0].Data["after"]!.ToString() == range.Format(start + 1) && likes[1].Data["after"]!.ToString() == range.Format(start - 10) &&
+        !likes[2].Data.ContainsKey("after") && likes[3].Data["after"]!.ToString() == range.Format(start + 6) &&
+        Kind("x", "bookmark")[0].Data["after"]!.ToString() == range.Format(start + 5), "list prefix, transitions, action and re-like");
+    Check(Kind("x", "bookmark").Skip(1).Select(e => (e.Data["id"]!.ToString(), e.At - start, e.Data["after"]!.ToString())).Order()
+        .SequenceEqual(new[] { ("91", 50L), ("92", 50), ("93", 52) }.Select(e => (e.Item1, e.Item2, range.Format(start - 40)))), "overlapping refreshes");
+    Check(!SourceReaders.Events(store, range with { From = start - 100, To = start + 2 }, ["x"], ["like"], null).Any(), "initial list and older pages");
+    Check(SourceReaders.Events(store, range, ["x"], ["post"], "OTHER").Count() == 3, "match nested data");
+    var watch = Kind("bilibili", "watch");
+    Check(watch.Length == 2 && watch[0].At == start + 2 && watch[0].Ref == watchRef && watch[0].Data["progress_ms"]!.ToString() == "123" &&
+        watch[1].At == start + day && watch[1].Data["progress_ms"] == null && watch[1].Data["finished"]!.GetValue<bool>() &&
+        watch.All(e => e.Data["client"]!.ToString() == "phone" && e.Data["author"]!.ToString() == "Up" &&
+            e.Summary == "Title" && e.Data["url"]!.ToString().EndsWith("/video/BV7")), "daily watch, earliest device, sparse revisions and unknown");
+    var coins = Kind("bilibili", "coin");
+    var favorites = Kind("bilibili", "favorite");
+    var biliLikes = Kind("bilibili", "like");
+    Check(biliLikes.Select(e => e.At - start).SequenceEqual([1, 2, 4]) && biliLikes.Take(2).All(e =>
+        e.Data["after"]!.ToString() == range.Format(start - 1)), "Bilibili paged likes use the previous first page");
+    Check(coins.Length == 3 && coins[0].At == start + 3 && coins[0].Data["coins"]!.ToString() == "2" && coins[1].Summary == "ep:3" &&
+        coins[1].Data["url"]!.ToString().EndsWith("/bangumi/play/ep3") && favorites.Select(e => e.At - start).SequenceEqual([3, 28, 33]) &&
+        favorites.Take(2).All(e => e.Data["folder"]!.ToString() == "Music") && coins[0].Ref == tripleRef && favorites[0].Ref == tripleRef &&
+        coins[2].Data["coins"]?.ToString() == "1",
+        "triple, source times, clear and action fallbacks");
+    Check(Kind("bilibili", "comment").Single().Data["to"]!["text"]!.ToString() == "parent" &&
+        Kind("bilibili", "received").Single().Data["type"]!.ToString() == "mention", "comment and mention");
+    Check(events.All(e => !e.Kind.Contains('_') && e.Kind is not ("action" or "sync" or "media" or "tweet" or "user")) &&
+        SourceReaders.Events(store, range, ["x"], ["action", "tweet"], null).Single().Kind == "action", "opt-in generic tables");
+    Check(SourceReaders.Events(store, range, ["browser"], [], null).Single().At == start + 40, "browser-only excludes site syncs");
+
+    using var output = new StringWriter();
+    Check(await Commands.Create(null, output).Parse(["--store", store.Root, "overview", "--from", "2026-07-02", "--to", "2026-07-03",
+        "--time-zone", "Asia/Tokyo"]).InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0, "overview");
+    var rows = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+    using var detail = new StringWriter();
+    Check(await Commands.Create(null, detail).Parse(["--store", store.Root, "day", "--date", "2026-07-02", "--time-zone", "Asia/Tokyo"])
+        .InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0, "day");
+    var devices = JsonSerializer.Deserialize<JsonElement>(detail.ToString()).GetProperty("devices").EnumerateArray()
+        .ToDictionary(d => d.GetProperty("device").GetString()!);
+    foreach (var group in events.GroupBy(e => (e.Device, e.Source, e.Kind, Date: range.Format(e.At)[..10])))
+    {
+        var (device, source, kind, date) = group.Key;
+        var counts = rows.Single(d => d.GetProperty("date").GetString() == date && d.GetProperty("device").GetString() == device)
+            .GetProperty("rows").GetProperty(source);
+        Check(counts.GetProperty(kind).GetInt32() == group.Count() && !counts.EnumerateObject().Any(p => p.Name.StartsWith("tweet.") ||
+            p.Name.StartsWith("history_item.")), "overview " + kind);
+        if (date == "2026-07-02")
+            Check(devices[device].GetProperty("rows").GetProperty(source).GetProperty(kind).GetInt32() == group.Count(), "day " + kind);
+    }
+    Console.WriteLine("PASS: X and Bilibili account events, cross-device merge, overview and sync filtering");
+}
+finally { temp.Delete(true); }

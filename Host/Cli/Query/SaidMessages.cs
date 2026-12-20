@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Orisumi.Capture.Segments;
 
 namespace Orisumi.Cli;
@@ -15,8 +16,9 @@ internal static class SaidMessages
     internal static IEnumerable<Line> Lines(FactDevice device, string source, IReadOnlyList<FactStream> streams, AgentMetadata metadata,
         QueryRange range, bool replies, bool agents, FactRef? anchor = null, HashSet<string>? family = null)
     {
-        foreach (var message in Read(source, streams, metadata, range, replies || anchor != null, agents || anchor != null, anchor, family))
+        foreach (var item in Read(source, streams, metadata, range, replies || anchor != null, agents || anchor != null, anchor, family))
         {
+            var message = source == "claude" && !item.Reply ? ClaudeInput(item) : item;
             var root = metadata.Root(message.Session);
             // Codex marks some threads (e.g. the guardian reviewer) as subagents without recording a parent.
             var agent = message.Sidechain ? "sidechain" : message.Automation ? "automation" :
@@ -27,6 +29,19 @@ internal static class SaidMessages
             if (visible || message.Anchor)
                 yield return new(message, device.Key, device.Name, root, metadata.Get(root), message.Reply ? null : via, visible);
         }
+    }
+
+    private static SaidMessage ClaudeInput(SaidMessage message)
+    {
+        var text = message.Text;
+        if (text.Contains("<system-reminder>", StringComparison.Ordinal))
+        {
+            var stripped = Regex.Replace(text, "<system-reminder>.*?</system-reminder>", "", RegexOptions.Singleline);
+            if (string.IsNullOrWhiteSpace(stripped)) return message with { Dispatched = true };
+            if (stripped != text) message = message with { Text = stripped.Trim() };
+        }
+        return message.Text.TrimStart().StartsWith("Background (from the session that started this one):", StringComparison.Ordinal)
+            ? message with { Dispatched = true } : message;
     }
 
     private static IEnumerable<SaidMessage> Read(string source, IReadOnlyList<FactStream> streams, AgentMetadata metadata,
@@ -59,7 +74,7 @@ internal static class SaidMessages
     {
         var blocks = new Dictionary<(string Session, string Uuid), List<SaidMessage>>();
         foreach (var r in SegmentRows.Read(stream.Paths, $"""
-            SELECT session,uuid,created_at,seq,cwd,row_type,block_type,prompt_source,is_sidechain,
+            SELECT session,uuid,created_at,seq,row_type,block_type,prompt_source,is_sidechain,
               -- A hidden harness notice keeps a marker without text.
               CASE WHEN block_type <> 'text' OR json_extract(content,'$.text') IS NOT NULL THEN content END,
               {AgentEvents.ClaudePromptSql},raw_zstd,at,coalesce(entrypoint='sdk-cli',0) OR (block_type='text' AND json_extract(content,'$.not_typed') IS 1)
@@ -69,31 +84,29 @@ internal static class SaidMessages
             var session = r.GetString(0);
             if (family != null && !family.Contains(session)) continue;
             var at = r.GetInt64(2);
-            // cwd comes from the latest event in the range, including tool events.
-            metadata.ObserveClaude(session, at, r.Text(4), null);
-            var reply = r.Text(5) == "assistant";
-            var type = r.Text(6);
-            var via = r.Text(7);
-            var sidechain = r.GetBoolean(8);
+            var reply = r.Text(4) == "assistant";
+            var type = r.Text(5);
+            var via = r.Text(6);
+            var sidechain = r.GetBoolean(7);
             if (sidechain && !agents) continue;
             if (reply)
             {
-                if (!replies || type != "text" || r.IsDBNull(9)) continue;
+                if (!replies || type != "text" || r.IsDBNull(8)) continue;
             }
             else
             {
-                if (r.Text(5) != "user" || type is not ("text" or "image" or "document")) continue;
-                if (r.GetInt64(10) == 0 && !(agents && !r.IsDBNull(9) && (sidechain || metadata.Root(session) != session))) continue;
+                if (r.Text(4) != "user" || type is not ("text" or "image" or "document")) continue;
+                if (r.GetInt64(9) == 0 && !(agents && !r.IsDBNull(8) && (sidechain || metadata.Root(session) != session))) continue;
             }
             var uuid = r.GetString(1);
             var address = new FactRef("claude", stream.Id, r.GetInt64(3));
             // content keeps one block per row; the raw line has every block, e.g. an IDE notice before the typed text.
-            var whole = !reply && !r.IsDBNull(11);
-            var text = whole ? RawText(RawJson.Read((byte[])r.GetValue(11)))
-                : type is "image" or "document" ? $"[{type}]" : MessageText(r.Text(9), claude: true);
+            var whole = !reply && !r.IsDBNull(10);
+            var text = whole ? RawText(RawJson.Read((byte[])r.GetValue(10)))
+                : type is "image" or "document" ? $"[{type}]" : MessageText(r.Text(8), claude: true);
             if (!blocks.TryGetValue((session, uuid), out var group)) blocks.Add((session, uuid), group = []);
-            group.Add(new(session, uuid, at, reply, via, text, address, r.GetInt64(12), address == anchor, Sidechain: sidechain, Whole: whole,
-                Dispatched: r.GetBoolean(13)));
+            group.Add(new(session, uuid, at, reply, via, text, address, r.GetInt64(11), address == anchor, Sidechain: sidechain, Whole: whole,
+                Dispatched: r.GetBoolean(12)));
         }
         return blocks.Values.Select(group => group[0] with
         {
@@ -167,7 +180,23 @@ internal static class SaidMessages
     private static string CodexInput(string text)
     {
         const string request = "## My request:";
+        const string open = "<send_user_message_question_reply>", close = "</send_user_message_question_reply>";
         var trimmed = text.TrimStart();
+        if (trimmed.StartsWith(open, StringComparison.Ordinal) && trimmed.TrimEnd().EndsWith(close, StringComparison.Ordinal))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(trimmed.TrimEnd()[open.Length..^close.Length]);
+                if (doc.RootElement.ValueKind != JsonValueKind.Array) return text;
+                var answers = new List<string>();
+                foreach (var item in doc.RootElement.EnumerateArray())
+                    if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("answer", out var value) &&
+                        value.ValueKind == JsonValueKind.String && value.GetString() is { } answer && !string.IsNullOrWhiteSpace(answer))
+                        answers.Add(answer);
+                return answers.Count > 0 ? string.Join('\n', answers) : text;
+            }
+            catch (JsonException) { return text; }
+        }
         if (trimmed.StartsWith("<realtime_delegation>", StringComparison.Ordinal) && Between(trimmed, "<input>", "</input>") is { } input)
             return input.Trim();
         var at = trimmed.IndexOf(request, StringComparison.Ordinal);

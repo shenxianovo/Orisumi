@@ -58,6 +58,9 @@ try
         {
             Set(r, "session", "claude-root", ("custom_title", ""), ("ai_title", "Claude thread"));
             Set(r, "session", "claude-child", ("parent_session", "claude-root"));
+            // An Agent that moved into a subfolder is still the same conversation.
+            r.WriteEvent("event", now, Fields(("session", "claude-root"), ("uuid", "moved"), ("created_at", now + 1), ("row_type", "assistant"),
+                ("block_type", "thinking"), ("is_sidechain", 0), ("cwd", "/claude/sub")));
             var seq = Block(r, "question", "user", "text", "typed", """{"text":"first"}""", line: raw);
             copies.Add($"claude/{claude.StreamId}/{seq}");
             // Logs without promptSource; only the second stream kept the raw line with the typed block after an IDE notice.
@@ -287,6 +290,43 @@ try
         !late.GetProperty("data").GetRawText().Contains("Needle"), "search untruncated messages without exposing the body");
     var onTime = (await Run(0, ["events", .. dates, "--kind", "message", "--match", "exactly five"])).Single();
     Check(!onTime.TryGetProperty("observed_at", out _), "five minutes exactly is not backfill");
+
+    now = midnight + 7 * 86_400_000L;
+    const string broken = "<send_user_message_question_reply>[</send_user_message_question_reply>";
+    const string empty = """<send_user_message_question_reply>[{"answer":""},{"answer":42}]</send_user_message_question_reply>""";
+    using (var cx = Writer(CodexSchema.Schema))
+        cx.Run(r =>
+        {
+            Item(r, "answers", "root", "UserMessage", now, """
+                <send_user_message_question_reply>
+                [{"answer":"A","question":"one","questionItemId":"1"},{"answer":null},{"answer":"B"}]
+                </send_user_message_question_reply>
+                """);
+            Item(r, "broken", "root", "UserMessage", now + 1, broken);
+            return Item(r, "empty", "root", "UserMessage", now + 2, empty);
+        });
+    using (var claude = Writer(ClaudeSchema.Schema))
+        claude.Run(r =>
+        {
+            Block(r, "reminders", "user", "text", "typed", """{"text":"<system-reminder>1\n2</system-reminder>\n<system-reminder>3</system-reminder>"}""");
+            Block(r, "background", "user", "text", "typed", """{"text":"Background (from the session that started this one):\nwork"}""");
+            return Block(r, "mixed", "user", "text", "typed", """{"text":"<system-reminder>one</system-reminder>"}""",
+                line: Raw("""{"message":{"content":[{"type":"text","text":"<system-reminder>one</system-reminder>"},{"type":"text","text":"<pasted_content>keep</pasted_content>"},{"type":"text","text":"<system-reminder>two</system-reminder>"}]}}"""));
+        });
+    string[] wrappers = ["--from", "2026-07-08", "--to", "2026-07-08", "--time-zone", "Asia/Tokyo"];
+    var inputs = await Run(0, ["said", .. wrappers]);
+    Check(inputs.Where(m => Str(m, "source") == "codex").Select(m => Str(m, "text")).SequenceEqual(["A\nB", broken, empty]),
+        "Desktop answers and unparseable or empty answer fallback");
+    Check(Str(inputs.Single(m => Str(m, "source") == "claude"), "text") == "<pasted_content>keep</pasted_content>" &&
+        (await Run(0, ["said", .. wrappers, "--agents"])).Count(m => Str(m, "via") == "agent:exec") == 2,
+        "Claude reminders and delegated background are agent input, mixed blocks retain typed content");
+    var sessions = await Run(0, ["events", .. wrappers, "--kind", "session"]);
+    Check(sessions.Single(e => Str(e, "source") == "claude").GetProperty("data").GetProperty("prompts").GetInt32() == 1,
+        "session excludes synthetic prompts");
+    var prompts = (await Run(0, ["overview", .. wrappers])).Single().GetProperty("agents");
+    Check(prompts.GetProperty("claude").GetProperty("prompts").GetInt32() == 1 &&
+        prompts.GetProperty("codex").GetProperty("prompts").GetInt32() == 3 &&
+        (await Run(0, ["events", .. wrappers, "--kind", "message"])).Length == inputs.Length, "overview and events agree with said on wrappers");
 
     await CheckToolCopies();
 

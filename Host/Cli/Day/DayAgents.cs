@@ -41,7 +41,7 @@ internal static class DayAgents
         if (!emitSessions && !emitMessages && !days.NeedsIdleFacts) return;
         var range = days.Range;
         var metadata = new AgentMetadata();
-        metadata.Read(source, streams.Select(s => s.Paths));
+        metadata.Read(source, [.. streams.Select(s => s.Paths)]);
         if (days.NeedsIdleFacts) DayTurns.Read(source, streams, days, metadata);
         if (!emitSessions && !emitMessages) return;
 
@@ -88,7 +88,7 @@ internal static class DayAgents
             var sql = source switch
             {
                 "claude" => """
-                    SELECT session,created_at,at,seq,cwd,git_branch
+                    SELECT session,created_at,at,seq,git_branch
                     FROM event WHERE created_at >= $from AND created_at < $to ORDER BY created_at,seq
                     """,
                 "codex" => """
@@ -103,23 +103,23 @@ internal static class DayAgents
                 var id = r.GetString(0);
                 var at = r.GetInt64(1);
                 var session = Activity(id, at, r.GetInt64(2), r.GetInt64(3));
-                if (source == "claude") session.Claude.ObserveClaude(id, at, r.Text(4), r.Text(5));
+                if (source == "claude") session.Claude.ObserveBranch(id, at, r.Text(4));
             }
         }
 
         foreach (var ((device, root), session) in sessions)
         {
             var info = metadata.Get(root);
-            var location = source == "claude" ? session.Claude.Get(root) : info;
+            var branch = (source == "claude" ? session.Claude.Get(root) : info).Branch;
             var first = session.First!;
             var last = session.Last!;
             if (events == null)
-                device.Sessions.Add(new(source, root, info.Title, location.Cwd, location.Branch,
+                device.Sessions.Add(new(source, root, info.Title, info.Cwd, branch,
                     first.At, last.At, session.Prompts, session.Children.Count, first.Ref, last.Ref));
             else
-                events.Add(source, "session", first.At, info.Title ?? location.Cwd, new(first.Observed, first.Ref), new()
+                events.Add(source, "session", first.At, info.Title ?? info.Cwd, new(first.Observed, first.Ref), new()
                 {
-                    ["id"] = root, ["title"] = info.Title, ["cwd"] = location.Cwd, ["git_branch"] = location.Branch,
+                    ["id"] = root, ["title"] = info.Title, ["cwd"] = info.Cwd, ["git_branch"] = branch,
                     ["prompts"] = session.Prompts, ["subagents"] = session.Children.Count, ["last_ref"] = last.Ref.ToString()
                 }, last.At);
         }

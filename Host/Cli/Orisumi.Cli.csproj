@@ -29,6 +29,7 @@
     <InternalsVisibleTo Include="CaptureDriftChecks" />
     <InternalsVisibleTo Include="ExportChecks" />
     <InternalsVisibleTo Include="DayChecks" />
+    <InternalsVisibleTo Include="SiteQueryChecks" />
     <InternalsVisibleTo Include="VRChatQueryChecks" />
     <InternalsVisibleTo Include="XiaomiChecks" />
     <InternalsVisibleTo Include="SaidChecks" />

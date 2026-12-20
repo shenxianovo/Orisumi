@@ -22,6 +22,8 @@ description: 在一台 Mac 上扫码，从国区运动健康云补读手环和�
 
 以心率为例，`events` 的 `at` 是小米给的记录时刻，`data.value.bpm` 是每分钟心跳次数。用 `show <ref>` 查看原始行，`row.at` 是 Mac 收到的时刻。小米返回的 `update_time` 有时早于记录时刻，不能据此判断手机何时上传。
 
+`sleep` 的 `at`、`end` 取 `bedtime` 和 `wake_up_time`，`data.stages` 把 `items` 的 `state` 写成名字：2 是 `deep`，3 是 `light`，4 是 `rem`，各自合计与小米给的分期时长一致；5 按 `awake` 读，还没有实际记录核对过；其他值写作 `unknown:<state>`。`day` 把一晚计在醒来那天。
+
 查询的设备是拉取数据的 Mac，`data.sid` 是小米给的记录来源。同一分钟两路计步可能指同一次行走，分来源保留，不相加。
 
 同一账号、指标、来源和记录时刻的更正追加到 `sample`，`events` 只列最新修订，`day` 按指标统计记录数。原始版本可用 [raw](../../query/raw.mdx) 回查。空白时段无法区分没佩戴、没测到和尚未同步。

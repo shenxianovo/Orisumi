@@ -9,7 +9,7 @@ internal static class SourceReaders
 {
     // Reads lists the tables replaced by derived entries. Supplemental inputs such as audio_session
     // and turn retain their generic counts and opt-in raw events.
-    private sealed record Registered(SourceReader Read, string[] Reads);
+    private sealed record Registered(SourceReader? Read, string[] Reads, Action<SiteFacts>? AcrossDevices = null);
 
     private static readonly string[] Desktop = ["system", "window", "focus", "process", "key_press", "mouse_press"];
 
@@ -22,7 +22,9 @@ internal static class SourceReaders
         ["codex"] = new(DayAgents.Read, ["item", "thread"]),
         ["antigravity"] = new(DayAgents.Read, ["step", "conversation"]),
         ["vrchat"] = new(DayVRChat.Read, ["launch", "event"]),
-        ["xiaomi"] = new(XiaomiSamples.Read, ["sample"])
+        ["xiaomi"] = new(XiaomiSamples.Read, ["sample"]),
+        ["x"] = new(null, ["tweet", "user", "engagement", "inbox_message", "folder_item"], XEvents.Read),
+        ["bilibili"] = new(null, ["media", "part", "user", "history_item", "engagement", "folder_item", "comment", "inbox_message"], BilibiliEvents.Read)
     };
 
     internal static bool Interprets(string source, string table) =>
@@ -37,10 +39,20 @@ internal static class SourceReaders
                 if (days.Events?.Emits(source) != false) GenericReader.Read(source, streams, days);
                 continue;
             }
-            registered.Read(source, streams, days);
+            registered.Read?.Invoke(source, streams, days);
             // events lists these rows only when --kind names them: usage and turn rows would double the default output.
             if (days.Events is not { } events || events.NamesAny(registered.Reads))
                 GenericReader.Read(source, streams, days, kind => !registered.Reads.Contains(kind));
+        }
+    }
+
+    private static void Merge(List<DeviceDays> devices)
+    {
+        foreach (var (source, reader) in Readers)
+        {
+            if (reader.AcrossDevices == null) continue;
+            var inputs = devices.Where(d => d.Facts.Sources.ContainsKey(source) && d.Events?.Emits(source) != false).ToArray();
+            if (inputs.Length > 0) reader.AcrossDevices(new(source, inputs));
         }
     }
 
@@ -48,13 +60,15 @@ internal static class SourceReaders
     {
         var titles = DayTitles.Read(store);
         var host = HostIdentity.Read();
-        var results = new List<DayDevice>();
+        var devices = new List<DeviceDays>();
         foreach (var facts in FactDevice.Read(store))
         {
             var days = new DeviceDays(facts, facts.Host.IsThisHost(host), range, titles);
             Scan(days);
-            results.AddRange(days.Results);
+            devices.Add(days);
         }
+        Merge(devices);
+        var results = devices.SelectMany(d => d.Results).ToList();
         foreach (var day in results.Where(d => d.HasDesktop).GroupBy(d => d.Day.Date))
             RemoteDesktop.Resolve(day.Select(d => d.Summary));
         return results;
@@ -72,24 +86,25 @@ internal static class SourceReaders
             if (kinds.Length == 0 || kinds.Contains("attention")) opened.AddRange(["browser", "macos", "windows"]);
             if (kinds.Length == 0 || kinds.Contains("presence")) opened.AddRange(["claude", "codex", "antigravity", "vrchat"]);
         }
-        var sinks = new List<EventSink>();
+        var devices = new List<DeviceDays>();
         var desktops = new List<(DesktopTimeline Timeline, EventSink Events, DaySummary Summary)>();
         foreach (var facts in FactDevice.Read(store, [.. opened]))
         {
             var events = new EventSink(facts, sources, kinds, match);
-            sinks.Add(events);
             var desktop = facts.Sources.ContainsKey(facts.Platform);
             var attention = desktop && events.Emits(facts.Platform) && events.Wants("attention");
             var days = new DeviceDays(facts, false, range, attention ? titles.Value : null, events);
+            devices.Add(days);
             Scan(days);
             if (desktop && days.Timeline is { } timeline && (events.Wants("presence") || events.Wants("attention")))
                 desktops.Add((timeline, events, timeline.Summarize(range, attention)));
         }
+        Merge(devices);
         RemoteDesktop.Resolve(desktops.Select(d => d.Summary));
         foreach (var (timeline, events, summary) in desktops)
             if (events.Emits(summary.Device.Platform)) timeline.Emit(events, summary);
-        foreach (var sink in sinks)
-        foreach (var entry in sink.Entries) yield return entry;
+        foreach (var device in devices)
+        foreach (var entry in device.Events!.Entries) yield return entry;
     }
 
     internal static IEnumerable<SourceInventory> Inventory(FactDevice device) =>

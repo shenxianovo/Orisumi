@@ -26,5 +26,8 @@ orisumi show <ref>…
 - **旧版 Claude Code 没有 `promptSource`**：2.1.132 等版本的日志里，人打的字、斜杠命令和中断提示长得一样。这类日志只把交互入口（`cli`、`claude-vscode`）写下的可见文本算作人说的，去掉 `<command-`、`<local-command-`、`[Request interrupted` 开头的包装，`via` 为 `null`。
 - **Claude 一条消息有多块时**：`event.content` 只存首块（见 [Claude](../capture/sources/claude.mdx)），IDE 插件插在前面的 `<ide_opened_file>` 会挤掉后面人打的字。`said` 有原行就从原行取全部文本块；同一条消息在两条流里各有一份时，取文本更全的那份。
 - **Codex Desktop 的包装**：语音交给 Agent 的一轮是 `<realtime_delegation>`，人说的话在 `<input>` 里，旁边是整段转写；提到的文件、内置浏览器状态等上下文写在 `## My request:` 之前。`said` 只输出 `<input>` 和 `## My request:` 之后的部分。
+- **回答助手的提问**：Codex 把人在界面上选的或填的答案包在 `<send_user_message_question_reply>` 里，`said` 只输出答案。
+- **Claude 注入的提醒**：去掉 `<system-reminder>` 段，整条都是提醒的不算人说的；以 `Background (from the session that started this one):` 开头的是别的会话派来的任务，同样不算。两种都在 `--agents` 下列出。
+- **`cwd` 是会话开始时的目录**：Agent 中途换目录不改变会话属于哪个项目。
 - **`ref` 指向消息第一次入库的那一行**：Antigravity 的步骤会被后续修订补全，`said` 输出折叠后的正文，`show` 那一行可能只有其中一部分。包装和上下文也只在 `show` 里看得到。
 - **同一设备的多条流**：采集器重建流时会重放来源里还在的日志，同一条消息会出现在两条流里。同一设备内按根会话和消息 ID 去重，`ref` 指向保留的那份；不同设备上的同一会话各列各的。
