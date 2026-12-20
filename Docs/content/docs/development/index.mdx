@@ -43,4 +43,6 @@ orisumi-dev check CaptureStatus Instance
 
 ## 行数统计
 
-`orisumi-dev dev loc [--json]` 统计当前工作区，包括未提交的修改和未被忽略的新文件；不计空行、纯注释和符号链接。文档、配置和生成文件（含锁文件）单列为 `Outside code`，不算进代码总数。项目按 `.csproj`、`package.json` 识别，文件归最近的项目；只测一个项目的独立测试归那个项目，其余归 `Cross-module`。归不了类的文件列在 `Unclassified files`，也不算进总数。
+`orisumi-dev dev loc [--json]` 统计当前工作区，包括未提交的修改和未被忽略的新文件。统计时跳过空行、纯注释和符号链接。文档、配置和生成文件（含锁文件）单列为 `Outside code`，无法分类的文件列在 `Unclassified files`，都不计入代码总数。
+
+文件归最近的项目（`.csproj`、`package.json` 或 `Package.swift`）。独立测试按直接引用归属，C# 测试项目看 `ProjectReference`，单文件测试看 `#:project`。能确定唯一的非测试项目时，测试行数归入该项目，其余归 `Cross-module`。`orisumi-dev check Loc` 会用 .NET SDK 核对仓库里单文件测试的归属。

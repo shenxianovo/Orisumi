@@ -1,3 +1,8 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
+
 namespace Orisumi.Dev.Loc;
 
 internal static class SourceLanguages
@@ -52,12 +57,11 @@ internal static class SourceLanguages
     }
 }
 
-internal static class SourceLineCounter
+internal static class SourceLines
 {
     private static readonly IReadOnlyDictionary<string, string[]> LineComments =
         new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
-            ["C#"] = ["//"],
             ["JavaScript"] = ["//"],
             ["SQL"] = ["--"],
             ["Swift"] = ["//"],
@@ -67,7 +71,6 @@ internal static class SourceLineCounter
     private static readonly IReadOnlyDictionary<string, (string Start, string End)[]> BlockComments =
         new Dictionary<string, (string, string)[]>(StringComparer.Ordinal)
         {
-            ["C#"] = [("/*", "*/")],
             ["CSS"] = [("/*", "*/")],
             ["JavaScript"] = [("/*", "*/")],
             ["Swift"] = [("/*", "*/")],
@@ -79,18 +82,47 @@ internal static class SourceLineCounter
             ["XML"] = [("<!--", "-->")],
         };
 
-    public static int Count(string text, string language)
+    public static (int Lines, string[] ProjectReferences) Analyze(string text, string language)
     {
+        if (language == "C#") return AnalyzeCSharp(text);
         var lineTokens = LineComments.GetValueOrDefault(language) ?? [];
         var blockPairs = BlockComments.GetValueOrDefault(language) ?? [];
         string? activeBlockEnd = null;
-        MultilineString? multiline = null;
+        string? multilineEnd = null;
         var effectiveLines = 0;
-        foreach (var line in text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+        using var reader = new StringReader(text);
+        while (reader.ReadLine() is { } line)
+            if (LineHasCode(line, language, lineTokens, blockPairs, ref activeBlockEnd, ref multilineEnd))
+                effectiveLines++;
+        return (effectiveLines, []);
+    }
+
+    private static readonly CSharpParseOptions CSharpOptions = CSharpParseOptions.Default
+        .WithDocumentationMode(DocumentationMode.None)
+        .WithFeatures([new("FileBasedProgram", "true")]);
+
+    private static (int Lines, string[] ProjectReferences) AnalyzeCSharp(string text)
+    {
+        var references = new List<string>();
+        var code = text.ToCharArray();
+        var inactiveLines = 0;
+        var tokens = SyntaxFactory.ParseTokens(text, options: CSharpOptions);
+        foreach (var trivia in tokens.SelectMany(token => token.LeadingTrivia.Concat(token.TrailingTrivia)))
         {
-            if (LineHasCode(line, language, lineTokens, blockPairs, ref activeBlockEnd, ref multiline)) effectiveLines++;
+            if (trivia.Kind() is SyntaxKind.SingleLineCommentTrivia or SyntaxKind.MultiLineCommentTrivia or SyntaxKind.DisabledTextTrivia)
+            {
+                // Roslyn leaves inactive branches unlexed. Count their code independently of the current platform.
+                if (trivia.IsKind(SyntaxKind.DisabledTextTrivia))
+                    inactiveLines += AnalyzeCSharp(trivia.ToString()).Lines;
+                code.AsSpan(trivia.SpanStart, trivia.Span.Length).Fill(' ');
+            }
+            else if (trivia.GetStructure() is IgnoredDirectiveTriviaSyntax { IsActive: true } directive &&
+                directive.Content.ValueText.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries) is ["project", var path])
+                references.Add(path.Trim().Trim('"'));
         }
-        return effectiveLines;
+        // Keep original line boundaries even when a block comment spans several lines.
+        var lines = SourceText.From(text).Lines.Count(line => !code.AsSpan(line.Start, line.Span.Length).IsWhiteSpace());
+        return (lines + inactiveLines, [.. references]);
     }
 
     private static bool LineHasCode(
@@ -99,7 +131,7 @@ internal static class SourceLineCounter
         IReadOnlyList<string> lineTokens,
         IReadOnlyList<(string Start, string End)> blockPairs,
         ref string? activeBlockEnd,
-        ref MultilineString? multiline)
+        ref string? multilineEnd)
     {
         var position = 0;
         var hasCode = false;
@@ -109,11 +141,11 @@ internal static class SourceLineCounter
         {
             if (ConsumeActiveBlock(line, ref position, ref activeBlockEnd)) continue;
             if (activeBlockEnd is not null) break;
-            if (ConsumeMultiline(line, ref position, ref multiline, ref hasCode)) continue;
+            if (ConsumeMultiline(line, ref position, ref multilineEnd, ref hasCode)) continue;
             if (quote is not null && ConsumeQuotedCharacter(line, ref position, ref quote, ref escaped, ref hasCode)) continue;
             if (StartsLineComment(line, position, lineTokens)) break;
             if (StartBlock(line, ref position, blockPairs, ref activeBlockEnd)) continue;
-            if (StartMultiline(line, language, ref position, ref multiline))
+            if (StartMultiline(line, language, ref position, ref multilineEnd))
             {
                 hasCode = true;
                 continue;
@@ -125,47 +157,30 @@ internal static class SourceLineCounter
         return hasCode;
     }
 
-    private sealed record MultilineString(string End, bool Escapes = false, bool Verbatim = false);
-
-    private static bool StartMultiline(string line, string language, ref int position, ref MultilineString? literal)
+    private static bool StartMultiline(string line, string language, ref int position, ref string? end)
     {
         var rest = line.AsSpan(position);
-        if (language == "C#" && (rest.StartsWith("@\"") || rest.StartsWith("@$\"")))
+        end = language switch
         {
-            literal = new("\"", Verbatim: true);
-            position += rest.StartsWith("@$\"") ? 3 : 2;
-            return true;
-        }
-        if (language is "JavaScript" or "TypeScript" && rest[0] == '`')
-        {
-            literal = new("`", Escapes: true);
-            position++;
-            return true;
-        }
-        if (language is "C#" or "Swift" && rest.StartsWith("\"\"\""))
-        {
-            var width = 3;
-            if (language == "C#")
-                while (width < rest.Length && rest[width] == '"') width++;
-            literal = new(new string(rest[0], width), Escapes: language != "C#");
-            position += width;
-            return true;
-        }
-        return false;
+            "JavaScript" or "TypeScript" when rest[0] == '`' => "`",
+            "Swift" when rest.StartsWith("\"\"\"") => "\"\"\"",
+            _ => null,
+        };
+        if (end is null) return false;
+        position += end.Length;
+        return true;
     }
 
-    private static bool ConsumeMultiline(string line, ref int position, ref MultilineString? literal, ref bool hasCode)
+    private static bool ConsumeMultiline(string line, ref int position, ref string? end, ref bool hasCode)
     {
-        if (literal is null) return false;
+        if (end is null) return false;
         hasCode |= !char.IsWhiteSpace(line[position]);
-        if (literal.Escapes && line[position] == '\\')
+        if (line[position] == '\\')
             position = Math.Min(position + 2, line.Length);
-        else if (literal.Verbatim && line.AsSpan(position).StartsWith("\"\""))
-            position += 2;
-        else if (line.AsSpan(position).StartsWith(literal.End, StringComparison.Ordinal))
+        else if (line.AsSpan(position).StartsWith(end, StringComparison.Ordinal))
         {
-            position += literal.End.Length;
-            literal = null;
+            position += end.Length;
+            end = null;
         }
         else position++;
         return true;

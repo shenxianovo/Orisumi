@@ -1,8 +1,12 @@
 #!/usr/bin/env dotnet
+#:project ../Tools/Dev/Orisumi.Dev.csproj
 #:include Fixtures/TemporaryGit.cs
+#:property AssemblyName=LocChecks
 #:property PublishAot=false
 using System.Diagnostics;
 using System.Text.Json;
+using Orisumi.Dev;
+using Orisumi.Dev.Loc;
 
 if (args.Length != 1)
     throw new ArgumentException("Provide the built orisumi-dev.dll path.");
@@ -76,12 +80,38 @@ try
     Check(!human.Contains('\u001b') && !human.Split('\n').Any(line => line.EndsWith(' ')), "redirected output has control codes or trailing spaces");
     Console.WriteLine("PASS: legacy terminal layout, implementation/test bars and plain redirected output");
 
+    Write("Tests/Single.cs", """"
+        #!/usr/bin/env dotnet
+        #:include Fixtures/*.cs
+        /*
+        #:project ../Tools/Dev/Orisumi.Dev.csproj
+        */
+        #:project ../Host/Cli/Orisumi.Cli.csproj
+        var example = """
+        #:project ../Tools/Dev/Orisumi.Dev.csproj
+        """;
+        """");
+    Write("Tests/Multiple.cs", "#:project ../Host/Cli/Orisumi.Cli.csproj\n#:project ../Tools/Dev/Orisumi.Dev.csproj\ncheck();\n");
+    using (var json = JsonDocument.Parse(await Run("dotnet", nested, [cli, "dev", "loc", "--json"])))
+    {
+        var report = json.RootElement;
+        var tests = report.GetProperty("modules").EnumerateArray()
+            .ToDictionary(row => row.GetProperty("name").GetString()!, row => row.GetProperty("tests").GetInt32());
+        Check(report.GetProperty("code").GetProperty("tests").GetInt32() == 4 + 6 + 3, "count the lines after a file-based include glob");
+        Check(tests["Orisumi.Cli"] == 7, $"expected the project test and 6 file-based lines, got {tests["Orisumi.Cli"]}");
+        Check(tests["Cross-module"] == 4, "only loose and multi-project tests remain cross-module");
+    }
+    Console.WriteLine("PASS: file-based and project-based tests use the same ownership rules");
+
     Write("Host/Cli/strings.cs", "var text = \"\"\"\n// string content\n/* string content */\n\"\"\";\n");
     Write("Host/Cli/strings.swift", "let text = \"\"\"\n// string content\n/* string content */\n\"\"\"\n");
     Write("Host/Cli/Extension/strings.ts", "const text = `\n// string content\n/* string content */\n`;\n");
     using (var json = JsonDocument.Parse(await Run("dotnet", nested, [cli, "dev", "loc", "--json"])))
         Check(json.RootElement.GetProperty("code").GetProperty("implementation").GetInt32() == 20, "comment markers inside multiline strings must count as code");
     Console.WriteLine("PASS: C#, Swift and TypeScript multiline strings");
+
+    Check(SourceLines.Analyze("#if false\n// comment\ncheck();\n#endif\n", "C#").Lines == 3,
+        "count code but skip comment-only lines in inactive C# branches");
 
     var empty = Path.Combine(root, "empty");
     Directory.CreateDirectory(empty);
@@ -96,6 +126,24 @@ finally
 {
     TemporaryGit.Delete(temp);
 }
+
+// Compare the actual file-based checks with the SDK, independently of the LOC directive reader.
+var checkout = Repository.Require();
+var snapshot = await SourceSnapshot.ReadAsync(checkout, default);
+var checks = snapshot.Files.Where(file => file.Path.StartsWith("Tests/", StringComparison.Ordinal)
+    && file.Path.EndsWith("Checks.cs", StringComparison.Ordinal)).ToArray();
+Check(checks.Length > 0, "no file-based checks found in the checkout");
+await Parallel.ForEachAsync(checks, new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (file, _) =>
+{
+    var itemJson = await Run("dotnet", checkout, ["build", file.Path, "--no-restore", "-getItem:ProjectReference"]);
+    using var items = JsonDocument.Parse(itemJson);
+    var references = items.RootElement.GetProperty("Items").GetProperty("ProjectReference").EnumerateArray()
+        .Select(item => item.GetProperty("FullPath").GetString()!).Distinct().ToArray();
+    var expected = references is [var project] ? Path.GetFileNameWithoutExtension(project) : "Cross-module";
+    Check(file.Role == SourceRole.Test && file.Module == expected,
+        $"{file.Path}: SDK references [{string.Join(", ", references)}] imply {expected}, LOC reported {file.Role} in {file.Module}");
+});
+Console.WriteLine($"PASS: LOC ownership agrees with the SDK for {checks.Length} file-based checks");
 
 static void Check(bool condition, string message)
 {

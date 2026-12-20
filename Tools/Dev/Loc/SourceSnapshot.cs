@@ -38,18 +38,31 @@ internal sealed partial record SourceSnapshot(IReadOnlyList<SourceFileMetric> Fi
             if (SourceLanguages.Of(path) is not { } language) continue;
             var owner = projects.FirstOrDefault(project => path.StartsWith(project.Directory, StringComparison.Ordinal));
             var role = Role(path, language, owner);
-            var module = owner?.Name;
-            if (owner is { IsTest: true })
-            {
-                var referenced = projects.Where(project => !project.IsTest && owner.References.Contains(project.Manifest)).ToArray();
-                module = referenced is [var project] ? project.Name : LocReport.CrossModule;
-            }
-            else if (owner is null)
-                module = role == SourceRole.Test ? LocReport.CrossModule : role == SourceRole.Tooling ? "Scripts" : null;
             var text = await File.ReadAllTextAsync(Path.Combine(root, path), token);
-            files.Add(new(path, language, role, SourceLineCounter.Count(text, language), module));
+            var (lines, references) = SourceLines.Analyze(text, language);
+            var module = role switch
+            {
+                SourceRole.Test when references.Length > 0 => TestModule(path, references),
+                SourceRole.Test when owner is { IsTest: true } => TestModule(owner.Manifest, owner.References),
+                SourceRole.Test => owner?.Name ?? LocReport.CrossModule,
+                SourceRole.Tooling => owner?.Name ?? "Scripts",
+                _ => owner?.Name,
+            };
+            files.Add(new(path, language, role, lines, module));
         }
         return new(files);
+
+        string TestModule(string source, IEnumerable<string> references)
+        {
+            var directory = Path.GetDirectoryName(Path.Combine(root, source))!;
+            var targets = references.Select(reference => Path.GetFullPath(reference.Replace('\\', '/'), directory))
+                .Select(full => Path.GetRelativePath(root, full).Replace('\\', '/').TrimEnd('/'))
+                .ToHashSet(StringComparer.Ordinal);
+            var referenced = projects.Where(project => !project.IsTest &&
+                (targets.Contains(project.Manifest) || project.Manifest.EndsWith(".csproj", StringComparison.Ordinal)
+                    && targets.Contains(project.Directory.TrimEnd('/')))).ToArray();
+            return referenced is [var project] ? project.Name : LocReport.CrossModule;
+        }
     }
 
     private static SourceRole Role(string path, string language, Project? owner) =>
@@ -84,9 +97,7 @@ internal sealed partial record SourceSnapshot(IReadOnlyList<SourceFileMetric> Fi
             try { project = XDocument.Load(full); }
             catch (System.Xml.XmlException error) { throw new InvalidDataException($"{path}: {error.Message}", error); }
             var references = project.Descendants().Where(element => element.Name.LocalName == "ProjectReference")
-                .Select(element => element.Attribute("Include")?.Value).OfType<string>()
-                .Select(include => Path.GetRelativePath(root, Path.GetFullPath(Path.Combine(Path.GetDirectoryName(full)!, include.Replace('\\', '/'))))
-                    .Replace('\\', '/')).ToArray();
+                .Select(element => element.Attribute("Include")?.Value).OfType<string>().ToArray();
             var isTest = SourceLanguages.IsTest(path) || project.Descendants().Any(element =>
                 element.Name.LocalName == "IsTestProject" && element.Value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase));
             return new(Path.GetFileNameWithoutExtension(path), path, isTest, references);
