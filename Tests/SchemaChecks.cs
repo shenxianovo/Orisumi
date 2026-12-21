@@ -42,24 +42,48 @@ Console.WriteLine("PASS: each collector has a standalone build and the host asse
 
 try
 {
-    using (var writer = new SegmentStreamWriter(temporary.FullName, BilibiliSchema.Schema, "schema-check"))
+    var expectedKinds = new Dictionary<string, int>(StringComparer.Ordinal)
     {
+        ["antigravity"] = 3,
+        ["bilibili"] = 14,
+        ["browser"] = 8,
+        ["claude"] = 5,
+        ["codex"] = 5,
+        ["macos"] = 10,
+        ["statements"] = 1,
+        ["sync"] = 3,
+        ["vrchat"] = 3,
+        ["windows"] = 10,
+        ["x"] = 9,
+        ["xiaomi"] = 1,
+    };
+    // Include streams written by another collector and streams without a collector (statements).
+    var schemas = typeof(StreamSchema).Assembly.GetTypes()
+        .Select(type => type.GetProperty("Schema", BindingFlags.Public | BindingFlags.Static)?.GetValue(null))
+        .OfType<StreamSchema>()
+        .Append(DesktopSchema.For("macos"))
+        .Append(DesktopSchema.For("windows"))
+        .OrderBy(schema => schema.Category, StringComparer.Ordinal)
+        .ThenBy(schema => schema.Source, StringComparer.Ordinal)
+        .ToArray();
+    Check(schemas.Length == expectedKinds.Count,
+        $"declared schemas ({schemas.Length}) do not match expectedKinds ({expectedKinds.Count})");
+    foreach (var schema in schemas)
+    {
+        CheckDrift(schema);
+        var registered = DeclaredSchemas.For(schema.Category, schema.Source);
+        Check(registered != null && registered.SchemaHash == schema.SchemaHash, $"{schema.Source} is registered for reading older segments");
+        Check(expectedKinds.TryGetValue(schema.Source, out var count), $"unexpected schema {schema.Source}");
+        using var writer = new SegmentStreamWriter(temporary.FullName, schema, "schema-check");
         writer.Stop();
         var check = SegmentChecker.Check(writer.CurrentPath);
-        Check(check.Valid && check.Segment is { Category: "facts", Source: "bilibili" },
-            $"bilibili segment: {string.Join(", ", check.Errors)}");
+        Check(check.Valid && check.Segment is { } segment && segment.Category == schema.Category &&
+            segment.Source == schema.Source && segment.SchemaHash == schema.SchemaHash,
+            $"{schema.Category}/{schema.Source} segment: {string.Join(", ", check.Errors)}");
         using var db = Open(writer.CurrentPath);
-        Check(Number(db, "SELECT count(*) FROM _kinds") == 14, "Bilibili fact kinds");
+        Check(Number(db, "SELECT count(*) FROM _kinds") == count, $"{schema.Source} kinds");
     }
-    // Include streams written by another collector and streams without a collector (statements).
-    foreach (var type in typeof(StreamSchema).Assembly.GetTypes())
-        if (type.GetProperty("Schema", BindingFlags.Public | BindingFlags.Static)?.GetValue(null) is StreamSchema schema)
-        {
-            CheckDrift(schema);
-            Check(DeclaredSchemas.For(schema.Category, schema.Source) == schema, $"{schema.Source} is registered for reading older segments");
-        }
-    CheckDrift(DesktopSchema.For("macos"));
-    CheckDrift(DesktopSchema.For("windows"));
+    Console.WriteLine($"PASS: all {schemas.Length} declared stream schemas pass drift, registration and segment contract checks");
     var host = Path.Combine(root, "Host/Cli/bin/Debug/net11.0/orisumi.dll");
     var hostDescription = await ProgramDescription.Read(RunProcess.Dotnet, [host], default);
     Check(hostDescription is { Name: "host", Arguments: null }, "host describes only its name and version");
@@ -75,28 +99,8 @@ try
         Check(solution.Count(path => path == $"Collectors/{project}/{prefix}{project}.csproj") == 1,
             project + " appears in Orisumi.slnx once");
         var name = source.ToLowerInvariant();
-        {
-            Check(!Directory.Exists(Path.Combine(root, "Collectors", project, "Schema")), project + " legacy schema directory");
-            var (schema, count) = name switch
-            {
-                "antigravity" => (AntigravitySchema.Schema, 3),
-                "claude" => (ClaudeSchema.Schema, 5),
-                "codex" => (CodexSchema.Schema, 5),
-                "vrchat" => (VRChatSchema.Schema, 3),
-                "xiaomi" => (XiaomiSchema.Schema, 1),
-                "sync" => (SyncSchema.Schema, 3),
-                "browser" => (BrowserSchema.Schema, 8),
-                _ => (DesktopSchema.For(name), 10),
-            };
-            Check(DriftSchemas.For(schema.Source) != null, $"missing drift policy for {name}");
-            using var writer = new SegmentStreamWriter(temporary.FullName, schema, "schema-check");
-            writer.Stop();
-            var check = SegmentChecker.Check(writer.CurrentPath);
-            Check(check.Valid && check.Segment is { Category: "facts" } segment && segment.Source == name &&
-                segment.SchemaHash == schema.SchemaHash, $"{name} segment: {string.Join(", ", check.Errors)}");
-            using var db = Open(writer.CurrentPath);
-            Check(Number(db, "SELECT count(*) FROM _kinds") == count, name + " fact kinds");
-        }
+        Check(!Directory.Exists(Path.Combine(root, "Collectors", project, "Schema")), project + " legacy schema directory");
+        Check(DeclaredSchemas.For("facts", name) != null, $"missing declared schema for {name}");
         if (!Platforms.Runs(name, Platforms.CurrentRid)) continue;
         var projectDirectory = Path.Combine(root, "Collectors", project) + Path.DirectorySeparatorChar;
         var program = programs.Single(program => program.Path.StartsWith(projectDirectory, StringComparison.Ordinal));

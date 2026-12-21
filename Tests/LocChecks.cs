@@ -5,6 +5,9 @@
 #:property PublishAot=false
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Orisumi.Dev;
 using Orisumi.Dev.Loc;
 
@@ -144,6 +147,70 @@ await Parallel.ForEachAsync(checks, new ParallelOptions { MaxDegreeOfParallelism
         $"{file.Path}: SDK references [{string.Join(", ", references)}] imply {expected}, LOC reported {file.Role} in {file.Module}");
 });
 Console.WriteLine($"PASS: LOC ownership agrees with the SDK for {checks.Length} file-based checks");
+
+// Unit tests for the check-registration guard (positive and negative cases).
+Check(CheckRegistrationErrors(
+    ["Alpha", "Beta", "Gamma"],
+    ["""
+     class C {
+         void M() {
+             FileCheck("Alpha");
+             CheckCommand.FileCheck("Beta", requiresBuild: true);
+             RunFile("Gamma", "arg");
+             // FileCheck("CommentedOut");
+             var literal = "FileCheck(\"InString\")";
+         }
+     }
+     """]).Length == 0, "valid check registrations should pass");
+var missingReg = CheckRegistrationErrors(["Alpha", "Orphan"], ["""class C { void M() { FileCheck("Alpha"); } }"""]);
+Check(missingReg.Any(error => error.Contains("Orphan", StringComparison.Ordinal)), "unregistered test file must fail");
+var staleReg = CheckRegistrationErrors(["Alpha"], ["""class C { void M() { FileCheck("Alpha"); FileCheck("Deleted"); } }"""]);
+Check(staleReg.Any(error => error.Contains("Deleted", StringComparison.Ordinal)), "stale check registration must fail");
+var commentedOnly = CheckRegistrationErrors(["Commented"], ["""class C { void M() { /* FileCheck("Commented"); */ } }"""]);
+Check(commentedOnly.Any(error => error.Contains("Commented", StringComparison.Ordinal)), "commented registration must not satisfy guard");
+
+// Verify every Tests/*Checks.cs in the checkout is registered in CheckCommand or a DevPlatform.
+var checkNames = checks.Select(file => Path.GetFileName(file.Path)[..^"Checks.cs".Length]);
+var registrationFiles = new[]
+{
+    Path.Combine(checkout, "Tools/Dev/CheckCommand.cs"),
+    Path.Combine(checkout, "Tools/Dev/Platforms/MacOS/DevPlatform.cs"),
+    Path.Combine(checkout, "Tools/Dev/Platforms/Windows/DevPlatform.cs"),
+}.Select(File.ReadAllText).ToArray();
+var registrationErrors = CheckRegistrationErrors(checkNames, registrationFiles);
+Check(registrationErrors.Length == 0, string.Join(Environment.NewLine, registrationErrors));
+Console.WriteLine($"PASS: all {checks.Length} file-based checks are registered in CheckCommand or DevPlatform");
+
+static string[] CheckRegistrationErrors(IEnumerable<string> testNames, IEnumerable<string> sources)
+{
+    var actual = testNames.ToHashSet(StringComparer.Ordinal);
+    var registered = new HashSet<string>(StringComparer.Ordinal);
+    foreach (var source in sources)
+    {
+        var root = CSharpSyntaxTree.ParseText(source).GetRoot();
+        foreach (var call in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            var method = call.Expression switch
+            {
+                IdentifierNameSyntax id => id.Identifier.Text,
+                MemberAccessExpressionSyntax member => member.Name.Identifier.Text,
+                _ => null,
+            };
+            if (method is not ("FileCheck" or "RunFile")) continue;
+            if (call.ArgumentList.Arguments.FirstOrDefault()?.Expression is LiteralExpressionSyntax literal &&
+                literal.IsKind(SyntaxKind.StringLiteralExpression))
+            {
+                registered.Add(literal.Token.ValueText);
+            }
+        }
+    }
+    var errors = new List<string>();
+    foreach (var name in actual.Except(registered).Order(StringComparer.Ordinal))
+        errors.Add($"Tests/{name}Checks.cs is not registered in CheckCommand.cs or DevPlatform.cs");
+    foreach (var name in registered.Except(actual).Order(StringComparer.Ordinal))
+        errors.Add($"registered check '{name}' has no matching Tests/{name}Checks.cs");
+    return [.. errors];
+}
 
 static void Check(bool condition, string message)
 {

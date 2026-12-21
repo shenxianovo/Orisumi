@@ -29,6 +29,7 @@ internal static class CheckCommand
             FileCheck("Segment"),
             FileCheck("CaptureIntegration"),
             FileCheck("BrowserIntegration"),
+            FileCheck("DocsContent"),
             FileCheck("CaptureCoverage"),
             FileCheck("CaptureDrift"),
             FileCheck("Day"),
