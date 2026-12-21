@@ -110,6 +110,9 @@ try
             {"type":"user","sessionId":"s","uuid":"denied","toolDenialKind":"user-rejected","message":{"content":[{"type":"tool_result","tool_use_id":"t","is_error":true,"content":"rejected"}]}}
             {"type":"user","sessionId":"s","uuid":"mid","interruptedMessageId":"msg_1","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}
             {"type":"user","sessionId":"s","uuid":"brief","promptSource":"sdk","hostSaysNotTyped":true,"message":{"content":"task from another session"}}
+            {"type":"user","sessionId":"s","uuid":"spawned","promptSource":"sdk","entrypoint":"claude-desktop","entrypointInherited":true,"message":{"content":"task from a program inside the app"}}
+            {"type":"user","sessionId":"s","uuid":"picture","promptSource":"sdk","entrypoint":"claude-desktop","entrypointInherited":true,"message":{"content":[{"type":"image","source":{}},{"type":"text","text":"look"}]}}
+            {"type":"user","sessionId":"s","uuid":"nested","promptSource":"typed","entrypoint":"claude-desktop","entrypointInherited":true,"message":{"content":"typed in a terminal inside the app"}}
             {"type":"user","sessionId":"s","uuid":"early","interruptedByCancel":true,"message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}
             {"type":"assistant","sessionId":"s","uuid":"limit","apiError":"usage_limit_reached","message":{"model":"<synthetic>","content":[{"type":"text","text":"limit"}]}}
             {"type":"assistant","sessionId":"s","uuid":"network","apiError":"connection_failed","message":{"model":"<synthetic>","content":[{"type":"text","text":"retry"}]}}
@@ -119,6 +122,9 @@ try
         Equal(stops.Text("SELECT json_extract(content,'$.denial_kind') FROM event WHERE uuid='denied'"), "user-rejected", "Tool denial");
         Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='mid'"), """{"interrupted_message_id":"msg_1"}""", "Interrupted reply");
         Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='brief'"), """{"not_typed":true}""", "Prompt supplied by the host");
+        Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='spawned'"), """{"not_typed":true}""", "Prompt sent by a program that inherited the app's entrypoint");
+        Equal(stops.Text("SELECT content FROM event WHERE uuid='picture'"), """{"source":{},"not_typed":true}""", "The same with a picture first");
+        Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='nested'"), "{}", "Typed prompt with an inherited entrypoint");
         Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='early'"), """{"interrupted_by_cancel":true}""", "Cancelled before a reply");
         Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='limit'"), """{"api_error":"usage_limit_reached"}""", "Usage limit");
         Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='network'"), "{}", "Service errors stay plain text");

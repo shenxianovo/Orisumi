@@ -208,6 +208,11 @@ public static partial class ClaudeCollector
         };
         var apiError = kind == "assistant" && ReadValue(row, "apiError").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null)
             ? drift.Variant("assistant.apiError", ReadString(row, "apiError"), row, checkFields: false, key: "apiError") : null;
+        // Another session supplied this prompt through the host app, or a program started inside the app sent it:
+        // such a program inherits the app's entrypoint, so its sdk prompts look like ones typed there.
+        var notTyped = kind == "user" && (IsTrue(row, "hostSaysNotTyped") ||
+            IsTrue(row, "entrypointInherited") && ReadString(row, "promptSource") == "sdk");
+        void MarkNotTyped(Utf8JsonWriter writer) { if (notTyped) writer.WriteBoolean("not_typed", true); }
         var payload = (kind, blockType) switch
         {
             ("assistant", "tool_use") => Pick(block, "name", "input"),
@@ -218,12 +223,11 @@ public static partial class ClaudeCollector
                 if (ReadString(row, "interruptedMessageId") is { } interrupted) writer.WriteString("interrupted_message_id", interrupted);
                 if (IsTrue(row, "interruptedByCancel")) writer.WriteBoolean("interrupted_by_cancel", true);
                 if (apiError?.IsIgnored == false) writer.WriteString("api_error", apiError.Value);
-                // Another session or program supplied this prompt through the host app.
-                if (kind == "user" && IsTrue(row, "hostSaysNotTyped")) writer.WriteBoolean("not_typed", true);
+                MarkNotTyped(writer);
             }),
             ("user", "text") when ReadString(row, "usageLimitNote") is { } note => Payload(writer => writer.WriteString("usage_limit_note", note)),
-            (_, "image") when visible => Pick(block, "source"),
-            (_, "document") when visible => Pick(block, "source", "title", "context", "citations"),
+            (_, "image") when visible => Payload(writer => { Copy(writer, block, "source"); MarkNotTyped(writer); }),
+            (_, "document") when visible => Payload(writer => { Copy(writer, block, "source", "title", "context", "citations"); MarkNotTyped(writer); }),
             _ => null,
         };
         var parentUuid = ReadValue(row, "parentUuid").ValueKind == JsonValueKind.Null ? "" : ReadString(row, "parentUuid");
@@ -271,7 +275,9 @@ public static partial class ClaudeCollector
         return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
     }
 
-    private static string Pick(JsonElement value, params string[] keys) => Payload(writer =>
+    private static string Pick(JsonElement value, params string[] keys) => Payload(writer => Copy(writer, value, keys));
+
+    private static void Copy(Utf8JsonWriter writer, JsonElement value, params string[] keys)
     {
         foreach (var key in keys)
             if (value.TryGetProperty(key, out var field))
@@ -279,7 +285,7 @@ public static partial class ClaudeCollector
                 writer.WritePropertyName(key);
                 field.WriteTo(writer);
             }
-    });
+    }
 
     private static string ToolResult(JsonElement block, JsonElement permission, string? denial) => Payload(writer =>
     {

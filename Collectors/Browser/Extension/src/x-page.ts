@@ -44,7 +44,8 @@ declare const xActions: [string, [string, string]][];
   }
 
   // A result slot can hold an unfamiliar union member with no tweet ID or legacy fields.
-  function inspect(operation: string, response: Raw) {
+  // Posts are described only where they are read: other operations, such as chats, return them in shapes of their own.
+  function inspect(operation: string, response: Raw, watched: boolean) {
     let invalidType = false;
     const variants = [{ path: "operation", value: operation, shape: shape(response) }];
     const types = new Map<string, Set<string>>();
@@ -72,7 +73,7 @@ declare const xActions: [string, [string, string]][];
         else visit(child, depth + 1);
       }
     }
-    visit(response?.data, 0);
+    if (watched) visit(response?.data, 0);
     return { schema: { operation, variants }, invalidType };
   }
   let reportedHook = false;
@@ -205,6 +206,8 @@ declare const xActions: [string, [string, string]][];
       const tweet = unwrap(node);
       if ((node.__typename === "Tweet" || node.__typename === "TweetWithVisibilityResults") && !id(tweet?.rest_id))
         mismatch("rest_id");
+      // Chats already return posts with their content under details. Reading one here would silently lose it.
+      if ((tweet?.__typename === "Tweet" || node.__typename === "TweetWithVisibilityResults") && tweet?.details && !tweet.legacy) mismatch("legacy");
       if (tweet && (tweet.__typename === "Tweet" || node.__typename === "TweetWithVisibilityResults" ||
           (!tweet.__typename && tweet.legacy?.full_text !== undefined)) && id(tweet.rest_id)) {
         const tid = tweet.rest_id;
@@ -421,7 +424,7 @@ declare const xActions: [string, [string, string]][];
         catch { invalid = true; }
       }
       // Include drift with this response's first delivery so the receiver commits it with the facts.
-      const inspection = rest || !named ? undefined : inspect(operation, response);
+      const inspection = rest || !named ? undefined : inspect(operation, response, watched);
       let schema = inspection?.schema;
       const issues = new Map<string, Raw>();
       const emit: Emit = (kind, data) => {

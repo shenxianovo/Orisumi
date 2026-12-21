@@ -10,7 +10,8 @@ public static partial class DriftSchemas
             "output_tokens", "created_at", "content", "tool_calls", "error"];
         // Thinking is not collected; attached media follows the 2026-12-02 decision to leave images out.
         // Commands run by the assistant are GENERIC steps, kept as metadata without their results.
-        string[] skipped = ["thinking", "media", "exit_code"];
+        // error_code repeats what the error text says.
+        string[] skipped = ["thinking", "media", "exit_code", "error_code"];
         return new([
             new("step.type", "USER_INPUT", "Records user dialogue.", step, skipped) { ObjectPath = "step" },
             new("step.type", "PLANNER_RESPONSE", "Records planner dialogue and tool calls.", step, skipped) { ObjectPath = "step" },

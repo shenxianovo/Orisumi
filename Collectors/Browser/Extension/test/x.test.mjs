@@ -366,13 +366,14 @@ test("X reports GraphQL operations, post result types and only the shape of thei
   const { load, schemas, window, messages } = setup();
   const secret = "/private/body";
   await load("Messages", { entities: { users: { 81234: { __typename: "User", name: secret } } } });
+  await load("GetPostById", { post_result: { result: tweet("76", { secret }) } });
   window.response = Promise.resolve(Response.json({ data: { timeline: timeline({ __typename: "Placeholder", body: secret }) } }));
-  await window.fetch(url("ReadV3").replace("x.com/i/api", "api.x.com"));
+  await window.fetch(url("HomeLatestTimeline").replace("x.com/i/api", "api.x.com"));
   await tick();
   await load("HomeTimeline", { timeline: timeline(visible({ ...tweet("77"), extra: { secret } })) });
-  assert.deepEqual(schemas.map(s => s.operation), ["Messages", "ReadV3", "HomeTimeline"]);
+  assert.deepEqual(schemas.map(s => s.operation), ["Messages", "GetPostById", "HomeLatestTimeline", "HomeTimeline"]);
   assert.deepEqual(schemas.flatMap(s => s.variants.map(v => v.value)),
-    ["Messages", "ReadV3", "Placeholder", "HomeTimeline", "TweetWithVisibilityResults", "Tweet"]);
+    ["Messages", "GetPostById", "HomeLatestTimeline", "Placeholder", "HomeTimeline", "TweetWithVisibilityResults", "Tweet"]);
   assert.deepEqual(schemas.at(-1).variants.at(-1).shape.extra, {});
   assert.doesNotMatch(JSON.stringify(schemas), /private|81234|secret|body 77/);
   assert.deepEqual(messages.map(m => m.kind), ["page"]);
@@ -415,6 +416,18 @@ test("X reports unreadable responses and broken Tweet records without discarding
   assert.doesNotMatch(JSON.stringify(messages), /private/);
 });
 
+test("X reports a post whose content moved out of legacy even beside readable ones", async () => {
+  const { load, messages } = setup();
+  await load("HomeTimeline", { timeline: timeline(tweet("1"), { __typename: "Tweet", rest_id: "2", details: { full_text: "moved" }, counts: {} }) });
+  assert.deepEqual(messages.filter(m => m.data.evidence === "schema_broken").map(m => [m.data.operation, m.data.field]), [["HomeTimeline", "legacy"]]);
+});
+
+test("X leaves the details of other timeline objects alone", async () => {
+  const { load, messages } = setup();
+  await load("HomeTimeline", { timeline: timeline(tweet("1")), module: { __typename: "TimelineModule", details: { message: "ok" } } });
+  assert.deepEqual(messages.map(m => m.kind), ["page"]);
+});
+
 test("X oversized schema and malformed issues leave actions and pages intact", async () => {
   const { post, load, messages, schemas, document } = setup();
   const wide = tweet("1");
@@ -434,7 +447,8 @@ test("X oversized schema and malformed issues leave actions and pages intact", a
 test("X filters dynamic keys and reports invalid operations and types without identifiers", async () => {
   const { load, schemas, messages, document, window } = setup();
   await load("81234", {});
-  await load("Next.Op-v2", timeline({ __typename: "Result.Item-v2", "a-b.c": 1, "81234": 0, "/private": 0 },
+  await load("Next.Op-v2", {});
+  await load("HomeTimeline", timeline({ __typename: "Result.Item-v2", "a-b.c": 1, "81234": 0, "/private": 0 },
     { __typename: "81234" }, { __typename: null }));
   for (const [operation, value] of [["81234", "Tweet"], ["Feed", "81234"]])
     document.dispatchEvent(new CustomEvent("orisumi:x", { detail: { kind: "schema", data: {

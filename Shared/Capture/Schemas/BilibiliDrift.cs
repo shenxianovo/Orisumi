@@ -79,14 +79,14 @@ public static partial class DriftSchemas
             "x.space.masterpiece", "x.space.channel.list", "x.space.tag.sub.list", "x.space.album.list", "x.space.navnum",
             "x.space.series.list", "x.space.wbi.navnum", "x.space.wbi.privacy", "x.space.v2.myinfo", "x.space.wbi.article", "x.space.reservation", "x.space.user.info", "x.space.arc.search",
             "x.web-interface.nav.*", "x.web-interface.iplocale", "bapis.bilibili.api.ticket.*", "x.member.*", "x.web-interface.view.*", "x.web-interface.archive.desc2",
-            "x.v2.reply.subject.*", "x.activity.*", "x.emote.*", "x.sunflower.*");
+            "x.v2.reply.subject.*", "x.activity.*", "x.activity_components.*", "x.emote.*", "x.sunflower.*");
         Ignore("Player resources, subtitles and other people's danmaku.", "x.player.so", "x.player.online.total",
             "x.player.videoshot", "x.player.pagy", "x.player.playurl", "x.player.wbi.videoshot", "x.player.wbi.pagy",
             "x.v2.dm.web.view", "x.v2.dm.web.config", "x.v2.dm.web.seg.so", "x.v2.dm.wbi.web.seg.so", "x.v2.dm.exposure", "x.v2.dm.list.so", "x.v2.dm.thumbup.stats", "x.v2.dm.filter.user",
             "x.v2.subtitle.*", "x.pd-proxy.*", "ogv.*");
         Ignore("Season decoration and counters.", "pgc.season.*", "pgc.view.*", "pgc.review.*", "pgc.web.season.home.top", "pgc.page.web.*", "pgc.player.web.*", "bangumi.sponsor.web_api.*", "x.web-interface.coin.today.exp");
         Ignore("Clock, risk checks and site configuration.", "x.click-interface.click.now", "x.internal.*", "x.kv-frontend.*",
-            "x.web-frontend.*", "x.web-interface.broadcast.*", "x.product.*");
+            "x.web-frontend.*", "x.web-interface.broadcast.*", "x.web-interface.archive.custom.config", "x.product.*");
         Ignore("Uploading and managing the viewer's own videos.", "member.*", "studio.*", "message.api.tooltip.*", "x.up-contract.*");
         Ignore("Membership, ads, game and manga promotions.", "x.vip.*", "x.web-show.*", "le3-api.*", "manga.*");
         return new([.. variants], [], [

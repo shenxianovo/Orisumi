@@ -9,7 +9,7 @@ orisumi said --around <ref> [--context N] [--replies] [--from T] [--to T] [--tim
 orisumi show <ref>…
 ```
 
-问「为什么这么决定」「什么改变了方向」时，理由多在人自己说过的话里。`said` 把所有设备上三家助手里人说的话按时间排开，一行一条 JSON（`device` 是设备键，`device_name` 是主机名），每条带 `ref`（`<来源>/<流 ID>/<seq>`），`show` 用它取回那一行的全部列和压缩原行；任何来源的行都能取，包括通道和覆盖记录。`T` 的写法见[时间范围](./index.mdx#时间范围)，选项见 `Host/Cli/Query/SaidCommand.cs`。
+问「为什么这么决定」「什么改变了方向」时，理由多在人自己说过的话里。`said` 把所有设备上三家助手里人说的话按时间排开，一行一条 JSON（`device` 是设备键，`device_name` 是设备名），每条带 `ref`（`<来源>/<流 ID>/<seq>`），`show` 用它取回那一行的全部列和压缩原行；任何来源的行都能取，包括通道和覆盖记录。`T` 的写法见[时间范围](./index.mdx#时间范围)，选项见 `Host/Cli/Query/SaidCommand.cs`。
 
 `--around` 取同一根会话里锚点前后各 `N` 条可见消息，默认各 10 条。只限制显式给出的时间边界。例如只给 `--to` 时可以一直往前查，锚点也必须早于该截止时刻。锚点在范围外时报错。
 
@@ -17,7 +17,7 @@ orisumi show <ref>…
 
 | 来源 | 算 | 不算 |
 | --- | --- | --- |
-| Claude | 主会话里有 `prompt_source` 的输入 | 子 Agent（sidechain）、`entrypoint = sdk-cli` 的输入（别的程序用 `claude -p` 或 SDK 派的活）、`content.not_typed` 的输入（别的会话经 Claude 桌面应用派来的任务说明）、斜杠命令、中断提示、注入的上下文 |
+| Claude | 主会话里有 `prompt_source` 的输入 | 子 Agent（sidechain）、`entrypoint = sdk-cli` 的输入（别的程序用 `claude -p` 或 SDK 派的活）、`content.not_typed` 的输入（别的会话经 Claude 桌面应用派来的任务说明，以及在桌面应用里启动的程序用 SDK 派的活）、斜杠命令、中断提示、注入的上下文 |
 | Codex | 根线程里的 `UserMessage` | 子线程（开头复制了父线程的消息，有的如 guardian 审查不记父线程，只在 `source` 里标 `subagent`）、`source = exec` 的线程（其他 Agent 用 `codex exec` 派的活）、以 `<heartbeat>` 开头的定时唤醒 |
 | Antigravity | 根会话里 `USER_INPUT` 步的 `<USER_REQUEST>` 部分 | 附加的元数据（如本地时间） |
 
