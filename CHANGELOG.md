@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [6.5.0] - 2026-12-21
+
 - 设备可以改名和合并：`orisumi rules edit --key rule/devices` 写明哪些主机算一台、叫什么，所有查询和可视化页面都按它显示。
 - `day` 和 `events` 的 `attention` 新增 `agent`：终端、Claude、Codex、Antigravity 窗口的标题和某个会话的标题相同时，给出会话来源和 ID，可以直接交给 `said --session`。
 - `attention` 的 `tab` 现在也认 Edge。
