@@ -75,7 +75,7 @@ export function RhythmPage() {
                   {!many && <span className="text-right text-muted">{d.activeMs > 0 && (d.activeMs / 3_600_000).toFixed(1)}</span>}
                 </span>
               </button>
-              {on && <Told day={d} />}
+              {on && <Told day={d} range={range} />}
             </Fragment>
           )
         })}
@@ -123,8 +123,8 @@ function Strip({ day, by, range, height }: { day: Day; by: By; range: Range; hei
 }
 
 // The day told piece by piece: what it was, the pulse, and what there was most of.
-function Told({ day }: { day: Day }) {
-  const detail = useQuery({ queryKey: ["day", day.date], queryFn: ({ signal }) => readDay(day.date, signal) })
+function Told({ day, range }: { day: Day; range: Range }) {
+  const detail = useQuery({ queryKey: ["day", day.date, range.days[0].date], queryFn: ({ signal }) => readDay(day.date, range.names, signal) })
   const size = (day.end - day.start) / bins
   const pieces = useMemo(() => stretches(day.states).map((s) => {
     const [a, b] = [day.start + s.a * size, day.start + s.b * size]

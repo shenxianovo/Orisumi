@@ -13,6 +13,7 @@ export type EventLine = {
   summary: string
   data?: {
     state?: string
+    estimated?: boolean
     while?: string[]
     app?: string | null
     app_id?: string | null

@@ -19,6 +19,7 @@ export type Day = {
   used: (Map<string, number> | undefined)[] // milliseconds per app and bin
   fronts: (string | undefined)[] // the app in front longest
   activeMs: number // at any computer, counted once when several were
+  estimatedMs: number // the part worked out from keys and clicks, in recordings that had no idle detection
   apps: Map<string, number>
   unsureApps: Map<string, number> // in front, but nothing tells whether anyone was there
   sites: Map<string, number>
@@ -27,7 +28,7 @@ export type Day = {
   asleepMs: number
 }
 
-export type Range = { days: Day[]; apps: { name: string; ms: number }[]; colors: Map<string, string> }
+export type Range = { days: Day[]; apps: { name: string; ms: number }[]; colors: Map<string, string>; names: Map<string, string> }
 
 export const span = (from: string, to: string) =>
   ({ from: new Date(startOfDay(from)).toISOString(), to: new Date(startOfDay(addDays(to, 1))).toISOString(), "time-zone": zone })
@@ -66,36 +67,48 @@ const vrchat = /^vrchat$/i
 
 export type Span = [number, number]
 type Front = { a: number; b: number; app: string; remote?: string }
-export type Use = { active: Span[]; unknown: Span[]; fronts: Front[] }
+export type Use = { active: Span[]; estimated: Span[]; unknown: Span[]; fronts: Front[] }
 
-// Presence and attention of every device, with one spelling per app.
-export function collect() {
+export const appKey = (l: EventLine) => (l.data?.app_id ?? l.data?.app ?? "").toLowerCase()
+
+// Presence and attention of every device. An app is known by its ID here: its name follows the version and the system
+// language ("msedge", then "Microsoft Edge"). `called` gives the latest name, in one spelling for all apps of that name.
+// A single day takes the names of the range around it, or it would call and color an app differently.
+export function collect(known?: Map<string, string>) {
   const uses = new Map<string, Use>()
-  const names = new Map<string, string>()
+  const latest = new Map<string, string>()
+  const spelling = new Map<string, string>()
+  const called = (app: string) => {
+    const name = known?.get(app) ?? latest.get(app) ?? app
+    if (!spelling.has(name.toLowerCase())) spelling.set(name.toLowerCase(), name)
+    return spelling.get(name.toLowerCase())!
+  }
   const take = (l: EventLine) => {
     let use = uses.get(l.device)
-    if (!use) uses.set(l.device, (use = { active: [], unknown: [], fronts: [] }))
+    if (!use) uses.set(l.device, (use = { active: [], estimated: [], unknown: [], fronts: [] }))
     const [a, b] = [Date.parse(l.at), Date.parse(l.end ?? l.at)]
     if (l.kind === "attention") {
       if (!l.data?.app && !l.data?.app_id) return
-      const name = appName(l.data.app, l.data.app_id)
-      if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name)
-      use.fronts.push({ a, b, app: names.get(name.toLowerCase())!, remote: l.data.remote?.device })
-    } else if (l.data?.state === "active") use.active.push([a, b])
-    else if (l.data?.state === "unknown") use.unknown.push([a, b])
+      if (l.data.app || !latest.has(appKey(l))) latest.set(appKey(l), appName(l.data.app, l.data.app_id))
+      use.fronts.push({ a, b, app: appKey(l), remote: l.data.remote?.device })
+    } else if (l.data?.state === "active") {
+      use.active.push([a, b])
+      if (l.data.estimated) use.estimated.push([a, b])
+    } else if (l.data?.state === "unknown") use.unknown.push([a, b])
   }
-  return { uses, take }
+  return { uses, take, called, names: () => new Map([...latest.keys()].map((app) => [app, called(app)])) }
 }
 
 // When each app was in use on any computer. Time spent controlling another one counts there, while that one is active too.
-export function appSpans(uses: Map<string, Use>) {
+export function appSpans(uses: Map<string, Use>, called: (app: string) => string) {
   const out = new Map<string, Span[]>()
   for (const use of uses.values()) {
     // A window stays in front while the person is away, so only its part inside an active span counts.
     const put = (f: Front, a: number, b: number) => {
-      const spans = out.get(f.app)
+      const app = called(f.app)
+      const spans = out.get(app)
       if (spans) spans.push([a, b])
-      else out.set(f.app, [[a, b]])
+      else out.set(app, [[a, b]])
     }
     both(use.fronts.filter((f) => !f.remote), use.active, put)
     for (const [device, fronts] of Map.groupBy(use.fronts.filter((f) => f.remote), (f) => f.remote!))
@@ -114,14 +127,14 @@ export async function readRange(from: string, to: string, signal?: AbortSignal):
     const finished = now >= end
     return {
       date, start, end, finished, last: finished ? bins : Math.max(0, Math.min(bins - 1, Math.ceil(((now - start) / (end - start)) * bins))),
-      states: [], active: Array(bins).fill(false), used: Array(bins).fill(undefined), fronts: Array(bins).fill(undefined), activeMs: 0,
+      states: [], active: Array(bins).fill(false), used: Array(bins).fill(undefined), fronts: Array(bins).fill(undefined), activeMs: 0, estimatedMs: 0,
       apps: new Map(), unsureApps: new Map(), sites: new Map(), records: [], nights: [], asleepMs: 0,
     }
   })
   const index = new Map(dates.map((d, i) => [d, i]))
   const dayAt = (ms: number): Day | undefined => days[index.get(dayOf(ms)) ?? -1]
 
-  const { uses, take: use } = collect()
+  const { uses, take: use, called, names } = collect()
   const sleeps: Night[] = []
   const rooms: Span[] = []
   const take = (l: EventLine) => {
@@ -166,12 +179,15 @@ export async function readRange(from: string, to: string, signal?: AbortSignal):
   const busy = new Map(days.map((d) => [d, new Float64Array(bins)]))
   const unsure = new Map(days.map((d) => [d, new Float64Array(bins)]))
   for (const [a, b] of union(all.flatMap((u) => u.active))) cut(a, b, (d, i, ms) => (busy.get(d)![i] += ms))
+  // Time another computer observed is not an estimate.
+  const observed = union(all.flatMap((u) => without(union([...u.active]), union([...u.estimated]))))
+  for (const [a, b] of without(union(all.flatMap((u) => u.estimated)), observed)) cut(a, b, (d, _, ms) => (d.estimatedMs += ms))
   for (const [a, b] of union(all.flatMap((u) => u.unknown))) cut(a, b, (d, i, ms) => (unsure.get(d)![i] += ms))
-  for (const [app, spans] of appSpans(uses)) for (const [a, b] of spans) cut(a, b, (d, i, ms) => {
+  for (const [app, spans] of appSpans(uses, called)) for (const [a, b] of spans) cut(a, b, (d, i, ms) => {
     add(d.used[i] ??= new Map(), app, ms)
     add(d.apps, app, ms)
   })
-  for (const u of all) both(u.fronts, u.unknown, (f, a, b) => cut(a, b, (d, _, ms) => add(d.unsureApps, f.app, ms)))
+  for (const u of all) both(u.fronts, u.unknown, (f, a, b) => cut(a, b, (d, _, ms) => add(d.unsureApps, called(f.app), ms)))
 
   const nights = nightsOf(sleeps)
   for (const night of nights) dayAt(Math.max(...night.map((n) => n.end)))?.nights.push(night)
@@ -200,7 +216,7 @@ export async function readRange(from: string, to: string, signal?: AbortSignal):
   for (const day of days) for (const [app, ms] of day.apps) add(sums, app, ms)
   for (const day of days) for (const app of day.unsureApps.keys()) add(sums, app, 0)
   const apps = [...sums].map(([name, ms]) => ({ name, ms })).sort((a, b) => b.ms - a.ms)
-  return { days, apps, colors: new Map(apps.slice(0, 8).map((a, i) => [a.name.toLowerCase(), `var(--app-${i + 1})`])) }
+  return { days, apps, names: names(), colors: new Map(apps.slice(0, 8).map((a, i) => [a.name.toLowerCase(), `var(--app-${i + 1})`])) }
 }
 
 export const colorOf = (colors: Map<string, string>, app: string) => colors.get(app.toLowerCase()) ?? "var(--app-other)"

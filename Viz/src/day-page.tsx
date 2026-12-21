@@ -14,12 +14,12 @@ const saidIn = (day: Day) => day.records.filter((r) => isProject(r.key)).length
 const held = (day: Day) => day.activeMs > 0 || day.unsureApps.size > 0 || day.records.length > 0 || day.asleepMs > 0
 
 export function DayPage() {
-  const { days, colors } = useRange().data!
+  const { days, colors, names } = useRange().data!
   const { day: asked, set } = useView()
   const devices = useDevices()
   const index = asked ? days.findIndex((d) => d.date === asked) : days.findLastIndex(held)
   const day = days[index] ?? days.at(-1)!
-  const query = useQuery({ queryKey: ["day", day.date], queryFn: ({ signal }) => readDay(day.date, signal), placeholderData: keepPreviousData })
+  const query = useQuery({ queryKey: ["day", day.date, days[0].date], queryFn: ({ signal }) => readDay(day.date, names, signal), placeholderData: keepPreviousData })
   const go = (step: number) => days[index + step] && set({ day: days[index + step].date })
   useEffect(() => {
     const press = (e: KeyboardEvent) => {
@@ -65,7 +65,8 @@ function Facts({ day, days, detail }: { day: Day; days: Day[]; detail?: DayDetai
   const end = lastActive(day)
   const beats = detail?.heart.flatMap((p) => p ?? []) ?? []
   const facts: [string, string, string?][] = []
-  if (day.activeMs) facts.push(["在电脑前", duration(day.activeMs), whole.length > 1 ? `平均 ${duration(average(whole.map((d) => d.activeMs)))}` : undefined])
+  const mean = whole.length > 1 && `平均 ${duration(average(whole.map((d) => d.activeMs)))}`
+  if (day.activeMs) facts.push(["在电脑前", duration(day.activeMs), [day.estimatedMs > day.activeMs / 2 && "按键鼠估算", mean].filter(Boolean).join("，") || undefined])
   else if (day.unsureApps.size) facts.push(["在电脑前", "无法判断"])
   if (said) facts.push(["Agent 对话", `${said} 句`, whole.length > 1 ? `平均 ${Math.round(average(whole.map(saidIn)))}` : undefined])
   if (day.asleepMs) facts.push(["睡眠", duration(day.asleepMs)])
