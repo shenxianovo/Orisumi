@@ -20,9 +20,8 @@ internal static class SaidMessages
         {
             var message = source == "claude" && !item.Reply ? ClaudeInput(item) : item;
             var root = metadata.Root(message.Session);
-            // Codex marks some threads (e.g. the guardian reviewer) as subagents without recording a parent.
             var agent = message.Sidechain ? "sidechain" : message.Automation ? "automation" :
-                root != message.Session || message.Via?.StartsWith("{\"subagent\"", StringComparison.Ordinal) == true ? "subagent" :
+                root != message.Session || AgentMetadata.IsSubagent(message.Via) ? "subagent" :
                 message.Dispatched ? "exec" : null;
             var via = agent == null ? message.Via : "agent:" + agent;
             var visible = (replies || !message.Reply) && (agents || agent == null);
@@ -77,7 +76,7 @@ internal static class SaidMessages
             SELECT session,uuid,created_at,seq,row_type,block_type,prompt_source,is_sidechain,
               -- A hidden harness notice keeps a marker without text.
               CASE WHEN block_type <> 'text' OR json_extract(content,'$.text') IS NOT NULL THEN content END,
-              {AgentEvents.ClaudePromptSql},raw_zstd,at,coalesce(entrypoint='sdk-cli',0) OR (block_type='text' AND json_extract(content,'$.not_typed') IS 1)
+              {AgentEvents.ClaudePromptSql},raw_zstd,at,coalesce(entrypoint='sdk-cli',0) OR (block_type IN ('text','image','document') AND json_extract(content,'$.not_typed') IS 1)
             FROM event WHERE created_at >= $from AND created_at < $to ORDER BY seq
             """, range.From, range.To))
         {

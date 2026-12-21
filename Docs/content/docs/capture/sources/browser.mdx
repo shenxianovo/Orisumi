@@ -17,7 +17,7 @@ description: Chrome 的访问记录、标签和窗口、下载和书签。
 
 ## 身份
 
-`profile_id` 是这次扩展安装生成的随机 ID，卸载重装会变。扩展拿不到 Chrome 配置本身的身份，是不是同一个配置在派生层判断。`browser_session` 区分 Chrome 的一次启动，标签和窗口 ID 只在其中有效，所以它们的 key 都带着它。
+`profile_id` 是这次扩展安装生成的随机 ID，卸载重装会变。扩展拿不到 Chrome 配置本身的身份；重装前后重复读到的历史由[查询](../../query/day.mdx#visits)按记录去重。`browser_session` 区分 Chrome 的一次启动，标签和窗口 ID 只在其中有效，所以它们的 key 都带着它。
 
 ## 读法上要注意
 

@@ -11,6 +11,8 @@ internal sealed class AgentMetadata
     {
         internal string? Parent, Title, Cwd, Branch, ThreadSource;
         internal long CwdAt = long.MaxValue, BranchAt = long.MinValue;
+        // Every title it ever had: a window showed the one of its time.
+        internal HashSet<string> Titles { get; } = new(StringComparer.Ordinal);
     }
 
     private readonly Dictionary<string, Session> sessions = new(StringComparer.Ordinal);
@@ -31,6 +33,22 @@ internal sealed class AgentMetadata
             current = parent;
         }
         return current;
+    }
+
+    // Codex marks some threads (e.g. the guardian reviewer) as subagents without recording a parent.
+    internal static bool IsSubagent(string? threadSource) => threadSource?.StartsWith("{\"subagent\"", StringComparison.Ordinal) == true;
+
+    internal Dictionary<string, HashSet<string>> RootsByTitle()
+    {
+        var result = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var (id, session) in sessions)
+        {
+            if (Root(id) != id || IsSubagent(session.ThreadSource)) continue;
+            foreach (var title in session.Titles)
+                if (!result.TryGetValue(title, out var ids)) result.Add(title, [id]);
+                else ids.Add(id);
+        }
+        return result;
     }
 
     internal HashSet<string> Family(string root) =>
@@ -54,9 +72,9 @@ internal sealed class AgentMetadata
         }
     }
 
-    internal void Read(string source, IReadOnlyCollection<string[]> groups)
+    internal void Read(string source, IReadOnlyCollection<string[]> groups, bool folders = true)
     {
-        if (source == "claude") ReadClaudeFolders(groups);
+        if (source == "claude" && folders) ReadClaudeFolders(groups);
         var (schema, kind) = source switch
         {
             "claude" => (ClaudeSchema.Schema, "session"),
@@ -64,6 +82,7 @@ internal sealed class AgentMetadata
             _ => (AntigravitySchema.Schema, "conversation")
         };
         var spec = schema.Kinds.Single(k => k.Name == kind);
+        string[] titles = source switch { "claude" => ["custom_title", "ai_title"], "codex" => ["name"], _ => ["title"] };
         var states = groups.SelectMany(paths =>
         {
             var live = new Dictionary<string, SegmentState>(StringComparer.Ordinal);
@@ -75,7 +94,10 @@ internal sealed class AgentMetadata
                 if (prevSegNo != null && segNo != null && segNo != prevSegNo + 1) live.Clear();
                 prevSegNo = segNo;
                 using var db = SegmentRows.Open(path);
-                ReplayRetainingHistory(db, spec, live, retained);
+                ReplayRetainingHistory(db, spec, live, retained, (key, name, value) =>
+                {
+                    if (titles.Contains(name) && value is string { Length: > 0 } title) Get(key).Titles.Add(title.Trim());
+                });
             }
             return retained;
         }).ToLookup(p => p.Key, p => p.Value);
@@ -106,7 +128,7 @@ internal sealed class AgentMetadata
     // Retain the last known metadata even after op='gone' (e.g. a deleted Antigravity conversation summary),
     // so historical days still resolve parent lineage, title and workspace.
     private static void ReplayRetainingHistory(Microsoft.Data.Sqlite.SqliteConnection db, KindSpec spec,
-        Dictionary<string, SegmentState> live, Dictionary<string, SegmentState> retained)
+        Dictionary<string, SegmentState> live, Dictionary<string, SegmentState> retained, Action<string, string, object> observe)
     {
         var table = SegmentDb.Identifier(spec.Name);
         var fields = spec.Fields;
@@ -133,7 +155,7 @@ internal sealed class AgentMetadata
             var clearedNames = SegmentDb.Names(r.Text(6));
             var values = new Dictionary<string, object?>();
             for (var i = 0; i < fields.Count; i++)
-                if (!r.IsDBNull(i + 7)) values[fields[i].Name] = r.GetValue(i + 7);
+                if (!r.IsDBNull(i + 7)) observe(key, fields[i].Name, values[fields[i].Name] = r.GetValue(i + 7));
             var next = StatePatch.Apply(live.GetValueOrDefault(key), run, at, seq, values, unknown, clearedNames);
             live[key] = next;
             retained[key] = next;

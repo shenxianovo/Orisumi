@@ -7,12 +7,13 @@ internal sealed record AccompanyingFact(string Kind, FactRef Ref, long Start, st
     internal static readonly string[] Kinds = ["audio_playing", "agent_running", "in_vr"];
 }
 
-internal sealed record DayPresence(long Start, long End, string State, FactStamp? Stamp,
+internal sealed record DayPresence(long Start, long End, string State, bool Estimated, FactStamp? Stamp,
     AccompanyingFact[] While, string[] Apps)
 {
     internal JsonObject Data()
     {
         var data = new JsonObject { ["state"] = State };
+        if (Estimated) data["estimated"] = true;
         if (While.Length > 0)
         {
             data["while"] = new JsonArray(While.Select(f => (JsonNode?)f.Kind).ToArray());
@@ -24,7 +25,7 @@ internal sealed record DayPresence(long Start, long End, string State, FactStamp
     }
 
     // Sweep all three sources together. One witness per kind, but retain every audible application.
-    internal static List<DayPresence> Split(List<DaySpan<string>> presence, List<DaySpan<AccompanyingFact>> facts)
+    internal static List<DayPresence> Split(List<DaySpan<DayState>> presence, List<DaySpan<AccompanyingFact>> facts)
     {
         var result = new List<DayPresence>();
         var ordered = facts.OrderBy(f => f.Start).ToArray();
@@ -32,9 +33,10 @@ internal sealed record DayPresence(long Start, long End, string State, FactStamp
         var i = 0;
         foreach (var span in presence)
         {
-            if (span.Value != "idle")
+            var (state, estimated) = span.Value;
+            if (state != "idle")
             {
-                result.Add(new(span.Start, span.End, span.Value, span.Stamp, [], []));
+                result.Add(new(span.Start, span.End, state, estimated, span.Stamp, [], []));
                 continue;
             }
             for (var at = span.Start; at < span.End;)
@@ -49,7 +51,7 @@ internal sealed record DayPresence(long Start, long End, string State, FactStamp
                 if (at > span.Start && result[^1].While.SequenceEqual(witnesses) && result[^1].Apps.SequenceEqual(apps))
                     result[^1] = result[^1] with { End = end };
                 else
-                    result.Add(new(at, end, "idle", span.Stamp, witnesses, apps));
+                    result.Add(new(at, end, state, estimated, span.Stamp, witnesses, apps));
                 at = end;
             }
         }
@@ -61,8 +63,9 @@ internal static class RemoteDesktop
 {
     internal static bool IsClient(DayApp app) => IsClient(app.Id);
 
-    internal static bool IsClient(string? id) => id is
-        "orchardscreen.exe" or "rfbdesk.exe" or "com.apple.ScreenSharing" or "mstsc.exe";
+    // Bundle IDs ignore case, and imported history has them in lower case.
+    internal static bool IsClient(string? id) => id?.ToLowerInvariant() is
+        "orchardscreen.exe" or "rfbdesk.exe" or "com.apple.screensharing" or "mstsc.exe";
 
     internal static void Resolve(IEnumerable<DaySummary> summaries)
     {
@@ -102,7 +105,11 @@ internal static class RemoteDesktop
                          DayTimeline.Overlay(overlaps, mergeEqualValues: true)))
             {
                 if (active == null) continue;
-                if (remote != null) local.Remote += end - start;
+                if (remote != null)
+                {
+                    local.Remote += end - start;
+                    if (active.Value.Estimated) local.RemoteEstimated += end - start;
+                }
                 eligible[local].Add(new(start, end, remote == null));
             }
         }

@@ -9,12 +9,8 @@ internal sealed class DayTitles(List<DayTitles.Rule> rules)
 {
     internal sealed record Rule(string Field, string? AppId, Regex Pattern, string Replacement, int Index);
 
-    internal static DayTitles Read(Store store)
-    {
-        if (RulesCommand.Active(store).GetValueOrDefault("rule/titles") is not { } rule) return new([]);
-        if (rule.Kind != "title_rules") throw new InvalidDataException($"rule/titles 的 kind 必须为 title_rules，当前为 {rule.Kind ?? "(空)"}。");
-        return rule.BodyJson is { } json ? Parse(json) : new([]);
-    }
+    internal static DayTitles Read(Store store) =>
+        RulesCommand.Body(store, "rule/titles") is { } json ? Parse(json) : new([]);
 
     internal static DayTitles Parse(string json)
     {

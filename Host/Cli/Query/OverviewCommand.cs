@@ -37,12 +37,12 @@ internal static class OverviewCommand
     {
         var host = HostIdentity.Read();
         json.WriteStartArray("devices");
-        foreach (var device in FactDevice.Read(location).OrderByDescending(d => d.Host.IsThisHost(host)).ThenBy(d => d.Key, StringComparer.Ordinal))
+        foreach (var device in FactDevice.Read(location).OrderByDescending(d => d.IsThisHost(host)).ThenBy(d => d.Key, StringComparer.Ordinal))
         {
             json.WriteStartObject();
             json.WriteString("device", device.Key);
             json.WriteString("device_name", device.Name);
-            json.WriteBoolean("this_host", device.Host.IsThisHost(host));
+            json.WriteBoolean("this_host", device.IsThisHost(host));
             json.WriteStartArray("sources");
             foreach (var source in SourceReaders.Inventory(device))
             {
@@ -98,6 +98,7 @@ internal static class OverviewCommand
             json.WriteStartObject("desktop");
             json.WriteNumber("observed_ms", summary.Observed);
             json.WriteNumber("active_ms", summary.Active);
+            json.WriteNumber("active_estimated_ms", summary.Estimated);
             json.WriteNumber("remote_ms", summary.Remote);
             json.WriteNumber("unknown_ms", summary.Unknown);
             var idle = summary.Presence.Where(s => s.State == "idle").ToArray();

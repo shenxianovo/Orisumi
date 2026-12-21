@@ -63,7 +63,7 @@ internal static class SourceReaders
         var devices = new List<DeviceDays>();
         foreach (var facts in FactDevice.Read(store))
         {
-            var days = new DeviceDays(facts, facts.Host.IsThisHost(host), range, titles);
+            var days = new DeviceDays(facts, facts.IsThisHost(host), range, titles);
             Scan(days);
             devices.Add(days);
         }
@@ -83,7 +83,7 @@ internal static class SourceReaders
         if (sources.Contains("browser") && (kinds.Length == 0 || kinds.Contains("visit"))) opened.AddRange(["x", "bilibili"]);
         if (sources.Any(s => Readers.GetValueOrDefault(s)?.Read == DaySystem.Read))
         {
-            if (kinds.Length == 0 || kinds.Contains("attention")) opened.AddRange(["browser", "macos", "windows"]);
+            if (kinds.Length == 0 || kinds.Contains("attention")) opened.AddRange(["browser", "macos", "windows", "claude", "codex", "antigravity"]);
             if (kinds.Length == 0 || kinds.Contains("presence")) opened.AddRange(["claude", "codex", "antigravity", "vrchat"]);
         }
         var devices = new List<DeviceDays>();
@@ -120,7 +120,8 @@ internal sealed class DeviceDays(FactDevice facts, bool thisHost, QueryRange ran
     internal QueryRange Range => range;
     internal DayTitles? AttentionTitles => titles;
     internal EventSink? Events => events;
-    internal DesktopTimeline? Timeline { get; } = events == null ? null : new(facts);
+    internal AgentWindows AgentWindows { get; } = new();
+    internal DesktopTimeline? Timeline => field ??= events == null ? null : new(facts, AgentWindows);
     internal IEnumerable<DayDevice> Results => range is DayRange day ? [Get(day)] : days.Values;
 
     internal bool NeedsIdleFacts => facts.Sources.ContainsKey(facts.Platform) &&
@@ -139,7 +140,7 @@ internal sealed class DeviceDays(FactDevice facts, bool thisHost, QueryRange ran
     private DayDevice Get(DayRange day)
     {
         if (!days.TryGetValue(day.Date, out var device))
-            days.Add(day.Date, device = new(day, facts, thisHost));
+            days.Add(day.Date, device = new(day, facts, thisHost, AgentWindows));
         return device;
     }
 

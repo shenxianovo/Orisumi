@@ -144,7 +144,10 @@ internal static class DayBrowser
             return (title, null);
         }
 
-        var visits = new Dictionary<(string Browser, string Profile, string Id), (long Observed, DayVisit Visit)>();
+        // Reinstalling the extension gives the same browser history a new profile ID. The browser numbers visits per profile,
+        // so an equal number, URL and time is one record read twice. Two profiles only share a number by chance.
+        var visits = new Dictionary<(string Browser, string Id, string? Url, long At), (long Observed, DayVisit Visit)>();
+        var synced = new HashSet<(string Browser, string Id, string? Url, long At)>();
         // Streams are ordered by ID, so equal observation times retain the smaller ID.
         foreach (var stream in groups)
         {
@@ -158,21 +161,27 @@ internal static class DayBrowser
                 var url = r.Text(3);
                 var page = new Page(browser, profile, url);
                 var visited = r.GetInt64(4);
-                if (syncVisits.TryGetValue(page, out var syncs) && syncs.Any(s => s.Start <= visited && visited <= s.End)) continue;
+                var id = r.Text(2) ?? "";
+                var key = (browser, id, url, visited);
+                if (syncVisits.TryGetValue(page, out var syncs) && syncs.Any(s => s.Start <= visited && visited <= s.End))
+                {
+                    if (id.Length > 0) synced.Add(key);
+                    continue;
+                }
                 var observed = r.GetInt64(6);
                 var (title, titleAt) = TitleAt(page, observed);
                 var visit = new DayVisit(visited, url, title, r.Text(5), browser, profile, new(source, stream.Id, r.GetInt64(7)), titleAt);
-                if (r.Text(2) is not { Length: > 0 } id)
+                if (id.Length == 0)
                 {
                     Add(observed, visit);
                     continue;
                 }
-                var key = (browser, profile, id);
                 if (!visits.TryGetValue(key, out var existing) || observed < existing.Observed)
                     visits[key] = (observed, visit);
             }
         }
-        foreach (var (observed, visit) in visits.Values) Add(observed, visit);
+        foreach (var (key, (observed, visit)) in visits)
+            if (!synced.Contains(key)) Add(observed, visit);
 
         void Add(long observed, DayVisit visit)
         {
@@ -192,15 +201,19 @@ internal static class DayBrowser
         }
     }
 
+    // The same bookmark or download read under two profile IDs keeps its own ID. IDs count up within a profile,
+    // so only together with the time do they name one record.
+    private static string WithoutProfile(string key) => key.Split('/', 3) is [var browser, _, var id] ? $"{browser}/{id}" : key;
+
     private sealed record Bookmark(string? Kind, string? Url, string? Title);
 
     private static void ReadBookmarks(string source, FactStream[] groups, DeviceDays days)
     {
         var events = days.Events;
-        var entries = new Dictionary<(string Key, string Kind, long Time), (Bookmark Node, FactStamp Stamp)>();
+        var entries = new Dictionary<(string Item, string Kind, long Time), (string Key, Bookmark Node, FactStamp Stamp)>();
         foreach (var stream in groups)
         {
-            var seen = new HashSet<(string Key, string Kind, long Time)>();
+            var seen = new HashSet<(string Item, string Kind, long Time)>();
             foreach (var paths in ContiguousSegments(stream.Paths))
             {
                 var nodes = new Dictionary<string, Bookmark>(StringComparer.Ordinal);
@@ -227,21 +240,21 @@ internal static class DayBrowser
                         if (events == null)
                         {
                             var device = days.At(at);
-                            (kind == "bookmark_added" ? device.BookmarksAdded : device.BookmarksUsed).Add(key);
+                            (kind == "bookmark_added" ? device.BookmarksAdded : device.BookmarksUsed).Add((WithoutProfile(key), at));
                             return;
                         }
                         if (!events.Wants(kind)) return;
-                        var id = (key, kind, at);
+                        var id = (WithoutProfile(key), kind, at);
                         var observed = r.GetInt64(8);
                         // Keep the first seq within a stream, then the earliest observation across streams.
                         if (!seen.Add(id) || entries.TryGetValue(id, out var prior) && prior.Stamp.At <= observed) return;
-                        entries[id] = (node, new(observed, new(source, stream.Id, r.GetInt64(9))));
+                        entries[id] = (key, node, new(observed, new(source, stream.Id, r.GetInt64(9))));
                     }
                 }
             }
         }
         if (events == null) return;
-        foreach (var ((key, kind, at), (node, stamp)) in entries)
+        foreach (var ((_, kind, at), (key, node, stamp)) in entries)
         {
             var parts = key.Split('/', 3);
             events.Add(source, kind, at, node.Title is { Length: > 0 } ? node.Title : node.Url, stamp, new()
@@ -301,7 +314,7 @@ internal static class DayBrowser
         void Keep(string key, DownloadState d)
         {
             if (d.Start is not long start || start < day.From || start >= day.To) return;
-            var identity = (key, start);
+            var identity = (WithoutProfile(key), start);
             if (!downloads.TryGetValue(identity, out var existing) || d.First.At < existing.First.At)
                 downloads[identity] = d;
         }

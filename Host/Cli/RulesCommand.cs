@@ -18,6 +18,21 @@ internal static partial class RulesCommand
     [JsonSerializable(typeof(Statement[]))]
     private sealed partial class RulesJson : JsonSerializerContext;
 
+    // Rules the queries read. Each is checked before it is saved, since a broken one stops every query.
+    private static readonly Dictionary<string, (string Kind, string Empty, Action<string> Check)> Known = new(StringComparer.Ordinal)
+    {
+        ["rule/titles"] = ("title_rules", "{\n  \"rules\": []\n}\n", json => DayTitles.Parse(json)),
+        ["rule/devices"] = ("device_rules", "{\n  \"devices\": []\n}\n", json => DeviceRules.Parse(json))
+    };
+
+    internal static string? Body(Store store, string key)
+    {
+        if (Active(store).GetValueOrDefault(key) is not { } rule) return null;
+        var kind = Known[key].Kind;
+        return rule.Kind == kind ? rule.BodyJson
+            : throw new InvalidDataException($"{key} 的 kind 必须为 {kind}，当前为 {rule.Kind ?? "(空)"}。");
+    }
+
     internal static Dictionary<string, Statement> Active(Store store) =>
         Latest(store).Where(pair => !pair.Value.Gone).ToDictionary(pair => pair.Key, pair => pair.Value.Row);
 
@@ -73,7 +88,7 @@ internal static partial class RulesCommand
         AddList(list);
         rules.Add(list);
 
-        var kind = new Option<string>("--kind") { DefaultValueFactory = _ => "title_rules" };
+        var kind = new Option<string?>("--kind") { Description = "声明类型。rule/titles 和 rule/devices 可省略。" };
         var key = new Option<string>("--key") { DefaultValueFactory = _ => "rule/titles" };
         var file = new Option<string?>("--file");
         var stdin = new Option<bool>("--from-stdin");
@@ -83,16 +98,16 @@ internal static partial class RulesCommand
         {
             var location = Location(result);
             var id = result.GetRequiredValue(key);
-            var category = result.GetRequiredValue(kind);
-            if (id == "rule/titles" && category != "title_rules")
-                throw new ArgumentException("rule/titles 的 --kind 必须为 title_rules。");
+            var known = Known.TryGetValue(id, out var rule);
+            var category = result.GetValue(kind) ?? (known ? rule.Kind : throw new ArgumentException($"{id} 需要 --kind。"));
+            if (known && category != rule.Kind) throw new ArgumentException($"{id} 的 --kind 必须为 {rule.Kind}。");
             var latest = Latest(location).GetValueOrDefault(id);
             var current = latest.Gone ? null : latest.Row;
-            var initial = current?.BodyJson ?? (category == "title_rules" ? "{\n  \"rules\": []\n}\n" : "{}\n");
+            var initial = current?.BodyJson ?? (known ? rule.Empty : "{}\n");
             var input = result.GetValue(file) is { } path ? File.ReadAllText(path, Encoding.UTF8)
                 : result.GetValue(stdin) ? Console.In.ReadToEnd() : FromEditor(initial);
             using var parsed = JsonDocument.Parse(input);
-            if (id == "rule/titles" || category == "title_rules") DayTitles.Parse(input);
+            if (known) rule.Check(input);
             var rationale = result.GetValue(note) ?? current?.Note ?? "";
             var sameBody = false;
             if (current?.BodyJson != null)

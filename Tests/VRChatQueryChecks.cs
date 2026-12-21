@@ -99,7 +99,7 @@ static async Task CheckVRChat(Store store)
                 Line(1, 13000, "joining", a);
                 Line(2, 14000, "player_joined", a, "Me", "me");
                 Remember("last", Line(3, 16000, "future_kind", a, "Me"));
-                r.WriteState("launch", "empty", "set", observed, "replay", Fields(("started_at", t + 20000)));
+                r.WriteState("launch", "empty", "set", observed, "hb:inferred-pc:1", Fields(("started_at", t + 20000)));
             }
             return r.WriteState("source_file", "game", "set", observed, "replay", Fields(("kind", "closed")));
         });
@@ -145,6 +145,7 @@ static async Task CheckVRChat(Store store)
     Check(future.Length == 1 && Text(future[0], "ref") == refs["last"], "a kind the reader does not know is listed when named");
     var empty = all.Single(e => Text(Data(e), "launch") == "empty");
     Check(At(empty, "at") == At(empty, "end") && Data(empty).GetProperty("end_estimated").GetBoolean(), "empty log");
+    Check(Data(empty).GetProperty("estimated").GetBoolean() && !Data(launch).TryGetProperty("estimated", out _), "a launch inferred by an import");
     var point = (await Lines(store, ["events", .. dates, "--match", "needle"])).Single();
     Equal(refs["notice"], Text(point, "ref"), "earliest event independent of earliest launch");
     Check(Text(point, "summary") == "received invite from Friend: hello" && Text(Data(point), "world_name") == "First" &&

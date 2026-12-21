@@ -76,6 +76,47 @@ try
     catch (ArgumentException) { }
     Check(counts == Counts(), "wrong kind for rule/titles rejected before writing");
 
+    // rule/devices merges hosts and names them.
+    var here = await Device();
+    Check(here.Name == HostIdentity.Read().HostName && here.ThisHost, "a host without a rule keeps its key and name");
+    foreach (var (body, why) in new[]
+    {
+        ("""{"rules":[]}""", "missing devices"),
+        ("""{"devices":[{"hosts":[]}]}""", "no hosts"),
+        ("""{"devices":[{"name":"","hosts":["db:a"]}]}""", "empty name"),
+        ("""{"devices":[{"hosts":["db:a"]},{"hosts":["db:a"]}]}""", "host listed twice"),
+        ("""{"devices":[{"id":"x","hosts":["db:a"]},{"id":"x","hosts":["db:b"]}]}""", "shared id"),
+        ("""{"devices":[{"id":"db:b","hosts":["db:a"]}]}""", "id naming an unlisted host"),
+        ("""{"devices":[{"hosts":["macos:a","windows:b"]}]}""", "two platforms")
+    })
+    {
+        counts = Counts();
+        File.WriteAllText(file, body);
+        try { await Invoke("rules", "edit", "--key", "rule/devices", "--file", file); throw new Exception($"accepted {why}"); }
+        catch (InvalidDataException) { }
+        Check(counts == Counts(), $"{why} rejected before writing");
+    }
+    // A stream without host identifiers is a device of its own until a rule merges it.
+    using (var other = new SegmentStreamWriter(store.Root, ClaudeSchema.Schema, "test", clockUtcMs: () => now))
+        other.Run(r => r.WriteState("session", "s", "set", now, null, new Dictionary<string, object?> { ["custom_title"] = "Elsewhere" }));
+    var moved = store.LatestSegments("facts", "claude", store.FactStreams("claude").Single()).Single().Path;
+    using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = moved, Pooling = false }.ToString()))
+    {
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "UPDATE _segment SET hardware_uuid=NULL,machine_guid=NULL; UPDATE _runs SET host_json=NULL";
+        cmd.ExecuteNonQuery();
+    }
+    var spare = "db:" + store.FactStreams("claude").Single();
+    Check((await Devices()).Select(d => d.Key).ToHashSet().SetEquals([here.Key, spare]), "two hosts before merging");
+    File.WriteAllText(file, $$"""{"devices":[{"name":"Desk","hosts":["{{here.Key}}","{{spare}}"]}]}""");
+    await Invoke("rules", "edit", "--key", "rule/devices", "--file", file);
+    Check(await Device() == (here.Key, "Desk", true), "merged under the first host with the given name");
+    File.WriteAllText(file, $$"""{"devices":[{"id":"desk","hosts":["{{spare}}","{{here.Key}}"]}]}""");
+    await Invoke("rules", "edit", "--key", "rule/devices", "--file", file);
+    Check(await Device() == ("desk", here.Name, true), "own id, observed name");
+    await Invoke("rules", "delete", "rule/devices");
+
     // ParseEditor handles bare spaces in executable path and quoted arguments without shell execution.
     var spaceEditor = Path.Combine(temp.FullName, "my editor script");
     File.WriteAllText(spaceEditor, "#!/bin/sh\nexit 1\n");
@@ -114,8 +155,15 @@ try
         new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0 &&
         RulesCommand.Active(conflictStore).GetValueOrDefault("future")?.BodyJson == "\"G\"", "re-created key outranks its future delete");
 
-    Console.WriteLine("PASS: statements CLI, day integration, validation, no-op edits, rollback conflict, editor parsing and cross-stream deletes");
+    Console.WriteLine("PASS: statements CLI, day integration, device merging and naming, validation, no-op edits, rollback conflict, editor parsing and cross-stream deletes");
 
+    async Task<(string Key, string? Name, bool ThisHost)[]> Devices()
+    {
+        using var doc = JsonDocument.Parse(await Invoke("overview"));
+        return [.. doc.RootElement.GetProperty("devices").EnumerateArray().Select(d =>
+            (d.GetProperty("device").GetString()!, d.GetProperty("device_name").GetString(), d.GetProperty("this_host").GetBoolean()))];
+    }
+    async Task<(string Key, string? Name, bool ThisHost)> Device() => (await Devices()).Single();
     async Task<string> Title()
     {
         using var doc = JsonDocument.Parse(await Invoke("day", "--date", "2026-03-04", "--time-zone", "UTC"));

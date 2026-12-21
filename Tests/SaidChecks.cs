@@ -71,6 +71,7 @@ try
             Block(r, "notice", "user", "text", null, """{"text":"[Inbox notice]"}""", entrypoint: "sdk-cli");
             Block(r, "task", "user", "text", "sdk", """{"text":"dispatched task"}""", session: "claude-exec", entrypoint: "sdk-cli");
             Block(r, "brief", "user", "text", "sdk", """{"text":"brief from another session","not_typed":true}""", session: "claude-brief", entrypoint: "claude-desktop");
+            Block(r, "picture", "user", "image", "sdk", """{"source":{},"not_typed":true}""", session: "claude-brief", entrypoint: "claude-desktop");
             Block(r, "result", "assistant", "text", null, """{"text":"dispatched answer"}""", session: "claude-exec", entrypoint: "sdk-cli");
             Block(r, "blank", "assistant", "text", null, """{"text":"\n"}""");
             Block(r, "ide", "user", "text", "sdk", """{"text":"<ide_opened_file>x</ide_opened_file>"}""", line: i == 0 ? null :

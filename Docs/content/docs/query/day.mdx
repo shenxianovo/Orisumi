@@ -13,10 +13,10 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 | 字段 | 含义 |
 | --- | --- |
-| `device` / `device_name` / `this_host` | 设备键、主机名、是否本机 |
+| `device` / `device_name` / `this_host` | 设备键、[设备名](./index.mdx#设备)、是否本机 |
 | `time_zones` | 这天设备上生效过的时区；可能和查询时区不同 |
 | `databases` | 读了哪些来源的哪条流，`missing` 列出这条流缺的分段，如 `segment 000002` |
-| `summary` | `observed_ms`、扣除远控后的 `active_ms`、`remote_ms`、`unknown_ms`；`apps` 按活跃时长排的应用；`titles` 按应用和标题汇总，只列前台满 1 分钟的 |
+| `summary` | `observed_ms`、扣除远控后的 `active_ms`、其中靠[估算](#presence)的 `active_estimated_ms`、`remote_ms`、`unknown_ms`；`apps` 按活跃时长排的应用；`titles` 按应用和标题汇总，只列前台满 1 分钟的 |
 | `presence` | 在不在，见下 |
 | `attention` | 前台在看什么，见下 |
 | `agent_sessions` | 这天有事件的 Claude、Codex、Antigravity 会话 |
@@ -32,6 +32,8 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 `unobserved`（没有系统采集器运行：macOS 或 Windows）> `asleep`（系统休眠）> `session_inactive`（用户会话切出）> `locked` > `active` / `idle`（离开判定）> `unknown`（离开通道不可用，或来源没有记录）。锁屏状态未知时往下落。
 
+`estimated: true` 标出估算的 `active`：导入的 Heartbeat 历史没有离开判定，把每次按键、点击和滚动之后的 5 分钟算作活跃（`via` 以 `hb:estimated:` 开头的行）。同一状态的估算段和实测段不合并。
+
 `idle` 只表示一段时间没有键鼠输入。按本机同时发生的事实切段，`while` 按下表顺序列出，`while_refs` 逐项对应，可用 `orisumi show` 回查。同类事实重叠时引用最近开始的一条。没有伴随事实时省略这些字段。
 
 | `while` | 口径 |
@@ -46,7 +48,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 ### attention
 
-前台应用加上它聚焦窗口的标题（经过标题规则）；前台是 Chrome 时再加 `tab`，即那一刻前台标签的 URL 和标题。任何一项变了就分段，`active_ms` 是这段里 `active` 的部分。`unobserved` 和 `asleep` 时没有段。
+前台应用加上它聚焦窗口的标题（经过标题规则）；前台是 Chrome 或 Edge 时再加 `tab`，即那一刻前台标签的 URL 和标题；是终端或 AI 助手应用时再加 [`agent`](#窗口对应的会话)。任何一项变了就分段，`active_ms` 是这段里 `active` 的部分。`unobserved` 和 `asleep` 时没有段。
 
 - 标题 `null` 是读不到，`""` 是明确没有聚焦窗口。前台切换后标题要过几十毫秒才读到，这一小段是 `null`。
 - `tab: null` 是前台标签未知，比如扩展当时没连上。
@@ -56,7 +58,24 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 双方同时活跃的部分在客户端计入 `summary.remote_ms`，从 `summary.active_ms` 扣除，多台重叠只扣一次。两台互相远控时，重叠部分只扣设备键按字典序排在前面的那台。前台段、应用和标题的统计不变。
 
+#### 窗口对应的会话
+
+终端和 AI 助手应用把会话标题写在窗口标题里。标题和同一设备上某个会话用过的标题相同，这一段就带 `agent`（`source`、`id`），`id` 可以交给 `orisumi said --session`。会话这天有动静时，`agent_sessions` 里也有这个 `id`。
+
+| 窗口标题 | 认出的会话标题 |
+| --- | --- |
+| `Orisumi — Windows重启后采集状态 — claude`（终端） | `Windows重启后采集状态` |
+| `检查 Mac 的 TailScale 状态 \| shenx`（Windows Terminal） | `检查 Mac 的 TailScale 状态` |
+| `ByteTech Top 3% Evaluatio...`（Antigravity） | 以这段开头的会话标题 |
+
+- 比的是经过[标题规则](./index.mdx#标题)的窗口标题，最多去掉前面一节（目录）和后面两节（进程、应用名），先试最长的。
+- 会话改名后，旧窗口标题仍按当时的标题对上。
+- 几个会话标题相同，或者目录名正好也是一个会话的标题时不猜，不带 `agent`。子会话不参与。会话还没有标题（窗口只写着 `Claude Code`）时也没有。
+- 认哪些应用见 `Host/Cli/Day/AgentWindows.cs`。
+
 ### visits
+
+扩展重装后 `profile_id` 会变，浏览器的历史又被读一遍。同一设备、同一浏览器里访问编号、URL 和毫秒时刻都相同的是同一条，只列最早入库的那份；书签按编号和添加或使用的时刻、下载按编号和开始时刻，同样不看 `profile_id`。编号只在一个浏览器配置内唯一，所以要连同时刻一起比。
 
 `at` 是浏览器记录的访问时间。标题按采集器观测到访问的时刻（原始 `visit.at`），取同一设备、浏览器、配置和 URL 当时的 `page` 标题。缺段前的页面和书签标题不延续到缺段后。访问当时没有标题时，用之后首次观测到的非空标题，并用 `title_observed_at` 标出它的观测时间，可能晚于查询上界。
 
@@ -79,12 +98,8 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `rooms` | 待过的每个实例：`world_id`、`world_name`、`instance`；`players` 是同场的其他人和各自的 `together_ms`，按时长降序 |
 | `events` | 这天截图、视频、通知、换模型等各种事件的条数，明细用 [`events`](./events.mdx) 看 |
 
-启动和房间都有 `ref`、`end_ref` 和 `end_estimated`，跨零点切成两段，各自保留 `ref`。
+启动和房间都有 `ref`、`end_ref` 和 `end_estimated`，跨零点切成两段，各自保留 `ref`。启动带 `estimated: true` 时，是导入的 Heartbeat 历史推算的：那时只有 VRChat 账号的在线记录，和这台电脑的 VRChat 前台时间重叠才算在这台上。
 
 - 房间从开始加载（`joining`）算起，到离开房间、加载下一个或退出为止。退出时日志不记离开，最后一个房间和其中的人结束于退出时刻。
 - 没有退出记录（崩溃、强退、还在玩）时，启动和最后一个房间结束于这次启动最后一条事件，`end_estimated` 为 `true`。还在玩时这比实际短。
 - 同场玩家按账号 ID 配对，没有 ID 时按显示名；按启动记的 `user_id` 去掉自己。2026-12-10 那次启动当时还没记 `user_id`，自己也算在里面。
-
-## 尚未做
-
-- 终端窗口和 Agent 会话的对应：标题里有会话名，还没关联。

@@ -29,7 +29,7 @@ internal sealed record VRChatSpan(long Start, long End, FactRef Ref, FactRef? En
     }
 }
 
-internal sealed record VRChatLaunch(VRChatSpan Span, string? Mode, string? UserName, string? Build);
+internal sealed record VRChatLaunch(VRChatSpan Span, bool Estimated, string? Mode, string? UserName, string? Build);
 internal sealed record VRChatRoom(VRChatSpan Span, string? WorldId, string? WorldName, string? Instance, VRChatPlayer[] Players);
 internal sealed record VRChatPlayer(string? Id, string? Name, long TogetherMs, FactRef Ref);
 
@@ -48,9 +48,11 @@ internal static class DayVRChat
         internal VRChatSpan From(long start, FactStamp stamp) => new(start, At, stamp.Ref, Ref, Estimated);
     }
 
-    private sealed class Launch(string key, long start, FactStamp stamp)
+    // Estimated: imported account history does not say which machine ran the game, so the import inferred this PC from its foreground.
+    private sealed class Launch(string key, long start, bool estimated, FactStamp stamp)
     {
         internal string Key => key;
+        internal bool Estimated => estimated;
         internal long Start => start;
         internal FactStamp Stamp => stamp;
         internal string? Mode, Headset, UserId, UserName, Build;
@@ -111,7 +113,7 @@ internal static class DayVRChat
     {
         var launches = new Dictionary<string, Launch>();
         foreach (var r in SegmentRows.Read(stream.Paths, """
-            SELECT key,seq,at,op,started_at,quit_at,mode,hmd_model,user_id,user_name,environment_json FROM launch ORDER BY seq
+            SELECT key,seq,at,op,started_at,quit_at,mode,hmd_model,user_id,user_name,environment_json,via LIKE 'hb:inferred-pc:%' FROM launch ORDER BY seq
             """))
         {
             var key = r.GetString(0);
@@ -119,7 +121,7 @@ internal static class DayVRChat
             if (!launches.TryGetValue(key, out var launch))
             {
                 if (r.Number(4) is not long start) continue;
-                launches.Add(key, launch = new(key, start, new(r.GetInt64(2), address)));
+                launches.Add(key, launch = new(key, start, r.Number(11) == 1, new(r.GetInt64(2), address)));
             }
             else if (r.GetString(3) == "carry") continue;
             if (r.Number(5) is long quit) launch.Quit = new(quit, address);
@@ -175,15 +177,19 @@ internal static class DayVRChat
                 days.Accompany(launch.Start, span.End, "in_vr", mode);
             if (events == null)
                 foreach (var (day, part) in span.Split(days))
-                    day.Launches.Add(new(part, launch.Mode, launch.UserName, launch.Build));
+                    day.Launches.Add(new(part, launch.Estimated, launch.Mode, launch.UserName, launch.Build));
             else if (events.Wants("launch"))
+            {
+                var data = new JsonObject
+                {
+                    ["launch"] = launch.Key, ["mode"] = launch.Mode, ["hmd_model"] = launch.Headset,
+                    ["user_id"] = launch.UserId, ["user_name"] = launch.UserName, ["build"] = launch.Build,
+                    ["end_estimated"] = end.Estimated, ["end_ref"] = end.Ref?.ToString()
+                };
+                if (launch.Estimated) data["estimated"] = true;
                 events.Add(source, "launch", span.Start, launch.Mode == null ? "VRChat" : $"VRChat {launch.Mode}",
-                    launch.Stamp, new()
-                    {
-                        ["launch"] = launch.Key, ["mode"] = launch.Mode, ["hmd_model"] = launch.Headset,
-                        ["user_id"] = launch.UserId, ["user_name"] = launch.UserName, ["build"] = launch.Build,
-                        ["end_estimated"] = end.Estimated, ["end_ref"] = end.Ref?.ToString()
-                    }, span.End);
+                    launch.Stamp, data, span.End);
+            }
         }
 
         var rooms = new List<Room>();

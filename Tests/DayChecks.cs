@@ -439,7 +439,7 @@ try
             RSet(r, "bookmark", "chrome/p1/sparse", ("last_used_at", rFrom + 1));
             Visit(r, "p1", "1", "link");
             Visit(r, "p1", "2", "reload");
-            Visit(r, "p2", "1", "link");
+            Visit(r, "p2", "3", "link");
             Visit(r, "p1", "", "link");
             RSet(r, "page", "pg", ("browser", "chrome"), ("profile_id", "p1"), ("url", "https://cross.test"), ("title", "Old"));
             RSet(r, "download", downloadKey, ("started_at", rFrom), ("state", "in_progress"), ("local_path", "/partial"));
@@ -806,6 +806,7 @@ try
 
     await CheckSiteSyncVisits();
     await CheckPresence();
+    await CheckWindows();
     await CheckPresenceBoundaries();
     Console.WriteLine("PASS: daily activity, idle facts, remote activity, events, fact references, source inventory and multi-day overview");
 
@@ -841,10 +842,21 @@ try
                 Visit("3", other, bookmarks, start + 1);
                 Visit("4", profile, home, start + 2);
                 Visit("6", profile, bilibili, start + 3);
+                // Bookmark IDs count up within a profile, so two profiles use the same ones. The third is a copy of the first.
+                void Mark(string owner, int age) => Set(r, "bookmark", $"chrome/{owner}/42", ("node_kind", "bookmark"),
+                    ("title", "Mark"), ("url", "https://mark.test"), ("added_at", start + age), ("last_used_at", start + age + 10));
+                Mark(profile, 0);
+                Mark(other, 1);
+                Mark(Guid.NewGuid().ToString(), 0);
+                // The same browser record, read again after the extension was reinstalled.
+                Visit("1", other, bookmarks, start);
+                Visit("4", other, home, start + 2);
                 return Visit("5", profile, likes, end + 1);
             });
         var daily = SourceReaders.Read(target, day).Single().Visits;
-        var filtered = await Lines(target, ["events", .. dates, "--source", "browser"]);
+        var filtered = await Lines(target, ["events", .. dates, "--source", "browser", "--kind", "visit"]);
+        var counted = SourceReaders.Read(target, day).Single();
+        Check(counted.BookmarksAdded.Count == 2 && counted.BookmarksUsed.Count == 2, "a bookmark ID alone does not name a bookmark");
         Check(daily.Select(v => (v.Profile, v.Url)).ToHashSet().SetEquals([(other, bookmarks), (profile, home), (profile, likes)])
             && daily.Count == 3, "exclude only matching local profile, URL and inclusive sync interval");
         Check(filtered.All(e => Text(e, "kind") == "visit") &&
@@ -859,13 +871,15 @@ try
     {
         // Only the middle 40 ms are reciprocal. The last 30 ms are a one-way connection from B.
         DaySummary Desktop(string key, params (int Start, int End, string Id)[] apps) =>
-            new(new FactDevice(key, new("fixture", [], new(platform, key), []), platform),
-                [new(0, 100, "active")], apps.Select(a => new DayAttentionSpan(a.Start, a.End,
+            new(new FactDevice(key, null, new("fixture", [], new(platform, key), []), platform),
+                [new(0, 100, new("active", key == "A"))], apps.Select(a => new DayAttentionSpan(a.Start, a.End,
                     new(new(null, a.Id), null, null), a.End - a.Start)).ToList(), []);
         var a = Desktop("A", (0, 70, "com.apple.ScreenSharing"));
+        Check(RemoteDesktop.IsClient("com.apple.screensharing"), "bundle IDs ignore case");
         var b = Desktop("B", (30, 100, "rfbdesk.exe"));
         RemoteDesktop.Resolve([b, a]);
         Check(a.Remote == 70 && b.Remote == 30 && a.Active + b.Active == 100, "MutualRemoteCountsOnce");
+        Check(a.Estimated == a.Active && b.Estimated == 0, "estimated activity leaves out the remote part too");
         var wsl = Desktop("W", (0, 50, "msrdc.exe"), (50, 100, "mstsc.exe"));
         RemoteDesktop.Resolve([wsl, Desktop("M")]);
         Check(wsl.Remote == 50 && wsl.Attention[0].Remote == null && wsl.Attention[1].Remote != null, "WslIsLocal");
@@ -941,6 +955,111 @@ try
         var session = (await Lines(target, "events", "--source", "antigravity", "--kind", "session",
             "--from", day.Format(t), "--to", day.Format(t + 300))).Single();
         Equal(4, session.GetProperty("data").GetProperty("prompts").GetInt32(), "AntigravityUnknownPromptType");
+    }
+
+    // Edge tabs, estimated activity and the sessions named by terminal and assistant windows.
+    async Task CheckWindows()
+    {
+        var target = new Store(Path.Combine(temp.FullName, "windows"));
+        var t = DayRange.Create("2026-07-01", "UTC").From;
+        now = t;
+        SegmentStreamWriter Write(StreamSchema schema) => new(target.Root, schema, "fixture", clockUtcMs: () => now);
+        var edge = platform == "windows" ? "msedge.exe" : "com.microsoft.edgemac";
+        var terminal = platform == "windows" ? "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App" : "com.apple.Terminal";
+        string[] titles = ["Orisumi — Fix the — reader — claude", "Older name | shenx", "Shared", "Nothing here", "Child task", "Twice — Folder — claude", "Reviewer"];
+        using (var system = Write(DesktopSchema.For(platform)))
+        {
+            system.Run(r =>
+            {
+                Set(r, "process", "edge", ("app_name", "Edge"), ("app_id", edge));
+                Set(r, "process", "terminal", ("app_name", "Terminal"), ("app_id", terminal));
+                Set(r, "process", "editor", ("app_name", "Editor"), ("app_id", "editor"));
+                Set(r, "process", "agy", ("app_name", "Antigravity"), ("app_id", "com.google.antigravity"));
+                Set(r, "window", "edge", ("process", "edge"), ("title", "Page"));
+                Set(r, "window", "terminal", ("process", "terminal"));
+                Set(r, "window", "editor", ("process", "editor"), ("title", "Shared — Fix the — reader"));
+                Set(r, "window", "agy", ("process", "agy"), ("title", "A plan that is lo..."));
+                Set(r, "focus", "", ("process", "edge"), ("window", "edge"));
+                return r.WriteState("system", "", "set", now, "hb:estimated:300s:1:2", Fields(("afk_state", "active")));
+            });
+            now = t + 10;
+            system.Run(r => Set(r, "system", "", ("afk_state", "active")));
+            foreach (var title in titles)
+            {
+                now += 10;
+                system.Run(r =>
+                {
+                    Set(r, "window", "terminal", ("title", title));
+                    return Set(r, "focus", "", ("process", "terminal"), ("window", "terminal"));
+                });
+            }
+            foreach (var process in new[] { "editor", "agy" })
+            {
+                now += 10;
+                system.Run(r => Set(r, "focus", "", ("process", process), ("window", process)));
+            }
+            now += 10;
+        }
+        now = t;
+        using (var browser = Write(BrowserSchema.Schema))
+        {
+            browser.Run(r =>
+            {
+                Set(r, "browser", "b", ("focused_window", "w"));
+                Set(r, "window", "w", ("active_tab", "t"));
+                return Set(r, "tab", "t", ("url", "https://edge.test"), ("title", "Page"));
+            });
+            now = t + 200;
+            browser.Stop();
+        }
+        // Titles can be read long after the window showed them.
+        now = t + 86_400_000;
+        using (var claude = Write(ClaudeSchema.Schema))
+            claude.Run(r =>
+            {
+                Set(r, "session", "reader", ("ai_title", "Fix the — reader"));
+                Set(r, "session", "twin", ("ai_title", "Shared"));
+                Set(r, "session", "renamed", ("ai_title", "Older name"));
+                Set(r, "session", "child", ("parent_session", "reader"), ("ai_title", "Child task"));
+                return Set(r, "session", "renamed", ("custom_title", "New name"));
+            });
+        using (var codex = Write(CodexSchema.Schema))
+            codex.Run(r =>
+            {
+                Set(r, "thread", "twin", ("name", "Shared"));
+                Set(r, "thread", "folder", ("name", "Folder"));
+                // A guardian names no parent.
+                Set(r, "thread", "guardian", ("name", "Reviewer"), ("source", """{"subagent":{"other":"guardian"}}"""));
+                return Set(r, "thread", "twice", ("name", "Twice"));
+            });
+        using (var ag = Write(AntigravitySchema.Schema))
+            ag.Run(r => Set(r, "conversation", "plan", ("title", "A plan that is longer than its window title")));
+
+        string[] range = ["--from", "2026-07-01", "--to", "2026-07-01", "--time-zone", "UTC"];
+        using var buffer = new StringWriter();
+        Equal(0, await Commands.Create(null, buffer).Parse(["day", "--store", target.Root, "--date", "2026-07-01", "--time-zone", "UTC"])
+            .InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }), "day with windows");
+        using var detail = JsonDocument.Parse(buffer.ToString());
+        var local = Rows(detail.RootElement, "devices").Single();
+        var events = await Lines(target, ["events", .. range, "--source", platform]);
+        foreach (var rows in new[] { Rows(local, "attention"),
+                     events.Where(e => Text(e, "kind") == "attention").Select(e => e.GetProperty("data")).ToArray() })
+        {
+            Check(Text(rows.Single(a => Text(a, "app") == "Edge").GetProperty("tab"), "url") == "https://edge.test", "Edge tab");
+            string? Session(string? title) => rows.Single(a => Text(a, "title") == title).TryGetProperty("agent", out var agent)
+                ? $"{Text(agent, "source")}/{Text(agent, "id")}" : null;
+            Check(titles.Select(Session).SequenceEqual(["claude/reader", "claude/renamed", null, null, null, null, null]),
+                "session by its title at the time, not for shared titles, a title beside another, or children");
+            Check(Session("Shared — Fix the — reader") == null && Session("A plan that is lo...") == "antigravity/plan",
+                "only terminals and assistants name sessions, cut titles match by their start");
+        }
+        foreach (var rows in new[] { Rows(local, "presence"),
+                     events.Where(e => Text(e, "kind") == "presence").Select(e => e.GetProperty("data")).ToArray() })
+            Check(rows.Where(p => Text(p, "state") == "active").Select(p => p.TryGetProperty("estimated", out var e) && e.GetBoolean())
+                .SequenceEqual([true, false]), "an estimate does not merge with observed activity");
+        var overview = (await Lines(target, ["overview", .. range])).Single().GetProperty("desktop");
+        foreach (var totals in new[] { overview, local.GetProperty("summary") })
+            Check(totals.GetProperty("active_ms").GetInt64() == 110 && totals.GetProperty("active_estimated_ms").GetInt64() == 10, "estimated part of the active time");
     }
 
     async Task CheckPresence()

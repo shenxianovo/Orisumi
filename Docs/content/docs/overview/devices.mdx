@@ -14,8 +14,8 @@ Orisumi 要在 macOS、Windows、Android 等多台设备上采集，再合到一
 | 库实例 | `_segment.stream_id`，建库时生成，即流目录名 | 已实现，见[存储](./storage.mdx) |
 | 建库主机 | `_segment` 的平台和原始主机标识随库保留 | macOS、Windows 已在真机验证 |
 | 主机观测 | 每次运行开始时，在 `_runs.host_json` 记录主机、系统和用户 | 已实现 |
-| 设备 | 主机键加 `statements/` 里 `rule/devices` 的合并和命名 | 未实现，做法见下 |
-| 来源实例 | 浏览器扩展安装（`profile_id`）、`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 等 | 已由各来源记录；浏览器是哪个 Chrome 配置在派生层判断 |
+| 设备 | 主机键加 `statements/` 里 [`rule/devices`](../query/index.mdx#设备规则) 的合并和命名 | 已实现 |
+| 来源实例 | 浏览器扩展安装（`profile_id`）、`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 等 | 已由各来源记录；浏览器历史在两个 `profile_id` 下重复时按[记录去重](../query/day.mdx#visits) |
 
 - 迁移助理把用户目录拷到新 Mac：硬件 UUID 不同，新 Mac 建自己的库，读出两台设备。设备 ID 若存成本地文件，会被一起拷走，新机器冒充旧机器。
 - 一台机器上两个存储目录：两个库实例，硬件 UUID 相同，读出同一台设备。
@@ -25,18 +25,16 @@ macOS 的 `IOPlatformUUID` 和 Windows 的 SMBIOS UUID 来自硬件，Windows �
 
 ### 读出设备
 
-主机键已由[查询](../query/index.mdx#设备)读出；`rule/devices` 未实现。
-
-| 建库时的标识 | 查询时的设备键 |
+| 建库时的标识 | 查询时的主机键 |
 | --- | --- |
 | macOS 硬件 UUID | `macos:<IOPlatformUUID>` |
 | Windows 有效的 SMBIOS UUID | `windows:<SMBIOS UUID>` |
 | Windows SMBIOS UUID 缺失、全 0 或全 F，有 `MachineGuid` | `windows:machine-guid:<MachineGuid>` |
 | 缺少可用标识 | `db:<stream_id>`，该流单独成组 |
 
-Windows 设备键中的 GUID 统一转成大写。Android 计划使用 `android:<ANDROID_ID>`。
+Windows 主机键中的 GUID 统一转成大写。Android 计划使用 `android:<ANDROID_ID>`。
 
-- `rule/devices` 把多个主机键归到一台设备并命名。未归类的主机键各自是一台；设备 ID 用规则里的 ID，否则用主机键；显示名用规则里的名字，否则用最近的主机名。
+- [`rule/devices`](../query/index.mdx#设备规则) 把多个主机键归到一台设备并命名，未归类的主机键各自是一台设备。
 - 系统用户不算进设备：同一台 Mac 上的两个账号是同一台设备、不同用户。
 - 机器转手需要给规则加生效区间，暂不做。
 
@@ -45,7 +43,7 @@ Windows 设备键中的 GUID 统一转成大写。Android 计划使用 `android:
 其他设备的流作为只读副本放进同一个 `facts/<来源>/<stream_id>/`，[查询](../query/index.mdx#设备)按设备键归组读出。本地 ID 只在流内有效，跨流用流 ID 加本地 ID。
 
 - 观测设备不等于事情发生的设备。浏览器同步会带来其他设备的访问和书签，访问用 `visit.is_local` 区分。
-- 同一对象被多个流观测到时，在读取时按来源自己的身份去重：例如 v5 迁来的旧流和新流重叠的访问按 `(browser, profile_id, visit_id)` 去重。书签 GUID 去重还没做。
+- 同一对象被多个流观测到时，在读取时按来源自己的身份去重：例如同一设备上的访问按 `(browser, visit_id, url, visited_at)` 去重，见[一天](../query/day.mdx#visits)。浏览器同步到几台设备的同一个书签，在每台设备上各算一次。
 
 ## 同步
 

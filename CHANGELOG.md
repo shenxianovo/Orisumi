@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- 设备可以改名和合并：`orisumi rules edit --key rule/devices` 写明哪些主机算一台、叫什么，所有查询和可视化页面都按它显示。
+- `day` 和 `events` 的 `attention` 新增 `agent`：终端、Claude、Codex、Antigravity 窗口的标题和某个会话的标题相同时，给出会话来源和 ID，可以直接交给 `said --session`。
+- `attention` 的 `tab` 现在也认 Edge。
+- 导入的 Heartbeat 历史里估算出来的活跃时间和 VRChat 启动标上 `estimated: true`，`day` 和 `overview` 新增 `active_estimated_ms`；可视化页面在过半是估算的日子写明「按键鼠估算」。
+- 修复浏览器扩展重装后，同一份历史在新旧两个 `profile_id` 下各算一遍，访问、下载和书签数量翻倍的问题。
+- 修复导入的历史里 macOS「屏幕共享」没被认成远控，两台设备的同一段时间都算进 `active_ms` 的问题。
 - 修复 Claude Code 2.1.353 起，在 Claude 桌面应用里启动的程序派给 Claude 的活被 `said` 算成人说的话的问题。只对升级后新读到的日志生效。
 - X 私信里的帖子和操作不再触发「出现新字段」的提示；X 如果把会读取的帖子换成新结构，会报告 `schema_broken`。
 

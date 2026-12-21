@@ -4,23 +4,28 @@ using Orisumi.Capture.Storage;
 
 namespace Orisumi.Cli;
 
-internal sealed class FactDevice(string key, FactStream first, string source)
+internal sealed class FactDevice(string key, string? name, FactStream first, string source)
 {
     internal string Key { get; } = key;
-    internal DatabaseHost Host { get; } = first.Host;
     internal string Platform { get; } = first.Host.Platform ?? source;
-    internal string? Name { get; private set; }
+    internal string? Name { get; private set; } = name;
     internal Dictionary<string, List<FactStream>> Sources { get; } = [];
-    private long nameAt = long.MinValue;
+    // A name given by a rule outranks every observed host name.
+    private long nameAt = name == null ? long.MinValue : long.MaxValue;
+
+    internal bool IsThisHost(HostIdentity host) => Sources.Values.Any(streams => streams.Any(s => s.Host.IsThisHost(host)));
 
     internal static IEnumerable<FactDevice> Read(Store store, string[]? sources = null)
     {
         var devices = new Dictionary<string, FactDevice>(StringComparer.Ordinal);
+        var rules = DeviceRules.Read(store);
         foreach (var source in store.FactSources().Where(s => sources is not { Length: > 0 } || sources.Contains(s)))
         foreach (var stream in FactStream.Read(store, source))
         {
-            var key = stream.Host.DeviceKey(stream.Id);
-            if (!devices.TryGetValue(key, out var device)) devices.Add(key, device = new(key, stream, source));
+            var host = stream.Host.DeviceKey(stream.Id);
+            var rule = rules.For(host);
+            var key = rule?.Id ?? host;
+            if (!devices.TryGetValue(key, out var device)) devices.Add(key, device = new(key, rule?.Name, stream, source));
             if (!device.Sources.TryGetValue(source, out var streams)) device.Sources.Add(source, streams = []);
             streams.Add(stream);
             foreach (var r in SegmentRows.Read(stream.Paths, "SELECT started_at,host_json FROM _runs WHERE host_json IS NOT NULL"))

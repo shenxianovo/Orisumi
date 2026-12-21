@@ -27,8 +27,8 @@ internal static class DaySystem
     {
         var day = days.Range;
         FactStamp Stamp<T>(FoldedSpan<T> span) => new(span.At, new(source, stream.Id, span.Seq));
-        void Presence(long start, long end, string value, FactStamp? stamp = null) =>
-            days.AddSpan(new DaySpan<string>(start, end, value, stamp), static (d, s) => d.Presence.Add(s));
+        void Presence(long start, long end, string value, FactStamp? stamp = null, bool estimated = false) =>
+            days.AddSpan(new DaySpan<DayState>(start, end, new(value, estimated), stamp), static (d, s) => d.Presence.Add(s));
 
         if (days.Events == null)
         {
@@ -70,8 +70,10 @@ internal static class DaySystem
             foreach (var span in spans)
                 if (span.Value == match) Presence(span.Start, span.End, label, Stamp(span));
         }
+        var estimated = SegmentRows.Read(selected, "SELECT seq FROM system WHERE via LIKE 'hb:estimated:%'")
+            .Select(r => r.GetInt64(0)).ToHashSet();
         foreach (var span in Text("system", "afk_state", ""))
-            Presence(span.Start, span.End, span.Value ?? "unknown", Stamp(span));
+            Presence(span.Start, span.End, span.Value ?? "unknown", Stamp(span), span.Value == "active" && estimated.Contains(span.Seq));
         if (!days.NeedsIdleFacts && days.AttentionTitles == null) return;
         if (days.Events == null)
             foreach (var span in Text("system", "time_zone", ""))

@@ -34,6 +34,7 @@ internal static class DayJson
             json.WriteStartObject("summary");
             json.WriteNumber("observed_ms", summary.Observed);
             json.WriteNumber("active_ms", summary.Active);
+            json.WriteNumber("active_estimated_ms", summary.Estimated);
             json.WriteNumber("remote_ms", summary.Remote);
             json.WriteNumber("unknown_ms", summary.Unknown);
             Array("apps", DayDevice.AppTotals(attention), app =>
@@ -73,7 +74,7 @@ internal static class DayJson
                 }
                 App(span.Value.App);
                 json.WriteString("title", span.Value.Title);
-                if (device.Desktop.IsChrome(span.Value.App))
+                if (device.Desktop.IsBrowser(span.Value.App))
                 {
                     if (span.Value.Tab is not { } tab) json.WriteNull("tab");
                     else
@@ -83,6 +84,11 @@ internal static class DayJson
                         json.WriteString("title", tab.Title);
                         json.WriteEndObject();
                     }
+                }
+                if (device.Desktop.AgentData(span.Value) is { } agent)
+                {
+                    json.WritePropertyName("agent");
+                    agent.WriteTo(json);
                 }
             });
             Array("agent_sessions", device.Sessions.OrderBy(session => session.Start), session =>
@@ -124,6 +130,7 @@ internal static class DayJson
                 Array("launches", vrchat.Launches, launch =>
                 {
                     Interval(launch.Span);
+                    if (launch.Estimated) json.WriteBoolean("estimated", true);
                     json.WriteString("mode", launch.Mode);
                     json.WriteString("user_name", launch.UserName);
                     json.WriteString("build", launch.Build);

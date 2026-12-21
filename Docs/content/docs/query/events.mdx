@@ -14,7 +14,7 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 | 字段 | 含义 |
 | --- | --- |
 | `at` / `end` | 时刻。时段截到查询范围，工具调用保留实际结束时间（如有） |
-| `device` / `device_name` | 设备键、主机名 |
+| `device` / `device_name` | 设备键、[设备名](./index.mdx#设备) |
 | `source` / `kind` | 来源和条目类型，见下 |
 | `summary` | 一行摘要，最多 200 字 |
 | `ref` | 交给 `orisumi show` 回查的原始行；没有对应的事实行时省略，比如 `unobserved`，以及采集器刚启动、第一条值还没写入的那一小段 |
@@ -38,7 +38,7 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 | VRChat | 事件种类，如 `screenshot`、`video`、`notification`、`avatar_changed` | 每条一个时刻；`data.content` 是采集到的明细，`data.world_name` 是当时所在的世界。进出房间和玩家进出已并进上面的时段，不单独列 |
 | 没有专用读取器的来源；保留通用读取的表（`--kind` 点名才列） | 表名 | 每行一条，`at` 取第一个落在范围内的业务时间字段，见[来源读取器](./index.mdx#来源读取器) |
 
-[`presence`](./day.mdx#presence) 的 `idle` 段按本机伴随事实切开，`data.while` 和 `data.while_refs` 一一对应，有音频输出时附 `data.while_apps`。[`attention`](./day.mdx#attention) 的 `data.remote` 标出推定的被控设备。`--kind audio_session` 按业务时间 `launched_at` 筛选。只写了输出变化的行用 `while_refs` 交给 `orisumi show` 回查。
+[`presence`](./day.mdx#presence) 的 `idle` 段按本机伴随事实切开，`data.while` 和 `data.while_refs` 一一对应，有音频输出时附 `data.while_apps`。[`attention`](./day.mdx#attention) 的 `data.remote` 标出推定的被控设备，`data.agent` 是窗口对应的会话。`data.estimated` 标出估算的 `active` 和 VRChat 启动。`--kind audio_session` 按业务时间 `launched_at` 筛选。只写了输出变化的行用 `while_refs` 交给 `orisumi show` 回查。
 
 按键和点击（`key_press`、`mouse_press`）默认不列，用 `--kind` 点名才列，每次一条。
 
@@ -69,6 +69,6 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 
 ## 筛选
 
-- `--source`、`--kind` 可重复。只选桌面来源时仍读 Chrome 标签、本机伴随事实和其他设备的在场状态，只输出选中来源的条目。
+- `--source`、`--kind` 可重复。只选桌面来源时仍读浏览器标签、Agent 会话标题、本机伴随事实和其他设备的在场状态，只输出选中来源的条目。
 - `--match` 不区分大小写地找子串，范围是 `summary`、`data` 里的所有文字，以及未截断的消息、命令和工具参数。
 - 不同来源可能有同名的 `kind`，例如 `sync` 的 `session` 表和 Agent 的 `session`，需要时加 `--source` 区分。
