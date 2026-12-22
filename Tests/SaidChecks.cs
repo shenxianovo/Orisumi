@@ -98,8 +98,11 @@ try
             Set(r, "thread", "exec", ("source", "exec"));
             Set(r, "thread", "guardian", ("source", """{"subagent":{"other":"guardian"}}"""));
             Item(r, "review", "guardian", "UserMessage", midnight + 1, "review this");
-            Item(r, "voice", "root", "UserMessage", midnight + 7, """{"content":[{"type":"text","text":"<realtime_delegation>\n  <input>keep going</input>\n  <transcript_delta>user: hello\nuser: keep going</transcript_delta>\n</realtime_delegation>"}]}""");
+            Item(r, "voice", "root", "UserMessage", midnight + 7, """{"content":[{"type":"text","text":"<realtime_delegation>\n  <input>keep going</input>\n  <transcript_delta>user: <source>transcript_tail_flush</source>\nuser: keep going</transcript_delta>\n</realtime_delegation>"}]}""");
             Item(r, "browser", "root", "UserMessage", midnight + 8, """{"content":[{"type":"text","text":"\n# Files mentioned by the user:\n\n## notes.txt: /tmp/notes.txt\n<in-app-browser-context source=\"ambient-ui-state\">\n- Current URL: x\n</in-app-browser-context>\n\n## My request:\nfix the width"}]}""");
+            Item(r, "flush", "root", "UserMessage", midnight + 10, """{"content":[{"type":"text","text":"  <realtime_delegation>\n  <source>transcript_tail_flush</source>\n  <input>The user just ended their realtime session...</input>\n</realtime_delegation>"}]}""");
+            r.WriteEvent("item", now, Fields(("thread", "root"), ("kind", "realtime_item"), ("item_type", "transcript_segment"),
+                ("item_id", "segment"), ("recorded_at", midnight + 11), ("content", """{"realtime_session_id":"s","role":"user","text":"voice transcript"}""")));
             Item(r, "wake", "root", "UserMessage", midnight + 9, """{"content":[{"type":"text","text":"<heartbeat>\n  <instructions>keep working</instructions>\n</heartbeat>"}]}""");
             Item(r, "center", "child", "UserMessage", midnight + 6, user);
             Item(r, "before", "root", "UserMessage", midnight - 1, "before");
@@ -181,6 +184,8 @@ try
     Check(withAgents.Where(r => Str(r, "via")?.StartsWith("agent:") == true).Select(r => (Str(r, "session"), Str(r, "via"))).ToHashSet()
         .SetEquals([("claude-root", "agent:sidechain"), ("claude-exec", "agent:exec"), ("claude-brief", "agent:exec"), ("root", "agent:subagent"), ("exec", "agent:exec"), ("guardian", "agent:subagent"), ("root", "agent:automation"),
             ("ag", "agent:subagent")]), "agent origins");
+    Check(Str(withAgents.Single(m => Str(m, "text") == "The user just ended their realtime session..."), "via") == "agent:automation",
+        "Realtime session close is an automated handoff");
     Check(withAgents.Where(r => Str(r, "via") == "agent:sidechain").Select(r => Str(r, "text")).SequenceEqual(["side"]), "hidden notices are not agent input");
     Check(withAgents.Count(r => Str(r, "session") == "root" && Str(r, "via") == "agent:subagent") == 1, "child copies of parent messages are not new input");
     var withReplies = await Run(0, ["said", .. dates, "--replies"]);

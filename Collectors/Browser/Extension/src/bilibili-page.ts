@@ -164,6 +164,7 @@ declare const bilibiliEndpoints: [string, boolean][];
     const startedAt = Date.now(), number = ++requestNo;
     const sent = account, epoch = generation;
     const token = player.token();
+    const supportedPlayer = player.supported();
     const nav = operation === "x.web-interface.nav";
     const playerRequest = captured && /^(x\.click-interface\.|x\.player\.)/.test(operation);
     if (body == null && input?.body) {
@@ -176,7 +177,7 @@ declare const bilibiliEndpoints: [string, boolean][];
     let missing: string | undefined;
     function prepare(raw: unknown) {
       params = parameters(url, raw, captured);
-      if (!playerRequest || epoch !== generation) return;
+      if (!playerRequest || !supportedPlayer || epoch !== generation) return;
       if (!biliId(params.cid)) missing = "cid";
       else if (!biliId(params.aid ?? params.avid) && !params.bvid) missing = "aid";
       else if (operation.endsWith(".web.h5") && !biliId(params.part)) missing = "part";

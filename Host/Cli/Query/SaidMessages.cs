@@ -130,8 +130,10 @@ internal static class SaidMessages
             var via = metadata.Get(session).ThreadSource;
             var reply = r.GetString(6) == "AgentMessage";
             var text = MessageText(r.Text(7), claude: false);
-            yield return new(session, key, at, reply, via, reply ? text : CodexInput(text), address, r.GetInt64(8), address == anchor,
-                Automation: !reply && text.TrimStart().StartsWith("<heartbeat>", StringComparison.Ordinal), Dispatched: via == "exec");
+            var automation = false;
+            if (!reply) text = CodexInput(text, out automation);
+            yield return new(session, key, at, reply, via, text, address, r.GetInt64(8), address == anchor,
+                Automation: automation, Dispatched: via == "exec");
         }
     }
 
@@ -176,11 +178,12 @@ internal static class SaidMessages
     // Codex Desktop wraps what the person said: a voice turn handed to the agent carries the spoken request in
     // <input> next to the whole transcript, and context sections (mentioned files, in-app browser state) come
     // before "## My request:". The full text stays available through show.
-    private static string CodexInput(string text)
+    private static string CodexInput(string text, out bool automation)
     {
         const string request = "## My request:";
         const string open = "<send_user_message_question_reply>", close = "</send_user_message_question_reply>";
         var trimmed = text.TrimStart();
+        automation = trimmed.StartsWith("<heartbeat>", StringComparison.Ordinal);
         if (trimmed.StartsWith(open, StringComparison.Ordinal) && trimmed.TrimEnd().EndsWith(close, StringComparison.Ordinal))
         {
             try
@@ -196,8 +199,14 @@ internal static class SaidMessages
             }
             catch (JsonException) { return text; }
         }
-        if (trimmed.StartsWith("<realtime_delegation>", StringComparison.Ordinal) && Between(trimmed, "<input>", "</input>") is { } input)
-            return input.Trim();
+        if (trimmed.StartsWith("<realtime_delegation>", StringComparison.Ordinal))
+        {
+            var body = trimmed["<realtime_delegation>".Length..].TrimStart();
+            if (body.StartsWith("<source>", StringComparison.Ordinal) &&
+                body.IndexOf("</source>", "<source>".Length, StringComparison.Ordinal) is int end and >= 0)
+                automation = body["<source>".Length..end].Trim() == "transcript_tail_flush";
+            if (Between(trimmed, "<input>", "</input>") is { } input) return input.Trim();
+        }
         var at = trimmed.IndexOf(request, StringComparison.Ordinal);
         if (at >= 0 && (trimmed.StartsWith('#') || trimmed.StartsWith("<in-app-browser-context", StringComparison.Ordinal)))
             return trimmed[(at + request.Length)..].Trim();

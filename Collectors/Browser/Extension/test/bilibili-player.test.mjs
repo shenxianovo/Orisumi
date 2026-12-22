@@ -269,3 +269,172 @@ test("Bilibili continues in a new segment when an updated extension attaches dur
     [[1, "start", 0, 0], [1, "end", 0, 5000], [2, "start", 5000, 5000]]);
   assert.equal(records[2].play_id, records[0].play_id);
 });
+
+const single = { ...view, videos: 1, pages: view.pages.slice(0, 1) };
+function switching({ detail = single, path, position = 132.321, replaceNode = false } = {}) {
+  const ctx = setup(path);
+  ctx.hook.detail(detail, true);
+  ctx.main.play();
+  ctx.main.fire("timeupdate", { currentTime: position });
+  if (replaceNode) {
+    ctx.main = video();
+    ctx.replace(ctx.main);
+  } else ctx.main.fire("emptied", { currentTime: 0 });
+  ctx.main.currentTime = 132.4;
+  return ctx;
+}
+
+test("Bilibili retains a continuous video and play ID only after waiting for fresh evidence", () => {
+  for (const options of [{}, { request: beat }, { request: stream }, { replaceNode: true },
+    { detail: view, path: "/video/" + view.bvid + "?p=1" }]) {
+    const { hook, main, records, tick, issues } = switching(options);
+    if (options.request) hook.request(options.request, part1);
+    main.play();
+    main.fire("timeupdate", { currentTime: 136 });
+    tick(4999);
+    assert.equal(records.length, 2);
+    tick(1);
+    assert.deepEqual(records.map(r => [r.phase, r.media_key, r.cid, r.page, r.to_ms]), [
+      ["start", "av:11", "81", 1, 0], ["end", "av:11", "81", 1, 132321], ["start", "av:11", "81", 1, 132400],
+    ]);
+    assert.equal(records[2].play_id, records[0].play_id);
+    assert.deepEqual(issues, []);
+  }
+});
+
+test("Bilibili rejects ambiguous cuts, incomplete parts and conflicting source evidence", () => {
+  for (const { from = 132.4, duration = 400, requests = [], ...options } of [
+    { from: 0 }, { position: 4.999, from: 5 }, { from: 134.322 }, { duration: 402.01 }, { duration: NaN },
+    { detail: view }, { detail: { ...single, videos: 2 } },
+    { detail: { ...view, pages: [view.pages[0], { page: 2 }] } },
+    { requests: [[click, part2]] }, { requests: [[player, part2]] },
+    { requests: [[beat, part2]] }, { requests: [[stream, part2], [stream, part1]] },
+    { requests: [[stream, { ...part1, aid: "12" }]] }, { requests: [[beat, { ...part1, part: "2" }]] },
+  ]) {
+    const { hook, main, records, tick, issues } = switching(options);
+    for (const [name, params] of requests) hook.request(name, params);
+    main.fire("playing", { currentTime: from, duration });
+    tick(5000);
+    assert.deepEqual(issues, ["identity_unresolved"]);
+    assert.equal(records.at(-1).cid, undefined);
+    assert.notEqual(records.at(-1).play_id, records[0].play_id);
+  }
+});
+
+test("Bilibili waits for a late route to another equally long video and never infers an outgoing source", () => {
+  const { hook, main, records, tick, location, issues } = switching();
+  main.fire("playing", { currentTime: 0 });
+  tick(4000);
+  assert.equal(records.length, 2);
+  location.pathname = "/video/av12";
+  hook.request(click, { ...part1, aid: "12", cid: "83" });
+  assert.equal(records.at(-1).media_key, "av:12");
+  assert.notEqual(records.at(-1).play_id, records[0].play_id);
+  assert.deepEqual(issues, []);
+
+  const rapid = switching();
+  rapid.main.play();
+  rapid.main.fire("emptied");
+  assert.deepEqual(rapid.issues, ["identity_unresolved"]);
+  assert.equal(rapid.records.at(-1).cid, undefined);
+});
+
+test("Bilibili reset and leave break continuity even when the route can identify the same video again", () => {
+  for (const reset of [true, false]) {
+    const { hook, main, records, tick, window } = switching();
+    if (reset) hook.reset();
+    else window.dispatchEvent(new Event("pagehide"));
+    hook.detail(single);
+    main.play();
+    tick(5000);
+    assert.equal(records.at(-1).cid, "81");
+    assert.notEqual(records.at(-1).play_id, records[0].play_id);
+  }
+});
+
+test("Bilibili does not carry a video across a changed BV route with a stale oid", () => {
+  const { location, main, tick, records, issues } = switching();
+  location.href = "https://www.bilibili.com/video/BV1xx411c7mE?oid=11";
+  main.play();
+  tick(5000);
+  assert.deepEqual(issues, ["identity_unresolved"]);
+  assert.equal(records.at(-1).cid, undefined);
+});
+
+test("Bilibili rejects continuity when a conflicting request arrives before source transition", () => {
+  for (const op of [click, stream]) {
+    const { hook, main, records, tick, issues } = setup("/video/" + view.bvid + "?p=1");
+    hook.detail(view, true);
+    main.play();
+    main.fire("timeupdate", { currentTime: 132.321 });
+    hook.request(op, part2);
+    main.fire("emptied", { currentTime: 0 });
+    hook.request(beat, part1);
+    main.fire("playing", { currentTime: 132.4, duration: 400 });
+    tick(5000);
+    assert.deepEqual(issues, ["identity_unresolved"]);
+    assert.equal(records.at(-1).cid, undefined);
+    assert.notEqual(records.at(-1).play_id, records[0].play_id);
+  }
+});
+
+test("Bilibili keeps existing part duration checks when a later detail lacks pages", () => {
+  for (const partial of [{ aid: 11, bvid: view.bvid }, { aid: 11, bvid: view.bvid, pages: [] }]) {
+    const { hook, main, records, tick, issues } = setup();
+    hook.detail(single, true);
+    hook.detail(partial);
+    main.duration = 900;
+    hook.request(click, part1);
+    main.play();
+    tick(5000);
+    assert.deepEqual(issues, ["identity_unresolved"]);
+    assert.equal(records.at(-1).cid, undefined);
+  }
+});
+
+test("Bilibili breaks continuity on SPA navigation away from a video route", () => {
+  const { hook, main, location, replace, records, tick } = setup("/video/" + view.bvid);
+  hook.detail(single, true);
+  main.play();
+  main.fire("timeupdate", { currentTime: 132.321 });
+  location.pathname = "/";
+  replace(null);
+  location.pathname = "/video/" + view.bvid;
+  const next = video();
+  next.currentTime = 132.4;
+  replace(next);
+  next.play();
+  tick(5000);
+  assert.equal(records.at(-1).cid, "81");
+  assert.notEqual(records.at(-1).play_id, records[0].play_id);
+});
+
+test("Bilibili retains continuity across pause before source switch but not after ended", () => {
+  for (const replaceNode of [false, true]) {
+    const ctx = setup("/video/" + view.bvid);
+    ctx.hook.detail(single, true);
+    ctx.main.play();
+    ctx.main.fire("timeupdate", { currentTime: 132.321 });
+    ctx.main.pause();
+    if (replaceNode) {
+      ctx.main = video();
+      ctx.replace(ctx.main);
+    } else ctx.main.fire("emptied", { currentTime: 0 });
+    ctx.main.currentTime = 132.4;
+    ctx.main.play();
+    ctx.tick(5000);
+    assert.deepEqual(ctx.issues, []);
+    assert.equal(ctx.records.at(-1).cid, "81");
+    assert.equal(ctx.records.at(-1).play_id, ctx.records[0].play_id);
+  }
+  const finished = setup("/video/" + view.bvid);
+  finished.hook.detail(single, true);
+  finished.main.play();
+  finished.main.fire("timeupdate", { currentTime: 400 });
+  finished.main.fire("ended", { paused: true, ended: true });
+  finished.main.fire("emptied", { currentTime: 0 });
+  finished.main.fire("playing", { currentTime: 399, paused: false, ended: false });
+  finished.tick(5000);
+  assert.deepEqual(finished.issues, ["identity_unresolved"]);
+  assert.equal(finished.records.at(-1).cid, undefined);
+});

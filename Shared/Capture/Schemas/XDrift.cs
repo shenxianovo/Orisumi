@@ -67,9 +67,12 @@ public static partial class DriftSchemas
         Variant.Ignore("operation", "SensitiveMediaSettingsQuery", "Client setting."),
         Variant.Ignore("operation", "fetchDownloadSettingAllowedQuery", "Client setting."),
         Variant.Ignore("operation", "getAltTextPromptPreference", "Client setting."),
-        .. new[] { "DmAvPermissionsQuery", "GenerateXChatTokenMutation", "GetConversationEntryDetailsQuery", "GetConversationPageQuery",
-                "GetGroupJoinRequestsQuery", "GetInitialXChatPageQuery", "GetPostById", "GetUsersByIdsForXChat", "GetXChatNumberCopyQuery",
-                "SendMessageCreateMutation", "SendMessageEventMutation" }
+        Variant.Ignore("operation", "GetPublicKeysQuery", "E2EE chat key lookup."),
+        Variant.Ignore("operation", "GetDangerousLinkDomainsQuery", "Client safety domain list."),
+        .. new[] { "AcceptMessageRequestMutation", "DmAvPermissionsQuery", "DmSettingsQuery", "FinalizeXChatMediaUploadMutation",
+                "GenerateXChatTokenMutation", "GetConversationEntryDetailsQuery", "GetConversationPageQuery", "GetGroupJoinRequestsQuery",
+                "GetInitialXChatPageQuery", "GetMessageRequestsPageQuery", "GetPostById", "GetUsersByIdsForXChat", "GetXChatNumberCopyQuery",
+                "InitializeXChatMediaUploadMutation", "MarkMessageRequestsSeenMutation", "SendMessageCreateMutation", "SendMessageEventMutation" }
             .Select(name => Variant.Ignore("operation", name, "Direct messages and the posts shown in them.")),
         Variant.Ignore("operation", "CreateDraftTweet", "Unpublished drafts; posts are recorded when published."),
         Variant.Ignore("operation", "DeleteDraftTweet", "Unpublished drafts; posts are recorded when published."),
@@ -97,7 +100,8 @@ public static partial class DriftSchemas
              // The shape GetPostById returns in chats. x-page reports it as broken where posts are read.
              "conversation_muted", "counts", "details", "downvote_perspective", "id", "media_entities", "mention_entities",
              "perspective", "quotedPostResults", "quoted_tweet_results", "url_entities"]),
-        new("__typename", "TweetWithVisibilityResults", "Unwrap the visible post.", ["__typename", "tweet"], ["limitedActionResults"]),
+        new("__typename", "TweetWithVisibilityResults", "Unwrap the visible post.", ["__typename", "tweet"], ["limitedActionResults", "tweetInterstitial"]),
+        Variant.Ignore("__typename", "TweetUnavailable", "Unavailable post placeholder without post identity or content."),
     ], [], [
         new("tweet"), new("user"), new("engagement"), new("folder"), new("folder_item"), new("inbox_message"),
         new("action", "action"), new("list_read", "list"), new("sync"),

@@ -145,7 +145,7 @@ public static partial class CodexCollector
                         var type = String(row, "type");
                         drift.Variant("type", type, row);
                         var kind = RecordKind(type, payload, drift);
-                        var item = kind == "web_search_call" ? payload : Field(payload, "item");
+                        var item = kind is "web_search_call" or "realtime_item" ? payload : Field(payload, "item");
                         var itemType = ItemType(item, kind, drift);
                         // Subagent rollouts can include another session's metadata after their own.
                         if (type == "session_meta" && String(payload, "id") is { Length: > 0 } id &&
@@ -167,14 +167,15 @@ public static partial class CodexCollector
                             if (Field(payload, "thread_id").ValueKind != JsonValueKind.Null) drift.Broken("thread_id", row);
                             return;
                         }
-                        var turnId = String(payload, "turn_id");
+                        var realtime = kind == "realtime_item";
+                        var turnId = realtime ? null : String(payload, "turn_id");
                         if (kind == "web_search_call")
                             turnId ??= String(Field(payload, "internal_chat_message_metadata_passthrough"), "turn_id");
 
                         if (attributedThread is { Length: > 0 } && attributedThread != threadId) return;
                         var lifecycle = kind is "turn_started" or "turn_completed" or "turn_aborted";
-                        long? start = lifecycle ? Milliseconds(payload, "started_at") : Integer(payload, "started_at_ms");
-                        long? end = lifecycle ? Milliseconds(payload, "completed_at") : Integer(payload, "completed_at_ms");
+                        long? start = realtime ? null : lifecycle ? Milliseconds(payload, "started_at") : Integer(payload, "started_at_ms");
+                        long? end = realtime ? null : lifecycle ? Milliseconds(payload, "completed_at") : Integer(payload, "completed_at_ms");
                         if (string.IsNullOrEmpty(turnId)) turnId = null;
                         // An explicit null is the source saying there is none, as for a turn aborted before it started.
                         if (turnId is null && (lifecycle || kind == "turn_context") &&
@@ -205,7 +206,7 @@ public static partial class CodexCollector
                             ["call_id"] = String(item, "call_id") ?? String(payload, "call_id"),
                             ["recorded_at"] = recorded, ["started_at"] = start, ["completed_at"] = end,
                             ["content"] = content, ["src"] = src,
-                            ["raw_zstd"] = itemType is "UserMessage" or "AgentMessage" ? compressor.Wrap(utf8).ToArray() : null,
+                            ["raw_zstd"] = itemType is "UserMessage" or "AgentMessage" or "transcript_segment" ? compressor.Wrap(utf8).ToArray() : null,
                         }, eventAtUtcMs: end ?? recorded ?? start);
                         events++;
                     }
@@ -252,6 +253,12 @@ public static partial class CodexCollector
                         "turn_aborted" or "item_completed" => message,
                         _ => null,
                     };
+                case "realtime_item":
+                    var subType = String(payload, "type");
+                    drift.Variant("realtime_item.payload.type", subType, payload);
+                    if (subType == "transcript_segment")
+                        drift.Variant("realtime_item.transcript_segment.role", String(payload, "role"), payload, checkFields: false, key: "role");
+                    return subType is "realtime_session_started" or "transcript_segment" or "realtime_session_closed" ? type : null;
                 case "response_item":
                     var response = String(payload, "type");
                     drift.Variant("response_item.payload.type", response, payload);

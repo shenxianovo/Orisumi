@@ -13,7 +13,7 @@ function bilibiliPlayer(emit: (data: Record<string, unknown>) => void, issue: (r
   const page = (v: unknown) => id(v) && Number.isSafeInteger(Number(v)) ? Number(v) : undefined;
   const path = () => location.pathname.replace(/^\/(?:[a-z]{2})(?:-[A-Za-z]+)?(?=\/)/, "");
   const supported = () => /^\/(?:video|bangumi\/play|list)\//.test(path());
-  const parts = new Map<string, Map<string, Part>>();
+  const parts = new Map<string, { entries: Map<string, Part>; complete: boolean }>();
   const aids = new Map<string, string>();
   const aidOf = (c: Candidate) => c.aid ?? (c.bvid ? aids.get(c.bvid) : undefined);
 
@@ -36,6 +36,10 @@ function bilibiliPlayer(emit: (data: Record<string, unknown>) => void, issue: (r
   let repeatedBeat = false;
   let previous: Identity | undefined;
   let identity: Identity | undefined;
+  let identityRoute: Candidate | undefined;
+  let continuity: { route: Candidate; position: number } | undefined;
+  let lastPosition: number | undefined;
+  let switched = false;
   let estimate: Identity = {};
   let playId = "";
   let serial = 0;
@@ -50,13 +54,19 @@ function bilibiliPlayer(emit: (data: Record<string, unknown>) => void, issue: (r
     const bvid = typeof view.bvid === "string" ? view.bvid : undefined;
     if (bvid) aids.set(bvid, aid);
     if (Array.isArray(view.pages)) {
-      const entries = new Map<string, Part>();
+      const entries = new Map<string, Part>(), numbers = new Set<number>();
+      const count = view.pages.length;
       for (const p of view.pages) {
         const cid = id(p?.cid), n = page(p?.page);
-        if (cid && n) entries.set(cid, { page: n,
+        if (!cid || !n) continue;
+        if (n <= count) numbers.add(n);
+        entries.set(cid, { page: n,
           duration: Number.isFinite(p.duration) && p.duration > 0 ? p.duration : undefined });
       }
-      if (entries.size) parts.set(aid, entries);
+      const complete = count > 0 && entries.size === count && numbers.size === count &&
+        (view.videos === undefined || view.videos === count);
+      if (entries.size) parts.set(aid, { entries, complete });
+      else if (parts.has(aid)) parts.set(aid, { entries: parts.get(aid)!.entries, complete: false });
     }
     if (initial) first = { aid, bvid, cid: id(view.cid), page: page(view.p) };
     resolve();
@@ -86,7 +96,14 @@ function bilibiliPlayer(emit: (data: Record<string, unknown>) => void, issue: (r
       case "x.player.wbi.playurl": stream = candidate; break;
       default: return;
     }
+    // A later request of the same kind must not erase a conflict.
+    if (identity && conflicts(candidate, identity)) switched = true;
+    if (continuity && previous && conflicts(candidate, previous)) continuity = undefined;
     resolve();
+  }
+
+  function matchesDuration(seconds: number) {
+    return video && Number.isFinite(video.duration) && video.duration > 0 && Math.abs(video.duration - seconds) <= 2;
   }
 
   // Keep each candidate intact. Only the View for this aid may supply a page
@@ -104,8 +121,8 @@ function bilibiliPlayer(emit: (data: Record<string, unknown>) => void, issue: (r
     const selected = routeAid ? parts.get(routeAid) : undefined;
     // A still-visible ?p=N may refer to the source we just left. Wait for
     // fresh evidence even when the new part has exactly the same duration.
-    const part = selected && (r.page || selected.size === 1)
-      ? [...selected].find(([, p]) => p.page === (r.page ?? 1)) : undefined;
+    const part = selected && (r.page || selected.complete && selected.entries.size === 1)
+      ? [...selected.entries].find(([, p]) => p.page === (r.page ?? 1)) : undefined;
     const routePart: Candidate | undefined = part && part[0] !== previous?.cid
       ? { aid: routeAid, cid: part[0], page: part[1].page } : undefined;
     const corroborates = stream ?? prefetch;
@@ -124,13 +141,29 @@ function bilibiliPlayer(emit: (data: Record<string, unknown>) => void, issue: (r
       if (other.cid && other.cid !== cid || candidate.page && other.page && candidate.page !== other.page)
         return { media_key };
     }
-    const info = aid && parts.get(aid);
+    const info = aid && parts.get(aid)?.entries;
     const entry = info ? info.get(cid) : undefined;
     const n = entry?.page ?? candidate.page;
     if (info && !entry || candidate.page && entry && entry.page !== candidate.page ||
-        r.page && n !== r.page || entry?.duration && (!Number.isFinite(video?.duration) ||
-          Math.abs(video!.duration - entry.duration) > 2)) return { media_key };
+        r.page && n !== r.page || entry?.duration && !matchesDuration(entry.duration)) return { media_key };
     return { media_key, cid, page: n };
+  }
+
+  // Check both IDs independently: a stale oid must not mask a different BV route.
+  function conflicts(c: Candidate, prior: Identity) {
+    return c.aid && "av:" + c.aid !== prior.media_key || c.bvid && "av:" + aids.get(c.bvid) !== prior.media_key ||
+      c.cid && c.cid !== prior.cid || c.page && c.page !== prior.page;
+  }
+
+  function continuousPlayback(prior: Identity) {
+    if (!continuity || !prior.media_key || !prior.cid || !prior.page ||
+        prefetch && conflicts(prefetch, prior) ||
+        !path().startsWith("/video/") || continuity.position < 5000 || Math.abs(pending[0].from_ms - continuity.position) > 2000) return false;
+    const r = route(), aid = aidOf(r);
+    if (!aid || aidOf(continuity.route) !== aid || conflicts(continuity.route, prior) || conflicts(r, prior)) return false;
+    const info = parts.get(aid), part = info?.entries.get(prior.cid);
+    return info?.complete && part?.page === prior.page && part.duration !== undefined &&
+      matchesDuration(part.duration) && (r.page === prior.page || info.entries.size === 1);
   }
 
   function publish(s: Segment, phase: string) {
@@ -142,14 +175,16 @@ function bilibiliPlayer(emit: (data: Record<string, unknown>) => void, issue: (r
 
   function resolve(force = false, outgoing?: Identity) {
     if (identity || !pending.length) return;
-    const match = outgoing ?? identify();
+    let match = outgoing ?? identify();
     estimate = match;
     if (!match.media_key || !match.cid || !match.page) {
       if (!force) return;
-      issue("identity_unresolved");
+      if (!outgoing && previous && continuousPlayback(previous)) match = previous;
+      else issue("identity_unresolved");
     }
     window.clearTimeout(deadline);
     identity = match;
+    identityRoute = !outgoing && path().startsWith("/video/") ? route() : undefined;
     // A quality switch can replace the source, but not the video or part.
     if (!match.media_key || !match.cid || match.media_key !== previous?.media_key || match.cid !== previous.cid)
       playId = crypto.randomUUID();
@@ -178,6 +213,7 @@ function bilibiliPlayer(emit: (data: Record<string, unknown>) => void, issue: (r
     if (current || !video || video.paused || video.ended || video.seeking || !supported() ||
         !Number.isSafeInteger(ms) || ms < 0 || !Number.isFinite(video.playbackRate) || video.playbackRate <= 0) return;
     const now = Date.now();
+    lastPosition = undefined;
     current = { started_at: now, ended_at: now, from_ms: ms, to_ms: ms, segment: ++serial,
       rate: video.playbackRate, muted: video.muted, visible: document.visibilityState === "visible" };
     if (identity) publish(current, "start");
@@ -193,6 +229,7 @@ function bilibiliPlayer(emit: (data: Record<string, unknown>) => void, issue: (r
     // At seeking/emptied currentTime may already be the destination or zero.
     if (end !== "seek" && end !== "source") sample();
     window.clearTimeout(progress);
+    lastPosition = end === "ended" || end === "leave" ? undefined : current.to_ms;
     current.end = end;
     current.ended_at = Date.now();
     if (identity) publish(current, "end");
@@ -207,6 +244,12 @@ function bilibiliPlayer(emit: (data: Record<string, unknown>) => void, issue: (r
     // emptied/loadstart/loadedmetadata belong to one transition. Don't
     // discard requests sent while the next source was still loading.
     if (end === "source" && !identity && !pending.length) return;
+    const pos = current?.to_ms ?? lastPosition;
+    continuity = end === "source" && !switched && pos !== undefined && identityRoute
+      ? { route: identityRoute, position: pos } : undefined;
+    identityRoute = undefined;
+    lastPosition = undefined;
+    switched = false;
     stop(end);
     // During a transition location and video.duration may already refer to
     // the next video. Flush the old segments with their own last observation.
@@ -237,11 +280,14 @@ function bilibiliPlayer(emit: (data: Record<string, unknown>) => void, issue: (r
     const allowed = supported();
     if (allowed && video?.isConnected && video.closest("#bilibili-player, .bpx-player-container")) return;
     const found = allowed ? document.querySelector<HTMLVideoElement>("#bilibili-player video, .bpx-player-container video") : null;
-    if (found === video) return;
+    if (found === video) {
+      if (!allowed) continuity = previous = lastPosition = identityRoute = undefined;
+      return;
+    }
     if (video) {
       for (const name of events) video.removeEventListener(name, onMedia);
-      source();
-    }
+      source(allowed ? "source" : "leave");
+    } else if (!allowed) continuity = previous = lastPosition = identityRoute = undefined;
     video = found;
     if (video) {
       window.clearTimeout(missing);
@@ -270,5 +316,5 @@ function bilibiliPlayer(emit: (data: Record<string, unknown>) => void, issue: (r
   // The update closed the saved segment at its last checkpoint. Go on in a new one;
   // the ending sent here has no checkpoint left and is ignored.
   document.addEventListener("orisumi:bilibili:v2:attached", () => change("pause"));
-  return { request, detail, reset, token: () => generation };
+  return { request, detail, reset, supported, token: () => generation };
 }

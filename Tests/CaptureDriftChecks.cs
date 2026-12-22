@@ -121,6 +121,7 @@ try
         {
             var probe = new DriftProbe(r, "x.web-interface.wbi.view");
             probe.Variant("endpoint", "x.web-interface.wbi.view");
+            probe.Variant("endpoint", "x.relation.relations");
             probe.Field("data=x.web-interface.nav", "future");
             foreach (var (name, value) in new[] { ("request", "future"), ("initial_state", "www.video"),
                 ("data", "x.relation.fans"), ("item", "x.web-interface.history.cursor.list"), ("item", "future.items") })
@@ -141,7 +142,15 @@ try
     {
         remote.Run(r =>
         {
-            new DriftProbe(r, "Hook").Broken("hook");
+            var probe = new DriftProbe(r, "Hook");
+            probe.Broken("hook");
+            probe.Field("__typename=TweetWithVisibilityResults", "tweetInterstitial");
+            probe.Variant("__typename", "TweetUnavailable");
+            foreach (var op in new[] { "AcceptMessageRequestMutation", "DmSettingsQuery", "FinalizeXChatMediaUploadMutation",
+                "GetDangerousLinkDomainsQuery", "GetMessageRequestsPageQuery", "GetPublicKeysQuery",
+                "InitializeXChatMediaUploadMutation", "MarkMessageRequestsSeenMutation",
+                "BroadcastQuery", "BroadcastUpdateViewerSession" })
+                probe.Variant("operation", op);
             return r.WriteCoverage("x", "drift", clock, clock, "unknown_field",
                 """{"fp":"x:field:__typename=FutureTweet.new_key","path":"__typename=FutureTweet","value":"new_key","shape":{},"at":"Likes"}""");
         });
@@ -150,8 +159,12 @@ try
     using (var db = Open(path))
     using (var cmd = db.CreateCommand())
         cmd.Execute("UPDATE _segment SET platform=$p0,hardware_uuid='other'", OperatingSystem.IsMacOS() ? "windows" : "macos");
-    Check((await Items()).Any(i => i.GetProperty("path").GetString() == "__typename=FutureTweet"), "Undeclared object path stays open");
-    Check((await Items()).Length == (await Items("--this-host")).Length + 2, "synced X drift is excluded only by --this-host");
+    var xOpen = (await Items()).Where(i => i.GetProperty("source").GetString() == "x")
+        .Select(i => i.GetProperty("fp").GetString()).ToHashSet();
+    Check(xOpen.SetEquals(["x:broken:hook", "x:field:__typename=FutureTweet.new_key",
+        "x:variant:operation=BroadcastQuery", "x:variant:operation=BroadcastUpdateViewerSession"]),
+        "X drift ignores declared variants/fields and keeps Broadcast operations open");
+    Check((await Items()).Length == (await Items("--this-host")).Length + 4, "synced X drift is excluded only by --this-host");
     current.Stop();
     File.Delete(store.SegmentPointerFile("facts", "claude"));
     using (var other = Writer("other-host"))

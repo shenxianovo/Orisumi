@@ -10,6 +10,7 @@ public static partial class CodexCollector
     {
         if (kind is null or "token_usage_record") return null;
         var type = String(item, "type");
+        if (kind == "realtime_item") return type;
         // Legacy response items use the payload itself. Extension fields belong to the more specific kind.
         if (kind != "web_search_call" && (kind == "item_completed" || type != null))
             drift.Variant("item_type", type, item, checkFields: type != "Extension");
@@ -36,6 +37,9 @@ public static partial class CodexCollector
             : kind == "turn_aborted" ? ["reason"]
             : itemType switch
             {
+                "realtime_session_started" => ["realtime_session_id"],
+                "transcript_segment" => ["realtime_session_id", "role", "text"],
+                "realtime_session_closed" => ["realtime_session_id", "outcome"],
                 "UserMessage" or "AgentMessage" => ["content"],
                 "CommandExecution" => ["command", "cwd", "exit_code", "duration"],
                 "FileChange" => [],

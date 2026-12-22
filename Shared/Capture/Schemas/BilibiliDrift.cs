@@ -66,7 +66,7 @@ public static partial class DriftSchemas
             "x.v3.fav.folder.list4navigate", "x.v3.fav.resource.list4navigate", "x.space.fav.nav");
         Ignore("Fans, groups, blocked users, counts and duplicate relationship lookups.", "x.relation.fans", "x.relation.fans.*",
             "x.relation.whispers", "x.relation.tag", "x.relation.tags", "x.relation.blacks", "x.relation.stat", "x.relation",
-            "x.web-interface.relation", "x.space.wbi.acc.relation", "x.web-interface.card");
+            "x.relation.relations", "x.web-interface.relation", "x.space.wbi.acc.relation", "x.web-interface.card");
         Ignore("Private messages, notifications and unread counts.", "message.x.sys-msg.*", "vc.session_svr.*", "vc.svr_sync.*",
             "vc.link_setting.*", "vc.x.im.web.*", "x.polymer.pc-electron.*");
         Ignore("Sharing, notes, games and resume prompts.", "x.web-interface.share.add", "x.note.*", "x.space.lastplaygame.v2",

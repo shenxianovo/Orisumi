@@ -18,14 +18,14 @@ orisumi show <ref>…
 | 来源 | 算 | 不算 |
 | --- | --- | --- |
 | Claude | 主会话里有 `prompt_source` 的输入 | 子 Agent（sidechain）、`entrypoint = sdk-cli` 的输入（别的程序用 `claude -p` 或 SDK 派的活）、`content.not_typed` 的输入（别的会话经 Claude 桌面应用派来的任务说明，以及在桌面应用里启动的程序用 SDK 派的活）、斜杠命令、中断提示、注入的上下文 |
-| Codex | 根线程里的 `UserMessage` | 子线程（开头复制了父线程的消息，有的如 guardian 审查不记父线程，只在 `source` 里标 `subagent`）、`source = exec` 的线程（其他 Agent 用 `codex exec` 派的活）、以 `<heartbeat>` 开头的定时唤醒 |
+| Codex | 根线程里的 `UserMessage` | 子线程（开头复制了父线程的消息，有的如 guardian 审查不记父线程，只在 `source` 里标 `subagent`）、`source = exec` 的线程（其他 Agent 用 `codex exec` 派的活）、以 `<heartbeat>` 开头的定时唤醒、语音结束时的自动交接 |
 | Antigravity | 根会话里 `USER_INPUT` 步的 `<USER_REQUEST>` 部分 | 附加的元数据（如本地时间） |
 
-`--agents` 把子 Agent、子线程和派发任务里的输入也列出来，`via` 标成 `agent:sidechain`、`agent:subagent`、`agent:exec`、`agent:automation`（Codex Desktop 定时唤醒的 `<heartbeat>`）；子线程复制来的父线程消息不重复列。`--replies` 加上助手的非空回复。`day`、`overview` 和 `events` 的 `prompts` 都按默认 `said` 计数。
+`--agents` 把子 Agent、子线程和派发任务里的输入也列出来，`via` 标成 `agent:sidechain`、`agent:subagent`、`agent:exec`、`agent:automation`（Codex Desktop 的定时唤醒和语音结束时的自动交接）；子线程复制来的父线程消息不重复列。`--replies` 加上助手的非空回复。`day`、`overview` 和 `events` 的 `prompts` 都按默认 `said` 计数。
 
 - **旧版 Claude Code 没有 `promptSource`**：2.1.132 等版本的日志里，人打的字、斜杠命令和中断提示长得一样。这类日志只把交互入口（`cli`、`claude-vscode`）写下的可见文本算作人说的，去掉 `<command-`、`<local-command-`、`[Request interrupted` 开头的包装，`via` 为 `null`。
 - **Claude 一条消息有多块时**：`event.content` 只存首块（见 [Claude](../capture/sources/claude.mdx)），IDE 插件插在前面的 `<ide_opened_file>` 会挤掉后面人打的字。`said` 有原行就从原行取全部文本块；同一条消息在两条流里各有一份时，取文本更全的那份。
-- **Codex Desktop 的包装**：语音交给 Agent 的一轮是 `<realtime_delegation>`，人说的话在 `<input>` 里，旁边是整段转写；提到的文件、内置浏览器状态等上下文写在 `## My request:` 之前。`said` 只输出 `<input>` 和 `## My request:` 之后的部分。
+- **Codex Desktop 的包装**：语音交给 Agent 的一轮是 `<realtime_delegation>`，人说的话在 `<input>` 里，旁边是整段转写。带 `<source>transcript_tail_flush</source>` 的是自动交接说明。提到的文件、内置浏览器状态等上下文写在 `## My request:` 之前。`said` 只输出 `<input>` 和 `## My request:` 之后的部分。
 - **回答助手的提问**：Codex 把人在界面上选的或填的答案包在 `<send_user_message_question_reply>` 里，`said` 只输出答案。
 - **Claude 注入的提醒**：去掉 `<system-reminder>` 段，整条都是提醒的不算人说的；以 `Background (from the session that started this one):` 开头的是别的会话派来的任务，同样不算。两种都在 `--agents` 下列出。
 - **`cwd` 是会话开始时的目录**：Agent 中途换目录不改变会话属于哪个项目。

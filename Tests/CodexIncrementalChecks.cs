@@ -20,6 +20,7 @@ Environment.SetEnvironmentVariable("CODEX_HOME", root);
 try
 {
     CheckDrift(root);
+    CheckRealtime(root);
     var store = Path.Combine(root, "store");
     const string filename = "rollout-2026-01-01T00-00-00-019b7a61-bc00-7111-8111-111111111111.jsonl";
     var sessions = Directory.CreateDirectory(Path.Combine(root, "sessions/2026/01/01")).FullName;
@@ -435,6 +436,63 @@ finally
 {
     Environment.SetEnvironmentVariable("CODEX_HOME", previousHome);
     DirectoryPaths.DeleteTreeWithSegments(new DirectoryInfo(root));
+}
+
+static void CheckRealtime(string root)
+{
+    var home = Path.Combine(root, "realtime-home");
+    var store = Path.Combine(root, "realtime-store");
+    var path = Path.Combine(Directory.CreateDirectory(Path.Combine(home, "sessions")).FullName, "rollout-voice.jsonl");
+    const string rows = """
+        {"type":"session_meta","payload":{"id":"t"}}
+        {"type":"turn_context","payload":{"turn_id":"before"}}
+        {"timestamp":"2026-01-01T00:00:00Z","ordinal":270,"type":"realtime_item","payload":{"id":"a","realtime_session_id":"s","type":"realtime_session_started"}}
+        {"timestamp":"2026-01-01T00:00:01Z","ordinal":271,"type":"realtime_item","payload":{"id":"b","realtime_session_id":"s","type":"transcript_segment","role":"user","text":"hello"}}
+        {"timestamp":"2026-01-01T00:00:02Z","ordinal":276,"type":"realtime_item","payload":{"id":"c","realtime_session_id":"s","type":"transcript_segment","role":"assistant","text":"hi"}}
+        {"timestamp":"2026-01-01T00:00:03Z","ordinal":277,"type":"realtime_item","payload":{"id":"d","realtime_session_id":"s","type":"realtime_session_closed","outcome":"ended"}}
+        {"type":"turn_context","payload":{"turn_id":"after"}}
+        """ + "\n";
+    using var writer = new SegmentStreamWriter(store, CodexSchema.Schema, "v1");
+    File.WriteAllText(path, rows);
+    CodexCollector.Capture(writer, home, true);
+    using var db = Open(writer.CurrentPath);
+    Check(Scalar(db, "SELECT count(*) FROM item WHERE kind='realtime_item'") == 4, "Missing realtime items");
+    Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE mode='drift'") == 0, "Unexpected realtime drift");
+    (string Id, string Type, string Content)[] expected = [
+        ("a", "realtime_session_started", """{"realtime_session_id":"s"}"""),
+        ("b", "transcript_segment", """{"realtime_session_id":"s","role":"user","text":"hello"}"""),
+        ("c", "transcript_segment", """{"realtime_session_id":"s","role":"assistant","text":"hi"}"""),
+        ("d", "realtime_session_closed", """{"realtime_session_id":"s","outcome":"ended"}"""),
+    ];
+    var lines = File.ReadAllLines(path);
+    for (var i = 0; i < expected.Length; i++)
+    {
+        var (id, type, content) = expected[i];
+        var where = $"FROM item WHERE kind='realtime_item' AND item_id='{id}'";
+        Check(Scalar(db, $"""
+            SELECT count(*) {where} AND item_type='{type}' AND thread='t' AND turn_id IS NULL
+            AND recorded_at={1767225600000 + i * 1000} AND started_at IS NULL AND completed_at IS NULL
+            AND content='{content}'
+            """) == 1, "Unexpected realtime fields for " + id);
+        if (type == "transcript_segment")
+            Check(TranscriptSegments.Raw(db, $"SELECT raw_zstd {where}") == lines[i + 2], "Transcript differs from source line");
+        else Check(Scalar(db, $"SELECT count(*) {where} AND raw_zstd IS NULL") == 1, "Session boundary has raw dialogue");
+    }
+    File.WriteAllText(path, "\n" + rows);
+    CodexCollector.Capture(writer, home, true);
+    Check(Scalar(db, "SELECT count(*) FROM item WHERE kind='realtime_item'") == 4, "Replay duplicated realtime items");
+    File.AppendAllText(path, """
+        {"type":"realtime_item","payload":{"type":"future_item","id":"e","realtime_session_id":"s"}}
+        {"type":"realtime_item","payload":{"type":"transcript_segment","id":"f","realtime_session_id":"s","role":"guest","text":"hello","extra":true}}
+        """ + "\n");
+    CodexCollector.Capture(writer, home, true);
+    Check(Text(db, "SELECT item_id FROM item ORDER BY seq DESC LIMIT 1") == "f" &&
+        Scalar(db, "SELECT count(*) FROM item WHERE item_id='e'") == 0, "Only known realtime subtypes should be captured");
+    Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE mode='drift'") == 3, "Duplicate or missing realtime drift");
+    foreach (var fp in new[] { "variant:realtime_item.payload.type=future_item", "variant:realtime_item.transcript_segment.role=guest",
+        "field:realtime_item.payload.type=transcript_segment.extra" })
+        Check(Scalar(db, $"SELECT count(*) FROM _coverage WHERE json_extract(detail,'$.fp')='codex:{fp}'") == 1, "Missing " + fp);
+    Console.WriteLine("PASS: realtime sessions, transcript replay, raw dialogue and drift");
 }
 
 static void CheckDrift(string root)

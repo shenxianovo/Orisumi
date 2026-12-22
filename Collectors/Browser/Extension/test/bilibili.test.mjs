@@ -13,7 +13,7 @@ const nav = "x/web-interface/nav";
 const ok = data => ({ code: 0, data });
 const logged = (mid = 15) => ok({ isLogin: true, mid, uname: "A", wbi_img: { img_url: secret } });
 
-function setup(status = 200) {
+function setup(status = 200, url = "https://www.bilibili.com/ja/video/BV1xx411c7mD") {
   const document = new EventTarget(), window = new EventTarget(), video = new EventTarget();
   const messages = [], events = [], beacons = [], timers = new Map();
   let now = 1000, serial = 0;
@@ -49,7 +49,7 @@ function setup(status = 200) {
   const navigator = { sendBeacon(url, body) { beacons.push([url, body]); return true; } };
   window.fetch = () => window.pending;
   window[Symbol.for("orisumi.bilibili.observer")] = true;
-  const context = createContext({ document, window, navigator, location: new URL("https://www.bilibili.com/ja/video/BV1xx411c7mD"),
+  const context = createContext({ document, window, navigator, location: new URL(url),
     CustomEvent, XMLHttpRequest: XHR, URL, URLSearchParams, FormData, Blob, Request, Promise, crypto,
     MutationObserver: class { observe() {} }, Date: { now: () => now },
     performance: { getEntriesByType: () => [{ responseStatus: status }] } });
@@ -68,7 +68,7 @@ function setup(status = 200) {
     await new Promise(resolve => setImmediate(resolve));
   }
   const variants = () => messages.flatMap(m => m.data.schema?.variants ?? []);
-  return { messages, events, variants, load, xhr, document, window, navigator, beacons, video, tick };
+  return { messages, events, variants, load, xhr, location: context.location, document, window, navigator, beacons, video, tick };
 }
 
 test("Unknown endpoints keep parameter names first, normalize IDs and expose no values", async () => {
@@ -245,4 +245,32 @@ test("Risk signals stop processing even if the request body has not finished rea
   xhr(like, body).finish(null, "text", 412);
   xhr(like, body).finish({ code: -352 });
   assert.deepEqual(messages.map(m => m.data.evidence), ["risk_blocked", "risk_blocked"]);
+});
+
+test("Bilibili player parameter checks follow the initiating page and preserve risk and shape signals", async () => {
+  const search = "https://search.bilibili.com/all?keyword=test";
+  const watch = "https://www.bilibili.com/zh-Hans/video/av11";
+  const playurl = "x/player/wbi/playurl";
+  for (const url of [search, "https://www.bilibili.com/"]) {
+    const { xhr, messages, variants, location } = setup(200, url);
+    for (const path of [playurl, playurl + "?cid=0", "x/player/wbi/v2", "x/click-interface/web/heartbeat",
+      "x/click-interface/click/web/h5"]) xhr(path).finish(ok(null));
+    xhr(playurl).finish(null, "text", 412);
+    xhr(playurl).finish({ code: -352 });
+    const delayed = xhr(playurl, new Blob(["cid=0"]));
+    location.href = watch;
+    delayed.finish(ok(null));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(variants().filter(v => v.path === "endpoint").length, 4);
+    assert.deepEqual(messages.filter(m => m.kind === "diagnostic").map(m => m.data.evidence), ["risk_blocked", "risk_blocked"]);
+  }
+  const { xhr, messages, location } = setup(200, watch);
+  xhr(playurl + "?aid=11").finish(ok(null));
+  xhr(playurl + "?cid=81").finish(ok(null));
+  xhr("x/click-interface/click/web/h5?aid=11&cid=81").finish(ok(null));
+  const delayed = xhr(playurl, new Blob(["cid=0"]));
+  location.href = search;
+  delayed.finish(ok(null));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(messages.filter(m => m.data.evidence === "schema_broken").map(m => m.data.field), ["cid", "aid", "part", "cid"]);
 });

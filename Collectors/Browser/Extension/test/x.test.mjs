@@ -404,6 +404,14 @@ test("X reports observation hook exceptions once and leaves rejected page reques
   assert.deepEqual(messages.map(m => m.data), [{ evidence: "schema_broken", operation: "Bookmarks", reason: "hook" }]);
 });
 
+test("X unwraps posts behind an interstitial and skips unavailable placeholders", async () => {
+  const { load, messages } = setup();
+  await load("HomeTimeline", { timeline: timeline({ ...visible(tweet("1")), tweetInterstitial: {} },
+    { __typename: "TweetUnavailable" }, tweet("2")) });
+  assert.deepEqual(messages.filter(m => m.data.evidence === "schema_broken"), []);
+  assert.deepEqual(messages.find(m => m.kind === "page").data.posts.map(p => p.id), ["1", "2"]);
+});
+
 test("X reports unreadable responses and broken Tweet records without discarding valid siblings", async () => {
   const { load, window, messages } = setup();
   await load("HomeTimeline", { timeline: timeline(tweet(undefined), tweet("2")) });
