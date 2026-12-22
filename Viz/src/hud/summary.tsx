@@ -23,7 +23,7 @@ function Amount({ ms, small }: { ms: number; small?: boolean }) {
   )
 }
 
-const Count = ({ n, unit }: { n: number | string; unit?: string }) => <><span className="wide text-[30px] leading-none small:text-[24px]">{typeof n === "number" ? n.toLocaleString("en") : n}</span>{unit && <span className="ml-1 text-xs text-muted">{unit}</span>}</>
+export const Count = ({ n, unit }: { n: number | string; unit?: string }) => <><span className="wide text-[30px] leading-none small:text-[24px]">{typeof n === "number" ? n.toLocaleString("en") : n}</span>{unit && <span className="ml-1 text-xs text-muted">{unit}</span>}</>
 
 function Figure({ label, color, children, note, wide = "", onClick }: { label: string; color?: string; children: ReactNode; note?: string; wide?: string; onClick?: () => void }) {
   const inside = (

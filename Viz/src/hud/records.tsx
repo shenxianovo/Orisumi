@@ -1,5 +1,5 @@
 // Records as a list: the time, whose it is, and the words.
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react"
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { clock, monthDay, weekdayName } from "../data"
 import type { Day } from "../range"
 import type { Rec } from "../records"
@@ -8,40 +8,57 @@ const page = 200
 
 export type Row = { day: Day; record: Rec }
 
-export function Records({ rows, query = "", named, dated, chosen, onChoose }: {
+// Lines come out of the rail one after the other, those that are far down all at once.
+export const reveal = (i: number, more = "") => (i < 40 ? { className: `reveal ${more}`, style: { "--i": Math.min(i, 14) } as CSSProperties } : { className: more })
+
+export function Records({ rows, query = "", named, dated, chosen, after = 0, onChoose }: {
   rows: Row[]; query?: string
   named?: boolean // the rows belong to different projects and sites
   dated?: boolean // and to different days
+  after?: number // so many lines have come before these
   chosen?: Rec; onChoose: (row: Row) => void
 }) {
   const at = chosen ? rows.findIndex(({ record: r }) => r.key === chosen.key && r.at === chosen.at && r.text === chosen.text) : -1
-  const [limit, setLimit] = useState(page)
+  const [more, setMore] = useState({ query, n: page })
+  const limit = more.query === query ? more.n : page
+  const top = useRef<HTMLDivElement>(null)
   const here = useRef<HTMLButtonElement>(null)
+  // Another list, or one for other words, starts at its first line.
+  useLayoutEffect(() => { top.current?.closest(".list")?.scrollTo(0, 0) }, [query])
   useEffect(() => { here.current?.scrollIntoView({ block: "nearest" }) }, [at])
+  // Lines are only drawn out of the rail when the list opens, not when it is cut down to other words.
+  const fresh = useRef(true)
+  useEffect(() => { const wait = setTimeout(() => (fresh.current = false), 1200); return () => clearTimeout(wait) }, [])
   if (!rows.length) return <p className="py-3 text-muted">没有记录</p>
+  const shown = rows.slice(0, Math.max(limit, at + 20))
+  const come = (i: number, more: string) => (fresh.current ? reveal(i + after + 1, more) : { className: more })
+  const line = ({ day, record: r }: Row, i: number) => {
+    const prior = shown[i - 1]
+    const same = !!r.talk && prior?.day === day && prior.record.talk === r.talk && prior.record.note === r.note
+    return (
+      <button key={i} type="button" ref={i === at ? here : undefined} aria-current={i === at || undefined} onClick={() => { if (!String(getSelection())) onChoose({ day, record: r }) }}
+        {...come(i, `grid w-full scroll-my-10 cursor-pointer grid-cols-[2.9rem_minmax(0,1fr)] gap-x-2 border-l-3 border-transparent py-1 pr-1 pl-2 text-left select-text hover:bg-well ${i === at ? "small:border-you" : ""} ${same ? "" : "mt-1"}`)}>
+        <time className="text-xs leading-[21px] text-muted" title={r.after ? `${clock(r.after)} 之后，${clock(r.at)} 之前` : undefined}>{clock(r.at)}{r.after && "前"}</time>
+        <span className="block min-w-0">
+          {!same && (named || r.note) && <span className="block truncate text-xs leading-[21px] text-muted">{named && <b className="mr-2 font-semibold text-ink">{r.label}</b>}<Marked text={r.note} query={query} /></span>}
+          {r.of && <span className="block truncate border-l-2 border-line pl-2 text-xs leading-[21px] text-muted" title={r.of}>{r.of}</span>}
+          <span className={`wrap-anywhere ${i === at ? "whitespace-pre-line" : "line-clamp-2"}`}><Marked text={i === at ? r.text : around(r.text, query)} query={query} /></span>
+          {i === at && r.url && <a href={r.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="mt-0.5 block w-fit text-xs underline underline-offset-2">打开</a>}
+        </span>
+      </button>
+    )
+  }
+  // Every day by itself, so that its date stays beside its own lines and no others.
+  const starts = dated ? shown.flatMap(({ day }, i) => (shown[i - 1]?.day === day ? [] : [i])) : [0]
   return (
-    <div>
-      {rows.slice(0, Math.max(limit, at + 20)).map(({ day, record: r }, i) => {
-        const prior = rows[i - 1]
-        const fresh = dated && prior?.day !== day
-        const same = !fresh && !!r.talk && prior?.record.talk === r.talk && prior.record.note === r.note
-        return (
-          <Fragment key={i}>
-            {fresh && <h3 className="wide sticky top-0 z-1 bg-panel pt-3 pb-1 text-[15px]">{monthDay(day.date)}<span className="ml-2 font-sans text-xs font-normal text-muted">{weekdayName(day.date)}</span></h3>}
-            <button type="button" ref={i === at ? here : undefined} onClick={() => { if (!String(getSelection())) onChoose({ day, record: r }) }}
-              className={`grid w-full scroll-my-10 cursor-pointer grid-cols-[2.9rem_minmax(0,1fr)] gap-x-2 border-l-3 py-1 pl-2 text-left select-text ${i === at ? "border-you bg-well" : "border-transparent hover:bg-well"} ${same ? "" : "mt-1"}`}>
-              <time className="text-xs leading-[21px] text-muted" title={r.after ? `${clock(r.after)} 之后，${clock(r.at)} 之前` : undefined}>{clock(r.at)}{r.after && "前"}</time>
-              <span className="block min-w-0">
-                {!same && (named || r.note) && <span className="block truncate text-xs leading-[21px] text-muted">{named && <b className="mr-2 font-semibold text-ink">{r.label}</b>}<Marked text={r.note} query={query} /></span>}
-                {r.of && <span className="block truncate border-l-2 border-line pl-2 text-xs leading-[21px] text-muted" title={r.of}>{r.of}</span>}
-                <span className={`wrap-anywhere ${i === at ? "whitespace-pre-line" : "line-clamp-2"}`}><Marked text={i === at ? r.text : around(r.text, query)} query={query} /></span>
-                {i === at && r.url && <a href={r.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="mt-0.5 inline-block text-xs underline underline-offset-2">打开</a>}
-              </span>
-            </button>
-          </Fragment>
-        )
-      })}
-      {rows.length > limit && <button type="button" className="mt-3 text-muted hover:text-ink" onClick={() => setLimit(limit + page)}>再显示 {Math.min(page, rows.length - limit)} 条，共 {rows.length} 条</button>}
+    <div ref={top}>
+      {starts.map((a, n) => (
+        <section key={n} className={dated ? "dated" : undefined}>
+          {dated && <h3 {...come(a, "date")}><span className="wide block text-[15px] leading-5">{monthDay(shown[a].day.date)}</span><span className="block text-xs text-muted">{weekdayName(shown[a].day.date)}</span></h3>}
+          <div>{shown.slice(a, starts[n + 1]).map((row, i) => line(row, a + i))}</div>
+        </section>
+      ))}
+      {rows.length > limit && <button type="button" className="mt-3 text-muted hover:text-ink" onClick={() => setMore({ query, n: limit + page })}>再显示 {Math.min(page, rows.length - limit)} 条，共 {rows.length} 条</button>}
     </div>
   )
 }

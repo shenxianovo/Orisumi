@@ -4,6 +4,7 @@ import {
   Color, DynamicDrawUsage, InstancedBufferAttribute, type InstancedBufferGeometry, Mesh, MeshDepthMaterial, MeshStandardMaterial, RGBADepthPacking, type IUniform,
 } from "three"
 import { cutBox } from "./box"
+import { clearing, words } from "./haze"
 
 export type Place = { x: number; y: number; z: number; w: number; h: number; d: number; left?: boolean; right?: boolean; delay?: number; run?: number; hide?: boolean; when?: number; solid?: number }
 
@@ -16,6 +17,8 @@ attribute vec2 when;   // the moment it came to be, in bins of the day shown; ho
 uniform float uMove, uPaint, uLift, uCut, uSpread, uClock, uPace;
 varying vec3 vTint, vAt, vSize, vFace;
 varying float vRun, vGlow, vAlong, vSolid, vBack;
+varying float vLeft;
+${clearing}
 float eased(float t) { return t < 0.5 ? 8.0 * t * t * t * t : 1.0 - pow(-2.0 * t + 2.0, 4.0) / 2.0; }
 vec3 placeBlock() {
   float t = clamp((uMove * (1.0 + uSpread) - extra.x * uSpread), 0.0, 1.0);
@@ -47,6 +50,9 @@ vec3 placeBlock() {
   vAlong = center.x + local.x;
   vBack = center.z;
   vTint = mix(fromTint, toTint, uPaint);
+  // Where the page has words a block goes as a whole. The middle of one longer than an hour may be far from what is seen of it.
+  vec4 mid = projectionMatrix * modelViewMatrix * vec4(center, 1.0);
+  vLeft = size.x > 12.0 ? 1.0 : clearAt((mid.xy / mid.w * vec2(0.5, -0.5) + 0.5) * uSize);
   return center + local;
 }
 `
@@ -55,6 +61,8 @@ const fragmentHead = /* glsl */ `
 varying vec3 vTint, vAt, vSize, vFace;
 varying float vRun, vGlow, vAlong, vSolid, vBack;
 uniform float uDetail, uNight, uLamps, uDim;
+uniform vec3 uBack;
+varying float vLeft;
 // Dots on every face, never closer than a few pixels; what is not certain, or not there yet, is only dots.
 void dissolve() {
   if (vSolid >= 1.0) return;
@@ -79,7 +87,7 @@ export class Blocks {
     const geometry = cutBox()
     this.uniforms = {
       uMove: { value: 1 }, uPaint: { value: 1 }, uLift: { value: 14 }, uCut: { value: cut }, uSpread: { value: 0.9 }, uDetail: { value: detail }, uNight: { value: 0 }, uLamps: { value: 0 }, uDim: { value: dim },
-      uClock: { value: 1e6 }, uPace: { value: 5 },
+      uClock: { value: 1e6 }, uPace: { value: 5 }, ...words,
     }
     const material = new MeshStandardMaterial({ roughness, metalness })
     const place = (shader: { uniforms: Record<string, IUniform>; vertexShader: string }) => {
@@ -92,6 +100,7 @@ export class Blocks {
       shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>\n${fragmentHead}`)
         .replace("#include <color_fragment>", `dissolve();\n// Black paint would be lost on a black floor.
 diffuseColor.rgb = max(vTint, vec3(0.07) * uNight) * (1.0 - uNight * uDim);\n${surface}`)
+        .replace("#include <opaque_fragment>", "#include <opaque_fragment>\ngl_FragColor.rgb = mix(uBack, gl_FragColor.rgb, vLeft);")
         .replace("#include <emissivemap_fragment>", `totalEmissiveRadiance += vTint * vGlow;
 // What the lamps between the hours throw on the side that faces them.
 float lamp = (abs(fract(vAlong / 12.0) - 0.5)) * 12.0;

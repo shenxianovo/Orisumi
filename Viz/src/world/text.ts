@@ -15,6 +15,7 @@ export type Label = {
   face?: "wide" | "plain"
   alpha?: number
   when?: number // the moment it appears, in bins of the day shown
+  far?: boolean // not to be read, and so not there, while the camera is close to something else
 }
 
 const line = 128, cap = 74
@@ -34,6 +35,7 @@ export class Labels {
   glow = { value: 0 }
   clock = { value: 1e6 }
   night = { value: 0 } // dark words on the floor turn pale as the light goes
+  close = { value: 0 }
 
   constructor(private capacity: number, private W = 4096, private H = 4096) {
     this.pen = Object.assign(document.createElement("canvas"), { width: W, height: H }).getContext("2d")!
@@ -51,8 +53,9 @@ export class Labels {
       s.uniforms.uGlow = this.glow
       s.uniforms.uClock = this.clock
       s.uniforms.uNight = this.night
-      s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute vec4 rect; attribute vec3 fade; uniform float uClock; varying vec2 vSheet; varying float vFade, vFlat;")
-        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvSheet = rect.xy + uv * rect.zw; vFade = fade.x * clamp((uClock - fade.y) * 0.4, 0.0, 1.0); vFlat = fade.z;")
+      s.uniforms.uClose = this.close
+      s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute vec4 rect; attribute vec3 fade; uniform float uClock, uClose; varying vec2 vSheet; varying float vFade, vFlat;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvSheet = rect.xy + uv * rect.zw; vFlat = max(fade.z, 0.0); vFade = fade.x * clamp((uClock - fade.y) * 0.4, 0.0, 1.0) * (1.0 - uClose * max(-fade.z, 0.0));")
       s.fragmentShader = s.fragmentShader.replace("#include <common>", "#include <common>\nuniform sampler2D sheet; uniform float uOpacity, uGlow, uNight; varying vec2 vSheet; varying float vFade, vFlat;")
         .replace("#include <alphamap_fragment>", "diffuseColor.a *= texture2D(sheet, vSheet).a * uOpacity * vFade;\ndiffuseColor.rgb = mix(diffuseColor.rgb, 1.0 - diffuseColor.rgb * 0.6, uNight * vFlat);\ndiffuseColor.a *= 1.0 - 0.45 * uNight * vFlat * step(vFade, 0.2);")
         .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance += diffuseColor.rgb * uGlow;")
@@ -78,6 +81,9 @@ export class Labels {
     }
     return w
   }
+
+  // How much room it takes, in world units.
+  room(l: Label) { return Math.min(l.max ?? Infinity, (this.width(l.text, l.face ?? "plain") * l.size) / cap) }
 
   // Where on the sheet it stands. Undefined when the sheet is full.
   private find(text: string, face: "wide" | "plain", w: number) {
@@ -121,7 +127,7 @@ export class Labels {
       this.mesh.setMatrixAt(n, o.matrix)
       this.mesh.setColorAt(n, c.set(l.color))
       this.rect.setXYZW(n, spot.u, spot.v, wide / this.W, line / this.H)
-      this.fade.setXYZ(n, l.alpha ?? 1, l.when ?? -1e6, l.on === "floor" ? 1 : 0)
+      this.fade.setXYZ(n, l.alpha ?? 1, l.when ?? -1e6, l.on === "floor" ? 1 : l.far ? -1 : 0)
       n++
     }
     this.mesh.count = n

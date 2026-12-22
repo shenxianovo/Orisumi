@@ -55,6 +55,8 @@ export class Gantry {
   private arm = new Group()
   private lift = new Group()
   private rope: Object3D
+  private board = new Group() // the sign with the time on it
+  private folded = 0
   private digits = new Labels(8, 2048, 512)
   private shown = ""
   x = 0
@@ -65,15 +67,15 @@ export class Gantry {
 
   constructor(private models: Models) {
     const take = (name: string) => models.get(name)!.clone()
-    const sign = take("sign")
-    sign.position.set(0, 13.9, 5.5)
+    this.board.position.set(0, 13.9, 5.5)
+    this.board.add(take("sign"), this.digits.mesh)
     this.rope = take("rope")
     this.lift.add(take("spreader"))
     this.digits.glow.value = 1.1
-    this.digits.mesh.position.set(0, 13.9, 5.5 + 0.36)
+    this.digits.mesh.position.z = 0.36
     this.lamp.position.set(0, 11, 3)
     this.lamp.target.position.set(0, 0, 4)
-    this.group.add(take("tower"), sign, this.digits.mesh, take("trolley"), this.rope, this.lift, this.arm, this.lamp, this.lamp.target)
+    this.group.add(take("tower"), this.board, take("trolley"), this.rope, this.lift, this.arm, this.lamp, this.lamp.target)
   }
 
   // The arm reaches over every lane.
@@ -96,6 +98,16 @@ export class Gantry {
     this.hook += (this.hookGoal - this.hook) * Math.min(1, dt * 7)
     this.place()
     return Math.abs(this.x - this.goal) > 0.005 || Math.abs(this.hook - this.hookGoal) > 0.005
+  }
+
+  // The sign lies down where only a piece of it would be left in the picture.
+  fold(dt: number, down: boolean) {
+    const goal = Number(down)
+    this.folded += (goal - this.folded) * (1 - Math.exp(-dt * 10))
+    if (Math.abs(goal - this.folded) < 0.01) this.folded = goal
+    this.board.scale.y = Math.max(0.001, 1 - this.folded)
+    this.board.visible = this.folded < 1
+    return this.folded !== goal
   }
 
   place() {

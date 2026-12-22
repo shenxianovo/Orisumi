@@ -46,7 +46,7 @@ export function Strip({ world, day, detail, colors }: { world: World; day: Day |
     return Math.min(world.now, Math.max(0, ((e.clientX - left) / width) * bins))
   }
   const point = (bin: number | undefined) => { setOver(bin); world.hover(bin === undefined ? undefined : { kind: "bin", bin: Math.floor(bin) }) }
-  const reach = (bin: number) => (world.at === undefined ? world.look(bin) : world.seek(bin))
+  const reach = (bin: number) => (world.at === undefined ? world.look({ kind: "bin", bin }) : world.seek(bin))
 
   return (
     <div className="absolute inset-x-8 bottom-6 flex items-start gap-5 small:inset-x-4 small:bottom-3 small:gap-3">

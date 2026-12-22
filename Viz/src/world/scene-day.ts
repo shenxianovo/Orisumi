@@ -65,6 +65,7 @@ export class DayParts {
   spots: Spot[] = []
   rests: Rest[] = []
   lanes: Lane[] = []
+  names: Label[] = [] // of the lanes
   labels: Label[] = []
   front = lane0
   first = 0 // where the day begins: with the sleep before it, if that is known
@@ -73,6 +74,8 @@ export class DayParts {
   private pile = new Pile()
   private extra = new Group()
   private made: { dispose(): void }[] = []
+  private lines: MeshStandardMaterial[] = [] // of the pulse
+  private staffs?: Group // it is measured by
   private shown = NaN
   private found?: Set<string>
 
@@ -87,8 +90,9 @@ export class DayParts {
     for (const b of this.blocks) b.arrange([])
     for (const m of this.made) m.dispose()
     this.extra.clear()
-    this.made = []; this.tokens = []; this.spots = []; this.rests = []; this.labels = []; this.holes = []; this.lanes = []
+    this.made = []; this.tokens = []; this.spots = []; this.rests = []; this.labels = []; this.holes = []; this.lanes = []; this.names = []; this.lines = []
     this.first = this.start = 0
+    this.staffs = undefined
     this.front = lane0
   }
 
@@ -218,7 +222,7 @@ export class DayParts {
       for (const r of lane.records) {
         const b = Math.floor(bin(r.at))
         if (b < 0 || b >= bins) continue
-        const spot = (x: number, y: number, at: number, w: number, h: number) => this.spots.push({ min: new Vector3(x - w / 2, y, at - 0.5), max: new Vector3(x + w / 2, y + h, at + 0.5), record: r, lane })
+        const spot = (x: number, y: number, at: number, w: number, h: number, d = 1) => this.spots.push({ min: new Vector3(x - w / 2, y, at - d / 2), max: new Vector3(x + w / 2, y + h, at + d / 2), record: r, lane })
         if (r.key === "vrchat" && r.end) {
           const w = Math.max(0.6, Math.min(bins, bin(r.end)) - bin(r.at))
           rooms.put({ x: bin(r.at) + w / 2, y: top, z, w: w - 0.08, h: 1.5, d: 1.9, when: b }, "#cfe0ff")
@@ -232,7 +236,7 @@ export class DayParts {
         if (isProject(r.key)) {
           const [y, at] = [top + up * 0.72, z + 0.72 - column * 0.72]
           crates.put({ x: b + 0.5, y, z: at, w: 0.7, h: 0.68, d: 0.68, when: b }, you, r)
-          spot(b + 0.5, y, at, 0.7, 0.68)
+          spot(b + 0.5, y, at, 0.7, 0.68, 0.68)
         } else {
           // One on top of another would hide its shape: they step back instead.
           const at = z + 0.45 - column * 0.8 - up * 0.42
@@ -241,7 +245,7 @@ export class DayParts {
         }
       }
       // Names stand in one column beside the gantry.
-      this.labels.push({ text: lane.name, x: Math.max(to, home + 3.4) + 0.7, y: 0, z: z + 0.1, size: 1.45, on: "floor", color: tone.ink, when: Math.min(to, now - 3) })
+      this.names.push({ text: lane.name, x: Math.max(to, home + 3.4) + 0.7, y: 0, z: z + 0.1, size: 1.45, on: "floor", color: tone.ink, max: 20, shrink: true, when: Math.min(to, now - 3) })
     })
     this.glass.arrange(rooms.places)
     this.glass.paint((i) => new Color(rooms.tints[i]), undefined, true)
@@ -254,8 +258,10 @@ export class DayParts {
     let line: Vector3[] = []
     const flush = () => {
       if (line.length > 1) {
-        const tube = new Mesh(new TubeGeometry(new CatmullRomCurve3(line, false, "catmullrom", 0.2), line.length * 4, 0.13, 6), clipped(new MeshStandardMaterial({ color: tone.heart, roughness: 0.45, emissive: tone.heart, emissiveIntensity: 0.3 }), this.clock))
+        const paint = clipped(new MeshStandardMaterial({ color: tone.heart, roughness: 0.45, emissive: tone.heart, emissiveIntensity: 0.3, transparent: true }), this.clock)
+        const tube = new Mesh(new TubeGeometry(new CatmullRomCurve3(line, false, "catmullrom", 0.2), line.length * 4, 0.13, 6), paint)
         tube.castShadow = true
+        this.lines.push(paint)
         this.add(tube)
       }
       line = []
@@ -269,12 +275,12 @@ export class DayParts {
     const places: Matrix4[] = []
     for (let x = Math.ceil(known[0].x / 36) * 36; x <= known.at(-1)!.x; x += 36) {
       places.push(new Matrix4().makeTranslation(x, 0, pulseZ))
-      for (const bpm of [60, 90, 120]) this.labels.push({ text: String(bpm), x: x + 0.75, y: pulseAt(bpm), z: pulseZ, size: 0.52, on: "front", color: tone.soft, when: x })
+      for (const bpm of [60, 90, 120]) this.labels.push({ text: String(bpm), x: x + 0.75, y: pulseAt(bpm), z: pulseZ, size: 0.52, on: "front", color: tone.soft, when: x, far: true })
     }
     if (!places.length) return
-    const staffs = crowd(this.models.get("staff")!, places)
-    this.extra.add(staffs)
-    this.made.push(...(staffs.children as InstancedMesh[]))
+    this.staffs = crowd(this.models.get("staff")!, places)
+    this.extra.add(this.staffs)
+    this.made.push(...(this.staffs.children as InstancedMesh[]))
   }
 
   // What a search did not find loses its yellow, or shrinks where it is a shape of its own.
@@ -283,6 +289,12 @@ export class DayParts {
     this.crates.paint((i) => { const r = this.pile.records[i]; return new Color(found && r && !found.has(r.id) ? tone.crate : this.pile.tints[i]) })
     this.shown = NaN
     this.follow()
+  }
+
+  // Out of focus the pulse would glow like a lamp, and without it and its numbers its staffs are only poles: a close-up has none of them.
+  close(k: number) {
+    for (const m of this.lines) { m.opacity = 1 - k; m.visible = k < 1 }
+    if (this.staffs) { this.staffs.scale.y = Math.max(0.001, 1 - k); this.staffs.visible = k < 1 }
   }
 
   step(dt: number) { return this.blocks.map((b) => b.step(dt, 1)).some(Boolean) }

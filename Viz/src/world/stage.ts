@@ -1,11 +1,12 @@
 // The canvas itself: camera, light, shadows and the passes a picture goes through. What stands on it is world.ts.
 import {
-  AmbientLight, Box3, Color, DirectionalLight, HalfFloatType, NoToneMapping, PCFShadowMap, PMREMGenerator, Ray, Scene, SRGBColorSpace, Uniform, Vector2, Vector3, Vector4, WebGLRenderer,
+  AmbientLight, Box3, Color, DirectionalLight, HalfFloatType, NoToneMapping, PCFShadowMap, PMREMGenerator, Ray, Scene, SRGBColorSpace, Vector3, Vector4, WebGLRenderer,
 } from "three"
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js"
-import { Effect, EffectComposer, EffectPass, RenderPass, SMAAEffect, ToneMappingEffect, ToneMappingMode, VignetteEffect } from "postprocessing"
+import { DepthOfFieldEffect, Effect, EffectComposer, EffectPass, RenderPass, SMAAEffect, ToneMappingEffect, ToneMappingMode, VignetteEffect } from "postprocessing"
 import { N8AOPostPass } from "n8ao"
 import { Ground } from "./ground"
+import { drift, Haze, words, type Room } from "./haze"
 import { moodAt } from "./mood"
 import { Rig, type Shot } from "./rig"
 
@@ -13,30 +14,15 @@ export const rad = Math.PI / 180
 const towards = (turn: number, tilt: number) => new Vector3(Math.sin(turn * rad) * Math.cos(tilt * rad), Math.sin(tilt * rad), Math.cos(turn * rad) * Math.cos(tilt * rad))
 const cornersOf = ({ min, max }: Box3) => Array.from({ length: 8 }, (_, i) => new Vector3(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z))
 
-// The page's numbers and buttons stand on the picture, which fades out behind them.
-class Haze extends Effect {
-  back = new Color()
-  size = new Vector2(1, 1)
-  reach = new Vector4() // the haze of the pad
-  constructor() {
-    super("Haze", /* glsl */ `
-uniform vec3 uBack; uniform vec2 uSize; uniform vec4 uReach;
-void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
-  vec2 p = vec2(uv.x, 1.0 - uv.y) * uSize;
-  float clear = smoothstep(uReach.x, uReach.y, p.x) * smoothstep(uReach.z, uReach.w, p.y);
-  outputColor = vec4(mix(uBack, inputColor.rgb, 0.12 + 0.88 * clear), inputColor.a);
-}`)
-    this.uniforms.set("uBack", new Uniform(this.back)).set("uSize", new Uniform(this.size)).set("uReach", new Uniform(this.reach))
-  }
-}
+// How far the page's own panels reach in from each side, in pixels, and where the words are.
+export type Pad = { left: number; right: number; top: number; bottom: number; rooms: Room[] }
 
 export class Stage {
   scene = new Scene()
   rig = new Rig()
   ground = new Ground()
   size = { w: 1, h: 1 }
-  // What the page's own panels cover, in pixels from each side. The haze behind them clears from here to there from the left, and from the top.
-  pad: { left: number; right: number; top: number; bottom: number; haze: [number, number, number, number] } = { left: 0, right: 0, top: 0, bottom: 0, haze: [210, 400, 30, 120] }
+  pad: Pad = { left: 0, right: 0, top: 0, bottom: 0, rooms: [] }
   // How far shadows are needed, whatever the camera sees beyond.
   yard = new Box3(new Vector3(-150, -5, -240), new Vector3(330, 18, 70))
   private renderer: WebGLRenderer
@@ -44,6 +30,11 @@ export class Stage {
   private sun = new DirectionalLight()
   private fill = new AmbientLight()
   private haze = new Haze()
+  private ao = new N8AOPostPass(this.scene, this.rig.camera, 100, 100)
+  // What the picture is about when only that is sharp, and the two ways to finish a picture.
+  sharp = new Vector3()
+  private depth = new DepthOfFieldEffect(this.rig.camera, { focusDistance: 100, focusRange: 60, bokehScale: 0, resolutionScale: 0.5 })
+  private ends!: { deep: EffectPass; shallow: EffectPass }
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" })
@@ -61,22 +52,33 @@ export class Stage {
     this.scene.add(this.sun, this.sun.target, this.fill, this.ground.mesh)
     this.composer = new EffectComposer(this.renderer, { frameBufferType: HalfFloatType, multisampling: 0 })
     this.composer.addPass(new RenderPass(this.scene, this.rig.camera))
-    const ao = new N8AOPostPass(this.scene, this.rig.camera, 100, 100)
+    const { ao } = this
     Object.assign(ao.configuration, { aoRadius: 3.4, distanceFalloff: 1, intensity: 2.4, color: new Color("#1b2030"), gammaCorrection: false })
     ao.setQualityMode("Medium")
     this.composer.addPass(ao)
-    this.composer.addPass(new EffectPass(this.rig.camera, new SMAAEffect(), this.haze, new ToneMappingEffect({ mode: ToneMappingMode.NEUTRAL }), new VignetteEffect({ darkness: 0.2, offset: 0.3 })))
+    const end = (...first: Effect[]) => {
+      const pass = new EffectPass(this.rig.camera, new SMAAEffect(), ...first, this.haze, new ToneMappingEffect({ mode: ToneMappingMode.NEUTRAL }), new VignetteEffect({ darkness: 0.2, offset: 0.3 }))
+      this.composer.addPass(pass)
+      return pass
+    }
+    this.ends = { shallow: end(this.depth), deep: end() }
+    // Only one of them draws.
+    this.ends.shallow.renderToScreen = true
   }
 
   resize(w: number, h: number, ratio: number) {
     this.size = { w, h }
-    this.haze.size.set(w, h)
+    words.uSize.value.set(w, h)
     this.renderer.setPixelRatio(ratio)
+    // The dearest part of a picture, and on a fine screen half as fine is still fine enough.
+    this.ao.configuration.halfRes = ratio > 1.5
     this.renderer.setSize(w, h, false)
     this.composer.setSize(w, h, false)
     this.rig.camera.aspect = w / h
     this.rig.camera.updateProjectionMatrix()
   }
+
+  drift(dt: number) { return drift(this.pad.rooms, 1 - Math.exp(-dt * 7)) }
 
   draw(hour: number, lamps: number) {
     const m = moodAt(hour, lamps)
@@ -86,15 +88,26 @@ export class Stage {
     this.fill.intensity = m.fill
     this.scene.environmentIntensity = m.room
     const { uSky, uNight, uFar } = this.ground.uniforms
-    this.haze.reach.set(...this.pad.haze)
-    for (const c of [this.scene.background as Color, uSky.value as Color, this.haze.back]) c.copy(m.back)
+    for (const c of [this.scene.background as Color, uSky.value as Color, words.uBack.value]) c.copy(m.back)
     uNight.value = lamps
+    this.haze.rest.value = 0.06 - 0.03 * lamps // on black, little light goes a long way
     // However low the sun stands, the open floor is as bright as the horizon it runs into. A room throws 5.2 of its light on it.
     const lit = (k: "r" | "g" | "b") => (m.back[k] * Math.PI) / (m.sun[k] * m.power * Math.sin(m.lift * rad) + m.sky[k] * m.fill + 5.2 * m.room)
     this.ground.mesh.material.color.setRGB(lit("r"), lit("g"), lit("b"))
     const { position } = this.rig.camera
     ;(uFar.value as Vector4).set(position.x, position.z, this.rig.now.far * 1.6, this.rig.now.far * 4.5)
     this.shade(m.turn, m.lift)
+    const { blur, far } = this.rig.now
+    const shallow = blur > 0.02
+    this.ends.shallow.enabled = shallow
+    this.ends.deep.enabled = !shallow
+    if (shallow) {
+      const coc = this.depth.cocMaterial
+      coc.adoptCameraSettings(this.rig.camera)
+      coc.focusDistance = position.distanceTo(this.sharp)
+      coc.focusRange = far * 0.7
+      this.depth.bokehScale = blur * 0.005 * this.renderer.getPixelRatio() * this.size.h
+    }
     this.composer.render()
   }
 
@@ -121,29 +134,36 @@ export class Stage {
   }
 
   // The shot from one side that has all of a box in view, clear of the page's own panels.
-  fit(box: Box3, { turn, tilt, lens }: { turn: number; tilt: number; lens: number }): Shot {
+  fit(box: Box3, { turn, tilt, lens, lean = 0, blur = 0 }: { turn: number; tilt: number; lens: number; lean?: number; blur?: number }): Shot {
     const back = towards(turn, tilt)
     const right = new Vector3().crossVectors(new Vector3(0, 1, 0), back).normalize()
     const up = new Vector3().crossVectors(back, right)
+    for (const v of [right, up]) v.applyAxisAngle(back, lean * rad)
     const [tv, th] = [Math.tan((lens * rad) / 2), Math.tan((lens * rad) / 2) * this.rig.camera.aspect]
-    const corners = cornersOf(box)
     const { pad, size } = this
     // In a narrow window the panels lie over part of the picture, or little of it would be left.
     const [kx, ky] = [Math.min(1, (size.w * 0.55) / (pad.left + pad.right)), Math.min(1, (size.h * 0.7) / (pad.top + pad.bottom))]
-    const [x0, x1, y0, y1] = [-1 + (2 * pad.left * kx) / size.w, 1 - (2 * pad.right * kx) / size.w, -1 + (2 * pad.bottom * ky) / size.h, 1 - (2 * pad.top * ky) / size.h]
-    const t = box.getCenter(new Vector3())
-    let far = 400
-    for (let n = 0; n < 40; n++) {
-      const seen = corners.map((c) => { const v = c.clone().sub(t), z = Math.max(1, far - v.dot(back)); return [v.dot(right) / (z * th), v.dot(up) / (z * tv)] })
-      const [xs, ys] = [seen.map((s) => s[0]), seen.map((s) => s[1])]
-      const [a, b, c, d] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]
-      t.addScaledVector(right, ((a + b) / 2 - (x0 + x1) / 2) * far * th).addScaledVector(up, ((c + d) / 2 - (y0 + y1) / 2) * far * tv)
-      far *= 1 + (Math.max((b - a) / (x1 - x0), (d - c) / (y1 - y0)) - 1) * 0.8
+    // Each side of what is left is a plane through the camera, and every corner has to be inside of it: that says how far away it is at least.
+    const corners = cornersOf(box)
+    const between = (axis: Vector3, from: number, to: number) => {
+      const low = Math.min(...corners.map((c) => c.dot(axis) + from * c.dot(back))), high = Math.max(...corners.map((c) => c.dot(axis) + to * c.dot(back)))
+      return { far: (high - low) / (to - from), at: (far: number) => (low - from * far + high - to * far) / 2 }
     }
+    const across = between(right, (-1 + (2 * pad.left * kx) / size.w) * th, (1 - (2 * pad.right * kx) / size.w) * th)
+    const upward = between(up, (-1 + (2 * pad.bottom * ky) / size.h) * tv, (1 - (2 * pad.top * ky) / size.h) * tv)
+    const away = Math.max(across.far, upward.far)
+    const eye = back.clone().multiplyScalar(away).addScaledVector(right, across.at(away)).addScaledVector(up, upward.at(away))
+    // In a window with hardly any height left it would sink into the ground. It stays above, and the box lower in the picture.
+    if (eye.y < 1.5) eye.addScaledVector(up, (1.5 - eye.y) / up.y)
     // The camera turns about a point on the floor.
-    const s = -t.y / back.y
-    t.addScaledVector(back, s)
-    return { x: t.x, y: 0, z: t.z, turn, tilt, far: far - s, lens }
+    const far = eye.y / back.y
+    return { x: eye.x - back.x * far, y: 0, z: eye.z - back.z * far, turn, tilt, lean, far, lens, blur }
+  }
+
+  // What a pixel is worth at a point of a shot, or where it looks.
+  unit({ x, y, z, turn, tilt, far, lens }: Shot, at?: Vector3) {
+    const away = far - (at ? at.clone().sub(new Vector3(x, y, z)).dot(towards(turn, tilt)) : 0)
+    return (2 * away * Math.tan((lens * rad) / 2)) / this.size.h
   }
 
   ray(x: number, y: number) {
@@ -156,10 +176,14 @@ export class Stage {
     return direction.y < -0.02 ? origin.addScaledVector(direction, -origin.y / direction.y) : undefined
   }
 
-  // The part of the canvas a box covers, in pixels.
+  // Where a point is on the canvas, and the part of it a box covers, in pixels.
+  seen(p: Vector3) {
+    const { x, y } = p.clone().project(this.rig.camera)
+    return { x: ((x + 1) / 2) * this.size.w, y: ((1 - y) / 2) * this.size.h }
+  }
   covered(box: Box3) {
-    const seen = cornersOf(box).map((c) => c.project(this.rig.camera))
-    const [xs, ys] = [seen.map((c) => ((c.x + 1) / 2) * this.size.w), seen.map((c) => ((1 - c.y) / 2) * this.size.h)]
+    const seen = cornersOf(box).map((c) => this.seen(c))
+    const [xs, ys] = [seen.map((c) => c.x), seen.map((c) => c.y)]
     return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) }
   }
 

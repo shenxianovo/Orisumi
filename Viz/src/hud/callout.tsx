@@ -43,7 +43,7 @@ export function Callout({ world, hit, detail, days, devices }: { world: World; h
   const frame = useRef<HTMLDivElement>(null)
   const label = useRef<HTMLDivElement>(null)
   const leader = useRef<SVGPathElement>(null)
-  const words = hit && wordsOf(hit, world, detail, days, devices)
+  const words = hit && !world.isOpen(hit) ? wordsOf(hit, world, detail, days, devices) : undefined
   useFrame(world, () => {
     const [spot, at] = [world.marked, world.pointer]
     if (!spot || !at || !frame.current || !label.current) return
