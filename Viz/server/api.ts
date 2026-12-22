@@ -28,6 +28,12 @@ function program(): [string, string[]] {
 
 const cache = new Map<string, Promise<string>>()
 
+// What reaches past now is still growing; anything else changes when another device hands in late what it recorded.
+function lasting(args: string[]) {
+  const to = args.find((a) => a.startsWith("--to="))?.slice(5)
+  return to && Date.parse(to) > Date.now() ? 60_000 : 600_000
+}
+
 function run(args: string[]): Promise<string> {
   const key = JSON.stringify(args)
   let result = cache.get(key)
@@ -36,7 +42,8 @@ function run(args: string[]): Promise<string> {
     result = new Promise((resolve, reject) =>
       execFile(file, [...prefix, ...args], { maxBuffer: 512 * 1024 * 1024 }, (error, stdout, stderr) =>
         error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout)))
-    result.catch(() => cache.delete(key))
+    const forget = () => { if (cache.get(key) === result) cache.delete(key) }
+    result.then(() => setTimeout(forget, lasting(args)).unref(), forget)
     cache.set(key, result)
   }
   return result

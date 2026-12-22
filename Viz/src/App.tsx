@@ -1,84 +1,219 @@
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Outlet, useNavigate, useSearch } from "@tanstack/react-router"
-import { useMemo } from "react"
-import { read, zone } from "./api"
-import { Choice } from "./components/ui/controls"
-import { addDays, dayOf, devicesOf, isDate, thisDay, yearsOf, type Inventory } from "./data"
-import { About, Header } from "./header"
-import { Failed } from "./list"
-import { readRange } from "./range"
+// The page: one canvas with the days on it, and around it the few numbers, names and buttons that go with them.
+import { Link, useNavigate, useSearch } from "@tanstack/react-router"
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import { addDays, dayOf, isDate, monthDay, thisDay } from "./data"
+import { turn, useDays, useDetail, useInventory, useYear } from "./days"
+import { Callout } from "./hud/callout"
+import { useFrame } from "./hud/frame"
+import { IconButton } from "./hud/icons"
+import { HitPanel, Panel, rowsOf } from "./hud/panel"
+import { Records, type Row } from "./hud/records"
+import { Caption, Strip } from "./hud/strip"
+import { Apps, DayFigures, Doings, RangeFigures, Title, Today } from "./hud/summary"
+import { appsOf } from "./range"
+import { isProject, matches } from "./records"
+import { isBlank } from "./world/model"
+import { isNight } from "./world/mood"
+import { you } from "./world/paint"
+import { World, type Hit, type View } from "./world/world"
 
-// What the URL keeps, so a view can be bookmarked or opened directly. Anything malformed falls back to the default.
-export type View = { range: string; day?: string }
+const views: [View, string][] = [["day", "一天"], ["month", "一个月"], ["year", "一年"], ["apps", "应用"]]
 
-export function viewOf(search: Record<string, unknown>): View {
-  // The router reads "?range=2026" as the number 2026.
-  const asked = typeof search.range === "number" ? String(search.range) : search.range
-  const range = typeof asked === "string" && /^\d{4}$/.test(asked) && asked >= "2000" && asked <= thisDay().slice(0, 4) ? asked : "recent"
-  const [from, to] = boundsOf(range)
-  const { day } = search
+// What the URL keeps, so a view can be bookmarked or opened directly. Anything malformed falls back to today.
+type Place = { view: View; day?: string }
+export function placeOf({ view, day }: Record<string, unknown>): Place {
   // Spelled out even when absent: the router lays this over the raw query, so an omitted key would keep its raw value.
-  return { range, day: typeof day === "string" && isDate(day) && day >= from && day <= to ? day : undefined }
+  return { view: views.find(([v]) => v === view)?.[0] ?? "day", day: typeof day === "string" && isDate(day) && day < thisDay() ? day : undefined }
 }
+export const placeAt = (ms: number): Place => placeOf({ view: "day", day: dayOf(ms) })
 
-// The view that shows a moment: a year takes longer to read, so recent days open among the recent ones.
-export function viewAt(ms: number): View {
-  const day = dayOf(ms)
-  return { range: day >= boundsOf("recent")[0] ? "recent" : day.slice(0, 4), day }
+let hour: number | undefined // of the light, once it has been chosen by hand
+
+type Open = { kind: "hit"; hit: Hit } | { kind: "said" } | { kind: "liked" } | { kind: "group"; key: string } // a project, or a site
+
+// The widths of styles.css.
+const within = (width: number) => {
+  const list = matchMedia(`(max-width: ${width}px)`)
+  const watch = (f: () => void) => { list.addEventListener("change", f); return () => list.removeEventListener("change", f) }
+  return () => useSyncExternalStore(watch, () => list.matches)
 }
+const [useNarrow, useSmall] = [within(1100), within(820)]
 
-function boundsOf(range: string): [string, string] {
-  const end = thisDay()
-  return range === "recent" ? [addDays(end, -29), end] : [`${range}-01-01`, range === end.slice(0, 4) ? end : `${range}-12-31`]
-}
-
-export function useView() {
-  const view = useSearch({ from: "/read" })
-  const navigate = useNavigate()
-  return { ...view, set: (change: Partial<View>) => navigate({ to: ".", search: (prev: Record<string, unknown>) => viewOf({ ...prev, ...change }), replace: true }) }
-}
-
-export function useRange() {
-  const { range } = useView()
-  const [from, to] = boundsOf(range)
-  return useQuery({ queryKey: ["range", from, to], queryFn: ({ signal }) => readRange(from, to, signal), placeholderData: keepPreviousData })
-}
-
-const useInventory = () => useQuery({ queryKey: ["overview"], queryFn: async () => JSON.parse(await read(`/api/overview?time-zone=${zone}`)) as Inventory })
-
-export function useDevices() {
-  const { data } = useInventory()
-  return useMemo(() => (data ? devicesOf(data) : new Map()), [data])
+function useWorld() {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const [world, setWorld] = useState<World>()
+  const [error, setError] = useState<Error>()
+  useLayoutEffect(() => {
+    let made: World
+    try { made = new World(canvas.current!) } catch (e) { return setError(e as Error) }
+    made.hour = hour
+    made.calm = matchMedia("(prefers-reduced-motion: reduce)").matches
+    const watch = new ResizeObserver(([e]) => made.resize(e.contentRect.width, e.contentRect.height, Math.min(2, devicePixelRatio)))
+    watch.observe(canvas.current!)
+    let gone = false
+    made.open().then(() => { if (!gone) setWorld(made) }, (e: Error) => { if (!gone) setError(e) })
+    const clock = setInterval(() => made.tick(), 20_000)
+    return () => { gone = true; clearInterval(clock); watch.disconnect(); made.dispose() }
+  }, [])
+  return { canvas, world, error }
 }
 
 export function App() {
-  const { range, set } = useView()
-  const query = useRange()
-  const inventory = useInventory()
-  const years = useMemo(() => (inventory.data ? yearsOf(inventory.data) : [thisDay().slice(0, 4)]), [inventory.data])
-  const client = useQueryClient()
+  const { view, day: asked } = useSearch({ from: "/" })
+  const navigate = useNavigate()
+  const go = useCallback((to: Partial<Place>) => void navigate({ to: "/", search: (now: Record<string, unknown>) => placeOf({ ...now, ...to }) }), [navigate])
+  const date = asked ?? thisDay()
+  const { canvas, world, error } = useWorld()
 
-  // Reads still under way would otherwise be reused as the refreshed result.
-  async function refresh() {
-    await client.cancelQueries()
-    await fetch("/api/refresh", { method: "POST" })
-    await client.invalidateQueries()
+  const { devices, first } = useInventory()
+  const { days, apps, colors, names, recent, read, updated, loading, error: failed } = useDays(date)
+  const day = days.find((d) => d.date === date)
+  const detail = useDetail(view === "day" ? day : undefined, names, updated)
+  const year = useYear(date.slice(0, 4), view === "year" && read, days, names)
+  const scope = useMemo(() => (view === "year" ? year.days.flatMap((d) => d.day ?? []) : days), [view, year.days, days])
+
+  const [over, setOver] = useState<Hit>()
+  const [open, setOpen] = useState<Open>()
+  const [app, setApp] = useState<string>()
+  const [searching, setSearching] = useState(false)
+  const [query, setQuery] = useState("")
+  const [dark, setDark] = useState(() => isNight(new Date().getHours()))
+  const [moved, setMoved] = useState(false)
+  useFrame(world, (w) => { if (w.free !== moved) setMoved(w.free) })
+
+  const q = useDeferredValue(query.trim().toLowerCase())
+  const rows = useMemo(() => {
+    if (searching && q) return rowsOf(scope, (r) => matches(r, q))
+    if (open?.kind === "group") return rowsOf(scope, (r) => r.key === open.key)
+  }, [searching, q, open, scope])
+  const found = useMemo(() => rows && new Set(rows.map((r) => r.record.id)), [rows])
+
+  // ---- the world follows the page ----
+
+  const covered = !!open || !!rows // by the panel on the right
+  const alone = useNarrow() && covered // which then leaves no room for the numbers
+  const small = useSmall()
+  const numbers = useRef<HTMLElement>(null)
+  const [head, setHead] = useState(0) // where the numbers end, once they stand above the picture
+  useEffect(() => {
+    if (!small) return
+    const watch = new ResizeObserver(() => setHead(numbers.current!.getBoundingClientRect().bottom))
+    watch.observe(numbers.current!)
+    return () => watch.disconnect()
+  }, [small])
+  useEffect(() => {
+    if (small) return world?.clear({ left: 16, right: 16, top: head + 10, bottom: covered ? innerHeight / 2 : view === "day" ? 110 : 24, haze: [-2, -1, head - 20, head + 30] })
+    // The far end of a day may run on behind the numbers.
+    const [left, top, bottom, clear] = { day: [250, 72, 150, 400], month: [305, 116, 40, 310], year: [330, 80, 40, 330], apps: [330, 90, 50, 330] }[view]
+    world?.clear({ left: alone ? 30 : left, top, bottom, right: covered ? 440 : 30, haze: [alone ? 0 : 210, alone ? 1 : clear, 30, 120] })
+  }, [world, view, covered, alone, small, small && head])
+  useEffect(() => { world?.show({ view, date, days, apps, colors, detail: detail.data, year: view === "year" ? year.days : undefined }) }, [world, view, date, days, apps, colors, detail.data, view === "year" && year.days])
+  useEffect(() => { world?.emphasize({ app, found }) }, [world, app, found])
+  // What is open is opened anew when the day has been read again: it may have grown, or gone.
+  useEffect(() => { if (open?.kind === "hit") setOpen(world?.selected && { kind: "hit", hit: world.selected }) }, [detail.data])
+  // Another day or view starts with nothing opened.
+  useEffect(() => { if (open?.kind === "hit" || open?.kind === "liked") setOpen(undefined) }, [view, date])
+  useEffect(() => {
+    document.documentElement.toggleAttribute("data-dark", dark)
+    return () => document.documentElement.removeAttribute("data-dark")
+  }, [dark])
+
+  // ---- the page follows the world ----
+
+  const close = () => { setOpen(undefined); setSearching(false); setQuery(""); world?.select(undefined); world?.reset() }
+  const pick = (hit: Hit | undefined) => {
+    if (!hit || hit.kind === "bin" || hit.kind === "rest") { if (open && !rows) close() }
+    else if (hit.kind === "day" && hit.record) choose({ day: scope.find((d) => d.date === hit.date)!, record: hit.record })
+    else if (hit.kind === "day") go({ view: view === "year" ? "month" : "day", day: hit.date })
+    else if (hit.kind === "pile") { setApp(hit.pile.app); go({ view: "month" }) }
+    else { setOpen({ kind: "hit", hit }); world?.select(hit); world?.look(hit.bin) }
   }
+  const choose = ({ day: d, record }: Row) => {
+    if (view !== "day" || d.date !== date) go({ view: "day", day: d.date })
+    if (world?.visit(record) && open?.kind === "hit") setOpen({ kind: "hit", hit: world.selected! })
+  }
+  useEffect(() => { if (world) Object.assign(world, { onHover: setOver, onPick: pick, onDark: setDark }) })
+
+  // ---- going through time ----
+
+  const today = thisDay()
+  const step = (by: 1 | -1) => {
+    if (view === "day") return date === today && by > 0 ? undefined : addDays(date, by)
+    if (view === "year") { const y = Number(date.slice(0, 4)) + by; return y > Number(today.slice(0, 4)) ? undefined : y === Number(today.slice(0, 4)) ? today : `${y}-12-31` }
+    return turn(date, by)
+  }
+  const move = (by: 1 | -1) => { const to = step(by); return to && to >= `${first ?? today.slice(0, 4)}-01-01` ? () => go({ day: to }) : undefined }
+
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.key === "Escape") { if (world?.at !== undefined) world.whole(); else { close(); setApp(undefined) } return }
+      if (e.target instanceof HTMLInputElement) return
+      if (e.key === "ArrowLeft") move(-1)?.()
+      else if (e.key === "ArrowRight") move(1)?.()
+      else if (e.key === "/") { e.preventDefault(); setSearching(true) }
+      else if (e.key === " " && view === "day" && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); if (world?.playing) world.pause(); else world?.play() }
+      else if (views[Number(e.key) - 1]) go({ view: views[Number(e.key) - 1][0] })
+    }
+    addEventListener("keydown", key)
+    return () => removeEventListener("keydown", key)
+  })
+
+  // One thing at a time stands out: an app, or what was said or done in one place.
+  const chooseApp = (name: string | undefined) => { setApp(name); if (open?.kind === "group") close() }
+  const chooseGroup = (key: string | undefined) => { setApp(undefined); if (key) setOpen({ kind: "group", key }); else close() }
+  const group = !q && open?.kind === "group" ? open.key : undefined
+  const light = () => { if (world) { world.hour = hour = dark ? 13 : 22; world.wake() } }
+  const wrong = error ?? failed ?? detail.error ?? year.error
 
   return (
-    <div className="mx-auto max-w-[80rem] px-8 pb-10">
-      <Header onRefresh={refresh} controls={
-        <Choice label="时间范围" value={range} onChange={(range) => set({ range, day: undefined })}
-          options={[{ value: "recent", label: "近 30 天" }, ...years.map((y) => ({ value: y, label: y }))]} />
-      }>
-        {query.isFetching && "读取中…"}
-      </Header>
-      {(query.error ?? inventory.error) && <Failed error={(query.error ?? inventory.error)!} />}
-      {/* While another range loads, the previous one stays, dimmed, and can't be clicked into the new one. */}
-      <main className={query.isPlaceholderData ? "opacity-50" : ""} inert={query.isPlaceholderData}>
-        {query.data ? <Outlet /> : !query.error && <p className="py-10 text-sm text-muted">读取中…</p>}
-      </main>
-      <About />
+    <div className="fixed inset-0 overflow-hidden select-none">
+      <canvas ref={canvas} className="absolute inset-0 size-full touch-none outline-none" aria-label="这些天的记录" />
+      {world && <Callout world={world} hit={over} detail={detail.data} days={scope} devices={devices} />}
+
+      <section ref={numbers} className={`pointer-events-none absolute top-0 left-0 w-96 space-y-6 overflow-y-auto pt-8 pb-4 pl-8 [scrollbar-width:none] *:pointer-events-auto *:w-fit *:min-w-64 small:top-11 small:bottom-auto small:max-h-[46%] small:w-full small:space-y-3 small:px-4 small:pt-3 small:pb-4 small:*:w-auto small:[mask-image:linear-gradient(#000_calc(100%-1rem),transparent)] ${view === "day" ? "bottom-24" : "bottom-0"}`}>
+        {view === "day" ? (
+          <Title big={monthDay(date)} onBack={move(-1)} onNext={move(1)}><Today date={date} onToday={() => go({ day: undefined })} /></Title>
+        ) : (
+          <Title big={view === "year" ? date.slice(0, 4) : recent ? "30 天" : `${Number(date.slice(5, 7))} 月`} onBack={move(-1)} onNext={move(1)}>
+            {view === "year" ? null : recent ? `${monthDay(addDays(today, -29))}–${monthDay(today)}` : date.slice(0, 4)}
+          </Title>
+        )}
+        {!alone && (view === "day" ? day && <DayFigures day={day} detail={detail.data} onSaid={() => setOpen({ kind: "said" })} onLiked={() => setOpen({ kind: "liked" })} />
+          : !scope.every((d) => isBlank(d)) ? <RangeFigures days={scope} onSaid={() => setOpen({ kind: "said" })} />
+          : !loading && !year.loading && <p className="text-muted">没有记录</p>)}
+        {!alone && (view === "day" ? day && <Apps apps={appsOf([day])} days={[day]} colors={colors} chosen={app} onChoose={chooseApp} />
+          : <Apps apps={view === "year" ? year.apps : apps} days={scope} colors={colors} most={view === "apps" ? 12 : 8} chosen={app} onChoose={chooseApp} />)}
+        {!alone && (view === "month" || view === "year") && <Doings days={scope} chosen={group} onChoose={chooseGroup} />}
+      </section>
+
+      <nav className="absolute top-7 right-8 flex items-center gap-1 text-sm small:top-2 small:right-auto small:left-2 small:gap-0.5">
+        {moved && <IconButton icon="whole" label="看全部" onClick={() => world?.reset()} />}
+        {searching ? (
+          <input autoFocus type="search" value={query} placeholder="搜索" aria-label="搜索" onChange={(e) => setQuery(e.target.value)} onBlur={() => { if (!query) setSearching(false) }}
+            className="mr-2 w-60 border-b-2 border-ink bg-transparent px-1 py-1 outline-none placeholder:text-muted narrow:w-36" />
+        ) : <IconButton icon="search" label="搜索" onClick={() => setSearching(true)} />}
+        <IconButton icon={dark ? "sun" : "moon"} label={dark ? "换成白天" : "换成夜里"} className={`mr-3 p-2 small:mr-1 ${searching ? "narrow:hidden" : ""}`} onClick={light} />
+        {views.map(([v, name]) => (
+          <button key={v} type="button" aria-pressed={view === v} onClick={() => go({ view: v })} className={`mark border-b-3 px-2.5 py-1.5 small:px-1.5 ${view === v ? "border-you font-semibold" : "border-transparent text-muted"}`}>{name}</button>
+        ))}
+        <Link to="/raw" search={{ view: "fields", where: [], day: view === "day" ? date : undefined }} className={`mark ml-3 border-b-3 border-transparent px-2.5 py-1.5 text-muted small:ml-1 small:px-1.5 ${searching ? "narrow:hidden" : ""}`}>原始数据</Link>
+      </nav>
+
+      {world && (rows ? (
+        <Panel title={group ? rows[0]?.record.label : `“${query.trim()}”`} color={group && you} note={`${rows.length} ${group && isProject(group) ? "句" : "条"}`} onClose={close}>
+          <Records key={q} rows={rows.toReversed()} query={q} named={!group} dated onChoose={choose} />
+        </Panel>
+      ) : open?.kind === "said" ? (
+        <Panel title="说的话" color={you} onClose={close}><Records key={`${view} ${date}`} rows={rowsOf(view !== "day" ? scope.toReversed() : day ? [day] : [], (r) => isProject(r.key))} named dated={view !== "day"} onChoose={choose} /></Panel>
+      ) : !day ? null : open?.kind === "liked" ? (
+        <Panel title="赞过" onClose={close}><Records rows={rowsOf([day], (r) => r.key === "liked")} onChoose={() => {}} /></Panel>
+      ) : open?.kind === "hit" && <HitPanel hit={open.hit} world={world} day={day} detail={detail.data} colors={colors} onChoose={choose} onClose={close} />)}
+
+      {world && view === "day" && !(small && covered) && (!day || !isBlank(day, detail.data)) && <><Caption world={world} detail={detail.data} /><Strip world={world} day={day} detail={detail.data} colors={colors} /></>}
+
+      {wrong ? <p className="absolute bottom-28 left-8 max-w-md bg-red-600 px-3 py-2 text-[13px] text-white">{error ? "三维画面打不开" : "读取失败"}：{wrong.message}</p>
+        : (loading || year.loading || detail.isFetching && !detail.data) && <p className="absolute top-3 left-8 text-xs text-muted small:right-4 small:left-auto">读取中…</p>}
     </div>
   )
 }

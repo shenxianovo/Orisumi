@@ -1,0 +1,86 @@
+// The day in one line: how much was typed and clicked each minute, over the app in front. It plays, and it is a way to any hour.
+import { useMemo, useRef, useState, type PointerEvent } from "react"
+import { clock } from "../data"
+import { bins, runs, type Day } from "../range"
+import { isProject } from "../records"
+import type { Detail } from "../world/model"
+import { day as tone, dotted, type Colors } from "../world/paint"
+import type { World } from "../world/world"
+import { useFrame } from "./frame"
+import { IconButton } from "./icons"
+
+const tall = 44
+// An app was in front, but nothing tells whether anyone was there.
+const dots = dotted("var(--muted)", 6)
+
+export function Strip({ world, day, detail, colors }: { world: World; day: Day | undefined; detail: Detail | undefined; colors: Colors }) {
+  const rail = useRef<HTMLDivElement>(null)
+  const head = useRef<HTMLDivElement>(null)
+  const sign = useRef<HTMLSpanElement>(null)
+  const [over, setOver] = useState<number>()
+  const [playing, setPlaying] = useState(false)
+  const [now, setNow] = useState(0) // how far the day has got, in minutes
+
+  const wave = useMemo(() => [...(detail?.keys ?? [])].map((n, m) => {
+    const h = Math.min(tall / 2 - 3, Math.sqrt(n) * 1.5)
+    return n ? `M${m + 0.5} ${tall / 2 - h}v${h * 2}` : ""
+  }).join(""), [detail])
+  const band = useMemo(() => {
+    const of = (app: string | undefined) => colors.get(app?.toLowerCase() ?? "") ?? tone.other
+    const paint = day?.states.map((s, i) => (s === "sleep" ? tone.rem : s === "vr" ? of("vrchat") : day.share[i] > 0.04 ? of(day.fronts[i]) : s === "unsure" ? dots : ""))
+    return runs(paint ?? []).filter((r) => r.value)
+  }, [day, colors])
+
+  useFrame(world, () => {
+    setPlaying(world.playing)
+    setNow(Math.round(world.now * 5))
+    const at = world.at ?? over
+    head.current!.style.opacity = at === undefined ? "0" : "1"
+    if (at === undefined) return
+    head.current!.style.left = `${(Math.max(0, at) / bins) * 100}%`
+    sign.current!.textContent = clock(world.timeAt(Math.floor(at)))
+  })
+
+  const binOf = (e: PointerEvent) => {
+    const { left, width } = rail.current!.getBoundingClientRect()
+    return Math.min(world.now, Math.max(0, ((e.clientX - left) / width) * bins))
+  }
+  const point = (bin: number | undefined) => { setOver(bin); world.hover(bin === undefined ? undefined : { kind: "bin", bin: Math.floor(bin) }) }
+  const reach = (bin: number) => (world.at === undefined ? world.look(bin) : world.seek(bin))
+
+  return (
+    <div className="absolute inset-x-8 bottom-6 flex items-start gap-5 small:inset-x-4 small:bottom-3 small:gap-3">
+      <IconButton icon={playing ? "pause" : "play"} label={playing ? "暂停" : "回放这一天"} className="mt-1 grid size-9 shrink-0 place-items-center bg-ink text-ground" onClick={() => (world.playing ? world.pause() : world.play())} />
+      <div ref={rail} className="relative grow cursor-pointer touch-none pb-5" onPointerLeave={() => point(undefined)}
+        onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); reach(binOf(e)) }}
+        onPointerMove={(e) => { point(binOf(e)); if (e.buttons) reach(binOf(e)) }}>
+        <svg viewBox={`0 0 ${bins * 5} ${tall}`} preserveAspectRatio="none" className="block h-11 w-full">
+          <path d={`M0 ${tall / 2}H${now}`} className="stroke-ink" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+          <path d={`M${now} ${tall / 2}H${bins * 5}`} className="stroke-muted" strokeWidth={1} strokeDasharray="1 5" vectorEffect="non-scaling-stroke" />
+          <path d={wave} className="stroke-ink" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+        </svg>
+        <div className="relative h-1.5">
+          {band.map((r) => <i key={r.a} className="absolute inset-y-0" style={{ left: `${(r.a / bins) * 100}%`, width: `${((r.b - r.a) / bins) * 100}%`, background: r.value }} />)}
+        </div>
+        {Array.from({ length: 8 }, (_, i) => <span key={i} className="wide absolute bottom-0 text-[11px] text-muted" style={{ left: `${(i / 8) * 100}%` }}>{String((i * 3 + 6) % 24).padStart(2, "0")}</span>)}
+        <div ref={head} className="pointer-events-none absolute -top-1 bottom-4 w-0.5 -translate-x-1/2 bg-you opacity-0">
+          <span ref={sign} className="wide absolute bottom-full left-1/2 -translate-x-1/2 bg-ink px-1.5 text-[12px] leading-5 text-ground" />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// What was being said, while the day plays.
+export function Caption({ world, detail }: { world: World; detail: Detail | undefined }) {
+  const [text, setText] = useState("")
+  const said = useMemo(() => (detail?.lanes ?? []).flatMap((l) => l.records.filter((r) => isProject(r.key))).sort((a, b) => a.at - b.at), [detail])
+  useFrame(world, () => {
+    const at = world.at === undefined ? 0 : world.timeAt(world.at)
+    // It stays for as long as it takes to read, unless something else is said.
+    const now = at && said.findLast((r) => r.at <= at && r.at > at - 25 * 60_000)
+    const next = now ? now.text : ""
+    if (next !== text) setText(next)
+  })
+  return text && <p className="pointer-events-none absolute bottom-32 left-1/2 w-max max-w-[min(42rem,calc(100%-2rem))] -translate-x-1/2 bg-ink px-3 py-1.5 text-center text-[15px] leading-6 text-ground"><span className="line-clamp-2">{text}</span></p>
+}

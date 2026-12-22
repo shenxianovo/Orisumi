@@ -1,0 +1,703 @@
+// Everything the page shows is one yard: each view is another arrangement of the same blocks, seen through a long lens.
+import { Box3, Color, Mesh, Vector3, type Material, type Vector4 } from "three"
+import { addDays, clock as clockOf, dayOf, hours, monthDay, startOfDay, thisDay, weekdayName } from "../data"
+import { bins, type App, type Day } from "../range"
+import { timed, type Rec } from "../records"
+import { Blocks, type Place } from "./blocks"
+import { Gantry, lit, loadModels, release } from "./gantry"
+import { BED, D, dayPlaces, heightOf, lane0, monthPlaces, pilePlaces, pitch, rowBehind, rowOf, rowPitch, topOf, type Pile } from "./layouts"
+import { cellsOf, type Cell, type Detail, type Lane } from "./model"
+import { isNight } from "./mood"
+import { day as tone, you } from "./paint"
+import type { Shot } from "./rig"
+import { DayParts, type Rest } from "./scene-day"
+import { rad, Stage } from "./stage"
+import { base, dayDepth, Terrain } from "./terrain"
+import { Labels, ready, type Label } from "./text"
+
+export type View = "day" | "month" | "apps" | "year"
+export type Hit =
+  | { kind: "record"; bin: number; record: Rec; lane: Lane }
+  | { kind: "lane"; bin: number; lane: Lane }
+  | { kind: "cell"; bin: number; cell: Cell }
+  | { kind: "rest"; bin: number; rest: Rest }
+  | { kind: "bin"; bin: number }
+  | { kind: "day"; bin: number; date: string; record?: Rec } // one that was looked for
+  | { kind: "pile"; pile: Pile }
+type Focus = { app?: string; found?: Set<string> } // records by their id
+// What the page asks for. Without days there is only the floor, the gantry and the time.
+type Scene = { view: View; date: string; days: Day[]; apps: App[]; colors: Map<string, string>; detail?: Detail; year?: { date: string; day?: Day }[] }
+
+const seams = /* glsl */ `
+float side = step(0.5, abs(vFace.z));
+float up = step(0.5, vFace.y);
+float px = fwidth(vRun);
+// A seam every five minutes, ribs every minute.
+float seam = 1.0 - smoothstep(0.03, 0.03 + px, abs(fract(vRun + 0.5) - 0.5));
+float rib = 0.5 + 0.5 * sin(vRun * 31.4159265);
+float inside = smoothstep(0.16, 0.2, vAt.y / vSize.y) * (1.0 - smoothstep(0.8, 0.84, vAt.y / vSize.y));
+float near = 1.0 - smoothstep(0.02, 0.09, px);
+diffuseColor.rgb *= 1.0 - uDetail * side * (seam * 0.3 * min(1.0, 0.06 / px) + rib * inside * 0.16 * near);
+diffuseColor.rgb *= 1.0 - uDetail * side * (1.0 - smoothstep(0.1, 0.12, vAt.y / vSize.y)) * 0.42;
+diffuseColor.rgb *= 1.0 - uDetail * up * seam * 0.2 * min(1.0, 0.06 / px);
+`
+
+const always = 1e6
+const answers = (h: Hit | undefined) => !!h && h.kind !== "bin" && h.kind !== "rest" // to a click
+const box = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) => new Box3(new Vector3(x0, y0, z0), new Vector3(x1, y1, z1))
+// The five minutes at a place, within a block of them.
+const binOf = (x: number, from = 0, to = bins) => Math.min(to - 1, Math.max(from, Math.floor(x)))
+// What a hit is on, wherever that is. All blocks of a deck share theirs.
+const nameOf = (h: Hit) => `${h.kind} ${
+  h.kind === "record" ? h.record.id : h.kind === "lane" ? h.lane.key : h.kind === "day" ? `${h.date} ${h.record ? h.record.id : ""}` : h.kind === "pile" ? h.pile.app : h.kind === "cell" ? h.cell.deck : h.kind === "rest" ? h.rest.a : ""}`
+const same = (a: Hit | undefined, b: Hit | undefined) => (a && b ? nameOf(a) === nameOf(b) && ("bin" in a ? a.bin : 0) === ("bin" in b ? b.bin : 0) : a === b)
+
+export class World {
+  stage: Stage
+  parts!: DayParts
+  private gantry!: Gantry
+  private cells = new Blocks({ cut: 0.16, surface: seams })
+  private plates = new Blocks({ cut: 0.08, detail: 0, dim: 0.75 })
+  private marks = new Blocks({ cut: 0.06, detail: 0 })
+  private edges = new Blocks({ cut: 0, detail: 0, roughness: 0.5 })
+  private land = new Terrain()
+  private labels = new Labels(1800)
+  // The moment the day has been built up to: one clock for the cells, one for all that stands around them.
+  clocks = { cells: { value: always }, parts: { value: -always } }
+
+  private scene: Scene = { view: "day", date: thisDay(), days: [], apps: [], colors: new Map() }
+  private shown = false // whether the page has asked for anything yet
+  private index = 0
+  private day?: Day
+  private focus: Focus = {}
+  private model: Cell[] = []
+  private spare: { app: string }[] = []
+  private things: { box: Box3; hit: (at: Vector3) => Hit; near?: boolean }[] = []
+  private finds: { box: Box3; hit: Hit }[] = [] // what was looked for, in the wider views
+  private words = 1 // how far the labels of a new view have come in
+  hour?: number // of the light; the hour it is now when nothing else is asked for
+  private sky?: number // the hour the light has got to on its way there
+  private lamps?: number // how far they are on
+  calm = false // nothing flies or grows for a person who asked their system for less motion
+
+  // One sweep of a clock over the day, while it is being laid out.
+  private sweeps: { clocks: { value: number }[]; from: number; to: number; t: number; seconds: number; lead?: number }[] = []
+  // A day played back: how far it has got, and whether it is running.
+  at?: number
+  playing = false
+
+  pointer?: { x: number; y: number } // on the canvas
+  private over?: Hit
+  private overBox?: Box3
+  selected?: Hit // as it is now, also after the day has been read again
+  free = false // the camera is not where the view puts it
+  private aim?: { bin: number; z: number } // but at this, until it is moved by hand
+  private awaited?: Rec // to go to as soon as it stands there, unless something else is done first
+  private frame = 0
+  private last = 0
+  private dark?: boolean
+
+  // The page listens here.
+  onHover = (_: Hit | undefined) => {}
+  onPick = (_: Hit | undefined) => {}
+  onDark = (_: boolean) => {}
+  frames = new Set<() => void>() // whatever has to stay where the picture is
+
+  constructor(private canvas: HTMLCanvasElement) {
+    this.stage = new Stage(canvas)
+    this.cells.uniforms.uClock = this.clocks.cells
+    this.labels.clock = this.clocks.parts
+    this.stage.ground.uniforms.uClock = this.clocks.parts
+    this.edges.mesh.castShadow = false
+    this.land.mesh.visible = false
+    this.stage.scene.add(this.cells.mesh, this.plates.mesh, this.marks.mesh, this.edges.mesh, this.land.mesh, this.labels.mesh)
+    this.listen()
+  }
+
+  async open() {
+    const [models] = await Promise.all([loadModels(), ready()])
+    this.parts = new DayParts(models, this.clocks.parts)
+    this.gantry = new Gantry(models)
+    this.stage.scene.add(this.parts.group, this.gantry.group)
+  }
+
+  resize(w: number, h: number, ratio: number) {
+    this.stage.resize(w, h, ratio)
+    const shot = this.framed
+    if (shot) this.stage.rig.jump(shot)
+    this.wake()
+  }
+
+  // The page's panels cover another part of the canvas.
+  clear(pad: Stage["pad"]) {
+    this.stage.pad = pad
+    const shot = this.framed
+    if (shot) this.travel(shot, 20)
+  }
+
+  // ---- what is shown ----
+
+  private get span(): [number, number] { return this.day ? [this.day.start, this.day.end] : [startOfDay(this.scene.date), startOfDay(addDays(this.scene.date, 1))] }
+  timeAt(bin: number) { const [a, b] = this.span; return a + (bin / bins) * (b - a) }
+  binAt(ms: number) { const [a, b] = this.span; return ((ms - a) / (b - a)) * bins }
+  // How far the day has got.
+  get now() { return Math.min(bins, Math.max(0, this.binAt(Date.now()))) }
+  // Where the gantry waits: at the present, or where a finished day left off.
+  private get home() {
+    const { day } = this
+    if (!day?.finished) return this.now
+    const last = Math.max(day.states.findLastIndex((s) => s === "desk" || s === "some" || s === "vr"), ...day.records.filter(timed).map((r) => Math.floor(this.binAt(r.at))))
+    const at = last < 0 ? day.states.lastIndexOf("unsure") : last
+    return at < 0 ? bins / 2 : Math.min(bins, at + 4)
+  }
+  private get reading() { return this.shown && this.scene.view === "day" && !this.day }
+  // Whether anything tells about the computers that day.
+  private get known() { return !!this.day?.states.some(Boolean) }
+  get begin() { return Math.min(this.parts.first, this.now) }
+
+  show(next: Scene) {
+    const before = this.scene
+    const first = !this.shown
+    this.shown = true
+    const turned = !first && (next.view !== before.view || next.date !== before.date)
+    const arrived = next.view === "day" && !!next.detail && (turned || first || before.detail?.date !== next.date)
+    const old = before.days === next.days ? undefined : new Map(this.model.map((c, i) => [`${before.days[c.day].date} ${c.deck} ${c.bin}`, i]))
+    const began = !before.days.some((d) => d.date === next.date) && next.days.some((d) => d.date === next.date)
+    this.scene = next
+    this.index = next.days.findIndex((d) => d.date === next.date)
+    this.day = next.days[this.index]
+    if (old) this.model = cellsOf(next.days)
+    if (turned) {
+      this.whole(); this.hover(undefined); this.words = -0.5
+      if (this.awaited && (next.view !== "day" || dayOf(this.awaited.at) !== next.date)) this.awaited = undefined
+    }
+
+    const { places, labels } = this.arrangement()
+    // Cells already here travel from where they are; new ones rise where they belong.
+    // A year comes in by the month; what is on its way already is not sent off again each time.
+    if (first || turned || old || next.apps !== before.apps) this.cells.arrange(places, old && ((i) => { const c = this.model[i] as Cell | undefined; return c && old.get(`${next.days[c.day].date} ${c.deck} ${c.bin}`) }))
+    this.paint()
+    this.furnish(labels, turned || first)
+    if (turned) this.selected = undefined
+    this.select(this.selected)
+    if (began && next.view === "day") this.sweep([this.clocks.cells], 1.3, true)
+    if (arrived) this.sweep([this.clocks.parts], began ? 1.3 : 0.9, false)
+    if (next.view !== "day") this.clocks.parts.value = always
+    if (first) this.stage.rig.jump(this.shot())
+    else if (turned || !this.free) { this.free = false; this.travel(this.shot(), 13) }
+    if (this.awaited) this.visit(this.awaited)
+    this.wake()
+  }
+
+  emphasize(focus: Focus) { this.focus = focus; this.paint(); this.wake() }
+
+  // The present moves on by itself.
+  tick() { if (!this.shown) return; this.follow(); this.wake() }
+
+  private tint(app: string) { return new Color(this.scene.colors.get(app.toLowerCase()) ?? tone.other) }
+
+  private paint() {
+    const { view, colors, year } = this.scene
+    const [pale, grey] = [new Color(tone.plate), new Color(tone.other)]
+    const app = this.focus.app?.toLowerCase()
+    this.cells.paint((i) => {
+      const c = this.model[i] as Cell | undefined
+      const name = (c?.app ?? this.spare[i - this.model.length]?.app ?? "").toLowerCase()
+      if (!colors.size) return pale // white until the ranking of the days around says which paint is whose
+      if (app) return name === app ? this.tint(name) : pale
+      if (this.focus.found || (view === "day" && c?.day !== this.index)) return pale
+      // What was only seen to be in front keeps in the background.
+      return this.cells.places[i]?.solid === 1 ? this.tint(name) : this.tint(name).lerp(grey, 0.5)
+    })
+    this.parts?.light(this.focus.found)
+    if (view === "year" && year) {
+      this.land.arrange(year.map((d) => d.day), app)
+      this.land.dye(app ? this.tint(app) : undefined)
+    }
+    this.mark()
+  }
+
+  // In the wider views what was looked for stands in yellow at its day and hour.
+  private mark() {
+    const { view, days, year } = this.scene
+    const { found } = this.focus
+    const list = !found ? [] : view === "month" ? days : view === "year" ? (year ?? []).map((d) => d.day) : []
+    const spots = list.flatMap((d, i) => (d?.records ?? []).flatMap((record) => {
+      if (!timed(record) || !found!.has(record.id)) return []
+      const x = ((record.at - d!.start) / (d!.end - d!.start)) * bins
+      const place: Place = view === "month" ? { x, y: 0.3, z: rowOf(i, list.length) + 3.2, w: 1.5, h: 4.6, d: 1.5 } : { x, y: this.land.top(i, x), z: -(list.length - 1 - i) * dayDepth, w: 1.6, h: 1.6, d: 1.6 }
+      return [{ place, hit: { kind: "day", bin: binOf(x), date: d!.date, record } as const }]
+    }))
+    this.finds = spots.map(({ place: { x, y, z, w, h, d }, hit }) => ({ box: box(x - w / 2, x + w / 2, y, y + h, z - d / 2, z + d / 2), hit }))
+    this.marks.arrange(spots.map((s) => s.place), () => undefined)
+    this.marks.paint(() => new Color(you), () => 0.25, true)
+  }
+
+  private arrangement(): { places: Place[]; labels: Label[] } {
+    const { view, days, apps, year, colors } = this.scene
+    const { model, index } = this
+    const labels: Label[] = []
+    const put = (b: Box3, hit: (at: Vector3) => Hit, near = false) => this.things.push({ box: b, hit, near })
+    const floor = (text: string, x: number, z: number, size: number, more: Partial<Label> = {}) => labels.push({ text, x, y: 0, z, size, on: "floor", color: tone.ink, face: "wide", ...more })
+    const ruler = (z: number, size: number) => { for (let h = 0; h <= 24; h += 3) floor(String((h + 6) % 24).padStart(2, "0"), h * 12 + 0.6, z, size) }
+    this.things = []
+    const { places, piles, spare } = pilePlaces(model, apps)
+    this.spare = spare
+    const packed = spare.map((s) => s.place)
+    const away = (list: Place[]) => list.map((p): Place => ({ ...p, hide: true }))
+
+    if (view === "apps") {
+      for (const p of piles) {
+        floor(p.app, p.x - 5.1, 6.6, 1.9, { face: "plain", max: 11.8, shrink: true })
+        floor(hours(p.ms), p.x - 5.2, 10.4, 2.5)
+        put(box(p.x - 5.3, p.x + 5.3, 0, p.top, -4, 4), () => ({ kind: "pile", pile: p }))
+      }
+      return { places: [...places, ...packed], labels }
+    }
+    if (view === "year") {
+      const list = year ?? []
+      const z = (i: number) => -(list.length - 1 - i) * dayDepth
+      for (const [month, days] of Map.groupBy(list, (d) => d.date.slice(5, 7))) {
+        if (days.length < 8) continue
+        const middle = z(list.indexOf(days[0]) + days.length / 2)
+        const ms = days.reduce((n, d) => n + (d.day?.activeMs ?? 0), 0)
+        floor(String(Number(month)), -5, middle + (ms ? 0 : 2), 6.5, { align: "right" })
+        if (ms) floor(hours(ms), -5, middle + 6.4, 3, { align: "right", color: tone.soft })
+      }
+      ruler(9, 5.4)
+      put(box(0, bins, 0, base, z(0), 0), (p) => ({ kind: "day", bin: binOf(p.x), date: list[Math.min(list.length - 1, Math.max(0, Math.round(list.length - 1 + p.z / dayDepth)))].date }))
+      return { places: [...away(places), ...away(packed)], labels }
+    }
+    if (view === "month") {
+      days.forEach((d, i) => {
+        const z = rowOf(i, days.length)
+        const color = /[六日]/.test(weekdayName(d.date)) ? tone.ink : tone.soft
+        floor(monthDay(d.date), -9, z + 0.1, 3.5, { color, align: "right" })
+        floor(weekdayName(d.date).slice(1), -6.6, z + 0.1, 2.8, { color, face: "plain" })
+        // Without idle detection the hours are worked out from keys and clicks.
+        if (d.activeMs) floor(`${d.estimatedMs > d.activeMs / 2 ? "≈" : ""}${hours(d.activeMs)}`, bins + 3, z + 0.1, 3.5)
+        put(box(-26, bins + 16, 0, 2.6, z - rowPitch / 2, z + rowPitch / 2), (p) => ({ kind: "day", bin: binOf(p.x), date: d.date }), true)
+      })
+      ruler(9.6, 4.8)
+      return { places: [...monthPlaces(model, days.length), ...away(packed)], labels }
+    }
+
+    // Names on whatever is long enough to carry them.
+    for (const c of model) {
+      if (c.day !== index || c.left) continue
+      const light = !colors.size || this.tint(c.app).getHSL({ h: 0, s: 0, l: 0 }).l > 0.6
+      if (c.app && c.kind !== "unsure") labels.push({ text: c.app, x: c.bin + 0.4, y: topOf(c) - heightOf(c) * 0.55, z: D / 2, size: 1.35, on: "front", color: light ? tone.ink : "#ffffff", max: c.length - 0.8, when: c.bin + c.length })
+      const run = model.slice(model.indexOf(c)).filter((o) => o.day === index && o.deck === c.deck && o.bin < c.bin + c.length)
+      put(box(c.bin, c.bin + c.length, c.deck ? topOf(c) - heightOf(c) : BED, Math.max(...run.map((o) => topOf(o))), -D / 2, D / 2),
+        (p) => { const bin = binOf(p.x, c.bin, c.bin + c.length); return { kind: "cell", bin, cell: run.find((o) => o.bin === bin) ?? c } })
+    }
+    days.forEach((d, i) => {
+      const k = index - i
+      if (k <= 0) return
+      const z = rowBehind(k)
+      floor(monthDay(d.date), -3, z + 0.6, 2, { color: tone.soft, align: "right" })
+      put(box(-14, bins, 0, 3.4, z - 3, z + 3), (p) => ({ kind: "day", bin: binOf(p.x), date: d.date }), true)
+    })
+    return { places: [...dayPlaces(model, index), ...away(packed)], labels }
+  }
+
+  // Everything but the cells: floor plates, what stands around the day, the words.
+  private furnish(labels: Label[], fresh: boolean) {
+    const { view, days, date, year } = this.scene
+    const { index, parts, gantry } = this
+    const plates: Place[] = [], tints: string[] = []
+    const put = (p: Place, tint: string) => { plates.push(p); tints.push(tint) }
+    const month = view === "month"
+    days.forEach((d, i) => {
+      const k = index - i
+      const until = d.finished ? bins : Math.max(1, d.last)
+      put({ x: until / 2, y: 0, z: month ? rowOf(i, days.length) : k > 0 ? rowBehind(k) : 0, w: until, h: month ? 0.3 : 0.5, d: month ? 6.6 : 2.4, hide: !(month || (view === "day" && k > 0)) }, tone.belt)
+    })
+    if (month) for (const s of days.flatMap((d) => d.nights.flat())) days.forEach((d, i) => {
+      const size = (d.end - d.start) / bins
+      const [a, b] = [Math.max(0, (s.start - d.start) / size), Math.min(bins, (s.end - d.start) / size)]
+      if (b - a < 0.1 || s.stage === "awake") return
+      put({ x: (a + b) / 2, y: 0.3, z: rowOf(i, days.length), w: b - a, h: { deep: 0.9, light: 0.5, asleep: 0.5 }[s.stage] ?? 0.3, d: 5.8 }, { deep: tone.deep, rem: tone.rem, light: tone.light }[s.stage] ?? tone.plain)
+    })
+    this.plates.arrange(plates)
+    this.plates.paint((i) => new Color(tints[i]), undefined, true)
+
+    const onDay = view === "day"
+    parts.group.visible = gantry.group.visible = onDay
+    this.land.mesh.visible = view === "year"
+    if (onDay) parts.build(this.day, this.model.filter((c) => c.day === index), this.scene.detail, this.now, this.home)
+    else parts.clear()
+    const { ground } = this.stage
+    ground.cut(onDay ? parts.holes : [])
+    ground.uniforms.uLineAlpha.value = onDay || month ? 1 : 0
+    ;(ground.uniforms.uLines.value as Vector4).set(onDay ? parts.start : 0, bins, onDay ? -3 : rowOf(0, days.length) - 4, onDay ? parts.front + 0.5 : 5)
+    const land = ((year?.length ?? 0) - 1) * dayDepth
+    ;(ground.uniforms.uKnown.value as Vector4).set(...((onDay && this.known ? [parts.start, this.now, -9, parts.front + 0.5] : month ? [0, bins, rowOf(0, days.length) - 4, 4] : view === "year" ? [0, bins, -land, 0] : [0, 0, 1, 0]) as [number, number, number, number]))
+    ;(ground.uniforms.uLanes.value as Vector4).set(lane0, pitch, onDay ? parts.lanes.length : 0, this.home + 3.2)
+    if (!onDay) return this.labels.set(labels)
+
+    this.labels.set([...labels, ...parts.labels,
+      { text: monthDay(date), x: Math.max(this.home, 60) + 2, y: 0, z: parts.front + 17, size: 11, on: "floor", color: tone.ink, alpha: 0.1, face: "wide", align: "right" }])
+    gantry.reach(parts.lanes.length, lane0, pitch)
+    for (const s of parts.spots) this.things.push({
+      box: new Box3(s.min, s.max), near: !s.record,
+      hit: (p) => s.record ? { kind: "record", bin: Math.floor((s.min.x + s.max.x) / 2), record: s.record, lane: s.lane } : { kind: "lane", bin: binOf(p.x), lane: s.lane },
+    })
+    for (const r of parts.rests) this.things.push({ box: box(r.a, r.b, r.asleep ? -4 : 0, r.asleep ? 0 : 1.9, -2.4, 2.4), hit: (p) => ({ kind: "rest", bin: binOf(p.x, Math.floor(r.a), Math.ceil(r.b)), rest: r }) })
+    if (fresh) { gantry.x = this.home; this.stand(undefined) } else this.follow()
+  }
+
+  // ---- the clock ----
+
+  private sweep(clocks: { value: number }[], seconds: number, lead: boolean) {
+    this.sweeps = this.sweeps.filter((s) => !s.clocks.some((c) => clocks.includes(c)))
+    const from = Math.min(this.parts.start, 0) - 6
+    for (const c of clocks) c.value = from
+    this.sweeps.push({ clocks, from, to: this.now + 8, t: 0, seconds, lead: lead ? this.gantry.x : undefined })
+  }
+
+  play() {
+    if (this.scene.view !== "day" || !this.day) return
+    if (this.at === undefined || this.at >= this.now) this.at = this.begin
+    this.sweeps = []
+    this.playing = true
+    this.awaited = undefined
+    this.wake()
+  }
+  pause() { this.playing = false; this.wake() }
+  seek(bin: number) { this.awaited = undefined; this.at = Math.min(this.now, Math.max(this.begin, bin)); this.moment(); this.wake() }
+  // Back to the day as a whole.
+  whole() {
+    if (this.at === undefined) return
+    this.at = undefined
+    this.playing = false
+    this.moment()
+    if (this.scene.view === "day") { this.free = false; this.travel(this.shot(), 6) }
+    this.wake()
+  }
+
+  private moment() {
+    const { at } = this
+    this.clocks.cells.value = this.clocks.parts.value = at ?? always
+    this.parts.follow()
+    if (at === undefined) return this.follow()
+    this.gantry.x = this.gantry.goal = at
+    this.hang(at)
+  }
+
+  // Quiet stretches pass quickly, the rest of a day takes about twenty seconds.
+  private pace() {
+    const b = Math.floor(this.at!)
+    const busy = [0, 1, 2, 3].some((k) => this.day!.states[b + k] || false) && this.day!.states[b] !== "sleep"
+    return busy ? 11 : 34
+  }
+
+  // ---- the gantry ----
+
+  // It goes where the pointer is on the day, and back to its place when that leaves.
+  private follow() {
+    if (this.scene.view !== "day" || this.at !== undefined || this.reading) return
+    const hit = this.over && this.over.kind !== "day" ? this.over : this.selected
+    this.stand(hit && "bin" in hit && hit.kind !== "day" && hit.bin <= this.now ? hit.bin + 0.5 : undefined)
+  }
+
+  private stand(x: number | undefined) {
+    this.gantry.goal = x ?? this.home
+    this.hang(x)
+  }
+
+  // The hook comes down to whatever is below, and the sign tells the time.
+  private hang(x: number | undefined) {
+    const below = this.model.filter((c) => c.day === this.index && c.bin === Math.floor(x ?? -1))
+    this.gantry.hookGoal = below.length ? Math.max(...below.map((c) => topOf(c))) + 0.4 : 3.4
+    this.gantry.write(clockOf(x === undefined ? this.timeAt(this.home) : this.timeAt(Math.floor(x))))
+  }
+
+  // ---- the camera ----
+
+  shot(): Shot {
+    const { view, days, apps, year } = this.scene
+    const { stage, parts } = this
+    if (view === "month") return stage.fit(box(-26, bins + 16, 0, 3, rowOf(0, days.length) - 4, 11), { turn: 0, tilt: 54, lens: 18 })
+    if (view === "year") return stage.fit(box(-18, bins + 24, 0, 22, -((year?.length ?? 365) - 1) * dayDepth, 12), { turn: -28, tilt: 36, lens: 22 })
+    if (view === "apps") {
+      const n = Math.max(3, Math.min(12, apps.filter((a) => a.ms >= 150_000).length))
+      return stage.fit(box(-n * 6.5, n * 6.5, 0, Math.max(8, Math.ceil((apps[0]?.ms ?? 0) / 3_600_000) * 0.92) + 2, -5, 12), { turn: -24, tilt: 18, lens: 18 })
+    }
+    // Seen from the present, looking back along the day. A narrow window shows less of it, not all of it smaller.
+    const to = Math.max(40, this.home)
+    const from = Math.min(to - 60, Math.max(parts.first - 2, to - Math.min(170, Math.max(80, stage.size.w * 0.155))))
+    return stage.fit(box(from, to + 10, 0, 14, -8, parts.front + 2), { turn: 58, tilt: 20, lens: 34 })
+  }
+
+  private travel(shot: Shot, stiffness: number) { this.stage.rig.stiffness = stiffness; this.stage.rig.goal = shot; this.wake() }
+  reset() { this.free = false; this.awaited = undefined; this.travel(this.shot(), 14) }
+  // Where it belongs with the page's panels as they are, unless it was moved by hand.
+  private get framed() { return !this.shown ? undefined : !this.free ? this.shot() : this.aim && this.near(this.aim) }
+
+  // Closer to one moment of the day, or one of its lanes.
+  look(bin: number, z = 4) {
+    this.free = true
+    this.awaited = undefined
+    this.aim = { bin, z }
+    this.travel(this.near(this.aim), 14)
+  }
+
+  // With the gantry, unless the lane is too far from it.
+  private near({ bin, z }: { bin: number; z: number }) { return this.stage.fit(box(bin - 30, bin + 18, 0, 13, Math.min(z - 10, Math.max(-3, z - 26)), z + 9), { turn: 44, tilt: 19, lens: 30 }) }
+
+  // Goes to a record, or waits for its day to be there. Whether it went.
+  visit(r: Rec) {
+    const spot = this.parts.spots.find((s) => s.record?.id === r.id)
+    if (!spot) { this.awaited = r; return false }
+    const at = spot.min.clone().add(spot.max).multiplyScalar(0.5)
+    this.select({ kind: "record", bin: Math.floor(at.x), record: spot.record!, lane: spot.lane })
+    this.look(at.x, at.z)
+    return true
+  }
+
+  private moved() { this.free = true; this.aim = this.awaited = undefined }
+
+  // Moves the camera over the floor by as much as the pointer moved on the screen.
+  private pan(dx: number, dy: number, stiffness: number) {
+    const { goal } = this.stage.rig
+    const unit = (2 * goal.far * Math.tan((goal.lens * rad) / 2)) / this.stage.size.h
+    const [s, c] = [Math.sin(goal.turn * rad), Math.cos(goal.turn * rad)]
+    const [side, away] = [-dx * unit, (-dy * unit) / Math.sin(goal.tilt * rad)]
+    this.moved()
+    this.travel(this.within({ ...goal, x: goal.x + side * c + away * s, z: goal.z - side * s + away * c }), stiffness)
+  }
+
+  private zoom(by: number, x: number, y: number) {
+    const { goal } = this.stage.rig
+    const far = Math.min(this.shot().far * 1.5, Math.max(36, goal.far * by))
+    const k = 1 - far / goal.far
+    const p = this.stage.floor(x, y)
+    this.moved()
+    this.travel(this.within({ ...goal, far, x: goal.x + (p ? (p.x - goal.x) * k : 0), z: goal.z + (p ? (p.z - goal.z) * k : 0) }), 90)
+  }
+
+  // The camera never leaves the yard.
+  private within(s: Shot): Shot {
+    const all = this.things.reduce((b, o) => b.union(o.box), new Box3())
+    return all.isEmpty() ? s : { ...s, x: Math.min(all.max.x, Math.max(all.min.x, s.x)), z: Math.min(Math.max(all.max.z, 12), Math.max(all.min.z, s.z)) }
+  }
+
+  // ---- the pointer ----
+
+  private listen() {
+    const { canvas } = this
+    const down = new Map<number, { x: number; y: number }>() // where the mouse is held, or every finger is
+    let moved = false
+    canvas.addEventListener("pointerdown", (e) => {
+      if (e.button) return
+      canvas.setPointerCapture(e.pointerId)
+      down.set(e.pointerId, { x: e.offsetX, y: e.offsetY })
+      moved = down.size > 1
+    })
+    canvas.addEventListener("pointermove", (e) => {
+      const at = { x: e.offsetX, y: e.offsetY }, was = down.get(e.pointerId)
+      if (!was) return this.point(at)
+      const [dx, dy] = [at.x - was.x, at.y - was.y]
+      if (!moved && Math.hypot(dx, dy) < 5) return
+      moved = true
+      down.set(e.pointerId, at)
+      canvas.style.cursor = "grabbing"
+      this.pan(dx / down.size, dy / down.size, 220)
+      const other = [...down].find(([id]) => id !== e.pointerId)?.[1]
+      if (!other) return
+      const apart = (p: { x: number; y: number }) => Math.max(1, Math.hypot(p.x - other.x, p.y - other.y))
+      this.zoom(apart(was) / apart(at), (at.x + other.x) / 2, (at.y + other.y) / 2)
+    })
+    const release = (e: PointerEvent) => {
+      const held = down.delete(e.pointerId)
+      if (down.size) return
+      canvas.style.cursor = "grab"
+      if (held && !moved && e.type === "pointerup") this.onPick(this.under(e.offsetX, e.offsetY)?.hit)
+    }
+    canvas.addEventListener("pointerup", release)
+    canvas.addEventListener("pointercancel", release)
+    canvas.addEventListener("pointerleave", () => this.point(undefined))
+    canvas.addEventListener("wheel", (e) => {
+      e.preventDefault()
+      // A mouse wheel moves in steps of a hundred or more; anything finer is two fingers on a trackpad.
+      const wheel = e.deltaMode === 1 || (!e.deltaX && Math.abs(e.deltaY) >= 100)
+      if (e.ctrlKey || wheel) this.zoom(Math.exp((e.ctrlKey && !wheel ? 0.01 : 0.0011) * e.deltaY * (e.deltaMode === 1 ? 30 : 1)), e.offsetX, e.offsetY)
+      else this.pan(-e.deltaX, -e.deltaY, 160)
+    }, { passive: false })
+  }
+
+  // The nearest thing under a point of the canvas; on the day's own floor, at least its time.
+  private under(x: number, y: number): { hit: Hit; box?: Box3 } | undefined {
+    const ray = this.stage.ray(x, y)
+    const spot = new Vector3()
+    let best: { hit: Hit; box?: Box3 } | undefined
+    let near = Infinity
+    for (const { hit, box: b } of this.finds) {
+      const far = ray.intersectBox(b, spot)?.distanceToSquared(ray.origin) ?? Infinity
+      if (far < near) [near, best] = [far, { hit, box: b }]
+    }
+    if (this.scene.view === "year") {
+      const land = this.land.meet(ray)
+      // One behind a hill cannot be seen.
+      if (!land || (best && near < (land.far + 1) ** 2)) return best
+      const z = (land.day - (this.land.rows - 1)) * dayDepth
+      return { hit: { kind: "day", bin: land.bin, date: this.scene.year![land.day].date }, box: box(land.bin - 1.5, land.bin + 2.5, land.y - 1, land.y + 1.5, z - 1.5, z + 1.5) }
+    }
+    if (best) return best
+    for (const t of this.things) {
+      if (!ray.intersectBox(t.box, spot)) continue
+      const far = spot.distanceToSquared(ray.origin)
+      if (far >= near) continue
+      near = far
+      // Of a whole row only the part around the pointer is marked.
+      best = { hit: t.hit(spot), box: t.near ? t.box.clone().intersect(box(spot.x - 4, spot.x + 4, 0, 99, -999, 999)) : t.box }
+    }
+    if (best || this.scene.view !== "day" || !this.day) return best
+    const p = this.stage.floor(x, y)
+    if (p && p.z > -9 && p.z < this.parts.front + 6 && p.x >= this.parts.start && p.x < this.now) return { hit: { kind: "bin", bin: Math.floor(p.x) } }
+  }
+
+  private point(at: { x: number; y: number } | undefined) {
+    this.pointer = at
+    const found = at && this.under(at.x, at.y)
+    this.canvas.style.cursor = answers(found?.hit) ? "pointer" : "grab"
+    this.hover(found?.hit, found?.box)
+  }
+
+  // Also from outside: the strip at the bottom points at a time as well.
+  hover(hit: Hit | undefined, box?: Box3) {
+    const changed = !same(hit, this.over)
+    this.over = hit
+    this.overBox = box
+    if (changed) { this.onHover(hit); this.follow() }
+    this.wake()
+  }
+
+  // What the callout belongs to, in pixels.
+  get marked() { return this.overBox && this.stage.covered(this.overBox) }
+
+  select(hit: Hit | undefined) {
+    const at = hit && "bin" in hit ? hit.bin : 0
+    const middle = new Vector3(at + 0.5, 0, 0)
+    // It may have grown since. A block is the one of its deck that reaches those five minutes.
+    const thing = hit && this.things.find(({ box: b, hit: of }) => nameOf(of(middle)) === nameOf(hit) && (hit.kind !== "cell" || (b.min.x <= at && b.max.x > at)))
+    this.selected = thing?.hit(middle)
+    this.outline(thing?.box)
+    this.follow()
+    this.wake()
+  }
+
+  // Twelve yellow bars around what was picked; they travel to the next one.
+  private outline(b: Box3 | undefined) {
+    if (!b) { if (this.edges.count) this.edges.arrange(this.edges.places.map((p) => ({ ...p, hide: true }))); return }
+    const { min, max } = b.clone().expandByScalar(0.16)
+    const t = Math.max(0.1, this.stage.rig.goal.far * 0.0012)
+    const [w, h, d, x, z] = [max.x - min.x + t, max.y - min.y + t, max.z - min.z + t, (min.x + max.x) / 2, (min.z + max.z) / 2]
+    const places: Place[] = []
+    for (const y of [min.y, max.y]) for (const s of [min.z, max.z]) places.push({ x, y: y - t / 2, z: s, w, h: t, d: t })
+    for (const y of [min.y, max.y]) for (const s of [min.x, max.x]) places.push({ x: s, y: y - t / 2, z, w: t, h: t, d })
+    for (const s of [min.x, max.x]) for (const q of [min.z, max.z]) places.push({ x: s, y: min.y - t / 2, z: q, w: t, h, d: t })
+    this.edges.arrange(places)
+    this.edges.paint(() => new Color(you), () => 0.4, true)
+  }
+
+  // ---- drawing ----
+
+  private step(dt: number) {
+    let busy = this.cells.step(dt, 1.15)
+    busy = this.plates.step(dt, 1.15) || busy
+    busy = this.edges.step(dt, 0.25) || busy
+    busy = this.marks.step(dt, 0.5) || busy
+    busy = this.parts.step(dt) || busy
+    if (this.words < 1) { this.words = Math.min(1, this.words + dt * 2); busy = true }
+    this.labels.opacity.value = Math.max(0, this.words)
+    if (this.land.mesh.visible) busy = this.land.step(dt) || busy
+    if (this.playing && this.at !== undefined) {
+      this.at += dt * this.pace()
+      if (this.at >= this.now) this.whole()
+      else {
+        this.moment()
+        // A spring trails what it follows by twice the speed over its frequency, so it is sent that far ahead.
+        const at = this.at + (this.pace() * 2) / 3
+        if (!this.free) this.travel(this.stage.fit(box(at - 46, at + 20, 0, 15, -7, 18), { turn: 50, tilt: 19, lens: 32 }), 9)
+      }
+      busy = true
+    }
+    for (const s of this.sweeps) {
+      s.t = Math.min(1, s.t + dt / s.seconds)
+      const at = s.from + (s.to - s.from) * (1 - (1 - s.t) ** 2.2)
+      for (const c of s.clocks) c.value = s.t === 1 ? always : at
+      if (s.lead !== undefined) { // the gantry goes along, once it has got there from where it was
+        const x = Math.min(this.home, Math.max(this.parts.start, at)), k = Math.min(1, s.t * 4)
+        this.gantry.x = this.gantry.goal = x + (s.lead - x) * (1 - k * k * (3 - 2 * k))
+        if (s.t === 1) this.follow(); else this.hang(this.gantry.x)
+      }
+      this.parts.follow()
+      busy = true
+    }
+    this.sweeps = this.sweeps.filter((s) => s.t < 1)
+    // While a day is being read, time runs back to where it begins.
+    if (this.reading && !this.calm && this.gantry.goal > 0) {
+      this.gantry.goal = Math.max(0, this.gantry.goal - (dt * this.now) / 1.6)
+      this.hang(this.gantry.goal)
+      busy = true
+    }
+    if (this.scene.view === "day") busy = this.gantry.step(dt) || busy
+    busy = this.pass(dt) || busy
+    return this.stage.rig.step(dt) || busy
+  }
+
+  private get light() { return this.at !== undefined ? (6 + this.at / 12) % 24 : this.hour ?? new Date().getHours() + new Date().getMinutes() / 60 }
+
+  // The light goes through the hours in between, the shorter way round.
+  private pass(dt: number) {
+    const way = ((this.light - (this.sky ??= this.light) + 36) % 24) - 12
+    this.sky = Math.abs(way) < 0.02 ? this.light : (this.sky + way * (1 - Math.exp(-dt * 4)) + 24) % 24
+    const goal = Number(isNight(this.light))
+    this.lamps ??= goal
+    this.lamps = Math.abs(goal - this.lamps) < 0.004 ? goal : this.lamps + (goal - this.lamps) * (1 - Math.exp(-dt * 6))
+    return Math.abs(way) >= 0.02 || this.lamps !== goal
+  }
+
+  draw() {
+    const night = (this.lamps ??= Number(isNight(this.light)))
+    lit(night)
+    this.gantry.lamp.intensity = night * 150
+    this.labels.night.value = night
+    this.labels.glow.value = night * 0.3
+    this.land.uniforms.uNight.value = night
+    const lamps = this.scene.view === "day" ? 1 : 0
+    for (const b of [this.cells, this.plates, this.marks, ...this.parts.blocks]) { b.uniforms.uNight.value = night; b.uniforms.uLamps.value = lamps }
+    this.stage.ground.uniforms.uPools.value = lamps
+    if (night > 0.5 !== this.dark) { this.dark = night > 0.5; this.onDark(this.dark) }
+    this.stage.draw((this.sky ??= this.light), night)
+    for (const f of this.frames) f()
+  }
+
+  wake() {
+    if (this.frame || !this.parts) return
+    this.last = performance.now()
+    const tick = (t: number) => {
+      const dt = Math.min(0.05, Math.max(0, (t - this.last) / 1000))
+      this.last = t
+      if (this.calm && !this.playing) for (let i = 0; i < 200; i++) this.step(0.05)
+      const busy = this.step(dt)
+      this.draw()
+      this.frame = busy ? requestAnimationFrame(tick) : 0
+    }
+    this.frame = requestAnimationFrame(tick)
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.frame)
+    this.frame = 0
+    this.stage.scene.traverse((o) => {
+      if (!(o instanceof Mesh)) return
+      o.geometry.dispose()
+      for (const m of [o.material].flat() as Material[]) m.dispose()
+    })
+    release()
+    this.stage.dispose()
+  }
+}

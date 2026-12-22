@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { viewAt } from "../App"
+import { placeAt } from "../App"
 import { Fragment, useState } from "react"
 import { dayOf, describe, pageSize, readRows, readShown, tail, textOf, type Field, type Filter, type Row, type Scalar, type Table } from "./data"
 import { silence } from "./marks"
@@ -93,7 +93,7 @@ function Detail({ row, table, onObject, onDay }: {
       <p className="flex flex-wrap gap-x-4 gap-y-1">
         {onObject && day && <button type="button" className={link} onClick={() => onObject(row, day)}>查看对象变化</button>}
         {day && <button type="button" className={link} onClick={() => onDay(day)}>筛选当天数据</button>}
-        {day && <Link className={link} to="/" search={viewAt(at as number)}>查看「一天」</Link>}
+        {day && <Link className={link} to="/" search={placeAt(at as number)}>查看「一天」</Link>}
         {row.ref && <span className="font-mono text-stone-500 select-all">{row.ref}</span>}
         <span className="text-stone-500">{row.segment}</span>
       </p>

@@ -5,6 +5,7 @@ import { agent, duration } from "./data"
 type Who = { handle?: string | null; name?: string | null; text?: string | null } | null
 
 export type EventLine = {
+  ref: string // the row it was read from
   at: string
   end?: string
   device: string
@@ -20,6 +21,7 @@ export type EventLine = {
     title?: string | null
     remote?: { device: string; device_name: string | null }
     url?: string | null
+    browser?: string
     world_name?: string | null
     players?: number
     value?: { bpm?: number }
@@ -41,9 +43,10 @@ export type EventLine = {
   }
 }
 
-export type SaidLine = { at: string; device: string; source: string; session: string; title: string | null; cwd: string | null; text: string }
+export type SaidLine = { ref: string; at: string; device: string; source: string; session: string; title: string | null; cwd: string | null; text: string }
 
 export type Rec = {
+  id: string // stays the same when the day is read again
   at: number
   end?: number
   key: string // what it belongs to: "p:<project>" or a source
@@ -68,7 +71,7 @@ const words = (...parts: (string | false | null | undefined)[]) => parts.filter(
 export function recordOf(l: EventLine): Rec | undefined {
   const d = l.data ?? {}
   const put = (key: string, note: string, text = l.summary, of?: string | null): Rec =>
-    ({ at: Date.parse(l.at), end: l.end ? Date.parse(l.end) : undefined, key, label: things[key], text, note, of: of ?? undefined, after: d.after ? Date.parse(d.after) : undefined, url: d.url })
+    ({ id: `${l.kind} ${l.ref} ${l.at}`, at: Date.parse(l.at), end: l.end ? Date.parse(l.end) : undefined, key, label: things[key], text, note, of: of ?? undefined, after: d.after ? Date.parse(d.after) : undefined, url: d.url })
   const site = l.source === "x" || l.source === "bilibili" ? l.source : undefined
   const post = typeof d.post === "string" ? d.post : d.post?.text
   const body = d.text || l.summary
@@ -90,18 +93,18 @@ export function recordOf(l: EventLine): Rec | undefined {
   }
 }
 
+export const projectOf = (cwd: string | null | undefined) => cwd?.split(/[/\\]/).filter(Boolean).at(-1) ?? "未关联目录"
+
 export function saidOf(l: SaidLine): Rec {
-  const project = l.cwd?.split(/[/\\]/).filter(Boolean).at(-1) ?? "未关联目录"
+  const project = projectOf(l.cwd)
   const text = l.text.replace(/<\/?pasted_content[^>]*>\s*/g, "").trim()
   return {
-    at: Date.parse(l.at), key: `p:${project.toLowerCase()}`, label: project, text,
+    id: l.ref, at: Date.parse(l.at), key: `p:${project.toLowerCase()}`, label: project, text,
     talk: `${l.source} ${l.session}`, title: l.title, note: words(l.title, agent(l.source)),
   }
 }
 
-// One line per conversation; without a title its first words stand in.
-export const talksOf = (records: Rec[]) => [...Map.groupBy(records, (r) => r.talk)].sort((a, b) => b[1].length - a[1].length)
-  .map(([talk, [first, ...rest]]) => ({ talk, name: first.title ? first.note : words(first.text.slice(0, 60), first.note), count: rest.length + 1 }))
-
 export const isProject = (key: string) => key.startsWith("p:")
+// Likes belong to a day and not to a moment of it.
+export const timed = (r: Rec) => r.key !== "liked"
 export const matches = (r: Rec, q: string) => `${r.text}\n${r.note}\n${r.label}`.toLowerCase().includes(q)

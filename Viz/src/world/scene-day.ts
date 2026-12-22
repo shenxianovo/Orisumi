@@ -1,0 +1,307 @@
+// Everything that stands around the line of one day: keys on the roofs, lanes in front, the pulse behind, the night below,
+// and what grows where nobody was at a computer.
+import {
+  BackSide, BoxGeometry, CatmullRomCurve3, Color, Group, Matrix4, Mesh, MeshStandardMaterial, TubeGeometry, Vector3, type InstancedMesh, type IUniform,
+} from "three"
+import { bins, runs, type Day } from "../range"
+import { isProject, timed, type Rec } from "../records"
+import { Blocks, type Place } from "./blocks"
+import { crowd, type Models } from "./gantry"
+import { D, lane0, pitch, topOf } from "./layouts"
+import { before, type Cell, type Detail, type Lane } from "./model"
+import { day as tone, you } from "./paint"
+import type { Label } from "./text"
+
+type Spot = { min: Vector3; max: Vector3; record?: Rec; lane: Lane }
+export type Rest = { a: number; b: number; asleep: boolean } // nobody at a computer, from one bin to another
+type Token = { model: string; x: number; y: number; z: number; when: number; size: number; turn: number; record?: Rec }
+type Night = { a: number; b: number }
+
+const pulseAt = (bpm: number) => 8.4 + (bpm - 40) * 0.1
+const pulseZ = -6.4
+const depth: Record<string, number> = { deep: 3.6, light: 2.1, asleep: 2.1, rem: 1.1, awake: 0.12 }
+const trench = 7
+const top = 0.24 // of a lane's belt
+const models: Record<string, string> = { x: "post", bilibili: "video", download: "fetch" }
+// The same day grows the same grass every time.
+const dice = (n: number) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s) }
+
+// Hidden past the clock, so that a day can be laid out from left to right.
+const clipped = (material: MeshStandardMaterial, clock: IUniform) => {
+  material.onBeforeCompile = (s) => {
+    s.uniforms.uClock = clock
+    s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying float vX;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvX = (modelMatrix * vec4(position, 1.0)).x;")
+    s.fragmentShader = s.fragmentShader.replace("#include <common>", "#include <common>\nvarying float vX; uniform float uClock;").replace("#include <color_fragment>", "#include <color_fragment>\nif (vX > uClock) discard;")
+  }
+  return material
+}
+
+// Blocks collected with their colors before they are handed over at once.
+class Pile {
+  places: Place[] = []
+  tints: string[] = []
+  records: (Rec | undefined)[] = []
+  put(place: Place, tint: string, record?: Rec) { this.places.push(place); this.tints.push(tint); this.records.push(record) }
+  // In lengths of one hour at most, so that the clock can lay them one after another.
+  strip(x0: number, x1: number, y: number, z: number, h: number, d: number, tint: string) {
+    for (let a = x0; a < x1 - 0.01;) {
+      const b = Math.min(x1, Math.floor(a / 12 + 1) * 12)
+      this.put({ x: (a + b) / 2, y, z, w: b - a, h, d, left: a > x0, right: b < x1, when: a }, tint)
+      a = b
+    }
+  }
+}
+
+export class DayParts {
+  group = new Group()
+  private fins = new Blocks({ cut: 0.02, detail: 0, roughness: 0.45, metalness: 0.2 })
+  private crates = new Blocks({ cut: 0.07, detail: 0 })
+  private strata = new Blocks({ cut: 0.05, detail: 0, roughness: 0.3 })
+  private slabs = new Blocks({ cut: 0.08, detail: 0, dim: 0.82 })
+  private glass = new Blocks({ cut: 0.3, detail: 0, roughness: 0.12 })
+  blocks = [this.fins, this.crates, this.strata, this.slabs, this.glass]
+  // What the rest of the yard needs to know about the day.
+  holes: [number, number, number, number][] = []
+  spots: Spot[] = []
+  rests: Rest[] = []
+  lanes: Lane[] = []
+  labels: Label[] = []
+  front = lane0
+  first = 0 // where the day begins: with the sleep before it, if that is known
+  start = 0 // and the ruler, on a full hour
+  private tokens: { meshes: Group; list: Token[] }[] = []
+  private pile = new Pile()
+  private extra = new Group()
+  private made: { dispose(): void }[] = []
+  private shown = NaN
+  private found?: Set<string>
+
+  constructor(private models: Models, private clock: IUniform) {
+    for (const b of this.blocks) { b.uniforms.uClock = clock; this.group.add(b.mesh) }
+    this.glass.mesh.material.transparent = true
+    this.glass.mesh.material.opacity = 0.62
+    this.group.add(this.extra)
+  }
+
+  clear() {
+    for (const b of this.blocks) b.arrange([])
+    for (const m of this.made) m.dispose()
+    this.extra.clear()
+    this.made = []; this.tokens = []; this.spots = []; this.rests = []; this.labels = []; this.holes = []; this.lanes = []
+    this.first = this.start = 0
+    this.front = lane0
+  }
+
+  build(day: Day | undefined, cells: Cell[], detail: Detail | undefined, now: number, home: number) {
+    this.clear()
+    if (day && detail) {
+      const size = (day.end - day.start) / bins
+      const bin = (ms: number) => (ms - day.start) / size
+      const nights = this.sleep(detail, bin)
+      const calls = detail.lanes.map((l) => l.calls.findIndex(Boolean) / 5).filter((b) => b >= 0)
+      const starts = [...cells.slice(0, 1).map((c) => c.bin), ...nights.slice(0, 1).map((n) => n.a), ...day.records.filter(timed).map((r) => bin(r.at)), ...calls]
+      this.first = Math.min(now, ...(starts.length ? starts : [Math.max(0, detail.heart.slice(before).findIndex(Boolean))]))
+      this.start = Math.floor(Math.min(0, nights[0]?.a ?? 0) / 12) * 12
+      const [slabs, crates, tokens] = [new Pile(), new Pile(), [] as Token[]]
+      if (day.states.some(Boolean)) {
+        this.grass(day, nights, tokens)
+        this.bed(slabs, nights, now)
+      }
+      this.keys(detail, cells)
+      this.rows(detail, day, bin, slabs, crates, tokens, now, home)
+      this.pulse(detail, now)
+      this.slabs.arrange(slabs.places)
+      this.slabs.paint((i) => new Color(slabs.tints[i]), undefined, true)
+      this.crates.arrange(crates.places)
+      this.pile = crates
+      for (const [model, list] of Map.groupBy(tokens, (t) => t.model)) {
+        const meshes = crowd(this.models.get(model)!, list.map(() => new Matrix4()))
+        this.extra.add(meshes)
+        this.made.push(...(meshes.children as InstancedMesh[]))
+        this.tokens.push({ meshes, list })
+      }
+      for (const b of this.blocks) b.settle()
+      this.shown = NaN
+      this.light(this.found)
+    }
+    for (let h = this.start; h <= bins; h += 12) {
+      const clock = ((h / 12 + 6) % 24 + 24) % 24
+      const major = clock % 3 === 0
+      this.labels.push({ text: String(clock).padStart(2, "0"), x: h + 0.45, y: 0, z: this.front + (major ? 3.1 : 1.7), size: major ? 3.4 : 1.15, on: "floor", color: major ? tone.ink : tone.soft, face: "wide", alpha: h > home ? 0.35 : 1 })
+    }
+  }
+
+  // Cut into the floor: the deeper the sleep, the deeper the cut. Getting up for a while does not end a night.
+  private sleep(detail: Detail, bin: (ms: number) => number) {
+    const nights: Night[] = []
+    const pile = new Pile()
+    for (const s of detail.night) {
+      const [a, b] = [Math.max(-before, bin(s.start)), bin(s.end)]
+      if (b <= a) continue
+      const last = nights.at(-1)
+      if (last && a - last.b < 3) last.b = b
+      else nights.push({ a, b })
+      pile.put({ x: (a + b) / 2, y: -4.4, z: 0, w: b - a, h: 4.4 - (depth[s.stage] ?? 2.1), d: trench, when: a }, { deep: tone.deep, rem: tone.rem, light: tone.light, awake: tone.plate }[s.stage] ?? tone.plain)
+    }
+    this.strata.arrange(pile.places)
+    this.strata.paint((i) => new Color(pile.tints[i]), undefined, true)
+    this.holes = nights.map((n) => [n.a, n.b, -trench / 2, trench / 2])
+    this.rests.push(...nights.map((n) => ({ ...n, asleep: true })))
+    for (const n of nights) {
+      const wall = new Mesh(new BoxGeometry(n.b - n.a, 4.5, trench), clipped(new MeshStandardMaterial({ color: tone.wall, side: BackSide, roughness: 0.85 }), this.clock))
+      wall.position.set((n.a + n.b) / 2, -2.25, 0)
+      wall.receiveShadow = true
+      this.add(wall)
+    }
+    return nights
+  }
+
+  private add(mesh: Mesh) { this.extra.add(mesh); this.made.push(mesh.geometry, mesh.material as MeshStandardMaterial) }
+
+  // Laid as far as the day has come; the rest is only marked out.
+  private bed(slabs: Pile, nights: Night[], now: number) {
+    let at = 0
+    for (const n of [...nights, { a: Infinity, b: Infinity }]) {
+      const to = Math.min(n.a, now)
+      if (to > at) {
+        slabs.strip(at, to, 0.2, 0, 0.4, 3.4, tone.dark)
+        for (const z of [-2.1, 2.1]) slabs.strip(at, to, 0, z, 0.2, 0.42, tone.rail)
+      }
+      at = Math.max(at, n.b)
+    }
+    for (const z of [-D / 2, D / 2]) for (let a = Math.ceil(now) + 2; a < bins; a += 3) slabs.put({ x: a + 0.8, y: 0, z, w: 1.6, h: 0.05, d: 0.14 }, tone.rail)
+  }
+
+  // The longer nobody was at a computer, the higher it grows; after an hour there are flowers.
+  private grass(day: Day, nights: Night[], tokens: Token[]) {
+    for (const r of runs(day.states.map((s, i) => s === "" && !nights.some((n) => i + 1 > n.a && i < n.b)))) {
+      if (!r.value) continue
+      this.rests.push({ a: r.a, b: r.b, asleep: false })
+      const long = Math.min(1, (r.b - r.a) / 30)
+      for (let i = r.a; i < r.b; i++) for (let k = 0; k < 6; k++) {
+        const n = i * 6 + k
+        const edge = Math.min(1, (Math.min(i - r.a, r.b - 1 - i) + 1) / 4)
+        tokens.push({
+          model: r.b - r.a >= 12 && dice(n + 0.3) < 0.16 ? "tall" : "grass", x: i + dice(n), y: 0.55, z: ((k + dice(n + 0.5)) / 6 - 0.5) * 3.3, when: i,
+          size: (0.6 + long * 0.75) * (0.55 + edge * 0.45) * (0.8 + dice(n + 0.7) * 0.4), turn: dice(n + 0.9) * 6.3,
+        })
+      }
+    }
+  }
+
+  // One plate per minute on the roof, as high as keys and buttons were pressed.
+  private keys(detail: Detail, cells: Cell[]) {
+    const roof = new Map(cells.map((c) => [c.bin, c])) // the upper deck comes later, so it wins
+    const fins: Place[] = []
+    detail.keys.forEach((n, m) => {
+      const c = roof.get(Math.floor(m / 5))
+      if (n && c) fins.push({ x: (m + 0.5) / 5, y: topOf(c) - 0.03, z: 0, w: 0.1, h: 0.14 + Math.sqrt(n) * 0.15, d: 3.6, when: m / 5 + 2 })
+    })
+    this.fins.arrange(fins)
+    this.fins.paint(() => new Color("#eef1f3"), undefined, true)
+  }
+
+  // A lane per project and per site: what the agents did as plates, what the person said as yellow cubes.
+  private rows(detail: Detail, day: Day, bin: (ms: number) => number, slabs: Pile, crates: Pile, tokens: Token[], now: number, home: number) {
+    const rooms = new Pile()
+    this.lanes = detail.lanes
+    detail.lanes.forEach((lane, i) => {
+      const z = lane0 + i * pitch
+      const work = [...lane.calls].flatMap((n, m) => (n ? [m / 5] : []))
+      const ends = lane.records.map((r) => bin(Math.min(r.end ?? r.at, day.end)))
+      const from = Math.floor(Math.min(...lane.records.map((r) => bin(r.at)), ...work)) - 0.5
+      const to = Math.max(Math.ceil(Math.max(...ends, ...work)) + 0.6, from + 2)
+      slabs.strip(from, to, 0, z, top, 2.3, tone.lane)
+      this.spots.push({ min: new Vector3(from, 0, z - 1.3), max: new Vector3(to, top, z + 1.3), lane })
+      lane.calls.forEach((n, m) => { if (n) crates.put({ x: (m + 0.5) / 5, y: top - 0.02, z: z - 0.45, w: 0.11, h: 0.32 + Math.sqrt(n) * 0.42, d: 1.15, when: m / 5 }, tone.crate) })
+      const heaps = new Map<number, number>()
+      for (const r of lane.records) {
+        const b = Math.floor(bin(r.at))
+        if (b < 0 || b >= bins) continue
+        const spot = (x: number, y: number, at: number, w: number, h: number) => this.spots.push({ min: new Vector3(x - w / 2, y, at - 0.5), max: new Vector3(x + w / 2, y + h, at + 0.5), record: r, lane })
+        if (r.key === "vrchat" && r.end) {
+          const w = Math.max(0.6, Math.min(bins, bin(r.end)) - bin(r.at))
+          rooms.put({ x: bin(r.at) + w / 2, y: top, z, w: w - 0.08, h: 1.5, d: 1.9, when: b }, "#cfe0ff")
+          this.labels.push({ text: r.text, x: bin(r.at) + 0.5, y: top + 1.52, z: z + 0.36, size: 0.72, on: "top", color: tone.ink, max: w - 1, when: b + 2 })
+          spot(bin(r.at) + w / 2, top, z, w, 1.5)
+          continue
+        }
+        const k = heaps.get(b) ?? 0
+        heaps.set(b, k + 1)
+        const [column, up] = [Math.floor(k / 5), k % 5]
+        if (isProject(r.key)) {
+          const [y, at] = [top + up * 0.72, z + 0.72 - column * 0.72]
+          crates.put({ x: b + 0.5, y, z: at, w: 0.7, h: 0.68, d: 0.68, when: b }, you, r)
+          spot(b + 0.5, y, at, 0.7, 0.68)
+        } else {
+          // One on top of another would hide its shape: they step back instead.
+          const at = z + 0.45 - column * 0.8 - up * 0.42
+          tokens.push({ model: models[r.key] ?? "mark", x: b + 0.5, y: top, z: at, when: b, size: 1, turn: 0, record: r })
+          spot(b + 0.5, top, at, 1, 1.2)
+        }
+      }
+      // Names stand in one column beside the gantry.
+      this.labels.push({ text: lane.name, x: Math.max(to, home + 3.4) + 0.7, y: 0, z: z + 0.1, size: 1.45, on: "floor", color: tone.ink, when: Math.min(to, now - 3) })
+    })
+    this.glass.arrange(rooms.places)
+    this.glass.paint((i) => new Color(rooms.tints[i]), undefined, true)
+    this.front = lane0 + detail.lanes.length * pitch - pitch / 2 + 0.6
+  }
+
+  // The pulse hangs behind the line, with a staff every three hours to read it against. Where nothing was measured it is cut.
+  private pulse(detail: Detail, now: number) {
+    const known = detail.heart.flatMap((h, i) => (h && i - before < now ? [{ x: i - before, bpm: h }] : []))
+    let line: Vector3[] = []
+    const flush = () => {
+      if (line.length > 1) {
+        const tube = new Mesh(new TubeGeometry(new CatmullRomCurve3(line, false, "catmullrom", 0.2), line.length * 4, 0.13, 6), clipped(new MeshStandardMaterial({ color: tone.heart, roughness: 0.45, emissive: tone.heart, emissiveIntensity: 0.3 }), this.clock))
+        tube.castShadow = true
+        this.add(tube)
+      }
+      line = []
+    }
+    known.forEach(({ x, bpm }, i) => {
+      if (i && x - known[i - 1].x > 1) flush()
+      line.push(new Vector3(x + 0.5, pulseAt(bpm), pulseZ))
+    })
+    flush()
+    if (!known.length) return
+    const places: Matrix4[] = []
+    for (let x = Math.ceil(known[0].x / 36) * 36; x <= known.at(-1)!.x; x += 36) {
+      places.push(new Matrix4().makeTranslation(x, 0, pulseZ))
+      for (const bpm of [60, 90, 120]) this.labels.push({ text: String(bpm), x: x + 0.75, y: pulseAt(bpm), z: pulseZ, size: 0.52, on: "front", color: tone.soft, when: x })
+    }
+    if (!places.length) return
+    const staffs = crowd(this.models.get("staff")!, places)
+    this.extra.add(staffs)
+    this.made.push(...(staffs.children as InstancedMesh[]))
+  }
+
+  // What a search did not find loses its yellow, or shrinks where it is a shape of its own.
+  light(found: Set<string> | undefined) {
+    this.found = found
+    this.crates.paint((i) => { const r = this.pile.records[i]; return new Color(found && r && !found.has(r.id) ? tone.crate : this.pile.tints[i]) })
+    this.shown = NaN
+    this.follow()
+  }
+
+  step(dt: number) { return this.blocks.map((b) => b.step(dt, 1)).some(Boolean) }
+
+  // Models have no moment of their own in the shader, so they are placed as the clock passes them.
+  follow() {
+    const t = this.clock.value as number
+    if (t === this.shown) return
+    this.shown = t
+    const m = new Matrix4(), size = new Vector3()
+    for (const { meshes, list } of this.tokens) {
+      const each = meshes.children as InstancedMesh[]
+      list.forEach((k, i) => {
+        const on = Math.min(1, Math.max(0, (t - k.when) / 3))
+        const s = Math.max(0.0001, k.size * (1 - (1 - on) ** 3) * (this.found && k.record && !this.found.has(k.record.id) ? 0.45 : 1))
+        m.makeRotationY(k.turn).scale(size.set(s, s, s)).setPosition(k.x, k.y, k.z)
+        for (const mesh of each) mesh.setMatrixAt(i, m)
+      })
+      for (const mesh of each) mesh.instanceMatrix.needsUpdate = true
+    }
+  }
+}

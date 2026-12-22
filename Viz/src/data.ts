@@ -1,7 +1,7 @@
 // Dates, names and numbers as every page writes them.
 
 // A day runs from six to six, so a late evening and the sleep after it stay together.
-export const dayHour = 6
+const dayHour = 6
 export const startOfDay = (date: string) => new Date(`${date}T0${dayHour}:00`).getTime()
 export function dayOf(ms: number) {
   const d = new Date(ms)
@@ -55,15 +55,11 @@ export function devicesOf(inventory: Inventory): Map<string, Device> {
 // Posts and videos carry other people's dates; on the sites only these tables hold the person's own.
 const own: Record<string, string[]> = { x: [], sync: [], bilibili: ["history_item", "engagement", "folder_item"] }
 
-export function yearsOf(inventory: Inventory) {
-  const first = inventory.devices.flatMap((d) => d.sources.flatMap((s) => s.kinds.filter((k) => own[s.source]?.includes(k.kind) ?? true)
-    .flatMap((k) => k.times.map((t) => t.min.slice(0, 4))))).filter((y) => y >= "2000").sort()[0]
-  const last = Number(thisDay().slice(0, 4))
-  return Array.from({ length: last - Number(first ?? last) + 1 }, (_, i) => String(last - i))
-}
+export const firstYear = (inventory: Inventory) => inventory.devices.flatMap((d) => d.sources.flatMap((s) => s.kinds
+  .filter((k) => own[s.source]?.includes(k.kind) ?? true).flatMap((k) => k.times.map((t) => t.min.slice(0, 4))))).filter((y) => y >= "2000").sort()[0]
 
-// Names differ between systems only by ".exe" and case.
-export const appName = (app: string | null | undefined, id: string | null | undefined) => (app ?? id ?? "?").replace(/\.exe$/i, "")
+// Names differ between systems only by ".exe" and case. Games built with Unreal Engine carry their build in the file name.
+export const appName = (app: string | null | undefined, id: string | null | undefined) => (app ?? id ?? "?").replace(/\.exe$/i, "").replace(/-Win64-Shipping$/i, "")
 
 const agents: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" }
 export const agent = (key: string) => agents[key] ?? key
@@ -83,10 +79,10 @@ export function duration(ms: number) {
   return `${Math.floor(minutes / 60)} 小时${m ? ` ${m} 分` : ""}`
 }
 
-// For columns of durations, where they are compared: "3:11".
-export function span(ms: number) {
-  const minutes = Math.round(ms / 60_000)
-  return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`
+// Where durations are compared: "3.2" hours, from a hundred on without the decimal.
+export function hours(ms: number) {
+  const tenths = Math.round(ms / 360_000)
+  return tenths < 1000 ? (tenths / 10).toFixed(1) : Math.round(tenths / 10).toLocaleString("en")
 }
 
 // Local calendar dates as YYYY-MM-DD without time zone arithmetic.
@@ -102,8 +98,8 @@ export function dateRange(from: string, to: string) {
   return out
 }
 
-export const monthDay = (date: string) => `${Number(date.slice(5, 7))}/${Number(date.slice(8))}`
-export const weekday = (date: string) => (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7 // Monday = 0
+export const monthDay = (date: string) => `${Number(date.slice(5, 7))}.${date.slice(8)}`
+const weekday = (date: string) => (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7 // Monday = 0
 export const weekdayName = (date: string) => `周${"一二三四五六日"[weekday(date)]}`
 
 const localDate = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
