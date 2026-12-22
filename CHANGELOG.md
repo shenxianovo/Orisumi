@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 可视化页面可以在 Mac mini 上常驻运行。通过 Casdoor 登录后，Catnet 管理员和 QQ空间成员都能查看完整记录。
+
 ## [6.5.0] - 2026-12-21
 
 - 设备可以改名和合并：`orisumi rules edit --key rule/devices` 写明哪些主机算一台、叫什么，所有查询和可视化页面都按它显示。

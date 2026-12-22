@@ -1,0 +1,11 @@
+{
+  "overview": ["from", "to", "time-zone"],
+  "day": ["date", "time-zone"],
+  "events": ["from", "to", "time-zone", "source", "kind", "match"],
+  "said": ["from", "to", "time-zone", "replies", "around", "context"],
+  "show": ["ref"],
+  "raw/tables": [],
+  "raw/values": ["table", "device", "where", "from", "to", "time-zone"],
+  "raw/rows": ["table", "device", "where", "from", "to", "time-zone", "limit", "after"],
+  "raw/state": ["table", "device", "key", "from", "to", "time-zone"]
+}

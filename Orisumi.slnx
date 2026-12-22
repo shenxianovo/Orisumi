@@ -11,6 +11,7 @@
     <Build Project="false" />
   </Project>
   <Project Path="Host/Cli/Orisumi.Cli.csproj" />
+  <Project Path="Host/Viz/Orisumi.Viz.csproj" />
   <Project Path="Host/Platforms/Windows/App/Orisumi.App.Windows.csproj">
     <Build Project="false" />
   </Project>

@@ -38,6 +38,7 @@ internal static class DevPlatform
         FileCheck("MacOSCaptureStatus"),
         FileCheck("MacOSInstance"),
         FileCheck("MacOSObservation"),
+        FileCheck("VizService"),
         FileCheck("WindowsApp"),
         new("macOS app", [("swift", ["test", "--package-path", MacHostBuilder.AppPackage])]),
         new("Viz", [("npm", ["--prefix", DevCommand.VizDirectory, "run", "types:check"])]),

@@ -1,0 +1,28 @@
+---
+title: 可视化常驻服务
+description: 在 Mac mini 上运行，需要 Casdoor 登录。
+---
+
+[可视化页面](./viz.mdx)的常驻版由 `Host/Viz` 提供。Catnet 在 Mac mini 终止 HTTPS，保留原域名转给回环端口。登录页可选 Catnet 管理员和 QQ空间，两个组织看到同一份完整数据，包括对话和原始记录。匿名访问只能检查健康状态和发起登录。
+
+服务调用已安装的 `~/.local/bin/orisumi` 读取正式库。前端和服务一起发布，采集器和 CLI 按原来的流程更新。改动开发目录不会影响正在运行的页面。
+
+## 安装与更新
+
+1. 在 Catnet 配好源站、证书和共享的 Casdoor 应用。回调路径为 `/auth/callback`，健康检查用 `/healthz`。配置文件为 `~/.config/orisumi-viz/oidc.json`（0600），含 `publicUrl`、`issuer`、`clientId`、`clientSecret` 和数字 `port`。前两项都是 HTTPS 站点根地址。
+2. 从仓库根目录构建。首次安装或依赖变化时先执行 `orisumi-dev dev viz install`。
+
+```sh
+site="$HOME/Library/Application Support/Orisumi-Viz"
+agent="$HOME/Library/LaunchAgents/local.orisumi.viz.plist"
+dotnet publish Host/Viz -c Release -r osx-arm64 --self-contained -p:RuntimeFrameworkVersion=11.0.1 -o "$site"
+```
+
+3. 首次安装时加载登录项。以后更新只需重新发布，再运行 `launchctl kickstart -k "gui/$(id -u)/local.orisumi.viz"`。
+
+```sh
+sed "s|@SITE@|$site|g" Host/Viz/local.orisumi.viz.plist.in > "$agent"
+plutil -lint "$agent" && launchctl bootstrap "gui/$(id -u)" "$agent"
+```
+
+登录 macOS 后自动启动，日志在安装目录的 `viz.log`。验证时检查首页跳到 Casdoor、匿名访问 `/api/overview` 返回 401、登录后能进入三维场景和原始数据页。
