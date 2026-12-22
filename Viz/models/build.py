@@ -125,14 +125,25 @@ for y in (-4.7, 4.9):
         # Legs lean towards each other; the lower half is thicker.
         tower.beam((2.0 * s, y, 1.0), (1.05 * s, y, TOP), 0.62, 0.72, "yellow", 0.1)
         tower.beam((2.06 * s, y, 1.0), (1.72 * s, y, 5.0), 0.86, 0.96, "white", 0.14)
-        tower.beam((1.9 * s, y - 0.62 if y < 0 else y + 0.62, 1.5), (1.3 * s, y - 0.5 if y < 0 else y + 0.5, 9.2), 0.09, 0.09, "dark", 0)
+        # A pipe down its outer face, which steps out where the leg does.
+        out = -1 if y < 0 else 1
+        tower.beam((1.95 * s, y + 0.51 * out, 1.5), (1.66 * s, y + 0.51 * out, 5.06), 0.09, 0.09, "dark", 0)
+        tower.beam((1.66 * s, y + 0.4 * out, 5.0), (1.32 * s, y + 0.4 * out, 9.2), 0.09, 0.09, "dark", 0)
+        tower.box(1.66 * s, y + 0.45 * out, 4.99, 0.15, 0.2, 0.12, "dark", 0)
     tower.box(0, y, 5.0, 3.5, 0.6, 0.55, "dark", 0.1)
     tower.box(0, y, 8.7, 2.7, 0.5, 0.42, "yellow", 0.08)
     tower.rod((-1.55, y, 5.5), (1.2, y, 8.7), 0.1, "steel", 8)
     tower.rod((1.55, y, 5.5), (-1.2, y, 8.7), 0.1, "steel", 8)
-# Ladder on the far side.
-for z in range(14):
-    tower.rod((2.35 - z * 0.055, 4.62, 1.6 + z * 0.72), (2.35 - z * 0.055, 5.18, 1.6 + z * 0.72), 0.035, "dark", 6)
+# Between the front legs, what the arm hangs on.
+tower.box(0, -4.7, 7.22, 2.72, 0.56, 0.5, "yellow", 0.08)
+for x in (-0.62, 0.62):
+    tower.box(x, -5.05, 7.34, 0.44, 0.3, 0.36, "dark", 0.05)
+tower.box(0, -5.0, 8.38, 0.5, 0.3, 0.5, "dark", 0.05)
+# Rungs up the outside of a far leg.
+for k in range(14):
+    z = 1.6 + k * 0.72
+    x = 2.555 - (z - 1) * 0.085 if z < 5 else 2.375 - (z - 1) * 0.0833
+    tower.rod((x, 4.62, z), (x, 5.18, z), 0.035, "dark", 6)
 
 # The girder across the line: a box with recessed panels, a walkway and its machines.
 tower.box(0, 0.1, TOP - 0.1, 2.7, 11.2, 1.5, "yellow", 0.2)
@@ -148,14 +159,9 @@ tower.box(0.1, 3.4, TOP + 1.44, 1.7, 2.2, 1.35, "white", 0.18)
 tower.box(0.1, 3.4, TOP + 2.79, 1.1, 1.5, 0.18, "dark", 0.05)
 for k in range(5):
     tower.box(-0.77, 2.8 + k * 0.3, TOP + 1.75, 0.06, 0.16, 0.75, "dark", 0)
-tower.rod((-0.55, 0.9, TOP + 1.95), (0.75, 0.9, TOP + 1.95), 0.46, "steel", 20)
+tower.rod((-0.65, 0.9, TOP + 1.95), (0.85, 0.9, TOP + 1.95), 0.46, "steel", 20)
 tower.box(-0.75, 0.9, TOP + 1.42, 0.3, 1.2, 0.9, "dark", 0.06)
 tower.box(0.95, 0.9, TOP + 1.42, 0.3, 1.2, 0.9, "dark", 0.06)
-# The driver's cabin hangs in front.
-tower.box(-1.9, -3.5, TOP - 2.5, 1.5, 1.9, 2.1, "white", 0.2)
-tower.box(-1.95, -4.42, TOP - 1.95, 1.12, 0.14, 1.15, "glass", 0.03)
-tower.box(-2.63, -3.55, TOP - 1.95, 0.1, 1.3, 1.15, "glass", 0.03)
-tower.box(-1.9, -3.5, TOP - 0.45, 0.5, 0.9, 0.5, "dark", 0.05)
 # Mast.
 tower.box(0, -4.1, TOP + 1.4, 0.75, 0.75, 1.0, "dark", 0.1)
 tower.beam((0, -4.1, TOP + 2.2), (0, -4.1, TOP + 7.2), 0.36, 0.36, "yellow", 0.07)
@@ -203,9 +209,19 @@ for k in range(2):
         arm.rod((x, a, 0.12), (0, b, 1.15), 0.06, "yellow", 8)
         arm.rod((0, b, 1.15), (x, c, 0.12), 0.06, "yellow", 8)
     arm.rod((-0.62, c, 0.12), (0.62, c, 0.12), 0.06, "yellow", 8)
-arm.box(0, -PITCH / 2, -0.28, 0.5, 0.9, 0.32, "dark", 0.06)
+arm.box(0, -PITCH / 2, -0.28, 0.5, 0.9, 0.38, "dark", 0.06)
 arm.box(0, -PITCH / 2, -0.36, 0.26, 0.6, 0.1, "lamp", 0.02)
 arm.done()
+# From where the legs hold it to the first lane.
+ROOT = 1.0
+root = Part("root")
+for x in (-0.62, 0.62):
+    root.beam((x, 0, 0.12), (x, ROOT, 0.12), 0.2, 0.2, "yellow", 0.04)
+    root.rod((x, 0, 0.12), (0, ROOT, 1.15), 0.06, "yellow", 8)
+root.beam((0, 0, 1.15), (0, ROOT, 1.15), 0.22, 0.22, "yellow", 0.04)
+root.rod((-0.62, 0, 0.12), (0.62, 0, 0.12), 0.06, "yellow", 8)
+root.rod((-0.98, ROOT, 0.12), (0.98, ROOT, 0.12), 0.12, "steel", 12)
+root.done()
 tip = Part("tip")
 tip.box(0, -0.4, -0.05, 1.7, 0.9, 1.4, "dark", 0.14)
 tip.box(0, -0.9, 0.2, 1.1, 0.12, 0.8, "yellow", 0.03)
@@ -240,6 +256,69 @@ video.rod((0.12, 0, 0.84), (0.36, 0, 1.14), 0.045, "white", 8)
 video.box(-0.3, 0, 0, 0.16, 0.3, 0.12, "dark", 0.02)
 video.box(0.3, 0, 0, 0.16, 0.3, 0.12, "dark", 0.02)
 video.done()
+
+# The control room under the clock. It looks back along the day, towards -x; there is glass all around, so it can be seen
+# into from behind. The floor of the room is z = 0.
+RL, RW, RH = 5.0, 4.0, 3.5
+room = Part("room")
+room.box(0, 0, -0.2, RL, RW, 0.2, "white", 0.06)
+room.box(0, 0, 0, RL - 0.3, RW - 0.3, 0.02, "dark", 0)
+# Only the back has a roof; over the desk there is glass, so that one can look in from above.
+room.box(1.35, 0, RH, 2.6, RW + 0.24, 0.2, "white", 0.06)
+room.box(1.35, 0, RH - 0.05, 2.3, RW - 0.2, 0.06, "white", 0)
+for y in (-1, 1):
+    room.box(-1.24, y * (RW / 2 - 0.05), RH, 2.6, 0.14, 0.1, "white", 0.03)
+room.box(-RL / 2 + 0.03, 0, RH, 0.14, RW, 0.1, "white", 0.03)
+room.box(-RL / 2 + 0.05, 0, 0, 0.1, RW, 0.86, "white", 0.03)
+for s in (-1, 1):
+    room.box(0, s * (RW / 2 - 0.05), 0, RL, 0.1, 0.62, "white", 0.03)
+    room.box(0, s * (RW / 2 - 0.12), 0, RL - 0.3, 0.05, 0.62, "dark", 0)
+    room.box(s * (RL / 2 - 0.05), 0, RH - 0.12, 0.1, RW, 0.12, "dark", 0.02)
+    room.box(0, s * (RW / 2 - 0.05), RH - 0.12, RL, 0.1, 0.12, "dark", 0.02)
+    for x in (-RL / 2 + 0.05, RL / 2 - 0.05):
+        room.box(x, s * (RW / 2 - 0.05), 0, 0.1, 0.1, RH, "dark", 0.02)
+# The desk under the front window.
+room.box(-1.3, 0, 0.96, 2.15, RW - 0.36, 0.08, "white", 0.02)
+room.box(-1.95, 0, 0, 0.8, RW - 0.4, 0.96, "dark", 0.02)
+room.done()
+# What it stands on: two beams from the front legs, and struts below them.
+bracket = Part("bracket")
+for x in (-1.25, 1.25):
+    bracket.beam((x, -4.75, 8.42), (x, -10.0, 8.42), 0.26, 0.26, "yellow", 0.05)
+    bracket.beam((x * 1.18, -4.95, 6.1), (x, -8.4, 8.36), 0.18, 0.18, "yellow", 0.04)
+for y in (-6.2, -9.7):
+    bracket.box(0, y, 8.3, 3.4, 0.24, 0.24, "dark", 0.04)
+bracket.done()
+monitor = Part("monitor")
+monitor.box(0, 0.045, 0.06, 1.34, 0.07, 0.86, "dark", 0.02)
+monitor.box(0, 0.1, 0, 0.16, 0.06, 0.3, "steel", 0.01)
+monitor.box(0, 0.06, 0, 0.5, 0.3, 0.03, "steel", 0.01)
+monitor.done()
+phone = Part("phone")
+phone.box(0, 0, 0, 0.3, 0.62, 0.035, "dark", 0.015)
+phone.done()
+visor = Part("visor")
+visor.box(0, -0.02, 0.02, 0.72, 0.2, 0.36, "white", 0.09)
+visor.box(0, 0.12, 0.05, 0.56, 0.14, 0.3, "dark", 0.05)
+for s in (-1, 1):
+    ring = [(0.33, 0.06), (0.39, 0.3), (0.32, 0.56), (0.14, 0.72), (0.0, 0.75)]
+    for (x0, y0), (x1, y1) in zip(ring, ring[1:]):
+        visor.beam((s * x0, y0, 0.2), (s * x1, y1, 0.22), 0.05, 0.14, "steel", 0.015)
+visor.beam((0, 0.06, 0.36), (0, 0.38, 0.52), 0.12, 0.03, "steel", 0.01)
+visor.beam((0, 0.38, 0.52), (0, 0.74, 0.28), 0.12, 0.03, "steel", 0.01)
+visor.done()
+# A screen that stands on its edge.
+console = Part("console")
+console.box(0, 0.04, 0.03, 0.6, 0.06, 1.02, "dark", 0.02)
+console.box(0, 0.12, 0, 0.36, 0.26, 0.03, "steel", 0.01)
+console.done()
+
+# What the palm of a hand lies on; its two buttons are blocks of their own before it.
+mouse = Part("mouse")
+from mathutils import Matrix
+side = [(1.36, 0.0), (1.4, 0.7), (1.33, 1.4), (1.12, 2.0), (0.74, 2.42), (0.26, 2.6)]
+mouse.shape([*side, *[(-x, z) for x, z in reversed(side)]], 0.8, "white", 0.26, Matrix.Translation((0, 0, 0.4)) @ Matrix.Rotation(math.pi / 2, 4, "X"))
+mouse.done()
 
 fetch = Part("fetch")  # a download
 fetch.shape([(-0.16, 1.15), (0.16, 1.15), (0.16, 0.68), (0.46, 0.68), (0.0, 0.2), (-0.46, 0.68), (-0.16, 0.68)], 0.34, "steel", 0.03)

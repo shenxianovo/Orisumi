@@ -144,7 +144,10 @@ export async function readRange(from: string, to: string, signal?: AbortSignal, 
   const { uses, take: use, called, names } = collect(known)
   const sleeps: Night[] = []
   const rooms: Span[] = []
+  const [visits, met] = [[] as EventLine[], [] as EventLine[]]
   const take = (l: EventLine) => {
+    if (l.kind === "room") return void visits.push(l)
+    if (l.kind === "player") return void met.push(l)
     if (l.kind === "presence" || l.kind === "attention") return use(l)
     if (l.kind === "sleep") return void sleeps.push(nightOf(l))
     if (l.kind === "visit") {
@@ -155,15 +158,7 @@ export async function readRange(from: string, to: string, signal?: AbortSignal, 
       return add(sites.get(browser)!, host, 1)
     }
     const record = recordOf(l)
-    if (!record) return
-    if (l.kind !== "room") return void dayAt(record.at)?.records.push(record)
-    const end = record.end ?? record.at
-    rooms.push([record.at, end])
-    // One that goes on past six is in both days, each with its part.
-    for (const d of days) {
-      const [a, b] = [Math.max(record.at, d.start), Math.min(end, d.end)]
-      if (a < b || dayAt(record.at) === d) d.records.push(recordOf({ ...l, at: new Date(a).toISOString(), end: new Date(b).toISOString() })!)
-    }
+    if (record) dayAt(record.at)?.records.push(record)
   }
   const [said] = await Promise.all([
     readSaid(from, to, signal),
@@ -176,6 +171,20 @@ export async function readRange(from: string, to: string, signal?: AbortSignal, 
     each(eventsUrl(from, to, recordKinds), take, signal),
   ])
   for (const r of said) dayAt(r.at)?.records.push(r)
+  for (const l of visits) {
+    const [from, to] = [Date.parse(l.at), Date.parse(l.end ?? l.at)]
+    rooms.push([from, to])
+    // One that goes on past six is in both days, each with its part and who was there then.
+    for (const d of days) {
+      const [a, b] = [Math.max(from, d.start), Math.min(to, d.end)]
+      if (a >= b && dayAt(from) !== d) continue
+      const there = met.filter((p) => p.device === l.device && p.data?.instance === l.data?.instance && Date.parse(p.at) < b && Date.parse(p.end ?? p.at) > a)
+      const guests = there.map((p) => ({ name: p.data?.player_name ?? "", a: Date.parse(p.at), b: Date.parse(p.end ?? p.at) })).filter((g) => g.name)
+      // How many there were is told of the whole visit only.
+      const data = a > from || b < to ? { ...l.data, players: undefined } : l.data
+      d.records.push(recordOf({ ...l, data, at: new Date(a).toISOString(), end: new Date(b).toISOString(), guests })!)
+    }
+  }
 
   // Cuts [a, b) at the bins.
   const cut = (a: number, b: number, put: (day: Day, bin: number, ms: number, from: number) => void) => {

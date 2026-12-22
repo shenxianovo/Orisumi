@@ -108,7 +108,8 @@ export class DayParts {
       this.start = Math.floor(Math.min(0, nights[0]?.a ?? 0) / 12) * 12
       const [slabs, crates, tokens] = [new Pile(), new Pile(), [] as Token[]]
       if (day.states.some(Boolean)) {
-        this.grass(day, nights, tokens)
+        this.grass(day, nights, tokens, detail)
+        detail.steps.forEach((n, m) => { if (n > 4) slabs.put({ x: (m + 0.5) / 5, y: 0.3, z: 0, w: 0.16, h: 0.42, d: 0.4 + Math.min(1, n / 120) * 2.9, when: m / 5 }, tone.crate) })
         this.bed(slabs, nights, now)
       }
       this.keys(detail, cells)
@@ -177,7 +178,8 @@ export class DayParts {
   }
 
   // The longer nobody was at a computer, the higher it grows; after an hour there are flowers.
-  private grass(day: Day, nights: Night[], tokens: Token[]) {
+  private grass(day: Day, nights: Night[], tokens: Token[], detail: Detail) {
+    const walked = (x: number, z: number) => [-1, 0, 1].some((k) => { const n = detail.steps[Math.floor(x * 5) + k] ?? 0; return n > 4 && (n > 30 || Math.abs(z) < 0.7) })
     for (const r of runs(day.states.map((s, i) => s === "" && !nights.some((n) => i + 1 > n.a && i < n.b)))) {
       if (!r.value) continue
       this.rests.push({ a: r.a, b: r.b, asleep: false })
@@ -185,6 +187,7 @@ export class DayParts {
       for (let i = r.a; i < r.b; i++) for (let k = 0; k < 6; k++) {
         const n = i * 6 + k
         const edge = Math.min(1, (Math.min(i - r.a, r.b - 1 - i) + 1) / 4)
+        if (walked(i + dice(n), ((k + dice(n + 0.5)) / 6 - 0.5) * 3.3)) continue
         tokens.push({
           model: r.b - r.a >= 12 && dice(n + 0.3) < 0.16 ? "tall" : "grass", x: i + dice(n), y: 0.55, z: ((k + dice(n + 0.5)) / 6 - 0.5) * 3.3, when: i,
           size: (0.6 + long * 0.75) * (0.55 + edge * 0.45) * (0.8 + dice(n + 0.7) * 0.4), turn: dice(n + 0.9) * 6.3,
@@ -197,7 +200,8 @@ export class DayParts {
   private keys(detail: Detail, cells: Cell[]) {
     const roof = new Map(cells.map((c) => [c.bin, c])) // the upper deck comes later, so it wins
     const fins: Place[] = []
-    detail.keys.forEach((n, m) => {
+    detail.keys.forEach((k, m) => {
+      const n = k + detail.clicks[m]
       const c = roof.get(Math.floor(m / 5))
       if (n && c) fins.push({ x: (m + 0.5) / 5, y: topOf(c) - 0.03, z: 0, w: 0.1, h: 0.14 + Math.sqrt(n) * 0.15, d: 3.6, when: m / 5 + 2 })
     })

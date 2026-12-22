@@ -31,15 +31,36 @@ export class Rig {
   sway = { x: 0, y: 0 }
   private eased = { x: 0, y: 0 }
   stiffness = 26
+  base = 0 // of what carries it along x; everything else is told relative to that
   target = new Vector3()
 
   jump(shot: Shot) { this.goal = { ...shot }; this.state = stateOf(shot); this.via = undefined; this.banked = 0; for (const k of keys) this.speed[k] = 0 }
 
   // On its way it can head for somewhere else first.
   go(shot: Shot, stiffness: number, via?: Shot, seconds = 0) {
+    // The same picture, told by the point it shows at the height that is looked at next. Between a floor far below and a
+    // desk close by it would otherwise sink before it comes near.
+    if (Math.abs(shot.y - this.state.y) > 0.01) {
+      const s = shotOf(this.state), [turn, tilt] = this.bearing(s)
+      const far = s.far + (s.y - shot.y) / Math.sin(tilt)
+      if (far > 0.5) {
+        const d = (s.far - far) * Math.cos(tilt)
+        this.state = stateOf({ ...s, x: s.x + Math.sin(turn) * d, y: shot.y, z: s.z + Math.cos(turn) * d, far })
+        this.speed.y = this.speed.size = 0
+      }
+    }
     this.goal = shot
     this.stiffness = stiffness
     this.via = via && { state: stateOf(via), left: seconds }
+  }
+
+  // Onto something that moves, or off it again, without a jump.
+  ride(x: number) {
+    const d = this.base - x
+    this.state.x += d
+    if (this.via) this.via.state.x += d
+    this.goal = { ...this.goal, x: this.goal.x + d }
+    this.base = x
   }
 
   step(dt: number) {
@@ -66,17 +87,20 @@ export class Rig {
     return moving > 1e-4 || Math.abs(this.banked) > 0.01 || Math.abs(this.sway.x - this.eased.x) + Math.abs(this.sway.y - this.eased.y) > 2e-3
   }
 
+  // Which way it looks, with what the pointer adds.
+  private bearing(s: Shot) { return [s.turn + this.eased.x * 1.5, Math.min(89.9, Math.max(2, s.tilt + this.eased.y * 0.9))].map(MathUtils.degToRad) }
+
   place() {
-    const s = (this.now = shotOf(this.state))
-    const [turn, tilt] = [MathUtils.degToRad(s.turn + this.eased.x * 1.5), MathUtils.degToRad(Math.min(89.9, Math.max(2, s.tilt + this.eased.y * 0.9)))]
-    this.target.set(s.x, s.y, s.z)
-    this.camera.position.set(s.x + Math.sin(turn) * Math.cos(tilt) * s.far, s.y + Math.sin(tilt) * s.far, s.z + Math.cos(turn) * Math.cos(tilt) * s.far)
+    const s = (this.now = shotOf(this.state)), [turn, tilt] = this.bearing(s)
+    const x = s.x + this.base
+    this.target.set(x, s.y, s.z)
+    this.camera.position.set(x + Math.sin(turn) * Math.cos(tilt) * s.far, s.y + Math.sin(tilt) * s.far, s.z + Math.cos(turn) * Math.cos(tilt) * s.far)
     this.camera.up.set(0, 1, 0)
     this.camera.lookAt(this.target)
     this.camera.rotateZ(MathUtils.degToRad(s.lean + this.banked))
     // Deep enough for what stands behind the middle of the picture, however far away it is seen from. The nearer it began,
     // the less it could tell a thin thing from what it lies on.
-    Object.assign(this.camera, { fov: s.lens, near: Math.max(1, s.far * 0.03), far: Math.max(4000, s.far * 1.5 + 1000) })
+    Object.assign(this.camera, { fov: s.lens, near: Math.max(s.far < 30 ? 0.3 : 1, s.far * 0.03), far: Math.max(4000, s.far * 1.5 + 1000) })
     this.camera.updateProjectionMatrix()
     this.camera.updateMatrixWorld()
   }

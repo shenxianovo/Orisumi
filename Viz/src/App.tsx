@@ -6,13 +6,14 @@ import { turn, useDays, useDetail, useInventory, useYear } from "./days"
 import { Callout } from "./hud/callout"
 import { useFrame } from "./hud/frame"
 import { IconButton } from "./hud/icons"
-import { HitPanel, Panel, rowsOf, Side } from "./hud/panel"
+import { HitPanel, Panel, Pressed, rowsOf, Side } from "./hud/panel"
 import { Records, type Row } from "./hud/records"
 import { Caption, Strip } from "./hud/strip"
 import { Apps, DayFigures, Doings, RangeFigures, Title, Today } from "./hud/summary"
 import { appsOf } from "./range"
 import { isProject, matches } from "./records"
 import { isBlank } from "./world/model"
+import { button } from "./world/keys"
 import { isNight } from "./world/mood"
 import { you } from "./world/paint"
 import { World, type Hit, type View } from "./world/world"
@@ -29,18 +30,18 @@ export const placeAt = (ms: number): Place => placeOf({ view: "day", day: dayOf(
 
 let hour: number | undefined // of the light, once it has been chosen by hand
 
-type Open = { kind: "hit"; hit: Hit } | { kind: "said" } | { kind: "liked" } | { kind: "group"; key: string } // a project, or a site
+type Open = { kind: "hit"; hit: Hit } | { kind: "said" } | { kind: "liked" } | { kind: "pressed"; click: boolean; key?: number } | { kind: "group"; key: string } // a project, or a site
 
 // Another lane, or another block, opens anew; another record of the same lane does not.
 const keyOf = (hit: Hit) => (hit.kind === "record" || hit.kind === "lane" ? hit.lane.key : hit.kind === "cell" ? `${hit.cell.deck} ${hit.cell.bin - hit.cell.run}` : hit.kind)
 
 // The widths of styles.css, and one too tight for the numbers, a whole map and a list side by side.
-const within = (width: number) => {
-  const list = matchMedia(`(max-width: ${width}px)`)
+const within = (px: number, side = "width") => {
+  const list = matchMedia(`(max-${side}: ${px}px)`)
   const watch = (f: () => void) => { list.addEventListener("change", f); return () => list.removeEventListener("change", f) }
   return () => useSyncExternalStore(watch, () => list.matches)
 }
-const [useNarrow, useSmall, useTight] = [within(1100), within(820), within(1500)]
+const [useNarrow, useSmall, useTight, useLow] = [within(1100), within(820), within(1500), within(500, "height")]
 
 function useWorld() {
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -82,7 +83,13 @@ export function App() {
   const [query, setQuery] = useState("")
   const [dark, setDark] = useState(() => isNight(new Date().getHours()))
   const [moved, setMoved] = useState(false)
-  useFrame(world, (w) => { if (w.astray !== moved) setMoved(w.astray) })
+  const [indoors, setIndoors] = useState(false)
+  const [passing, setPassing] = useState(false) // one time of the day is seen, and not all of it
+  useFrame(world, (w) => {
+    setMoved(w.astray)
+    setIndoors(w.indoors)
+    setPassing(w.at !== undefined)
+  })
 
   const q = useDeferredValue(query.trim().toLowerCase())
   const rows = useMemo(() => {
@@ -94,9 +101,8 @@ export function App() {
   // ---- the world follows the page ----
 
   const covered = !!open || !!rows // by what is open on the right
-  const [narrow, tight] = [useNarrow(), useTight()]
-  const away = (narrow || tight && view !== "day") && covered || !rows && open?.kind === "hit" // the numbers, for lack of room or because this is about one thing only
-  const small = useSmall()
+  const [narrow, tight, small, low] = [useNarrow(), useTight(), useSmall(), useLow()]
+  const away = indoors || (small || low) && passing || (narrow || tight && view !== "day") && covered || !rows && open?.kind === "hit" // the numbers, for lack of room or because this is about one thing only
   const numbers = useRef<HTMLElement>(null)
   const [head, setHead] = useState(0) // where the numbers end, once they stand above the picture
   const [size, setSize] = useState({ w: 400, h: 400 }) // of what is open
@@ -112,7 +118,7 @@ export function App() {
       left: 16, right: 16, top: head + 10, bottom: covered ? size.h : view === "day" ? 110 : 24,
       rooms: [
         { at: [0, 0, w, 26], soft: 36 },
-        { at: [0, 0, covered ? 230 : w, head - 20], soft: 50 },
+        { at: [0, 0, w, head - 20], soft: 50 },
         { at: [0, covered ? h - size.h + 24 : view === "day" ? h - 20 : h + 110, w, h + 120], soft: covered ? 60 : 110 },
       ],
     }
@@ -122,9 +128,9 @@ export function App() {
     return {
       left: away ? 40 : left, top, bottom, right: covered ? panel + (flat ? 40 : 58) : 30,
       rooms: [
-        { at: [away ? -open : 0, 0, away ? 210 - open : 210, h], soft: open - 210 },
+        { at: [away ? -open : 0, 0, away ? 250 - open : 250, h], soft: open - 250 },
         { at: [0, 0, 320, 84], soft: 70 },
-        { at: [w - 470, 0, w, 30], soft: 90 },
+        { at: [w - 470, 0, w, 50], soft: 90 },
         { at: [covered ? w - panel + (flat ? 0 : 22) : w + 180, 0, w + 600, 96 + size.h], soft: flat ? 40 : 180 },
         { at: [0, view === "day" ? h - 20 : h + 130, w, h + 150], soft: 130 },
       ],
@@ -135,7 +141,7 @@ export function App() {
   // What is open is opened anew when the day has been read again: it may have grown, or gone.
   useEffect(() => { if (open?.kind === "hit") setOpen(world?.selected && { kind: "hit", hit: world.selected }) }, [detail.data])
   // Another day or view starts with nothing opened.
-  useEffect(() => { if (open?.kind === "hit" || open?.kind === "liked") setOpen(undefined) }, [view, date])
+  useEffect(() => { if (open?.kind === "hit" || open?.kind === "liked" || open?.kind === "pressed") setOpen(undefined) }, [view, date])
   useEffect(() => {
     document.documentElement.toggleAttribute("data-dark", dark)
     return () => document.documentElement.removeAttribute("data-dark")
@@ -144,13 +150,22 @@ export function App() {
   // ---- the page follows the world ----
 
   const close = () => { setOpen(undefined); setSearching(false); setQuery(""); world?.select(undefined); world?.reset() }
-  const whole = () => { if (world?.at !== undefined) world.whole(); else if (open?.kind === "hit") close(); else world?.reset() }
+  const whole = () => { if (world?.seated || world?.at !== undefined) { world.sit(false); world.whole() } else if (open?.kind === "hit") close(); else world?.reset() }
   const pick = (hit: Hit | undefined) => {
     if (!hit || hit.kind === "bin" || hit.kind === "rest") { if (open && !rows) close() }
     else if (hit.kind === "day" && hit.record) choose({ day: scope.find((d) => d.date === hit.date)!, record: hit.record })
     else if (hit.kind === "day") go({ view: view === "year" ? "month" : "day", day: hit.date })
     else if (hit.kind === "pile") { setApp(hit.pile.app); go({ view: "month" }) }
+    else if (hit.kind === "room") world?.sit(true)
+    else if (hit.kind === "key") openPressed(hit.key >= button, hit.key === pinned ? undefined : hit.key)
     else { setOpen({ kind: "hit", hit }); world?.look(hit); world?.select(hit) }
+  }
+  const pinned = open?.kind === "pressed" ? open.key : undefined
+  useEffect(() => { world?.pin(pinned) }, [world, pinned])
+  const openPressed = (click: boolean, key?: number) => {
+    setSearching(false); setQuery("")
+    setOpen({ kind: "pressed", click, key })
+    if (open?.kind !== "pressed") { world?.select(undefined); world?.look({ kind: "key", key: 0 }) }
   }
   const choose = ({ day: d, record }: Row) => {
     if (view !== "day" || d.date !== date) go({ view: "day", day: d.date })
@@ -171,10 +186,11 @@ export function App() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
-      if (e.key === "Escape") { if (world?.at !== undefined) world.whole(); else { close(); setApp(undefined) } return }
+      if (e.key === "Escape") { if (covered || searching) close(); else if (world?.seated) world.sit(false); else if (world?.at !== undefined) world.whole(); else { close(); setApp(undefined) } return }
       if (e.target instanceof HTMLInputElement) return
       if (e.key === "ArrowLeft") move(-1)?.()
       else if (e.key === "ArrowRight") move(1)?.()
+      else if (e.key.toLowerCase() === "c") world?.sit()
       else if (e.key === "/") { e.preventDefault(); setSearching(true) }
       else if (e.key === " " && view === "day" && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); if (world?.playing) world.pause(); else world?.play() }
       else if (views[Number(e.key) - 1]) go({ view: views[Number(e.key) - 1][0] })
@@ -195,7 +211,7 @@ export function App() {
   return (
     <div className="fixed inset-0 overflow-hidden select-none">
       <canvas ref={canvas} className="absolute inset-0 size-full touch-none outline-none" aria-label="这些天的记录" />
-      {world && <Callout world={world} hit={over} detail={detail.data} days={scope} devices={devices} />}
+      {world && <Callout world={world} hit={over} detail={detail.data} days={scope} devices={devices} chosen={app} pinned={pinned} />}
 
       <section ref={numbers} className={`pointer-events-none absolute top-0 left-0 w-96 space-y-6 overflow-y-auto pt-8 pb-4 pl-8 [scrollbar-width:none] *:pointer-events-auto *:w-fit *:min-w-64 small:top-11 small:bottom-auto small:max-h-[46%] small:w-full small:space-y-3 small:px-4 small:pt-3 small:pb-4 small:*:w-auto small:[mask-image:linear-gradient(#000_calc(100%-1rem),transparent)] ${view === "day" ? "bottom-24" : "bottom-0"}`}>
         {view === "day" ? (
@@ -206,7 +222,7 @@ export function App() {
           </Title>
         )}
         <div key={view} inert={away} className="numbers space-y-6 small:space-y-3">
-          {view === "day" ? day && <DayFigures day={day} detail={detail.data} onSaid={() => setOpen({ kind: "said" })} onLiked={() => setOpen({ kind: "liked" })} />
+          {view === "day" ? day && <DayFigures day={day} detail={detail.data} onSaid={() => setOpen({ kind: "said" })} onPressed={openPressed} onLiked={() => setOpen({ kind: "liked" })} />
             : !scope.every((d) => isBlank(d)) ? <RangeFigures days={scope} onSaid={() => setOpen({ kind: "said" })} />
             : !loading && !year.loading && <p className="text-muted">没有记录</p>}
           {view === "day" ? day && <Apps apps={appsOf([day])} days={[day]} colors={colors} chosen={app} onChoose={chooseApp} />
@@ -216,7 +232,7 @@ export function App() {
       </section>
 
       <nav className="absolute top-7 right-5.5 flex items-center gap-1 text-sm small:top-2 small:right-auto small:left-2 small:gap-0.5">
-        {moved && <IconButton icon="whole" label="看全部" className="p-2 small:fixed small:top-16 small:right-2" onClick={whole} />}
+        {moved && <button type="button" onClick={whole} className="mark mr-1 px-2.5 py-1.5 font-semibold small:fixed small:top-15 small:right-2 small:mr-0 small:px-2">看全部</button>}
         {searching ? (
           <input autoFocus type="search" value={query} placeholder="搜索" aria-label="搜索" onChange={(e) => setQuery(e.target.value)} onBlur={() => { if (!query) setSearching(false) }}
             className="mr-2 w-60 border-b-2 border-ink bg-transparent px-1 py-1 outline-none placeholder:text-muted narrow:w-36 [&::-webkit-search-cancel-button]:hidden" />
@@ -236,9 +252,11 @@ export function App() {
         <Panel key="said" title="说的话" color={you} big={said.length} unit="句" dated={view !== "day"} onClose={close}><Records key={`${view} ${date}`} rows={said} named dated={view !== "day"} onChoose={choose} /></Panel>
       ) : !day ? null : open?.kind === "liked" ? (
         <Panel key="liked" title="赞过" big={liked.length} unit="条" onClose={close}><Records rows={liked} onChoose={() => {}} /></Panel>
+      ) : open?.kind === "pressed" ? (
+        detail.data && <Pressed key={String(open.click)} click={open.click} pinned={pinned} detail={detail.data} colors={colors} chosen={app} onTurn={openPressed} onChoose={chooseApp} onClose={close} />
       ) : open?.kind === "hit" && <HitPanel key={keyOf(open.hit)} hit={open.hit} world={world} day={day} detail={detail.data} colors={colors} onChoose={choose} onClose={close} />}</Side>}
 
-      {world && view === "day" && !(small && covered) && (!day || !isBlank(day, detail.data)) && <><Caption world={world} detail={detail.data} /><Strip world={world} day={day} detail={detail.data} colors={colors} /></>}
+      {world && view === "day" && !(small && covered) && (!day || !isBlank(day, detail.data)) && <><Caption world={world} detail={detail.data} high={indoors} /><Strip world={world} day={day} detail={detail.data} colors={colors} /></>}
 
       {wrong ? <p className="absolute bottom-28 left-8 max-w-md bg-red-600 px-3 py-2 text-[13px] text-white">{error ? "三维画面打不开" : "读取失败"}：{wrong.message}</p>
         : (loading || year.loading || detail.isFetching && !detail.data) && <p className="absolute top-3 left-8 text-xs text-muted small:top-12 small:right-4 small:left-auto">读取中…</p>}

@@ -9,9 +9,11 @@ export type EventLine = {
   at: string
   end?: string
   device: string
+  device_name?: string
   source: string
   kind: string
   summary: string
+  guests?: Guest[]
   data?: {
     state?: string
     estimated?: boolean
@@ -24,7 +26,9 @@ export type EventLine = {
     browser?: string
     world_name?: string | null
     players?: number
-    value?: { bpm?: number }
+    player_name?: string
+    instance?: string
+    value?: { bpm?: number; steps?: number }
     stages?: { at: string; end: string; stage: string }[]
     type?: string
     text?: string | null
@@ -58,15 +62,21 @@ export type Rec = {
   talk?: string // one conversation
   title?: string | null
   url?: string | null
+  guests?: Guest[]
+  phone?: boolean // it was watched on
 }
 
 // The sources that get a row of their own, in the page's order.
 export const things: Record<string, string> = { x: "X", bilibili: "B站", vrchat: "VRChat", download: "下载", bookmark: "书签", liked: "赞过" }
 
-export const recordKinds = ["room", "download", "bookmark_added", "post", "received", "like", "bookmark", "watch", "coin", "favorite", "comment"]
+export const recordKinds = ["room", "player", "download", "bookmark_added", "post", "received", "like", "bookmark", "watch", "coin", "favorite", "comment"]
 
 const name = (who: Who | string | undefined) => (typeof who === "string" ? who : who?.name ?? (who?.handle ? `@${who.handle}` : "")) ?? ""
 const words = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join("　")
+
+// Who else was in a room, and when. Some come and go.
+type Guest = { name: string; a: number; b: number }
+export const together = (guests: Guest[]) => (guests.length ? `和 ${[...new Set(guests.map((g) => g.name))].join("、")}` : "")
 
 export function recordOf(l: EventLine): Rec | undefined {
   const d = l.data ?? {}
@@ -76,7 +86,10 @@ export function recordOf(l: EventLine): Rec | undefined {
   const post = typeof d.post === "string" ? d.post : d.post?.text
   const body = d.text || l.summary
   switch (l.kind) {
-    case "room": return put("vrchat", words(duration(Date.parse(l.end ?? l.at) - Date.parse(l.at)), !!d.players && `同场 ${d.players} 人`), d.world_name ?? l.summary)
+    case "room": {
+      const others = together(l.guests ?? []) || (d.players ? `同场 ${d.players} 人` : "")
+      return { ...put("vrchat", words(duration(Date.parse(l.end ?? l.at) - Date.parse(l.at)), others), d.world_name ?? l.summary), guests: l.guests }
+    }
     case "download": return put("download", "")
     case "bookmark_added": return put("bookmark", "")
     case "post": return put("x", { reply: "回复", quote: "引用", repost: "转帖" }[d.type ?? ""]?.concat(" ", name(d.to)) ?? "", body, d.type === "repost" ? null : d.to?.text)
@@ -84,7 +97,8 @@ export function recordOf(l: EventLine): Rec | undefined {
     case "received": return site && put(site, `${{ reply: "收到回复", quote: "被引用" }[d.type ?? ""] ?? "被提到"} ${name(d.from)}`, body, post)
     case "watch": {
       const seen = d.finished ? "看完" : d.duration_ms && d.progress_ms ? `看到 ${Math.round((d.progress_ms / d.duration_ms) * 100)}%` : ""
-      return put("bilibili", words(name(d.author), d.business === "article" ? "专栏" : seen, d.client === "phone" && "手机"), d.title ?? l.summary)
+      const phone = d.client === "phone"
+      return { ...put("bilibili", words(name(d.author), d.business === "article" ? "专栏" : seen, phone && "手机"), d.title ?? l.summary), phone }
     }
     case "coin": return put("bilibili", words(`投币${d.coins ? ` ${d.coins}` : ""}`, name(d.author)), d.title ?? l.summary)
     case "favorite": return put("bilibili", words(`收藏${d.folder ? `到 ${d.folder}` : ""}`, name(d.author)), d.title ?? l.summary)

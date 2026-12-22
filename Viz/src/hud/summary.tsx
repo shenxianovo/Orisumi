@@ -8,7 +8,7 @@ import { day as tone, dotted, you, type Colors } from "../world/paint"
 import { IconButton } from "./icons"
 
 // Beside the picture they run down, above it they run across.
-const figures = "grid grid-cols-[auto_auto] justify-start gap-x-8 gap-y-4 small:flex small:flex-wrap small:gap-x-5 small:gap-y-2"
+const figures = "grid grid-cols-[auto_auto] justify-start gap-x-8 gap-y-4 small:grid-cols-[repeat(auto-fill,minmax(6.75rem,1fr))] small:gap-x-3 small:gap-y-2"
 const list = "max-w-64 space-y-px text-[13px] small:max-w-none small:columns-[12rem] small:gap-x-6"
 
 // Hours with one decimal, or minutes when it is less than one: the part that counts is the large one.
@@ -28,7 +28,7 @@ export const Count = ({ n, unit }: { n: number | string; unit?: string }) => <><
 function Figure({ label, color, children, note, wide = "", onClick }: { label: string; color?: string; children: ReactNode; note?: string; wide?: string; onClick?: () => void }) {
   const inside = (
     <>
-      <span className="flex items-center gap-1.5 text-xs text-muted">{color && <i className="size-2.5" style={{ background: color }} />}{label}</span>
+      <span className="flex items-center gap-1.5 text-xs text-muted">{color && <i className="size-2.5" style={{ background: color }} />}{label}{onClick && <span aria-hidden>›</span>}</span>
       <span className="block whitespace-nowrap">{children}</span>
       {note && <span className="block text-[11px] text-muted">{note}</span>}
     </>
@@ -48,11 +48,12 @@ const saidIn = (days: Day[]) => days.reduce((n, d) => n + d.records.filter((r) =
 // Without idle detection the hours are worked out from keys and clicks.
 const guessed = (days: Day[]) => days.reduce((n, d) => n + d.estimatedMs, 0) > days.reduce((n, d) => n + d.activeMs, 0) / 2
 
-export function DayFigures({ day, detail, onSaid, onLiked }: { day: Day; detail: Detail | undefined; onSaid: () => void; onLiked: () => void }) {
+export function DayFigures({ day, detail, onSaid, onPressed, onLiked }: { day: Day; detail: Detail | undefined; onSaid: () => void; onPressed: (click: boolean) => void; onLiked: () => void }) {
   const said = saidIn([day])
   const liked = day.records.filter((r) => r.key === "liked").length
   if (isBlank(day, detail)) return detail ? <p className="text-muted">没有记录</p> : null
   const beats = detail?.heart.slice(before).flatMap((h) => h ?? []) ?? []
+  const [typed, clicked, walked] = [detail?.keys, detail?.clicks, detail?.steps].map((l) => l?.reduce((n, v) => n + v, 0) ?? 0)
   const [slow, fast] = [Math.min(...beats), Math.max(...beats)].map(Math.round)
   return (
     <div className={figures}>
@@ -60,6 +61,9 @@ export function DayFigures({ day, detail, onSaid, onLiked }: { day: Day; detail:
       {day.asleepMs > 0 && <Figure label="睡眠" color={tone.rem}><Amount ms={day.asleepMs} /></Figure>}
       {said > 0 && <Figure label="说的话" color={you} onClick={onSaid}><Count n={said} unit="句" /></Figure>}
       {beats.length > 0 && <Figure label="心率" color={tone.heart}><Count n={slow === fast ? slow : `${slow}–${fast}`} /></Figure>}
+      {typed > 0 && <Figure label="键盘" onClick={() => onPressed(false)}><Count n={typed} unit="次" /></Figure>}
+      {clicked > 0 && <Figure label="鼠标" onClick={() => onPressed(true)}><Count n={clicked} unit="次" /></Figure>}
+      {walked > 0 && <Figure label="走路"><Count n={walked} unit="步" /></Figure>}
       {liked > 0 && <Figure label="赞过" onClick={onLiked}><Count n={liked} unit="条" /></Figure>}
     </div>
   )
@@ -85,7 +89,7 @@ export function RangeFigures({ days, onSaid }: { days: Day[]; onSaid: () => void
 function Sites({ days, app }: { days: Day[]; app: string }) {
   const sums = new Map<string, number>()
   for (const [browser, sites] of days.flatMap((d) => [...d.sites])) if (app.toLowerCase().includes(browser)) for (const [host, n] of sites) add(sums, host, n)
-  return (
+  return sums.size > 0 && (
     <ul className="pb-1.5 pl-[18px]">
       {[...sums].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([host, n]) => (
         <li key={host} className="flex items-baseline gap-2">

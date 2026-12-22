@@ -102,6 +102,9 @@ export class Labels {
     return spot
   }
 
+  // One of them goes up or down with what it is painted on.
+  raise(i: number, y: number) { this.mesh.instanceMatrix.array[i * 16 + 13] = y + 0.02; this.mesh.instanceMatrix.needsUpdate = true }
+
   set(list: Label[], anew = false): void {
     if (anew) { this.pen.clearRect(0, 0, this.W, this.H); this.known.clear(); this.widths.clear(); this.at = { x: 0, y: 0 } }
     const o = new Object3D()

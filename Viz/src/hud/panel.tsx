@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { clock, duration } from "../data"
 import type { Day } from "../range"
 import { isProject, type Rec } from "../records"
-import { nameOf, type Detail } from "../world/model"
+import { keys } from "../world/keys"
+import { nameOf, pressesIn, unnamed, type Detail } from "../world/model"
 import { you, day as tone, type Colors } from "../world/paint"
 import type { Hit, World } from "../world/world"
 import { useFrame } from "./frame"
@@ -74,7 +75,7 @@ export function Side({ world, tied, onSize, children }: { world: World; tied: bo
   )
 }
 
-export function Panel({ title, color, big, unit, note, dated, children, onClose }: { title: ReactNode; color?: string; big: number | string; unit?: string; note?: ReactNode; dated?: boolean; children: ReactNode; onClose: () => void }) {
+export function Panel({ title, color, big, unit, note, below, dated, children, onClose }: { title: ReactNode; color?: string; big: number | string; unit?: string; note?: ReactNode; below?: ReactNode; dated?: boolean; children: ReactNode; onClose: () => void }) {
   return (
     <section className={`flex min-h-0 flex-col small:w-auto ${dated ? "w-110" : "w-95"}`}>
       <header {...reveal(0, "relative pr-10 pb-4")}>
@@ -83,6 +84,7 @@ export function Panel({ title, color, big, unit, note, dated, children, onClose 
           <span className="min-w-0 truncate">{title}</span>
         </h2>
         <p className="mt-1 whitespace-nowrap"><Count n={big} unit={unit} />{note && <span className="ml-3 text-xs text-muted">{note}</span>}</p>
+        {below && <p className="mt-1.5 text-xs text-muted">{below}</p>}
         <IconButton icon="close" label="关闭" className="absolute -top-1 -right-2 p-2" onClick={onClose} />
       </header>
       <div className="list -mr-3 min-h-0 overflow-y-auto">{children}</div>
@@ -106,15 +108,18 @@ export function HitPanel({ hit, world, day, detail, colors, onChoose, onClose }:
   const { cell } = hit
   const [a, b] = [cell.bin - cell.run, cell.bin - cell.run + cell.length].map((n) => world.timeAt(n))
   const titles = new Map<string, number>()
-  for (const w of detail?.windows ?? []) {
-    const ms = Math.min(b, w.b) - Math.max(a, w.a)
-    if (ms > 0 && w.app.toLowerCase() === cell.app.toLowerCase()) titles.set(w.title, (titles.get(w.title) ?? 0) + ms)
+  for (const w of detail?.fronts ?? []) {
+    const ms = Math.min(b, w.b) - Math.max(a, w.a), title = w.title || nameOf(cell)
+    if (ms > 0 && w.app.toLowerCase() === cell.app.toLowerCase()) titles.set(title, (titles.get(title) ?? 0) + ms)
   }
   const all = [...titles].filter(([, ms]) => ms >= 5000).sort((x, y) => y[1] - x[1])
-  const rows = all.length === 1 && all[0][0].toLowerCase() === nameOf(cell).toLowerCase() ? [] : all // a single window by the name of its app
+  const rows = all.length === 1 && all[0][0] === nameOf(cell) ? [] : all // a single window that has nothing to say
   const said = day.records.filter((r) => isProject(r.key) && r.at >= a && r.at < b)
+  const pressed = detail?.presses.filter((p) => p.ms >= a && p.ms < b && p.app.toLowerCase() === (cell.app || unnamed).toLowerCase()) ?? []
+  const [clicks, typed] = [true, false].map((click) => pressed.filter((p) => p.click === click).length)
   return (
-    <Panel title={nameOf(cell)} color={colors.get(cell.app.toLowerCase()) ?? tone.other} big={`${clock(a)}–${clock(b)}`} note={duration(b - a)} onClose={onClose}>
+    <Panel title={nameOf(cell)} color={colors.get(cell.app.toLowerCase()) ?? tone.other} big={`${clock(a)}–${clock(b)}`} note={duration(b - a)} onClose={onClose}
+      below={[typed && `键盘 ${typed.toLocaleString("en")} 次`, clicks && `鼠标 ${clicks.toLocaleString("en")} 次`].filter(Boolean).join("　")}>
       <ul className="space-y-2.5">
         {rows.slice(0, 60).map(([title, ms], i) => (
           <li key={title} {...reveal(i + 1)}>
@@ -127,6 +132,39 @@ export function HitPanel({ hit, world, day, detail, colors, onChoose, onClose }:
         ))}
       </ul>
       {said.length > 0 && <div className={rows.length ? "mt-5" : ""}><Records key={a} rows={said.map((record) => ({ day, record }))} named after={rows.length} onChoose={onChoose} /></div>}
+    </Panel>
+  )
+}
+
+// What went into each app through the keyboard, or the mouse. One of them can be shown alone.
+export function Pressed({ click, pinned, detail, colors, chosen, onTurn, onChoose, onClose }: { click: boolean; pinned?: number; detail: Detail; colors: Colors; chosen?: string; onTurn: (click: boolean) => void; onChoose: (app: string | undefined) => void; onClose: () => void }) {
+  const apps = pressesIn(detail.presses.filter((p) => p.click === click && (pinned === undefined || p.key === pinned)))
+  const all = apps.reduce((n, a) => n + a.n, 0)
+  const title = (
+    <>
+      {[false, true].map((c) => <button key={String(c)} type="button" aria-pressed={c === click} onClick={() => onTurn(c)} className={`mark -my-1 mr-1.5 border-b-3 py-0.5 ${c === click ? "border-you" : "border-transparent font-normal text-muted"}`}>{c ? "鼠标" : "键盘"}</button>)}
+      {pinned !== undefined && <button type="button" title="看所有键" onClick={() => onTurn(click)} className="mark -my-1 bg-ink px-2 py-0.5 text-[13px] text-ground">{keys[pinned].name}<span aria-hidden className="ml-2">×</span></button>}
+    </>
+  )
+  return (
+    <Panel title={title} big={chosen ? apps.find((a) => a.app.toLowerCase() === chosen.toLowerCase())?.n ?? 0 : all} unit="次" note={chosen && `共 ${all.toLocaleString("en")}`} onClose={onClose}>
+      <ul>
+        {apps.map(({ app, n }, i) => {
+          const on = chosen?.toLowerCase() === app.toLowerCase()
+          return (
+            <li key={app} {...reveal(i + 1)}>
+              <button type="button" aria-pressed={on} onClick={() => onChoose(on ? undefined : app)} className={`mark block w-full px-1.5 py-1 text-left ${chosen && !on ? "opacity-45" : ""}`}>
+                <span className="flex items-center gap-2">
+                  <i className="size-2.5 shrink-0 ring-1 ring-edge" style={{ background: colors.get(app.toLowerCase()) ?? tone.other }} />
+                  <span className="min-w-0 grow truncate">{app}</span>
+                  <span className="wide shrink-0 text-[15px]">{n.toLocaleString("en")}</span>
+                </span>
+                <i className="mt-1 block h-0.5 bg-line"><i className="block h-full bg-current" style={{ width: `${(n / all) * 100}%` }} /></i>
+              </button>
+            </li>
+          )
+        })}
+      </ul>
     </Panel>
   )
 }

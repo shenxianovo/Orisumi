@@ -11,7 +11,7 @@ import { moodAt } from "./mood"
 import { Rig, type Shot } from "./rig"
 
 export const rad = Math.PI / 180
-const towards = (turn: number, tilt: number) => new Vector3(Math.sin(turn * rad) * Math.cos(tilt * rad), Math.sin(tilt * rad), Math.cos(turn * rad) * Math.cos(tilt * rad))
+export const towards = (turn: number, tilt: number) => new Vector3(Math.sin(turn * rad) * Math.cos(tilt * rad), Math.sin(tilt * rad), Math.cos(turn * rad) * Math.cos(tilt * rad))
 const cornersOf = ({ min, max }: Box3) => Array.from({ length: 8 }, (_, i) => new Vector3(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z))
 
 // How far the page's own panels reach in from each side, in pixels, and where the words are.
@@ -31,6 +31,7 @@ export class Stage {
   private fill = new AmbientLight()
   private haze = new Haze()
   private ao = new N8AOPostPass(this.scene, this.rig.camera, 100, 100)
+  inside = 0 // how far the camera is in the control room, where things are small and the floor is far below
   // What the picture is about when only that is sharp, and the two ways to finish a picture.
   sharp = new Vector3()
   private depth = new DepthOfFieldEffect(this.rig.camera, { focusDistance: 100, focusRange: 60, bokehScale: 0, resolutionScale: 0.5 })
@@ -95,7 +96,9 @@ export class Stage {
     const lit = (k: "r" | "g" | "b") => (m.back[k] * Math.PI) / (m.sun[k] * m.power * Math.sin(m.lift * rad) + m.sky[k] * m.fill + 5.2 * m.room)
     this.ground.mesh.material.color.setRGB(lit("r"), lit("g"), lit("b"))
     const { position } = this.rig.camera
-    ;(uFar.value as Vector4).set(position.x, position.z, this.rig.now.far * 1.6, this.rig.now.far * 4.5)
+    const sight = Math.max(this.rig.now.far, this.inside * 70)
+    ;(uFar.value as Vector4).set(position.x, position.z, sight * 1.6, sight * 4.5)
+    this.ao.configuration.aoRadius = 3.4 - 2.7 * this.inside
     this.shade(m.turn, m.lift)
     const { blur, far } = this.rig.now
     const shallow = blur > 0.02
@@ -134,7 +137,7 @@ export class Stage {
   }
 
   // The shot from one side that has all of a box in view, clear of the page's own panels.
-  fit(box: Box3, { turn, tilt, lens, lean = 0, blur = 0 }: { turn: number; tilt: number; lens: number; lean?: number; blur?: number }): Shot {
+  fit(boxes: Box3 | Box3[], { turn, tilt, lens, lean = 0, blur = 0 }: { turn: number; tilt: number; lens: number; lean?: number; blur?: number }): Shot {
     const back = towards(turn, tilt)
     const right = new Vector3().crossVectors(new Vector3(0, 1, 0), back).normalize()
     const up = new Vector3().crossVectors(back, right)
@@ -144,7 +147,7 @@ export class Stage {
     // In a narrow window the panels lie over part of the picture, or little of it would be left.
     const [kx, ky] = [Math.min(1, (size.w * 0.55) / (pad.left + pad.right)), Math.min(1, (size.h * 0.7) / (pad.top + pad.bottom))]
     // Each side of what is left is a plane through the camera, and every corner has to be inside of it: that says how far away it is at least.
-    const corners = cornersOf(box)
+    const corners = [boxes].flat().flatMap(cornersOf)
     const between = (axis: Vector3, from: number, to: number) => {
       const low = Math.min(...corners.map((c) => c.dot(axis) + from * c.dot(back))), high = Math.max(...corners.map((c) => c.dot(axis) + to * c.dot(back)))
       return { far: (high - low) / (to - from), at: (far: number) => (low - from * far + high - to * far) / 2 }

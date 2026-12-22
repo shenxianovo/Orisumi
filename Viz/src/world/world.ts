@@ -4,14 +4,17 @@ import { addDays, clock as clockOf, dayOf, hours, monthDay, startOfDay, thisDay,
 import { bins, type App, type Day } from "../range"
 import { timed, type Rec } from "../records"
 import { Blocks, type Place } from "./blocks"
+import { Cabin, place as room } from "./cabin"
 import { Gantry, lit, loadModels, release } from "./gantry"
+import { Stacks, type Moment } from "./hands"
+import { board, keys, mouse } from "./keys"
 import { BED, D, dayPlaces, heightOf, lane0, monthPlaces, pilePlaces, pitch, rowBehind, rowOf, rowPitch, topOf, type Pile } from "./layouts"
 import { cellsOf, type Cell, type Detail, type Lane } from "./model"
 import { isNight } from "./mood"
 import { day as tone, you } from "./paint"
 import type { Shot } from "./rig"
 import { DayParts, type Rest } from "./scene-day"
-import { rad, Stage, type Pad } from "./stage"
+import { rad, Stage, towards, type Pad } from "./stage"
 import { base, dayDepth, Terrain } from "./terrain"
 import { Labels, ready, type Label } from "./text"
 
@@ -24,6 +27,8 @@ export type Hit =
   | { kind: "bin"; bin: number }
   | { kind: "day"; bin: number; date: string; record?: Rec } // one that was looked for
   | { kind: "pile"; pile: Pile }
+  | { kind: "key"; key: number }
+  | { kind: "room" } // the one on the gantry
 type Focus = { app?: string; found?: Set<string> } // records by their id
 // What the page asks for. Without days there is only the floor, the gantry and the time.
 type Scene = { view: View; date: string; days: Day[]; apps: App[]; colors: Map<string, string>; detail?: Detail; year?: { date: string; day?: Day }[] }
@@ -42,7 +47,7 @@ diffuseColor.rgb *= 1.0 - uDetail * side * (1.0 - smoothstep(0.1, 0.12, vAt.y / 
 diffuseColor.rgb *= 1.0 - uDetail * up * seam * 0.2 * min(1.0, 0.06 / px);
 `
 
-type Near = Extract<Hit, { bin: number }> // what the camera can go to
+type Near = Extract<Hit, { bin: number } | { kind: "key" }> // what the camera can go to
 
 const always = 1e6
 const answers = (h: Hit | undefined) => !!h && h.kind !== "bin" && h.kind !== "rest" // to a click
@@ -51,13 +56,19 @@ const box = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: num
 const binOf = (x: number, from = 0, to = bins) => Math.min(to - 1, Math.max(from, Math.floor(x)))
 // What a hit is on, wherever that is. All blocks of a deck share theirs.
 const nameOf = (h: Hit) => `${h.kind} ${
-  h.kind === "record" ? h.record.id : h.kind === "lane" ? h.lane.key : h.kind === "day" ? `${h.date} ${h.record ? h.record.id : ""}` : h.kind === "pile" ? h.pile.app : h.kind === "cell" ? h.cell.deck : h.kind === "rest" ? h.rest.a : ""}`
+  h.kind === "record" ? h.record.id : h.kind === "key" ? h.key : h.kind === "lane" ? h.lane.key : h.kind === "day" ? `${h.date} ${h.record ? h.record.id : ""}` : h.kind === "pile" ? h.pile.app : h.kind === "cell" ? h.cell.deck : h.kind === "rest" ? h.rest.a : ""}`
 const same = (a: Hit | undefined, b: Hit | undefined) => (a && b ? nameOf(a) === nameOf(b) && ("bin" in a ? a.bin : 0) === ("bin" in b ? b.bin : 0) : a === b)
 
 export class World {
   stage: Stage
   parts!: DayParts
   private gantry!: Gantry
+  private cabin = new Cabin()
+  seated = false // in there
+  real = false // and whether the day plays as fast there as it went by
+  private head = { turn: 0, tilt: 0 } // which way one looks
+  private stacks = new Stacks()
+  private spot?: { x: number; z: number; size: number; base: number; beside: boolean } // where they stand, x from the base
   private cells = new Blocks({ cut: 0.16, surface: seams })
   private plates = new Blocks({ cut: 0.08, detail: 0, dim: 0.75 })
   private marks = new Blocks({ cut: 0.06, detail: 0 })
@@ -98,6 +109,8 @@ export class World {
   private awaited?: Rec // to go to as soon as it stands there, unless something else is done first
   private panels?: (w: number, h: number) => Pad
   private frame = 0
+  private nap = 0 // until something moves again
+  private restless = false // since something has been asked for
   private last = 0
   private dark?: boolean
 
@@ -122,7 +135,10 @@ export class World {
     const [models] = await Promise.all([loadModels(), ready()])
     this.parts = new DayParts(models, this.clocks.parts)
     this.gantry = new Gantry(models)
-    this.stage.scene.add(this.parts.group, this.gantry.group)
+    this.stacks.open(models)
+    this.cabin.open(models)
+    this.gantry.group.add(this.cabin.group)
+    this.stage.scene.add(this.parts.group, this.gantry.group, this.stacks.group)
   }
 
   resize(w: number, h: number, ratio: number) {
@@ -175,6 +191,7 @@ export class World {
     this.day = next.days[this.index]
     if (old) this.model = cellsOf(next.days)
     if (turned) {
+      if (next.view !== "day") this.seated = false
       this.whole(); this.letGo(); this.hover(undefined); this.words = -0.5
       if (this.awaited && (next.view !== "day" || dayOf(this.awaited.at) !== next.date)) this.awaited = undefined
     }
@@ -188,20 +205,25 @@ export class World {
     if (turned) this.selected = undefined
     this.select(this.selected)
     // What the camera has gone to may stand elsewhere since, or be gone.
-    if (this.aim && this.aim.kind !== "bin") {
+    if (this.aim?.kind === "key") this.stage.rig.goal = this.near(this.aim)
+    else if (this.aim && this.aim.kind !== "bin") {
       if (this.selected && "bin" in this.selected) this.stage.rig.goal = this.near((this.aim = this.selected))
       else this.letGo()
     }
-    if (began && next.view === "day") this.sweep([this.clocks.cells], 1.3, true)
-    if (arrived) this.sweep([this.clocks.parts], began ? 1.3 : 0.9, false)
+    // A time of the day may have been gone to before all of it was read.
+    const whole = this.at === undefined
+    if (!whole) this.moment()
+    if (began && next.view === "day" && whole) this.sweep([this.clocks.cells], 1.3, true)
+    if (arrived && whole) this.sweep([this.clocks.parts], began ? 1.3 : 0.9, false)
     if (next.view !== "day") this.clocks.parts.value = always
     if (first) this.stage.rig.jump(this.opening())
     if (!this.reading && (first || turned || !this.free)) { this.letGo(); this.cut(before, first || began) }
     if (this.awaited) this.visit(this.awaited)
+    if (arrived && whole && this.seated && this.day?.finished) this.play()
     this.wake()
   }
 
-  emphasize(focus: Focus) { this.focus = focus; this.paint(); this.wake() }
+  emphasize(focus: Focus) { this.focus = focus; this.paint(); this.pile(); this.wake() }
 
   // The present moves on by itself.
   tick() { if (!this.shown) return; this.follow(); this.wake() }
@@ -227,6 +249,11 @@ export class World {
       this.land.dye(app ? this.tint(app) : undefined)
     }
     this.mark()
+  }
+
+  private pile() {
+    const { scene: { view, date, detail, colors }, focus: { app } } = this
+    if (view === "day") this.stacks.build(date, detail?.presses ?? [], colors, app?.toLowerCase())
   }
 
   // In the wider views what was looked for stands in yellow at its day and hour.
@@ -337,6 +364,10 @@ export class World {
     const onDay = view === "day"
     parts.group.visible = gantry.group.visible = onDay
     this.land.mesh.visible = view === "year"
+    if (onDay) {
+      this.pile()
+      this.cabin.build(this.scene.detail)
+    } else this.stacks.group.visible = false
     if (onDay) parts.build(this.day, this.model.filter((c) => c.day === index), this.scene.detail, this.now, this.home)
     else parts.clear()
     const { ground } = this.stage
@@ -349,7 +380,7 @@ export class World {
     if (!onDay) return this.labels.set(labels)
 
     this.labels.set([...labels, ...parts.labels, ...parts.names,
-      { text: monthDay(date), x: Math.max(this.home, 60) + 2, y: 0, z: parts.front + 17, size: 11, on: "floor", color: tone.ink, alpha: 0.1, face: "wide", align: "right" }])
+      { text: monthDay(date), x: Math.max(this.home, 60), y: 0, z: parts.front + 17, size: 11, on: "floor", color: tone.ink, alpha: 0.1, face: "wide", align: "right" }])
     gantry.reach(parts.lanes.length, lane0, pitch)
     for (const s of parts.spots) this.things.push({
       box: new Box3(s.min, s.max), near: !s.record,
@@ -368,24 +399,33 @@ export class World {
     this.sweeps.push({ clocks, from, to: this.now + 8, t: 0, seconds, lead: lead ? this.gantry.x : undefined })
   }
 
+  // Until the camera is out of there.
+  get indoors() { return this.seated || this.stage.inside > 0.3 }
+  get here() { return this.at ?? this.gantry.x }
+  get living() { return this.seated && this.real && this.playing }
+  // Goes through the day as it went by, or fast again.
+  live(on = !this.real) { this.real = on; if (!this.playing) this.play(); this.wake() }
+
   play() {
     if (this.scene.view !== "day" || !this.day) return
-    if (this.at === undefined || this.at >= this.now) this.at = this.begin
+    // From the control room there is nothing to see before somebody was at a computer.
+    if (this.at === undefined || this.at >= this.now) this.at = Math.max(this.begin, this.seated ? this.day.states.findIndex((s) => s && s !== "sleep") : 0)
     this.sweeps = []
     this.playing = true
     this.awaited = undefined
-    if (this.aim) this.letGo()
+    if (this.aim?.kind === "key") this.look(this.aim); else if (this.aim) this.letGo()
     this.wake()
   }
   pause() { this.playing = false; this.wake() }
-  seek(bin: number) { this.awaited = undefined; this.at = Math.min(this.now, Math.max(this.begin, bin)); this.moment(); this.wake() }
+  seek(bin: number) { this.awaited = undefined; this.sweeps = []; this.at = Math.min(this.now, Math.max(this.begin, bin)); this.moment(); this.wake() }
   // Back to the day as a whole.
   whole() {
     if (this.at === undefined) return
     this.at = undefined
     this.playing = false
     this.moment()
-    if (this.scene.view === "day") { this.letGo(); this.travel(this.shot(), 6) }
+    if (this.aim?.kind === "key") this.look(this.aim)
+    else if (this.scene.view === "day") { this.letGo(); this.travel(this.shot(), 6) }
     this.wake()
   }
 
@@ -398,10 +438,11 @@ export class World {
     this.hang(at)
   }
 
-  // Quiet stretches pass quickly, the rest of a day takes about twenty seconds.
+  // Quiet stretches pass quickly, the rest of a day takes about twenty seconds, and four times as long from the control room.
   private pace() {
     const b = Math.floor(this.at!)
     const busy = [0, 1, 2, 3].some((k) => this.day!.states[b + k] || false) && this.day!.states[b] !== "sleep"
+    if (this.seated) return busy ? 2 : 24
     return busy ? 11 : 34
   }
 
@@ -411,6 +452,7 @@ export class World {
   // hide, so it stands aside until that is closed.
   private follow() {
     if (this.scene.view !== "day" || this.at !== undefined || this.reading) return
+    if (this.seated) return this.stand(undefined)
     const { selected, over } = this
     if (selected?.kind === "cell") { const from = selected.cell.bin - selected.cell.run; return this.stand(from - 10, this.timeAt(from)) }
     if (selected?.kind === "record") return this.stand(selected.bin - 8, selected.record.at)
@@ -431,7 +473,10 @@ export class World {
 
   // ---- the camera ----
 
-  shot(): Shot {
+  // Where it belongs: at the desk, beside a time of the day, or where all of a view is seen.
+  shot(): Shot { return this.seated ? this.seat() : this.scene.view === "day" && this.at !== undefined ? this.beside(this.at) : this.overall() }
+
+  private overall(): Shot {
     const { view, days, apps, year } = this.scene
     const { stage, parts } = this
     if (view === "month") return stage.fit(box(-26, bins + 16, 0, 3, rowOf(0, days.length) - 4, 11), { turn: 0, tilt: 54, lens: 18 })
@@ -443,9 +488,49 @@ export class World {
     // Seen from the present, looking back along the day. A narrow window shows less of it, not all of it smaller.
     const to = Math.max(40, this.home)
     const from = Math.min(to - 60, Math.max(parts.first - 2, to - Math.min(170, Math.max(80, stage.size.w * 0.155))))
+    // The keys with their names lie before it all. With few lanes they would be under the strip.
+    const { x, z, size } = this.yard, keys = box(this.home + x - (board.w / 2 + 0.6) * size, this.home + x + (mouse + 1.8) * size, 0, 1, z, z + (board.d / 2 + 2.2) * size)
     // From high enough to look into the nights.
-    return stage.fit(box(from, to + 12, 0, 14, -8, parts.front + 4), { turn: 56, tilt: 20, lens: 38 })
+    return stage.fit([box(from, to + 12, 0, 14, -8, parts.front + 4), ...(this.stacks.group.visible ? [keys] : [])], { turn: 56, tilt: 20, lens: 38 })
   }
+
+  // On the way through the day it swings from beside the gantry to behind it and back, up and down.
+  private beside(at: number, ahead = 0): Shot {
+    const way = (at / bins) * 4 * Math.PI, x = at + ahead
+    // A narrow window shows less of the day, or all of it would be small.
+    const narrow = this.stage.rig.camera.aspect < 1
+    return this.stage.fit(box(x - (narrow ? 22 : 36), x + (narrow ? 17 : 25), 0, 19, -7, 18), { turn: 50 - 10 * Math.cos(way), tilt: 15.5 + 4.5 * Math.sin(way), lens: 38, lean: -2 * Math.sin(way) })
+  }
+
+  // From behind the desk, over keys and screens, out of the front window.
+  private seat(): Shot {
+    const { aspect } = this.stage.rig.camera
+    // In a narrow window one leans back, and sees more above and below.
+    const narrow = aspect < 1
+    this.cabin.shape(narrow)
+    const eye = new Vector3(narrow ? 2.3 : 1.85, narrow ? 2.95 : 2.4, 0).applyAxisAngle(new Vector3(0, 1, 0), room.turn).add(room.at)
+    // The strip stands before the desk, and hides the more of it the lower the window is.
+    const turn = 90 + room.turn / rad + this.head.turn, tilt = Math.max(2, (narrow ? 13.5 : 8) + 5000 / this.stage.size.h + this.head.tilt)
+    // The eyes stay where they are while the head turns.
+    const far = 4, { x, y, z } = eye.addScaledVector(towards(turn, tilt), -far)
+    return { x, y, z, turn, tilt, far, lean: 0, lens: (2 * Math.atan(Math.max(Math.tan(25 * rad), 0.37 / aspect))) / rad, blur: 0 }
+  }
+  sit(on = !this.seated) {
+    if (on === this.seated || this.scene.view !== "day") return
+    this.seated = on
+    this.real = false
+    this.head = { turn: 0, tilt: 0 }
+    this.hover(undefined)
+    this.letGo()
+    // Nothing more happens at the end of a day that is over, so it begins anew.
+    if (on && this.at === undefined && this.day?.finished) this.play()
+    if (on || !this.playing) this.travel(this.shot(), on ? 15 : 10)
+    this.wake()
+  }
+
+  // What it goes along with: the gantry for whoever sits on it, and the keys for whoever watches them while the day plays.
+  // Shots of those are told from there.
+  private get carrier() { return this.seated ? this.gantry.x : this.aim?.kind === "key" ? this.stacks.group.position.x : 0 }
 
   // It leans into its turns on the way, unless a hand moves it.
   private travel(shot: Shot, stiffness: number, via?: Shot, seconds?: number) {
@@ -454,8 +539,12 @@ export class World {
     this.wake()
   }
   // From wherever it was moved or had gone to.
-  private letGo() { this.free = false; this.aim = undefined }
-  reset() { this.letGo(); this.awaited = undefined; this.travel(this.shot(), 28) }
+  private letGo() {
+    this.free = false
+    this.aim = undefined
+    this.stage.rig.ride(this.carrier)
+  }
+  reset() { this.letGo(); this.awaited = undefined; this.hover(undefined); this.travel(this.shot(), 28) }
   // Where it belongs with the page's panels as they are, unless it was moved by hand.
   private get framed() { return !this.shown || this.reading ? undefined : !this.free ? this.shot() : this.aim && this.near(this.aim) }
 
@@ -482,11 +571,13 @@ export class World {
 
   // Closer to a time of the day, or to one thing on it.
   look(hit: Hit) {
-    if (!("bin" in hit)) return
+    if (!("bin" in hit) && hit.kind !== "key") return
+    if (this.seated) this.sit(false)
     this.free = true
     this.awaited = undefined
     const from = this.aim
     this.aim = hit
+    this.stage.rig.ride(this.carrier)
     const shot = this.near(hit)
     // From the whole day it swoops down to a thing first; from one thing to the next it only slides along.
     if (shot.blur === 1 && !from) this.travel(shot, 32, { ...shot, turn: shot.turn + 16, tilt: 5, lean: 3, far: shot.far * 0.72 }, 0.22)
@@ -495,6 +586,10 @@ export class World {
 
   private near(hit: Near): Shot {
     const { stage, parts } = this
+    if (hit.kind === "key") {
+      const { z, size } = this.ground, [a, b] = [-board.w / 2 - 0.6, mouse + 1.8].map((x) => x * size), d = (board.d / 2 + 0.6) * size
+      return stage.fit(box(a, b, 0, this.stacks.top * size, z - d, z + d), { turn: 14, tilt: 58, lens: 30 })
+    }
     const x = hit.bin + 0.5
     // More from the front than the day as a whole, or a leg of the gantry would stand before what it stands over.
     const close = { turn: 38, lens: 44, lean: -4, blur: 1 }
@@ -536,27 +631,48 @@ export class World {
     return true
   }
 
-  private moved() { this.free = true; this.aim = this.awaited = undefined }
+  private moved() { this.free = true; this.aim = this.awaited = undefined; this.stage.rig.ride(this.carrier) }
   // Neither at the whole of what is shown nor at the one thing that is open.
-  get astray() { return this.at !== undefined ? !this.playing : this.free && (!this.aim || this.aim.kind === "bin") }
+  get astray() { return this.seated || (this.at !== undefined ? !this.playing : this.free && (!this.aim || this.aim.kind === "bin")) }
 
-  // Moves the camera over the floor by as much as the pointer moved on the screen.
+  // What fingers or a wheel do without resting is one movement. Once it has led out of the control room, it does nothing more.
+  private movement = { last: 0, zoom: 1, out: false }
+  private get spent() {
+    const now = performance.now()
+    if (now - this.movement.last > 250) this.movement = { last: now, zoom: 1, out: false }
+    this.movement.last = now
+    return this.movement.out
+  }
+
+  // Moves the camera over the floor by as much as the pointer moved on the screen, or turns the head by as much.
   private pan(dx: number, dy: number, stiffness: number) {
-    const { goal } = this.stage.rig
-    const unit = this.stage.unit(goal)
+    if (this.spent) return
+    if (this.seated) {
+      const { goal } = this.stage.rig, angle = this.stage.unit(goal) / goal.far / rad
+      this.head = { turn: MathUtils.clamp(this.head.turn + dx * angle, -95, 95), tilt: MathUtils.clamp(this.head.tilt - dy * angle, -9, 38) }
+      return this.travel(this.seat(), stiffness)
+    }
+    this.moved()
+    const { goal } = this.stage.rig, unit = this.stage.unit(goal)
     const [s, c] = [Math.sin(goal.turn * rad), Math.cos(goal.turn * rad)]
     const [side, away] = [-dx * unit, (-dy * unit) / Math.sin(goal.tilt * rad)]
-    this.moved()
     this.steer({ ...goal, x: goal.x + side * c + away * s, z: goal.z - side * s + away * c }, stiffness)
   }
 
   private zoom(by: number, x: number, y: number) {
+    if (this.spent) return
+    if (this.seated) {
+      this.movement.zoom *= by
+      this.movement.out = this.movement.zoom > 1.2
+      if (this.movement.out) this.sit(false)
+      return
+    }
+    this.moved()
     const { goal } = this.stage.rig
     // Until about a dozen units fill the height, whatever the lens.
-    const far = Math.min(this.shot().far * 1.5, Math.max(6 / Math.tan((goal.lens * rad) / 2), goal.far * by))
+    const far = Math.min(this.overall().far * 1.5, Math.max(6 / Math.tan((goal.lens * rad) / 2), goal.far * by))
     const k = 1 - far / goal.far
     const p = this.stage.floor(x, y)
-    this.moved()
     this.steer({ ...goal, far, x: goal.x + (p ? (p.x - goal.x) * k : 0), z: goal.z + (p ? (p.z - goal.z) * k : 0) }, 90)
   }
 
@@ -610,7 +726,8 @@ export class World {
       const held = down.delete(e.pointerId)
       if (down.size) return
       canvas.style.cursor = "grab"
-      if (held && !moved && e.type === "pointerup") this.onPick(this.under(e.offsetX, e.offsetY)?.hit)
+      if (!held || moved || e.type !== "pointerup" || this.seated) return
+      this.onPick(this.under(e.offsetX, e.offsetY)?.hit)
     }
     canvas.addEventListener("pointerup", release)
     canvas.addEventListener("pointercancel", release)
@@ -642,7 +759,7 @@ export class World {
       return { hit: { kind: "day", bin: land.bin, date: this.scene.year![land.day].date }, box: box(land.bin - 1.5, land.bin + 2.5, land.y - 1, land.y + 1.5, z - 1.5, z + 1.5) }
     }
     if (best) return best
-    for (const t of this.things) {
+    for (const t of [...this.things, ...this.afloat]) {
       if (!ray.intersectBox(t.box, spot)) continue
       const far = spot.distanceToSquared(ray.origin)
       if (far >= near) continue
@@ -657,13 +774,17 @@ export class World {
 
   private point(at: { x: number; y: number } | undefined) {
     this.pointer = at
-    const found = at && this.under(at.x, at.y)
+    const found = at && !this.seated ? this.under(at.x, at.y) : undefined
     this.canvas.style.cursor = answers(found?.hit) ? "pointer" : "grab"
-    this.hover(found?.hit, found?.box)
+    if (this.pinned !== undefined && !answers(found?.hit)) this.hover()
+    else this.hover(found?.hit, found?.box)
   }
 
   // Also from outside: the strip at the bottom points at a time as well.
-  hover(hit: Hit | undefined, box?: Box3) {
+  // The key that is open stays marked while nothing else is pointed at.
+  private pinned?: number
+  pin(key: number | undefined) { this.pinned = key; if (!this.pointer || this.over?.kind === "key") this.hover() }
+  hover(hit: Hit | undefined = this.pinned === undefined ? undefined : { kind: "key", key: this.pinned }, box?: Box3) {
     const changed = !same(hit, this.over)
     this.over = hit
     this.overBox = box
@@ -671,8 +792,21 @@ export class World {
     this.wake()
   }
 
+  // What goes along with the present, where it is now.
+  private get afloat() {
+    if (this.scene.view !== "day") return []
+    const { x } = this.gantry, { at } = room
+    const boxes: { box: Box3; hit: () => Hit; near?: boolean }[] = [{ box: box(x + at.x - 2.7, x + at.x + 2.7, at.y, at.y + 3.5, at.z - 2.3, at.z + 2.3), hit: () => ({ kind: "room" }) }]
+    if (this.stacks.group.visible) keys.forEach((_, key) => boxes.push({ box: this.stacks.box(key), hit: () => ({ kind: "key", key }) }))
+    return boxes
+  }
+
   // What the callout belongs to, and the nearest edge of what is open, in pixels.
-  get marked() { return this.overBox && this.stage.covered(this.overBox) }
+  get marked() {
+    const { over } = this
+    const b = over?.kind === "key" || over?.kind === "room" ? this.afloat.find((t) => same(t.hit(), over))?.box : this.overBox
+    return b && this.stage.covered(b)
+  }
   get chosen() {
     const b = this.selectedBox
     if (!b) return
@@ -684,7 +818,12 @@ export class World {
     const [end, after] = [max.x, name.x + this.labels.room(name) + 1].map((x) => stage.seen(new Vector3(x, 0, (min.z + max.z) / 2)))
     return { side: after.x < stage.size.w - stage.pad.right + 20 ? after : end, foot: stage.seen(new Vector3(selected.bin + 0.5, max.y, (min.z + max.z) / 2)) }
   }
-  isOpen(hit: Hit | undefined) { return !!hit && same(hit, this.selected) }
+  // Any five minutes of a block are the whole of it.
+  isOpen(hit: Hit | undefined) {
+    const { selected } = this
+    if (hit?.kind === "cell" && selected?.kind === "cell") return hit.cell.deck === selected.cell.deck && hit.cell.bin - hit.cell.run === selected.cell.bin - selected.cell.run
+    return !!hit && same(hit, selected)
+  }
 
   select(hit: Hit | undefined) {
     const at = hit && "bin" in hit ? hit.bin : 0
@@ -731,16 +870,13 @@ export class World {
     if (this.words < 1) { this.words = Math.min(1, this.words + dt * 2); busy = true }
     this.labels.opacity.value = Math.max(0, this.words)
     if (this.land.mesh.visible) busy = this.land.step(dt) || busy
-    if (this.playing && this.at !== undefined) {
+    if (this.playing && this.at !== undefined && !this.living) {
       this.at += dt * this.pace()
       if (this.at >= this.now) this.whole()
       else {
         this.moment()
         // A spring trails what it follows by twice the speed over its frequency, so it is sent that far ahead.
-        const at = this.at + (this.pace() * 2) / 3
-        // On the way through the day it swings from beside the gantry to behind it and back, up and down.
-        const way = (this.at / bins) * 4 * Math.PI
-        if (!this.free) this.travel(this.stage.fit(box(at - 40, at + 17, 0, 19, -7, 18), { turn: 50 - 10 * Math.cos(way), tilt: 15.5 + 4.5 * Math.sin(way), lens: 38, lean: -2 * Math.sin(way) }), 9)
+        if (!this.free && !this.seated) this.travel(this.beside(this.at, (this.pace() * 2) / 3), 9)
       }
       busy = true
     }
@@ -766,10 +902,13 @@ export class World {
     const was = this.gantry.x
     if (this.scene.view === "day") busy = this.gantry.step(dt) || busy
     // It would trail behind the gantry like any spring, so it is sent ahead of it.
-    if (this.reading && !this.free) this.stage.rig.go(this.opening((((this.gantry.x - was) / (dt || 1)) * 2) / Math.sqrt(30)), 30)
+    if (this.reading && !this.free && !this.seated) this.stage.rig.go(this.opening((((this.gantry.x - was) / (dt || 1)) * 2) / Math.sqrt(30)), 30)
     const { rig } = this.stage
     busy = this.gantry.fold(dt, rig.goal.blur === 1 && rig.now.blur > 0.75) || busy
     busy = this.pass(dt) || busy
+    busy = this.handle(dt) || busy
+    rig.base = this.carrier
+    this.stage.inside += (Number(this.seated) - this.stage.inside) * (1 - Math.exp(-dt * 4))
     busy = this.stage.drift(dt) || busy
     return this.stage.rig.step(dt) || busy
   }
@@ -786,15 +925,41 @@ export class World {
     return Math.abs(way) >= 0.02 || this.lamps !== goal
   }
 
+  // Where the keys belong: beside the gantry while the day plays, in front of everything while it is seen as a whole.
+  private get ground() { return this.at !== undefined ? { x: 12.2, z: 6.8, size: 1 } : this.yard }
+  private get yard() { return { x: 14, z: this.parts.front + 15, size: 1.25 } }
+
+  // The keys and the control room as they are at the moment the gantry has come to.
+  private handle(dt: number) {
+    const { stacks, at, day } = this
+    if (this.scene.view !== "day" || !this.scene.detail || !day) { this.spot = undefined; return false }
+    const goal = this.ground, base = at ?? this.home, beside = at !== undefined
+    const s = (this.spot ??= { ...goal, base, beside })
+    // From one place to the other they slide along the day; beside the gantry they keep up with it.
+    if (beside !== s.beside) s.x += s.base - base
+    Object.assign(s, { base, beside })
+    const k = 1 - Math.exp(-dt * 6)
+    s.x += (goal.x - s.x) * k; s.z += (goal.z - s.z) * k; s.size += (goal.size - s.size) * k
+    stacks.group.position.set(base + s.x, 0, s.z)
+    stacks.group.scale.setScalar(s.size)
+
+    // The last five minutes are seen together where the day stands still. In the control room everything stays as it was.
+    const x = at ?? this.gantry.x, there = this.seated && beside, mode = there && this.real ? "live" : this.playing ? "run" : "still"
+    const m: Moment = { at: x, ms: this.timeAt(x), mode, span: mode === "live" ? 0.8 / 300 : mode === "run" ? this.pace() * 0.2 : there ? Math.min(1, this.pace() * 0.2) : 1 }
+    const night = Number(!!this.dark)
+    let busy = stacks.follow(m, at ?? bins, { pale: !!this.focus.found, night }, dt)
+    busy = this.cabin.follow(m, day, { colors: this.scene.colors, night, going: this.playing }, dt) || busy
+    return busy || Math.abs(goal.x - s.x) + Math.abs(goal.z - s.z) > 0.01
+  }
+
   draw() {
     const night = (this.lamps ??= Number(isNight(this.light)))
     lit(night)
     this.gantry.lamp.intensity = night * 150
-    this.labels.night.value = night
-    this.labels.glow.value = night * 0.3
+    for (const words of [this.labels, this.stacks.names]) { words.night.value = night; words.glow.value = night * 0.3 }
     this.land.uniforms.uNight.value = night
     const lamps = this.scene.view === "day" ? 1 : 0
-    for (const b of [this.cells, this.plates, this.marks, ...this.parts.blocks]) { b.uniforms.uNight.value = night; b.uniforms.uLamps.value = lamps }
+    for (const b of [this.cells, this.plates, this.marks, ...this.parts.blocks, ...this.stacks.blocks, ...this.cabin.blocks]) { b.uniforms.uNight.value = night; b.uniforms.uLamps.value = lamps }
     this.stage.ground.uniforms.uPools.value = lamps
     if (night > 0.5 !== this.dark) { this.dark = night > 0.5; this.ink(); this.onDark(this.dark) }
     this.parts.close(this.labels.close.value = MathUtils.smoothstep(this.stage.rig.now.blur, 0.36, 0.85))
@@ -803,21 +968,36 @@ export class World {
   }
 
   wake() {
+    this.restless = true
     if (this.frame || !this.parts) return
-    this.last = performance.now()
+    clearTimeout(this.nap)
+    if (!this.living) this.last = performance.now()
     const tick = (t: number) => {
-      const dt = Math.min(0.05, Math.max(0, (t - this.last) / 1000))
+      const past = Math.max(0, (t - this.last) / 1000), dt = Math.min(0.05, past)
       this.last = t
-      if (this.calm && !this.playing) for (let i = 0; i < 200; i++) this.step(0.05)
+      if (this.living) { this.at! += Math.min(1, past) / 300; if (this.at! < this.now) this.moment(); else this.whole() }
+      if (this.calm && this.restless && (!this.playing || this.living)) this.settle()
+      this.restless = false
       const busy = this.step(dt)
       this.draw()
       this.frame = busy ? requestAnimationFrame(tick) : 0
+      // A moment goes on while nothing moves in it, and there is no need to draw that.
+      if (!busy && this.living) this.nap = window.setTimeout(() => { this.frame = requestAnimationFrame(tick) }, this.cabin.wait({ at: this.at!, ms: this.timeAt(this.at!) }) * 1000)
     }
     this.frame = requestAnimationFrame(tick)
   }
 
+  // Everything where it belongs at once, for whoever wants nothing to move.
+  private settle() {
+    const { playing } = this
+    this.playing = false
+    for (let i = 0; i < 200 && this.step(0.05); i++);
+    this.playing = playing
+  }
+
   dispose() {
     cancelAnimationFrame(this.frame)
+    clearTimeout(this.nap)
     this.frame = 0
     this.stage.scene.traverse((o) => {
       if (!(o instanceof Mesh)) return

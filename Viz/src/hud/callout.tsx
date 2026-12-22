@@ -1,28 +1,41 @@
 // Brackets around what the pointer is on, and a line to what it is called.
-import { useRef } from "react"
+import { useRef, useState } from "react"
 import { clock, duration, monthDay, weekdayName, type Device } from "../data"
 import { bins, type Day } from "../range"
 import { isProject } from "../records"
-import { before, nameOf, type Detail } from "../world/model"
+import { keys } from "../world/keys"
+import { before, nameOf, pressesIn, type Detail } from "../world/model"
 import type { Hit, World } from "../world/world"
 import { useFrame } from "./frame"
 
 const vague = "无法判断是否在用"
-type Words = { title: string; time?: string; text?: string; pulse?: number; where?: string }
+type Words = { title: string; time?: string; text?: string; apps?: { app: string; n: number }[]; pulse?: number; where?: string }
 
 // The span between two bins of the day shown.
 const between = (world: World, a: number, b: number) => `${clock(world.timeAt(a))}–${clock(world.timeAt(b))}`
 
-function wordsOf(hit: Hit, world: World, detail: Detail | undefined, days: Day[], devices: Map<string, Device>): Words | undefined {
+function wordsOf(hit: Hit, world: World, detail: Detail | undefined, days: Day[], devices: Map<string, Device>, chosen: string | undefined, pinned: number | undefined, until: number | undefined): Words | undefined {
   const pulse = "bin" in hit ? detail?.heart[hit.bin + before] : undefined
   switch (hit.kind) {
     case "record": return { title: hit.lane.name, time: clock(hit.record.at), text: hit.record.text, pulse }
     case "lane": return { title: hit.lane.name, time: hit.lane.records.length ? `${hit.lane.records.length} ${isProject(hit.lane.key) || hit.lane.key === "rest" ? "句" : "条"}` : undefined }
-    case "rest": return { title: hit.rest.asleep ? "睡眠" : "离开", time: between(world, hit.rest.a, hit.rest.b), text: duration(world.timeAt(hit.rest.b) - world.timeAt(hit.rest.a)), pulse }
+    case "rest": {
+      const { asleep, a, b } = hit.rest
+      const steps = asleep ? 0 : (detail?.steps.slice(a * 5, b * 5).reduce((n, v) => n + v, 0) ?? 0)
+      return { title: asleep ? "睡眠" : "离开电脑", time: between(world, a, b), text: `${duration(world.timeAt(b) - world.timeAt(a))}${steps ? `　走了 ${steps.toLocaleString("en")} 步` : ""}`, pulse }
+    }
+    case "room": return { title: "进入控制室" }
+    // As many as lie there. While the day plays their number changes from picture to picture.
+    case "key": {
+      const { name } = keys[hit.key]
+      if (until === undefined || !detail) return { title: name }
+      const apps = pressesIn(detail.presses.filter((p) => p.key === hit.key && p.at <= until && (!chosen || p.app.toLowerCase() === chosen.toLowerCase())))
+      return { title: name, time: `${apps.reduce((n, a) => n + a.n, 0).toLocaleString("en")} 次`, apps: hit.key === pinned ? [] : apps.slice(0, 3) } // those of an open one are listed beside the picture
+    }
     case "cell": {
       const { cell } = hit
       const at = world.timeAt(hit.bin + 0.5)
-      const window = detail?.windows.findLast((w) => w.a <= at && w.b > at && w.app.toLowerCase() === cell.app.toLowerCase())
+      const window = detail?.fronts.findLast((w) => w.a <= at && w.b > at && w.app.toLowerCase() === cell.app.toLowerCase())
       return { title: nameOf(cell), time: between(world, cell.bin - cell.run, cell.bin - cell.run + cell.length), text: cell.kind !== "unsure" ? window?.title : cell.app && vague, where: window && devices.get(window.device)?.short, pulse }
     }
     case "day": {
@@ -39,14 +52,16 @@ function wordsOf(hit: Hit, world: World, detail: Detail | undefined, days: Day[]
   }
 }
 
-export function Callout({ world, hit, detail, days, devices }: { world: World; hit: Hit | undefined; detail: Detail | undefined; days: Day[]; devices: Map<string, Device> }) {
+export function Callout({ world, hit, detail, days, devices, chosen, pinned }: { world: World; hit: Hit | undefined; detail: Detail | undefined; days: Day[]; devices: Map<string, Device>; chosen: string | undefined; pinned: number | undefined }) {
   const frame = useRef<HTMLDivElement>(null)
   const label = useRef<HTMLDivElement>(null)
   const leader = useRef<SVGPathElement>(null)
-  const words = hit && !world.isOpen(hit) ? wordsOf(hit, world, detail, days, devices) : undefined
+  const [until, setUntil] = useState<number>() // how far the day has got, unless it is on its way
+  const words = hit && !world.isOpen(hit) ? wordsOf(hit, world, detail, days, devices, chosen, pinned, until) : undefined
   useFrame(world, () => {
-    const [spot, at] = [world.marked, world.pointer]
-    if (!spot || !at || !frame.current || !label.current) return
+    setUntil(world.playing ? undefined : world.at ?? bins)
+    const spot = world.marked
+    if (!spot || !frame.current || !label.current) return
     const { w, h } = world.stage.size
     // A long run can reach out of the picture; the brackets stay in it.
     const [x0, x1] = [Math.max(6, spot.x0 - 6), Math.min(w - 6, spot.x1 + 6)]
@@ -54,10 +69,12 @@ export function Callout({ world, hit, detail, days, devices }: { world: World; h
     frame.current.style.cssText = `transform:translate(${x0}px,${y0}px);width:${x1 - x0}px;height:${y1 - y0}px`
     const { offsetWidth: lw, offsetHeight: lh } = label.current
     // The line leaves the edge near the pointer, or the name of a long run would be far from it.
-    const right = Math.min(x1, at.x + 50) + 30 + lw < w - 12
-    const up = y0 - 26 - lh / 2 > 80
-    const [fx, fy] = [right ? Math.min(x1, at.x + 50) : Math.max(x0, at.x - 50), up ? y0 : y1]
-    const [tx, ty] = [fx + (right ? 22 : -22), fy + (up ? -22 : 22)]
+    const x = world.pointer && world.pointer.x > x0 && world.pointer.x < x1 ? world.pointer.x : (x0 + x1) / 2
+    const right = Math.min(x1, x + 50) + 30 + lw < w - 12
+    // All of it stands above what it is about, if there is room.
+    const up = y0 - lh > 93
+    const [fx, fy] = [right ? Math.min(x1, x + 50) : Math.max(x0, x - 50), up ? y0 : y1]
+    const [tx, ty] = [fx + (right ? 22 : -22), fy + (up ? 4 - lh : 22)]
     label.current.style.transform = `translate(${Math.max(8, right ? tx + 8 : tx - 8 - lw)}px,${ty - 13}px)`
     leader.current?.setAttribute("d", `M${fx} ${fy}L${tx} ${ty}h${right ? 8 : -8}`)
   })
@@ -72,7 +89,8 @@ export function Callout({ world, hit, detail, days, devices }: { world: World; h
           {words.time && <span className="opacity-75">{words.time}</span>}
           {words.pulse && <span className="text-pulse">♥ {Math.round(words.pulse)}</span>}
         </p>
-        {(words.text || words.where) && <p className="line-clamp-3 w-fit bg-glass px-2 py-1 text-[13px] leading-5 wrap-anywhere text-ink">{words.text}{words.where && <span className="ml-2 text-muted">{words.where}</span>}</p>}
+        {!!words.apps?.length && <ul className="w-fit bg-glass px-2 py-1 text-[13px] leading-5 text-ink">{words.apps.map((a, _, all) => <li key={a.app} className="flex justify-between gap-4">{a.app}{all.length > 1 && <span className="tabular-nums">{a.n.toLocaleString("en")}</span>}</li>)}</ul>}
+        {(words.text || words.where) && <p className="line-clamp-3 w-fit bg-glass px-2 py-1 text-[13px] leading-5 wrap-anywhere text-ink">{words.text}{words.where && <span className={`text-muted ${words.text ? "ml-2" : ""}`}>{words.where}</span>}</p>}
       </div>
     </div>
   )

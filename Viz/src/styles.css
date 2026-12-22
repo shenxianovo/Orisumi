@@ -47,8 +47,11 @@ body { color: var(--ink); background: var(--ground); font-size: 14px; font-varia
   .press:not(:disabled):hover { background-image: linear-gradient(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.05)); }
   .press:not(:disabled):active { background-image: linear-gradient(rgb(0 0 0 / 0.11), rgb(0 0 0 / 0.11)); }
   .mark { cursor: pointer; transition: background-color 120ms ease-out, color 120ms ease-out, opacity 160ms ease-out; }
-  .mark:not(:disabled):hover { background-color: var(--ink); color: var(--ground); }
-  .mark:not(:disabled):hover .text-muted { color: inherit; }
+  /* A finger does not hover: what it touched would stay marked. */
+  @media (hover: hover) {
+    .mark:not(:disabled):hover { background-color: var(--ink); color: var(--ground); }
+    .mark:not(:disabled):hover .text-muted { color: inherit; }
+  }
   .mark:focus-visible { outline: 2px solid var(--you); outline-offset: 2px; }
   .brackets {
     --b: linear-gradient(var(--ink), var(--ink));

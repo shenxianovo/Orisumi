@@ -2,12 +2,14 @@
 import { useMemo, useRef, useState, type PointerEvent } from "react"
 import { clock } from "../data"
 import { bins, runs, type Day } from "../range"
-import { isProject } from "../records"
+import { isProject, type Rec } from "../records"
 import type { Detail } from "../world/model"
 import { day as tone, dotted, type Colors } from "../world/paint"
 import type { World } from "../world/world"
 import { useFrame } from "./frame"
 import { IconButton } from "./icons"
+
+const Switch = ({ on, children, onClick }: { on: boolean; children: string; onClick: () => void }) => <button type="button" aria-pressed={on} onClick={onClick} className={`mark px-2.5 text-[13px] font-semibold small:px-1.5 ${on ? "bg-you text-[#23262b]" : ""}`}>{children}</button>
 
 const tall = 44
 // An app was in front, but nothing tells whether anyone was there.
@@ -19,12 +21,15 @@ export function Strip({ world, day, detail, colors }: { world: World; day: Day |
   const sign = useRef<HTMLSpanElement>(null)
   const [over, setOver] = useState<number>()
   const [playing, setPlaying] = useState(false)
+  const [seated, setSeated] = useState(false)
+  const [real, setReal] = useState<boolean>() // unless there is nothing to play
   const [now, setNow] = useState(0) // how far the day has got, in minutes
 
-  const wave = useMemo(() => [...(detail?.keys ?? [])].map((n, m) => {
-    const h = Math.min(tall / 2 - 3, Math.sqrt(n) * 1.5)
-    return n ? `M${m + 0.5} ${tall / 2 - h}v${h * 2}` : ""
-  }).join(""), [detail])
+  // Keys above the line, clicks below it.
+  const wave = useMemo(() => [detail?.keys, detail?.clicks].flatMap((list, below) => [...(list ?? [])].map((n, m) => {
+    const h = Math.min(tall / 2 - 3, Math.sqrt(n) * 1.7)
+    return n ? `M${m + 0.5} ${tall / 2}v${below ? h : -h}` : ""
+  })).join(""), [detail])
   const band = useMemo(() => {
     const of = (app: string | undefined) => colors.get(app?.toLowerCase() ?? "") ?? tone.other
     const paint = day?.states.map((s, i) => (s === "sleep" ? tone.rem : s === "vr" ? of("vrchat") : day.share[i] > 0.04 ? of(day.fronts[i]) : s === "unsure" ? dots : ""))
@@ -33,12 +38,14 @@ export function Strip({ world, day, detail, colors }: { world: World; day: Day |
 
   useFrame(world, () => {
     setPlaying(world.playing)
+    setSeated(world.seated)
+    setReal(world.seated && world.at !== undefined ? world.real : undefined)
     setNow(Math.round(world.now * 5))
-    const at = world.at ?? over
+    const at = world.at ?? over ?? (world.seated ? world.here : undefined)
     head.current!.style.opacity = at === undefined ? "0" : "1"
     if (at === undefined) return
     head.current!.style.left = `${(Math.max(0, at) / bins) * 100}%`
-    sign.current!.textContent = clock(world.timeAt(Math.floor(at)))
+    sign.current!.textContent = clock(world.timeAt(world.seated && (world.living || !world.playing) ? at : Math.floor(at)))
   })
 
   const binOf = (e: PointerEvent) => {
@@ -46,11 +53,15 @@ export function Strip({ world, day, detail, colors }: { world: World; day: Day |
     return Math.min(world.now, Math.max(0, ((e.clientX - left) / width) * bins))
   }
   const point = (bin: number | undefined) => { setOver(bin); world.hover(bin === undefined ? undefined : { kind: "bin", bin: Math.floor(bin) }) }
-  const reach = (bin: number) => (world.at === undefined ? world.look({ kind: "bin", bin }) : world.seek(bin))
+  const reach = (bin: number) => (world.at === undefined && !world.seated ? world.look({ kind: "bin", bin }) : world.seek(bin))
 
   return (
     <div className="absolute inset-x-8 bottom-6 flex items-start gap-5 small:inset-x-4 small:bottom-3 small:gap-3">
       <IconButton icon={playing ? "pause" : "play"} label={playing ? "暂停" : "回放这一天"} className="mt-1 grid size-9 shrink-0 place-items-center bg-ink text-ground" onClick={() => (world.playing ? world.pause() : world.play())} />
+      <div className="-ml-4 mt-1 flex h-9 shrink-0 gap-1 small:-ml-2">
+        <Switch on={seated} onClick={() => world.sit()}>控制室</Switch>
+        {real !== undefined && <Switch on={real} onClick={() => world.live()}>原速</Switch>}
+      </div>
       <div ref={rail} className="relative grow cursor-pointer touch-none pb-5" onPointerLeave={() => point(undefined)}
         onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); reach(binOf(e)) }}
         onPointerMove={(e) => { point(binOf(e)); if (e.buttons) reach(binOf(e)) }}>
@@ -59,6 +70,9 @@ export function Strip({ world, day, detail, colors }: { world: World; day: Day |
           <path d={`M${now} ${tall / 2}H${bins * 5}`} className="stroke-muted" strokeWidth={1} strokeDasharray="1 5" vectorEffect="non-scaling-stroke" />
           <path d={wave} className="stroke-ink" strokeWidth={1} vectorEffect="non-scaling-stroke" />
         </svg>
+        {!!detail?.presses.length && ["M1 2h12v7H1zM3 4.5h1M5.5 4.5h1M8 4.5h1M10.5 4.5h.5M4 7h6", "M4 2.5a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM7 0v3"].map((d, i) => (
+          <svg key={i} viewBox="0 0 14 11" className={`absolute -left-0.5 h-3 w-4 fill-ground stroke-ink ${i ? "top-[26px]" : "top-[7px]"}`} strokeWidth={1}><path d={d} /></svg>
+        ))}
         <div className="relative h-1.5">
           {band.map((r) => <i key={r.a} className="absolute inset-y-0" style={{ left: `${(r.a / bins) * 100}%`, width: `${((r.b - r.a) / bins) * 100}%`, background: r.value }} />)}
         </div>
@@ -72,15 +86,13 @@ export function Strip({ world, day, detail, colors }: { world: World; day: Day |
 }
 
 // What was being said, while the day plays.
-export function Caption({ world, detail }: { world: World; detail: Detail | undefined }) {
-  const [text, setText] = useState("")
+export function Caption({ world, detail, high }: { world: World; detail: Detail | undefined; high: boolean }) {
+  const [now, setNow] = useState<Rec>()
   const said = useMemo(() => (detail?.lanes ?? []).flatMap((l) => l.records.filter((r) => isProject(r.key))).sort((a, b) => a.at - b.at), [detail])
   useFrame(world, () => {
     const at = world.at === undefined ? 0 : world.timeAt(world.at)
     // It stays for as long as it takes to read, unless something else is said.
-    const now = at && said.findLast((r) => r.at <= at && r.at > at - 25 * 60_000)
-    const next = now ? now.text : ""
-    if (next !== text) setText(next)
+    setNow(at ? said.findLast((r) => r.at <= at && r.at > at - 25 * 60_000) : undefined)
   })
-  return text && <p className="pointer-events-none absolute bottom-32 left-1/2 w-max max-w-[min(42rem,calc(100%-2rem))] -translate-x-1/2 bg-ink px-3 py-1.5 text-center text-[15px] leading-6 text-ground"><span className="line-clamp-2">{text}</span></p>
+  return now && <p className={`pointer-events-none absolute ${high ? "top-24 small:top-28" : "bottom-32"} left-1/2 w-max max-w-[min(42rem,calc(100%-2rem))] -translate-x-1/2 bg-ink px-3 py-1.5 text-center text-[15px] leading-6 text-ground`}><span className="line-clamp-2 text-balance"><i className="mr-1.5 inline-block size-2.5 bg-you" /><b className="mr-3 font-semibold">{now.label}</b>{now.text}</span></p>
 }
