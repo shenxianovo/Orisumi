@@ -53,7 +53,12 @@ switch (name, args)
             name = component, version, arguments = component == "host" ? null : new[] { "capture" },
         }));
         return 0;
-    case ("npm", ["ci"]) when File.Exists("manifest.json"):
+    case ("publish-fixture", ["publish", "Host/Viz/Orisumi.Viz.csproj", "-c", "Release", "-r", "osx-arm64",
+        "--self-contained", _, var vizVersion, .., "-o", var site]):
+        Directory.CreateDirectory(site);
+        File.WriteAllText(Path.Combine(site, "Orisumi.Viz"), vizVersion["-p:InformationalVersion=".Length..]);
+        return 0;
+    case ("npm", ["ci"]) when File.Exists("manifest.json") || File.Exists("src/main.tsx"):
         return 0;
     case ("npm", ["run", "build", "--", "--outDir", var output]) when File.Exists("manifest.json"):
         Directory.CreateDirectory(output);

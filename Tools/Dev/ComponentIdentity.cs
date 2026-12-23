@@ -17,6 +17,7 @@ internal static class ComponentIdentity
         return await Repository.WorkTree(checkout, token,
         [
             .. inputs.Order(StringComparer.Ordinal).Select(input => ":(top,literal)" + input),
+            ":(top,exclude,literal)Host/Viz",
             ":(top,exclude,glob)**/Tests/**",
             ":(top,exclude,glob)**/test/**",
             ":(top,exclude,glob)**/Platforms/" + (Platforms.Name(rid) == "macos" ? "Windows" : "MacOS") + "/**",

@@ -20,7 +20,7 @@ internal sealed record ProcessIdentity(int Pid, long Started)
         var timeout = Stopwatch.StartNew();
         while (Of(Pid) == this)
         {
-            if (timeout.Elapsed > TimeSpan.FromSeconds(30)) throw new IOException($"采集进程 {Pid} 尚未退出。");
+            if (timeout.Elapsed > TimeSpan.FromSeconds(30)) throw new IOException($"进程 {Pid} 尚未退出。");
             await Task.Delay(100, token);
         }
     }

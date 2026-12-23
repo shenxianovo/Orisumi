@@ -46,12 +46,10 @@ internal static class UpdateCommand
             if (IsCurrent(release, ReleaseManifest.ReadInstalled(store))) return;
 
             var packageName = prefix + ".tar.gz";
-            if (release.Package is not { } package || package.Name != packageName ||
-                package.Sha256 is not { Length: 64 } || !package.Sha256.All(char.IsAsciiHexDigit))
+            if (release.Package is not { } package || package.Name != packageName || !package.HasDigest)
                 throw new InvalidDataException("发布清单缺少有效的安装包名称或 SHA-256。");
             var archive = await GetAsset(packageName);
-            if (!ReleaseManifest.HashFile(archive).Equals(package.Sha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"{packageName}: 安装包 SHA-256 不匹配。");
+            package.Verify(archive);
 
             var extracted = Directory.CreateDirectory(Path.Combine(temporary.FullName, "release")).FullName;
             await platform.ExtractPackage(archive, extracted, token);
@@ -60,6 +58,12 @@ internal static class UpdateCommand
                     JsonSerializer.SerializeToElement(release with { Package = null }, ReleaseJson.Default.ReleaseManifest)))
                 throw new InvalidDataException("安装包中的清单与发布清单不符。");
             await platform.VerifyHost(ReleaseManifest.ComponentDirectory(extracted, "host"), requireReleaseCertificate: true, token);
+            if (release.Viz is { } viz && platform.Viz is not null)
+            {
+                var site = await GetAsset(viz.Name);
+                viz.Verify(site);
+                File.Move(site, Path.Combine(extracted, viz.Name));
+            }
 
             string? previous;
             using (Store.WaitLock(store.AppLock))
@@ -96,7 +100,8 @@ internal static class UpdateCommand
 
         bool IsCurrent(ReleaseManifest release, ReleaseManifest? installed)
         {
-            if (!release.HasSameComponents(installed)) return false;
+            if (!release.HasSameComponents(installed) ||
+                release.Viz is not null && platform.Viz is not null && release.Viz != installed!.Viz) return false;
             output.WriteLine($"Orisumi is up to date ({installed?.Version ?? version.ToString()}).");
             return true;
         }

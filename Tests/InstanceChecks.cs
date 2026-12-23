@@ -245,6 +245,10 @@ async Task<string> Identity()
     Check(await HostId(Platforms.CurrentRid) != hostBefore && await Id() == initial, "desktop installation changes the host identity alone");
     var macHost = await HostId("osx-arm64");
     var windowsHost = await HostId("win-x64");
+    Write("Host/Viz/Program.cs", "independent service");
+    Write("Viz/src/main.tsx", "frontend");
+    Check(await HostId("osx-arm64") == macHost && await HostId("win-x64") == windowsHost,
+        "Viz service and frontend are independent of both desktop hosts");
     Write("Host/Platforms/MacOS/App/App.swift", "updated mac app");
     Check(await HostId("osx-arm64") != macHost && await HostId("win-x64") == windowsHost,
         "the Swift app contributes only to the macOS host identity");
@@ -660,15 +664,70 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         output.ToString().Contains("dev health attention") && output.ToString().Contains("exit 19") &&
         output.ToString().Contains(updateCommand),
         "release prints dev health and the local update command");
-    Check(Events().SequenceEqual(["create v6.0.0", $"upload v6.0.0 {package}", $"upload v6.0.0 {manifest}"]),
+    var mac = rid == "osx-arm64";
+    string[] VizUpload(string version) => mac ? [$"upload v{version} {ReleaseVersion.VizAsset(Version.Parse(version))}"] : [];
+    Check(Events().SequenceEqual(["create v6.0.0", $"upload v6.0.0 {package}", .. VizUpload("6.0.0"), $"upload v6.0.0 {manifest}"]),
         "create an empty release, then upload the package before the manifest without clobber on first upload");
     var first = ReadAssets("v6.0.0");
     Check(first.Version == "6.0.0" && first.Instance == "prod" && first.Source.Branch is null && first.HasSameComponents(installed) &&
         File.ReadAllText(Path.Combine(published, "notes")) == "- 首个受控正式发布。",
         "detached HEAD publishes prod with only the selected changelog notes");
     var prod = Instance.Create(Under("offline prod"), "prod");
+    Check((first.Viz is not null) == mac, "only Mac releases include the site");
+    var vizPath = Path.Combine(local, ReleaseVersion.VizAsset(new Version(6, 0, 0)));
+    if (mac) File.Move(vizPath, vizPath + ".saved");
     await UpdateCommand.Run(prod, "6.0.0", local, new FixtureInstallation(new MemoryJobs()), TextWriter.Null, default);
-    Check(ReleaseManifest.Read(prod.Store.Manifest).Version == "6.0.0", "the retained release installs offline");
+    Check(ReleaseManifest.Read(prod.Store.Manifest) is { Version: "6.0.0", Viz: null },
+        "offline update on a desktop without Viz never needs its archive");
+    if (mac)
+    {
+        var site = new FixtureViz(Directory.CreateDirectory(Under("production viz")).FullName);
+        var executable = Path.Combine(site.Site, "Orisumi.Viz");
+        File.WriteAllText(executable, "old");
+        var platform = new FixtureInstallation(new MemoryJobs()) { Viz = site };
+        Task UpdateSite() => UpdateCommand.Run(prod, "6.0.0", local, platform, TextWriter.Null, default);
+        File.WriteAllText(vizPath, "tampered");
+        await ExpectAsync<InvalidDataException>(UpdateSite, "SHA-256");
+        Check(platform.Installers.Count == 0, "invalid Viz package refused before installation");
+        await Refused(null, "本地没有可复用");
+        File.Move(vizPath + ".saved", vizPath, overwrite: true);
+
+        var previous = Instance.Create(Under("old prod"), "prod");
+        var jobs = new MemoryJobs();
+        var desktop = new FixtureInstallation(jobs) { Viz = site };
+        var old = Package("before Viz", previous, "5.9.0", ("host", '1', ""), ("codex", '2', "old"));
+        await InstallCommand.Run(previous, old, jobs, desktop, TextWriter.Null, default);
+        await CaptureStartup.Start(previous, jobs, TextWriter.Null, default);
+        var prior = File.ReadAllText(previous.Store.Manifest);
+        var job = jobs.Jobs["codex"];
+        var bare = Directory.CreateDirectory(Under("desktop only")).FullName;
+        await desktop.ExtractPackage(localPackage, bare, default);
+        await ExpectAsync<FileNotFoundException>(() => InstallCommand.Run(previous, bare, jobs, desktop, TextWriter.Null, default),
+            "新包里的 orisumi update");
+        Check(File.ReadAllText(previous.Store.Manifest) == prior && jobs.Jobs["codex"] == job,
+            "an old updater without the site package cannot partially upgrade the desktop");
+        await ExpectAsync<IOException>(() => UpdateCommand.Run(previous, "6.0.0", local, desktop, TextWriter.Null, default),
+            "login failed");
+        Check(site.Restored && File.ReadAllText(previous.Store.Manifest) == prior && jobs.Jobs["codex"] == job &&
+            jobs.Changes.Contains("restore codex") && !Directory.Exists(previous.Store.Collector("browser")),
+            "a failed site check restores desktop registrations, newly added collectors and the previous manifest");
+        foreach (var (name, component) in ReleaseManifest.Read(previous.Store.Manifest).Components)
+            component.VerifyFiles(ReleaseManifest.ComponentDirectory(previous.Store.App, name));
+
+        await ExpectAsync<IOException>(UpdateSite, "login failed");
+        Check(site.Restored && File.ReadAllText(executable) == "old" && ReleaseManifest.Read(prod.Store.Manifest).Viz is null,
+            "a failed login check restores the old site and leaves the installed manifest alone");
+        site.Fail = false;
+        await UpdateSite();
+        await UpdateSite();
+        Check(File.ReadAllText(executable) == $"6.0.0+{first.Source.Commit}" &&
+            ReleaseManifest.Read(prod.Store.Manifest).Viz == first.Viz && platform.Installers.Count == 2,
+            "Viz alone installs even if all desktop identities match, and a repeated update does nothing");
+        var remoteSite = Path.Combine(published, first.Viz!.Name);
+        File.AppendAllText(remoteSite, "tampered");
+        await Refused(null, "已有", rid);
+        File.Copy(vizPath, remoteSite, true);
+    }
 
     builds = Builds();
     var before = Events().Length;
@@ -745,8 +804,9 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         "after losing a create race, fetch the tag and check the release before uploading");
     Check(output.ToString().Contains(ReleaseCommand.FormatUpdateCommand(new Version(6, 1, 0), local, rid)) &&
         !File.Exists(Path.Combine(remote, "v6.1.0", nextPackage)), "local update is available before the first upload");
-    Check(Directory.GetFiles(local).Select(Path.GetFileName).Order().SequenceEqual(
-        new[] { nextPackage, nextManifest, Path.GetFileName(otherPackage), Path.GetFileName(unrelatedNote) }.Order()),
+    var expectedFiles = new List<string> { nextPackage, nextManifest, Path.GetFileName(otherPackage), Path.GetFileName(unrelatedNote) };
+    if (mac) expectedFiles.Add(ReleaseVersion.VizAsset(new Version(6, 1, 0)));
+    Check(Directory.GetFiles(local).Select(Path.GetFileName).Order().SequenceEqual(expectedFiles.Order()),
         "keep only this version, preserving other platforms and unrelated files while removing older release assets");
     File.Delete(unrelatedNote);
     builds = Builds();
@@ -754,7 +814,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     before = Events().Length;
     await ExpectAsync<IOException>(() => Run(null), "退出码 17");
     Check(Builds() == builds && Events().Skip(before).SequenceEqual(["assets v6.1.0",
-        $"upload v6.1.0 {nextPackage}", $"upload v6.1.0 {nextManifest}"]) &&
+        $"upload v6.1.0 {nextPackage}", .. VizUpload("6.1.0"), $"upload v6.1.0 {nextManifest}"]) &&
         !File.Exists(Path.Combine(remote, "v6.1.0", nextManifest)), "retry package upload without rebuilding");
     before = Events().Length;
     await Run(null);
@@ -829,8 +889,10 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     {
         var directory = Path.Combine(remote, tag);
         var prefix = $"orisumi-{tag[1..]}-{Platforms.CurrentRid}";
-        Check(Directory.GetFiles(directory).Select(Path.GetFileName).Order().SequenceEqual(["notes", prefix + ".json", prefix + ".tar.gz"]),
-            "release uploads exactly the versioned package and manifest");
+        var expected = new List<string> { "notes", prefix + ".json", prefix + ".tar.gz" };
+        if (mac) expected.Add(prefix + "-viz.tar.gz");
+        Check(Directory.GetFiles(directory).Select(Path.GetFileName).Order().SequenceEqual(expected.Order()),
+            "release uploads exactly the platform packages and manifest");
         var release = ReleaseManifest.Read(Path.Combine(directory, prefix + ".json"));
         var archive = Path.Combine(directory, prefix + ".tar.gz");
         using var compressed = File.OpenRead(archive);
@@ -1150,8 +1212,23 @@ sealed class FixtureAppTask(ScheduledTaskState? previous) : IWindowsScheduledTas
     public void Delete(CancellationToken token) => State = null;
 }
 
+sealed class FixtureViz(string site) : IVizInstallation
+{
+    public string Site => site;
+    public bool Fail { get; set; } = true;
+    public bool Restored { get; private set; }
+    public void Prepare(string staged) { }
+    public Task Apply(CancellationToken token) => Fail ? throw new IOException("login failed") : Task.CompletedTask;
+    public Task Restore(CancellationToken token)
+    {
+        Restored = File.ReadAllText(Path.Combine(Site, "Orisumi.Viz")) == "old";
+        return Task.CompletedTask;
+    }
+}
+
 sealed class FixtureInstallation(ICollectorJobs? jobs = null, TextWriter? console = null) : IDesktopInstallation, ILoginRegistration
 {
+    public IVizInstallation? Viz { get; init; }
     // The fixture host cannot install, so `install` runs in this process.
     public List<string> Installers { get; } = [];
     public int InstallCode { get; set; }

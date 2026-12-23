@@ -181,8 +181,9 @@ function Figures({ all, sources, colors, view, day, shared, onShared, go }: { al
 
 // Which program and which store the numbers came from; they differ between a checkout and an installed release.
 function About() {
-  const about = useQuery({ queryKey: ["about"], queryFn: async () => JSON.parse(await read("/api/about")) as { version: string; store: string | null } })
-  return about.data ? <p className="max-w-60 text-[11px] wrap-anywhere text-muted small:hidden">orisumi {about.data.version.replace(/(\+\w{8})\w+/, "$1")}<br />{about.data.store ?? "默认目录"}</p> : null
+  const about = useQuery({ queryKey: ["about"], queryFn: async () => JSON.parse(await read("/api/about")) as { version: string; viz: string; store: string | null } })
+  const short = (v: string) => v.replace(/(\+\w{8})\w+/, "$1")
+  return about.data ? <p className="max-w-60 text-[11px] wrap-anywhere text-muted">Viz {short(about.data.viz)}<br />CLI {short(about.data.version)}<br />{about.data.store ?? "默认目录"}</p> : null
 }
 
 // Two machines can share a host name; the end of the device key then tells them apart.

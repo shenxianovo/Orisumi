@@ -64,7 +64,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (name === "about" && req.method === "GET") {
     const version = await run(["--version"]).catch((error: Error) => `无法运行：${error.message}`)
-    return send(200, JSON.stringify({ version: version.trim(), store: process.env.ORISUMI_STORE || null }))
+    return send(200, JSON.stringify({ version: version.trim(), viz: "dev", store: process.env.ORISUMI_STORE || null }))
   }
   const allowed = Object.hasOwn(commands, name) ? commands[name] : undefined
   if (!allowed || req.method !== "GET") return send(404, JSON.stringify({ error: "没有这个读取命令" }))

@@ -4,6 +4,7 @@
 #:property PublishAot=false
 
 using System.Runtime.Versioning;
+using System.Net;
 using System.Text.Json;
 using System.Xml.Linq;
 using Orisumi.Cli;
@@ -19,10 +20,41 @@ var temp = Directory.CreateTempSubdirectory("orisumi-mac-instance-");
 try
 {
     Resolution();
+    await Viz();
     await Install();
     await BuildBundle();
 }
 finally { temp.Delete(recursive: true); }
+
+async Task Viz()
+{
+    var home = DirectoryPaths.Resolve(Directory.CreateDirectory(Under("site")).FullName);
+    var staged = Directory.CreateDirectory(Under("next site")).FullName;
+    var locations = Locations(home);
+    Directory.CreateDirectory(locations.Agents);
+    File.WriteAllText(Path.Combine(locations.Agents, "local.orisumi.viz.plist"), "");
+    Check(MacVizInstallation.Find(Instance.Create(Under("other prod"), "prod"), locations) is null,
+        "a test store cannot replace the user's site");
+    File.WriteAllText(Path.Combine(home, "Orisumi.Viz"), "");
+    File.WriteAllText(Path.Combine(home, "viz.log"), "before");
+    Directory.CreateDirectory(Path.Combine(staged, "wwwroot"));
+    foreach (var file in new[] { "Orisumi.Viz", "commands.json", "wwwroot/index.html" })
+        File.WriteAllText(Path.Combine(staged, file), "");
+    new MacVizInstallation(home, locations, "").Prepare(staged);
+    File.AppendAllText(Path.Combine(home, "viz.log"), " after");
+    Check(File.ReadAllText(Path.Combine(staged, "viz.log")) == "before after", "Viz log survives the exchange");
+
+    var probe = new Probe();
+    using var client = new HttpClient(probe) { BaseAddress = new Uri("http://127.0.0.1/") };
+    Task Verify() => MacVizInstallation.Check(client, new Uri("https://login.example.org"), default);
+    await Verify();
+    probe.Login = new Uri("https://other.example.org/");
+    await ExpectAsync<IOException>(Verify, "跳转");
+    probe.Api = HttpStatusCode.OK;
+    await ExpectAsync<IOException>(Verify, "401");
+    probe.Health = "bad";
+    await ExpectAsync<IOException>(Verify, "健康");
+}
 
 void Resolution()
 {
@@ -369,4 +401,20 @@ static async Task ExpectAsync<T>(Func<Task> action, string? message = null) wher
 static void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
+}
+
+sealed class Probe : HttpMessageHandler
+{
+    internal HttpStatusCode Api = HttpStatusCode.Unauthorized;
+    internal Uri Login = new("https://login.example.org/authorize");
+    internal string Health = "ok";
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
+        Task.FromResult(request.RequestUri!.AbsolutePath switch
+        {
+            "/healthz" => new HttpResponseMessage { Content = new StringContent(Health) },
+            "/api/overview" => new HttpResponseMessage(Api),
+            "/" => new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = Login } },
+            _ => throw new Exception(request.RequestUri.ToString())
+        });
 }

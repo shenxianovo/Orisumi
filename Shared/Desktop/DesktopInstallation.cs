@@ -9,8 +9,15 @@ internal interface ILoginRegistration
     Task Restore(CancellationToken token);
 }
 
+internal interface IVizInstallation : ILoginRegistration
+{
+    string Site { get; }
+    void Prepare(string staged);
+}
+
 internal interface IDesktopInstallation
 {
+    IVizInstallation? Viz => null;
     void CleanRetired() { }
     // launchd starts every collector through the host app, so replacing the app means registering them again.
     bool CollectorsStartFromHost => false;

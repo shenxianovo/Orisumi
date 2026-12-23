@@ -47,12 +47,12 @@ internal static class ReleaseCommand
         var manifestName = prefix + ".json";
         var package = Path.Combine(local, packageName);
         var manifest = Path.Combine(local, manifestName);
-        var hash = LocalPackageHash(manifest, package, version, rid, source, installed);
-        if (hash is null)
+        var release = LocalRelease(manifest, package, version, rid, source, installed);
+        if (release is null)
         {
             if (hasTag && (await ViewAssets())?.ContainsKey(manifestName) == true)
                 throw new InvalidDataException($"发布 {tag} 已有 {rid} 的清单，本地没有可复用的发布包。");
-            hash = await BuildPackage();
+            release = await BuildPackage();
         }
         else
         {
@@ -63,27 +63,38 @@ internal static class ReleaseCommand
         var assets = await EnsureRelease();
         await Upload(assets);
 
-        async Task<string> BuildPackage()
+        async Task<ReleaseManifest> BuildPackage()
         {
             // Stage on the same volume so the package and then its completion marker can be renamed atomically.
             var temporary = Directory.CreateDirectory(Path.Combine(local, Path.GetRandomFileName()));
             try
             {
                 var directory = temporary.CreateSubdirectory("release").FullName;
-                var release = await ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), [], rid, dotnet, token, host,
+                var built = await ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), [], rid, dotnet, token, host,
                     inputs: inputs);
+                if (rid == "osx-arm64")
+                {
+                    var site = temporary.CreateSubdirectory("viz").FullName;
+                    if (await Development.Run("npm", Path.Combine(checkout, DevCommand.VizDirectory), token, "ci") != 0)
+                        throw new IOException("Viz: npm ci 失败。");
+                    output.Write(await Repository.Query(dotnet, checkout, token,
+                        ReleaseBuild.VizArguments(site, $"{version}+{source.Commit}")));
+                    var viz = await Pack(site, ReleaseVersion.VizAsset(version));
+                    built = built with { Viz = viz };
+                    built.Write(Path.Combine(directory, ReleaseManifest.FileName));
+                }
                 var archive = Path.Combine(temporary.FullName, packageName);
                 var json = Path.Combine(temporary.FullName, manifestName);
-                await Repository.Query("tar", checkout, token, ["-czf", archive, "-C", directory, "."],
-                    environment: new Dictionary<string, string> { ["COPYFILE_DISABLE"] = "1" });
-                var sha256 = ReleaseManifest.HashFile(archive);
-                (release with { Package = new(packageName, sha256) }).Write(json);
+                built = built with { Package = await Pack(directory, packageName) };
+                built.Write(json);
 
-                if (release.Source != source || await ReleaseBuild.Source(checkout, token) != source)
+                if (built.Source != source || await ReleaseBuild.Source(checkout, token) != source)
                     throw new InvalidDataException("构建期间工作树或 HEAD 发生变化，请重新运行 release。");
                 var (current, verified) = VerifyDev(inputs.Identities);
                 await WriteDevStatus(current.Store, verified, output, token, host);
 
+                if (built.Viz is { } extra)
+                    AtomicFile.Replace(Path.Combine(temporary.FullName, extra.Name), Path.Combine(local, extra.Name));
                 AtomicFile.Replace(archive, package);
                 AtomicFile.Replace(json, manifest);
                 foreach (var file in Directory.EnumerateFiles(local, "orisumi-*")
@@ -92,9 +103,17 @@ internal static class ReleaseCommand
                     if (TryParseReleaseAssetVersion(Path.GetFileName(file)) is { } assetVersion && assetVersion != version)
                         File.Delete(file);
                 }
-                return sha256;
+                return built;
             }
             finally { temporary.Delete(recursive: true); }
+
+            async Task<ReleasePackage> Pack(string directory, string name)
+            {
+                var path = Path.Combine(temporary.FullName, name);
+                await Repository.Query("tar", checkout, token, ["-czf", path, "-C", directory, "."],
+                    environment: new Dictionary<string, string> { ["COPYFILE_DISABLE"] = "1" });
+                return new(name, ReleaseManifest.HashFile(path));
+            }
         }
 
         async Task<Dictionary<string, string?>> EnsureRelease()
@@ -123,22 +142,25 @@ internal static class ReleaseCommand
 
         async Task Upload(Dictionary<string, string?> assets)
         {
-            var hasPackage = assets.TryGetValue(packageName, out var packageDigest);
-            var packageMatches = hasPackage && string.Equals(packageDigest, "sha256:" + hash, StringComparison.OrdinalIgnoreCase);
+            var packages = new List<ReleasePackage> { release.Package! };
+            if (release.Viz is { } viz) packages.Add(viz);
+            var pending = packages.Where(item => !string.Equals(assets.GetValueOrDefault(item.Name),
+                "sha256:" + item.Sha256, StringComparison.OrdinalIgnoreCase)).ToArray();
             if (assets.TryGetValue(manifestName, out var digest))
             {
-                if (!packageMatches || !string.Equals(digest, "sha256:" + ReleaseManifest.HashFile(manifest), StringComparison.OrdinalIgnoreCase))
+                if (pending.Length != 0 || !string.Equals(digest, "sha256:" + ReleaseManifest.HashFile(manifest), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"发布 {tag} 已有 {rid} 的清单，远端清单或发布包与本地不一致。");
                 output.WriteLine($"Already published: {tag} {rid}");
                 return;
             }
             output.WriteLine(FormatUpdateCommand(version, local, rid));
             output.Flush();
-            if (!packageMatches)
+            foreach (var item in pending)
             {
-                string[] uploadArgs = hasPackage
-                    ? ["release", "upload", tag, package, "--clobber"]
-                    : ["release", "upload", tag, package];
+                var path = Path.Combine(local, item.Name);
+                string[] uploadArgs = assets.ContainsKey(item.Name)
+                    ? ["release", "upload", tag, path, "--clobber"]
+                    : ["release", "upload", tag, path];
                 output.Write(await Gh(uploadArgs));
             }
             output.Write(await Gh("release", "upload", tag, manifest));
@@ -194,10 +216,10 @@ internal static class ReleaseCommand
         if (dash <= 0) return null;
         var version = ReleaseVersion.Parse(rest[..dash]);
         var platform = rest[(dash + 1)..];
-        return version is not null && platform is "osx-arm64" or "win-x64" ? version : null;
+        return version is not null && (platform is "osx-arm64" or "win-x64" || filename == ReleaseVersion.VizAsset(version)) ? version : null;
     }
 
-    private static string? LocalPackageHash(string manifest, string package, Version version, string rid, ReleaseSource source, ReleaseManifest installed)
+    private static ReleaseManifest? LocalRelease(string manifest, string package, Version version, string rid, ReleaseSource source, ReleaseManifest installed)
     {
         if (!File.Exists(manifest) || !File.Exists(package)) return null;
         ReleaseManifest release;
@@ -212,6 +234,12 @@ internal static class ReleaseCommand
             release.Source is not { Clean: true } || release.Source.Commit != source.Commit ||
             !installed.HasSameComponents(release) ||
             release.Package?.Name != Path.GetFileName(package)) return null;
+        if (rid == "osx-arm64")
+        {
+            if (release.Viz is not { } viz) return null;
+            var path = Path.Combine(Path.GetDirectoryName(package)!, viz.Name);
+            if (!File.Exists(path) || !ReleaseManifest.HashFile(path).Equals(viz.Sha256, StringComparison.OrdinalIgnoreCase)) return null;
+        }
         var hash = ReleaseManifest.HashFile(package);
         if (!hash.Equals(release.Package.Sha256, StringComparison.OrdinalIgnoreCase)) return null;
         var packaged = ReadPackagedManifest(package);
@@ -219,7 +247,7 @@ internal static class ReleaseCommand
                 JsonSerializer.SerializeToElement(packaged, ReleaseJson.Default.ReleaseManifest),
                 JsonSerializer.SerializeToElement(release with { Package = null }, ReleaseJson.Default.ReleaseManifest)))
             return null;
-        return hash;
+        return release;
     }
 
     private static ReleaseManifest? ReadPackagedManifest(string package)

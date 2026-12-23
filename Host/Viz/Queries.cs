@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Caching.Memory;
@@ -7,6 +8,7 @@ namespace Orisumi.Viz;
 
 internal sealed class Queries(CancellationToken stopping)
 {
+    internal static readonly string Version = typeof(Queries).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
     private static readonly Dictionary<string, string[]> Commands = JsonSerializer.Deserialize<Dictionary<string, string[]>>(
         File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "commands.json")))!;
 
@@ -61,7 +63,7 @@ internal sealed class Queries(CancellationToken stopping)
             if (name == "about")
             {
                 var version = await Read(["--version"]).WaitAsync(request.HttpContext.RequestAborted);
-                return Results.Json(new { version = System.Text.Encoding.UTF8.GetString(version.AsSpan()).Trim(), store = (string?)null });
+                return Results.Json(new { version = System.Text.Encoding.UTF8.GetString(version.AsSpan()).Trim(), viz = Version, store = (string?)null });
             }
             var args = Arguments(name, request.Query);
             var bytes = await Read(args).WaitAsync(request.HttpContext.RequestAborted);

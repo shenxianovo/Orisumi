@@ -41,7 +41,10 @@ internal static class DevPlatform
         FileCheck("VizService"),
         FileCheck("WindowsApp"),
         new("macOS app", [("swift", ["test", "--package-path", MacHostBuilder.AppPackage])]),
-        new("Viz", [("npm", ["--prefix", DevCommand.VizDirectory, "run", "types:check"])]),
+        new("Viz", (_, temporary, _) => Task.FromResult<(string, string[])[]>([
+            ("npm", ["--prefix", DevCommand.VizDirectory, "run", "types:check"]),
+            (RunProcess.Dotnet, ReleaseBuild.VizArguments(Path.Combine(temporary, "viz"), "dev")),
+        ])),
         new("Docs", [("npm", ["--prefix", DevCommand.DocsDirectory, "run", "types:check"])]),
     ];
 }
