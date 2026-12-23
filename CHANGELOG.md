@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 恢复[双许可证](Docs/content/docs/overview/index.mdx#许可)，代码采用 AGPL-3.0-only，文档正文和原创图解采用 CC BY-NC-SA 4.0，覆盖重写以来的所有版本。
+
 ## [6.6.0] - 2026-12-23
 
 - Mac 的正式发布新增独立的 Viz 包。已安装常驻服务的 Mac 随 `orisumi update` 一起更新站点，启动或登录检查失败会回滚。在「原始数据」里可以查看 Viz 和 CLI 版本。已安装 Viz 且从 6.5.0 升级时，首次需用新桌面包里的 `orisumi` 执行更新。
