@@ -8,6 +8,7 @@ internal static partial class Platforms
     {
         ["macos"] = "macos",
         ["windows"] = "windows",
+        ["valorant"] = "windows",
         ["vrchat"] = "windows",
         ["xiaomi"] = "macos",
     };

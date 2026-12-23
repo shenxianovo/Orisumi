@@ -34,6 +34,7 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 | Claude、Codex、Antigravity | `session` | 同 `day.agent_sessions`，按天分开 |
 | X | `post`、`received`、`like`、`bookmark` | 本人发的帖、别人对本人的回复等、本人的赞和书签，见 [X 和 B站](#x-和-b站) |
 | B站 | `watch`、`like`、`coin`、`favorite`、`comment`、`received` | 本人看过、赞过、投币、收藏、评论的，和别人的回复，见 [X 和 B站](#x-和-b站) |
+| [VALORANT](../capture/sources/valorant.mdx) | `queue_entered`、`pregame`、`game_entered`、`round_ended`、`match_ended` 等 | 按日志时间列出事件，`data.edition` 区分客户端，`data.match_id` 关联同一局 |
 | VRChat | `launch`、`room`、`player` | 启动、房间、同场玩家的时段，口径同 [`day.vrchat`](./day.mdx#vrchat)，但跨零点不切开；`data.end_ref` 指向结束的那一行 |
 | VRChat | 事件种类，如 `screenshot`、`video`、`notification`、`avatar_changed` | 每条一个时刻；`data.content` 是采集到的明细，`data.world_name` 是当时所在的世界。进出房间和玩家进出已并进上面的时段，不单独列 |
 | 没有专用读取器的来源；保留通用读取的表（`--kind` 点名才列） | 表名 | 每行一条，`at` 取第一个落在范围内的业务时间字段，见[来源读取器](./index.mdx#来源读取器) |

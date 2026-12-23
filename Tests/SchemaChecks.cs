@@ -33,6 +33,7 @@ var expectedArguments = new Dictionary<string, string[]>
     ["codex"] = ["capture"],
     ["macos"] = ["foreground", "--windows", "--input", "--microphone", "--audio-output", "--camera"],
     ["vrchat"] = ["capture"],
+    ["valorant"] = ["capture"],
     ["xiaomi"] = ["capture"],
     ["windows"] = ["foreground", "--windows", "--input", "--microphone", "--audio-output", "--camera"],
 };
@@ -52,6 +53,7 @@ try
         ["macos"] = 10,
         ["statements"] = 1,
         ["sync"] = 3,
+        ["valorant"] = 2,
         ["vrchat"] = 3,
         ["windows"] = 10,
         ["x"] = 9,

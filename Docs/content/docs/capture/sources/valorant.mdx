@@ -1,0 +1,28 @@
+---
+title: VALORANT
+description: 无畏契约国服和 VALORANT 国际服的匹配、选人、对局、回合、结算和组队记录。
+---
+
+在 Windows 上读游戏写出的 `ShooterGame.log` 和 `ShooterGame-backup-*.log`。同一个采集器分别找两处目录，环境变量可直接指定日志目录。
+
+| 客户端 | 默认位置 | 覆盖变量 |
+| --- | --- | --- |
+| 国服 `cn` | 从「无畏契约」卸载注册表项找安装目录，下面的 `live\ShooterGame\Saved\Logs` | `VALORANT_CN_LOG_DIR` |
+| 国际服 `global` | `%LOCALAPPDATA%\VALORANT\Saved\Logs` | `VALORANT_GLOBAL_LOG_DIR` |
+
+每 5 秒读当前文件，启动时和每分钟检查备份。游戏会复制当前文件到备份，再用原路径写下一次启动。用客户端和文件头的打开时间标识一次启动，复制后仍算同一份。文件头用它自带的时区，正文时间是 UTC。补读边界见[覆盖与恢复](../recovery.mdx#恢复边界)。
+
+## 看一局
+
+```sh
+orisumi events --source valorant --kind match_ended --from 2026-12-21 --to 2026-12-21 --time-zone Asia/Shanghai
+```
+
+取结算里的 `match_id`，去掉 `--kind match_ended`，加 `--match <对局 ID>` 看同一局。排队时还没有对局 ID。要看排队或两局之间的活动，按时间查。`day` 和 `overview` 的 `rows.valorant` 按事件种类计数。
+
+- 排队、选人、锁定和组队取自客户端记录的成功请求，保留本人的玩家 ID 和相关队伍 ID。语音房间连接成功不能说明说过话。
+- 从选人返回大厅记 `pregame_aborted`，看不出谁退出。重连可能直接进局。`game_entered` 和 `game_left` 标记客户端进出，异变轮战等模式可能有离局记录却没有结算。
+- 地图、模式和英雄保留游戏内部名。标准爆破的模式名无法区分普通和排位。回合编号从 0 起，最后一回合可能只有整局结算。一回合内可多次出现 `gameplay_started`。
+- 结算用同局己方聊天频道的红蓝队和获胜队推算 `result`，缺依据留空。投票平局记为 `draw`。日志里没有可靠的比分、KDA 和完整队友名单。
+
+事件识别见 `Collectors/Valorant/LogParser.cs`，字段见 `Shared/Capture/Schemas/ValorantSchema.cs`。只取选定的动作和字段，不保存整行、请求网址或聊天正文。自由文本整句改写后可能认不出来。

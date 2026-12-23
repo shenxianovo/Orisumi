@@ -22,6 +22,7 @@ internal static class SourceReaders
         ["codex"] = new(DayAgents.Read, ["item", "thread"]),
         ["antigravity"] = new(DayAgents.Read, ["step", "conversation"]),
         ["vrchat"] = new(DayVRChat.Read, ["launch", "event"]),
+        ["valorant"] = new(ValorantEvents.Read, ["event"]),
         ["xiaomi"] = new(XiaomiSamples.Read, ["sample"]),
         ["x"] = new(null, ["tweet", "user", "engagement", "inbox_message", "folder_item"], XEvents.Read),
         ["bilibili"] = new(null, ["media", "part", "user", "history_item", "engagement", "folder_item", "comment", "inbox_message"], BilibiliEvents.Read)

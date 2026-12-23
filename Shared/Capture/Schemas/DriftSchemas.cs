@@ -52,7 +52,7 @@ public static partial class DriftSchemas
         "x" => X,
         "xiaomi" => Xiaomi,
         "bilibili" => Bilibili,
-        "vrchat" => new DriftPolicy.BreakingOnly("The collector parses selected log lines without an exhaustive event vocabulary."),
+        "valorant" or "vrchat" => new DriftPolicy.BreakingOnly("The collector parses selected log lines without an exhaustive event vocabulary."),
         "macos" or "windows" => new DriftPolicy.BreakingOnly("Native probes report failures of required platform contracts."),
         "browser" => new DriftPolicy.NotApplicable("The extension and receiver own the browser delivery protocol."),
         "sync" => new DriftPolicy.NotApplicable("Sync records its own transfers."),

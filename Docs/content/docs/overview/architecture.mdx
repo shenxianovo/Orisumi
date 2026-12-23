@@ -15,6 +15,7 @@ flowchart LR
     CH["Chrome（含 X、B站）"]
     OS["macOS 系统 API"]
     WS["Windows 系统 API"]
+    SG["VALORANT 国服和国际服日志"]
     VL["VRChat 输出日志"]
     XM["小米运动健康云"]
   end
@@ -27,6 +28,7 @@ flowchart LR
     SW["Swift 观测助手"]
     FG["orisumi-macos foreground"]
     WF["orisumi-windows foreground"]
+    VA["orisumi-valorant capture"]
     VR["orisumi-vrchat capture"]
     XMC["orisumi-xiaomi capture"]
   end
@@ -40,9 +42,10 @@ flowchart LR
   CH --> EXT -- WebSocket --> NH
   OS --> SW -- JSONL --> FG
   WS --> WF
+  SG --> VA
   VL --> VR
   XM --> XMC
-  AGC & CL & CX & NH & FG & WF & VR & XMC --> W --> DB --> Q
+  AGC & CL & CX & NH & FG & WF & VA & VR & XMC --> W --> DB --> Q
 ```
 
 ## 进程
@@ -55,6 +58,7 @@ flowchart LR
 | `orisumi-browser capture` | 一条扩展连接，每个 Chrome 配置一条 | 通知加定时快照；历史回放 |
 | `orisumi-macos foreground` 与 Swift 助手 | 进程生命期 | 通知加读现值 |
 | `orisumi-windows foreground` | 进程生命期 | 通知加读现值 |
+| `orisumi-valorant capture` | 进程生命期，仅 Windows | 轮询回放 [VALORANT](../capture/sources/valorant.mdx) 当前日志和备份 |
 | `orisumi-vrchat capture` | 进程生命期，仅 Windows | 轮询回放 VRChat 输出日志 |
 | `orisumi-xiaomi capture` | 进程生命期，仅 macOS | 定时从小米运动健康云补读，见[小米运动健康](../capture/sources/xiaomi.mdx) |
 | `orisumi-sync capture` | 进程生命期 | 和其他设备交换三类权威分段，见[同步](./devices.mdx#同步) |

@@ -47,6 +47,10 @@ public sealed class JsonlReader : IDisposable
         catch { stream.Dispose(); throw; }
     }
 
+    // A rotating plain text log can identify itself in the header. Use the same open handle as Read.
+    public string[] HeaderLines(int count) =>
+        Lines(stream, 0, Math.Min(length, CheckpointBytes), null, stop).Take(count).Select(line => line.Text).ToArray();
+
     public JsonlReadPlan Plan(JsonlCursor? previous, bool reconcile = false, bool wasArchive = false)
     {
         if (previous is null) return new(JsonlChange.Initial, 0, 0);

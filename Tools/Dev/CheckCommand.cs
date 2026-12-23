@@ -43,6 +43,7 @@ internal static class CheckCommand
             FileCheck("AntigravityIncremental"),
             FileCheck("ClaudeIncremental"),
             FileCheck("CodexIncremental"),
+            FileCheck("Valorant"),
             FileCheck("VRChatIncremental"),
             .. OperatingSystem.IsMacOS() ? new[] { FileCheck("Xiaomi") } : [],
             FileCheck("Instance"),

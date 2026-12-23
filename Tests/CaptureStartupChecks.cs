@@ -16,7 +16,7 @@ try
     var host = Path.GetFullPath("Host/Cli/bin/Debug/net11.0");
     var programs = await CollectorPrograms.Read(store.Root, default, host);
     List<string> expected = ["antigravity", "browser", "claude", "codex", "sync", Platforms.Current];
-    if (OperatingSystem.IsWindows()) expected.Add("vrchat");
+    if (OperatingSystem.IsWindows()) expected.AddRange(["valorant", "vrchat"]);
     else expected.Add("xiaomi");
     Check(programs.Select(program => program.Description.Name).Order().SequenceEqual(expected.Order()), "collector discovery");
     var extension = ChromeExtension.DirectoryFor(instance);

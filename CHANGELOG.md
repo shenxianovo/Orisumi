@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Windows 新增 [VALORANT 采集](Docs/content/docs/capture/sources/valorant.mdx)，从国服和国际服日志回填匹配、选人、对局、回合、结算和组队记录。`events --source valorant --kind match_ended` 可查每局的地图、模式、英雄和胜负。
 - 恢复[双许可证](Docs/content/docs/overview/index.mdx#许可)，代码采用 AGPL-3.0-only，文档正文和原创图解采用 CC BY-NC-SA 4.0，覆盖重写以来的所有版本。
 - 可视化页面上看着能点的东西都能点了。左上角的每个数字都能打开：在电脑前的每一段、睡眠的各阶段、心率最高最低时在做什么、每段步行，「一个月」和「一年」里是每天的排行、工作日和周末的平均。画面里的睡眠、草地、心率线、轨道和月份的名字也能点。
 - 可视化页面里点开自己说的一句话，能看到 Agent 的回复，也能打开整段对话。只有工具调用的轨道不再是空的。

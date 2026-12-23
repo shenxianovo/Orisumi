@@ -36,7 +36,7 @@ flowchart TD
 
 主机标识和存储路径在 `Shared/Core`，打开文件的身份在 `Shared/Capture`。安装、启停和部署通过 `Shared/Desktop` 的 `ICollectorJobs` 查询和修改托管状态。macOS 实现读写 plist、调用 launchd，Windows 实现见 [Windows 托管](#windows-托管)。
 
-`Shared/Core/Platforms.cs` 决定编译和安装范围。`macos`、`xiaomi` 只装在 macOS，`windows`、`vrchat` 只装在 Windows，其余两边都装。`Store.CollectorEnabled` 再按本机实例决定启用范围。[小米运动健康](../capture/sources/xiaomi.mdx)需先登录，没配置也能运行登录命令。查询其他设备的库不受这两条规则限制。
+`Shared/Core/Platforms.cs` 决定编译和安装范围。`macos`、`xiaomi` 只装在 macOS，`windows`、`valorant`、`vrchat` 只装在 Windows，其余两边都装。`Store.CollectorEnabled` 再按本机实例决定启用范围。[小米运动健康](../capture/sources/xiaomi.mdx)需先登录，没配置也能运行登录命令。查询其他设备的库不受这两条规则限制。
 
 ## 组件与版本
 
