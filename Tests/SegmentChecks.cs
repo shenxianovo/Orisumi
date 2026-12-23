@@ -23,6 +23,29 @@ try
         [new("url", "TEXT", "URL", NotNull: true)], MinimalEnvelope: true);
     var attr = new KindSpec("metadata", KindShape.Attr, 1, true, "notify", "object ID", "open fields", "", []);
     var schema = new StreamSchema("facts", "browser", [focus, eventKind, attr]);
+    {
+        var phone = new Store(Path.Combine(temp.FullName, "resumable"));
+        SegmentStreamWriter Resume(long at, string version = "1") => new(phone.Root, schema, version, clockUtcMs: () => at, resumable: true);
+        long first;
+        using (var writer = Resume(start))
+        {
+            first = writer.RunId;
+            writer.Run(r => r.WriteState("focus", "front", "set", start, null, V(("window", "A"))), observedThrough: start + 1);
+            Throws<IOException>(() => { using var duplicate = Resume(start); });
+        }
+        string resumed;
+        using (var writer = Resume(december))
+        {
+            resumed = writer.CurrentPath;
+            Check(writer.Resumed && writer.RunId == first && SegmentFileName.Parse(Path.GetFileName(resumed))!.Value.SegmentNo == 2, "run resumes across a month rollover");
+            writer.Run(r => r.GetState("focus", "front") is { Run: var run } && run == first ? 0 : throw new Exception("lost baseline"), observedThrough: december + 1);
+        }
+        using (var writer = Resume(december + 2, "2")) Check(!writer.Resumed && writer.RunId == first + 1, "a new version starts another run");
+        Check(Convert.ToInt64(Sql(resumed, $"SELECT stopped_at FROM _runs WHERE run={first}")) == december + 1, "the earlier run ends where it was last confirmed");
+        using (var writer = Resume(december + 3, "2")) { writer.Stop(); }
+        using (var writer = Resume(december + 4, "2")) Check(!writer.Resumed && writer.RunId == first + 2, "a stopped run is not resumed");
+        Check(SegmentChecker.Check(resumed).Valid, "resumed run contract");
+    }
     var store = new Store(Path.Combine(temp.FullName, "store"));
     var pointer = store.SegmentPointerFile(schema.Category, schema.Source);
     string old, hot, oldPointer;

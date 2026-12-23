@@ -152,6 +152,29 @@ try
     Check(readings.Pull.Transfers is [{ StreamId: var rid }] && rid == reading && !fresh.Store.FactStreams("browser").Contains(ignored),
         "reading subscription and facts whitelist");
 
+    var sendOnly = Instance.Create(Path.Combine(temp.FullName, "send-only"), "dev");
+    var (own, ownPath) = Fixture(sendOnly, AndroidSchema.Schema, false);
+    Update(ownPath, "UPDATE _segment SET platform='android', hardware_uuid='fedcba9876543210'");
+    var sent = await Pair(new SyncEngine(sendOnly), fast with { Sources = [] });
+    Completed(sent.Pull);
+    Completed(sent.Offer);
+    Check(sent.Pull.Transfers.Count == 0 && sent.Offer.Transfers.Any(t => t.StreamId == own && t.Outcome == "created") && a.Store.FactStreams("android").Contains(own)
+        && !Directory.Exists(Path.Combine(sendOnly.Store.Root, "statements")) && !sendOnly.Store.FactStreams("codex").Any(), "an empty source list sends without receiving anything, statements included");
+
+    var (phoneId, phonePath) = Fixture(a, AndroidSchema.Schema, false);
+    Update(phonePath, "UPDATE _segment SET platform='android', hardware_uuid='123456789abcdef0'");
+    Check(await PeerSync.Run(fresh, SyncConfig.Read(fresh, out _), token) == (0, 0)
+        && !fresh.Store.FactStreams("sync").Any(), "no peers by default");
+    (fast with { Peers = [endpoint], Sources = ["android"] }).Save(fresh);
+    try { new SyncConfig(Peers: ["invalid/peer"]).Save(fresh); throw new Exception("saved invalid peer"); }
+    catch (InvalidDataException) { }
+    var phoneRound = PeerSync.Run(fresh, SyncConfig.Read(fresh, out _), token);
+    Completed(await server.Respond(await listener.AcceptTcpClientAsync(token), fast, token));
+    Check(await phoneRound == (1, 0) && fresh.Store.FactStreams("android").Contains(phoneId)
+        && fresh.Store.FactStreams("sync").Any(), "persisted peer, source subscription and recorded outbound round");
+    new SyncConfig(Peers: []).Save(fresh);
+    Check(await PeerSync.Run(fresh, SyncConfig.Read(fresh, out _), token) == (0, 0), "disabled peer");
+
     var wrongProtocol = client.Connect(endpoint, fast, token);
     using (var wrong = await listener.AcceptTcpClientAsync(token))
     {

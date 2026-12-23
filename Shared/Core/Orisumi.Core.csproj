@@ -1,10 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFramework>$(OrisumiFramework)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Condition="'$(OrisumiPlatform)' == 'Android'" Remove="RunProcess.cs;ProgramDescription.cs;ChromeExtension.cs" />
     <PackageReference Include="System.CommandLine" Version="3.0.0" />
     <InternalsVisibleTo Include="orisumi" />
     <InternalsVisibleTo Include="orisumi-supervisor" />

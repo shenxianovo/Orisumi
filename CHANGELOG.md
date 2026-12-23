@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- 桌面端可同步接收 Android 设备的分段，用 `orisumi events --source android` 查看屏幕、锁屏和应用界面事件。
+- `sync.json` 的 `sources` 写成空名单 `[]` 时只发送、不接收。原来空名单等于接收全部，要接收全部请去掉这一项。
+
 ## [6.8.0] - 2026-12-23
 
 - 所有采集表和字段的说明都改成中文，[各来源](Docs/content/docs/capture/index.mdx)文档、原始数据页和分段库共用同一份。

@@ -40,6 +40,7 @@ internal static class CheckCommand
             FileCheck("Rules"),
             FileCheck("Export"),
             FileCheck("Sync"),
+            FileCheck("Android"),
             FileCheck("AntigravityIncremental"),
             FileCheck("ClaudeIncremental"),
             FileCheck("CodexIncremental"),

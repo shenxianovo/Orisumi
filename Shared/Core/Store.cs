@@ -141,7 +141,7 @@ public sealed partial class Store(string root)
             if (new FileInfo(path).LinkTarget != null)
                 throw new InvalidDataException($"Linked segment pointer: {path}");
             var pointer = JsonSerializer.Deserialize(File.ReadAllText(path), StoreJson.Default.SegmentPointer);
-            if (pointer == null || !IsStreamId(pointer.StreamId) || pointer.Platform is not ("macos" or "windows") ||
+            if (pointer == null || !IsStreamId(pointer.StreamId) || !HostIdentity.IsKnownPlatform(pointer.Platform) ||
                 pointer.FileName == null || SegmentFileName.Parse(pointer.FileName) == null)
                 throw new InvalidDataException($"Invalid segment pointer: {path}");
             return pointer;

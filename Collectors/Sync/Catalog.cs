@@ -80,13 +80,13 @@ internal static class Catalog
     {
         if (entry.Category is not ("facts" or "statements" or "readings") || !Instance.IsName(entry.Source) ||
             entry.Category == "statements" && entry.Source != "statements" || !Store.IsStreamId(entry.StreamId) ||
-            SegmentFileName.Parse(entry.Segment) is not { } file || entry.Platform is not ("macos" or "windows") ||
+            SegmentFileName.Parse(entry.Segment) is not { } file || !HostIdentity.IsKnownPlatform(entry.Platform) ||
             entry.Sealed && (entry.Sha256?.Length != 64 || !entry.Sha256.All(char.IsAsciiHexDigitLower)))
             throw new Refusal("Invalid catalog entry");
-        if (entry.Identity.IsThisHost(host)) return false;
+        if (entry.Identity.IsThisHost(host) || config.Sources is []) return false;
         if (entry.Category != "statements")
         {
-            if (config.Sources is { Length: > 0 } sources && !sources.Contains(entry.Source) &&
+            if (config.Sources is { } sources && !sources.Contains(entry.Source) &&
                 !(entry.Category == "readings" && sources.Contains("readings"))) return false;
             if (entry.Sealed && config.SinceDays is int days && entry.MaxTimeMs < nowUtcMs - days * 86_400_000L) return false;
         }

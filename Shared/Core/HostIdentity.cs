@@ -7,6 +7,8 @@ public sealed partial record HostIdentity(string Platform, string? HardwareUuid,
 {
     public static partial HostIdentity Read();
 
+    public static bool IsKnownPlatform(string? platform) => platform is "macos" or "windows" or "android";
+
     // Compare the raw host keys available on this platform when selecting a writable database.
     public bool MatchesDatabase(string platform, string? hardwareUuid, string? machineGuid)
     {

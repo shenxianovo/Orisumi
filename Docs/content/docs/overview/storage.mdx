@@ -3,7 +3,7 @@ title: 存储
 description: 存储目录的位置与结构，以及每个来源写哪个流。
 ---
 
-每个存储目录是一个实例。生产目录名为 `Orisumi`，开发目录名为 `Orisumi-dev`；macOS 放在 `~/Library/Application Support/` 下，Windows 放在 `%LOCALAPPDATA%` 下。`--store` 可指定其他目录，测试用临时目录。Android 计划使用应用私有目录。各平台的运行状态见[平台](../development/release.mdx#平台)。
+每个存储目录是一个实例。生产目录名为 `Orisumi`，开发目录名为 `Orisumi-dev`。macOS 放在 `~/Library/Application Support/` 下，Windows 放在 `%LOCALAPPDATA%` 下，[Android](../capture/sources/android.mdx) 放在应用私有的 `files/` 下。桌面端 `--store` 可指定其他目录，测试用临时目录。各平台的运行状态见[平台](../development/release.mdx#平台)。
 
 正在写的库不放进 iCloud Drive、Dropbox 等同步盘：同步工具复制或覆盖写入中的 SQLite（尤其是 WAL）会损坏它。也不放 `~/Documents`、`~/Desktop`：这些目录受 macOS 隐私保护，后台 LaunchAgent 访问会被拦。
 

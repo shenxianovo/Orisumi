@@ -6,6 +6,7 @@ internal static partial class Platforms
     // Reading another device's data does not depend on this.
     private static readonly Dictionary<string, string> Bound = new(StringComparer.Ordinal)
     {
+        ["android"] = "android",
         ["macos"] = "macos",
         ["windows"] = "windows",
         ["valorant"] = "windows",
@@ -19,9 +20,11 @@ internal static partial class Platforms
     {
         "osx-arm64" => "macos",
         "win-x64" => "windows",
+        "android-arm64" => "android",
         _ => throw new ArgumentException($"未知的目标 RID：{rid}。", nameof(rid)),
     };
 
     internal static bool Runs(string component, string rid) =>
-        !Bound.TryGetValue(component, out var platform) || platform == Name(rid);
+        Name(rid) == "android" ? component is "android" or "sync" or "host" :
+            !Bound.TryGetValue(component, out var platform) || platform == Name(rid);
 }

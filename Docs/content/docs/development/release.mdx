@@ -32,7 +32,9 @@ flowchart TD
 | 宿主命令 | 查询、采集管理、采集器命令转发、安装与更新 | 同 macOS |
 | 桌面集成 | 系统采集器、launchd 托管、菜单栏和签名发布 | 系统采集器、计划任务加托管进程（见 [Windows 托管](#windows-托管)）、托盘和窗口（见 [GUI](#gui)）、不签名的发布 |
 
-根目录的 `Directory.Build.props` 按目标运行时标识（RID）选择源文件。例如 `dotnet build Host/Cli -r win-x64` 编入各项目的 `Platforms/Windows/`，而 `-r osx-arm64` 编入 `Platforms/MacOS/`。省略 `-r` 时取本机 SDK 的 RID。CA1416 按目标平台检查 API，用错平台会构建失败。只属于一个平台的整个程序也按这条规则放：`Host/Platforms/<平台>/`。
+[Android](./index.mdx#android) 构建目标为 `android-arm64`。宿主随 APK 安装，界面、系统取数和调度使用 Kotlin，C# 采集器和同步引擎作为库在同一进程中运行。
+
+根目录的 `Directory.Build.props` 按目标运行时标识（RID）选择桌面端源文件。例如 `dotnet build Host/Cli -r win-x64` 编入各项目的 `Platforms/Windows/`，而 `-r osx-arm64` 编入 `Platforms/MacOS/`。省略 `-r` 时取本机 SDK 的 RID。CA1416 按目标平台检查 API，用错平台会构建失败。只属于一个平台的整个程序也按这条规则放：`Host/Platforms/<平台>/`。
 
 主机标识和存储路径在 `Shared/Core`，打开文件的身份在 `Shared/Capture`。安装、启停和部署通过 `Shared/Desktop` 的 `ICollectorJobs` 查询和修改托管状态。macOS 实现读写 plist、调用 launchd，Windows 实现见 [Windows 托管](#windows-托管)。
 
@@ -139,6 +141,19 @@ flowchart LR
 - 证书没有 Team ID，所以系统设置的「登录项」不按 app 归组，每项只显示程序文件名。启动程序因此按实例和来源命名，如 `Orisumi browser`、`Orisumi Dev browser`，都是 `orisumi` 的硬链接；宿主比采集器旧、还没有对应的启动程序时用 `orisumi`。菜单栏程序叫 `Orisumi menu bar` 和 `Orisumi Dev menu bar`。
 - 两个实例的 app 目录都叫 `Orisumi.app`，「辅助功能」里靠 `en.lproj/InfoPlist.strings` 的 `CFBundleDisplayName` 区分。系统只在 `Info.plist` 的 `CFBundleDisplayName` 和目录名一致时才用本地化的名字，所以开发实例的 `Info.plist` 里也写 `Orisumi`。
 - 首次安装后，在系统设置 › 隐私与安全性 › 辅助功能里加入 `<实例目录>/app/host/Orisumi.app` 并打开（列表不会自动出现它，把 app 拖进去）。两个实例各授权一次；授权跟 bundle ID 和证书走，重装和重签都保留，两者互不影响（macOS 27 实测）。有辅助功能就能监听键盘和鼠标，「输入监控」里不需要条目。缺权限时 macOS 采集只停用对应通道。
+
+## Android 签名
+
+正式版 `dev.orisumi` 用 `~/.android/orisumi.keystore` 签名，证书 SHA-256 是 `DFC0F9C4…`，密码在旁边的 `orisumi.pass`。两个文件一起备份，换构建机器时一起拷过去。丢了就只能卸载重装：手机里的库会删掉，`ANDROID_ID` 也会变，手机被认成新设备。缺密钥时构建报错，不会改用别的密钥。
+
+首次创建用下面的命令。`apksigner` 从密码文件逐行取库密码和密钥密码，所以同一个密码写两行。
+
+```sh
+umask 077
+p=$(openssl rand -hex 24); printf '%s\n%s\n' "$p" "$p" > ~/.android/orisumi.pass
+keytool -genkeypair -keystore ~/.android/orisumi.keystore -storetype PKCS12 -alias orisumi \
+  -keyalg RSA -keysize 4096 -validity 36500 -dname "CN=Orisumi" -storepass:file ~/.android/orisumi.pass
+```
 
 ## Chrome 扩展
 

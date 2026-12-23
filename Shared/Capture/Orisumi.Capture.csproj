@@ -1,12 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFramework>$(OrisumiFramework)</TargetFramework>
     <IsAotCompatible>true</IsAotCompatible>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Condition="'$(OrisumiPlatform)' == 'Android'" Remove="Hosting/CaptureLifetime.cs;Hosting/CollectorCommand.cs;Storage/FileIdentity.cs;Storage/JsonlReader.cs;Segments/SourceFileState.cs" />
     <InternalsVisibleTo Include="orisumi" />
     <InternalsVisibleTo Include="orisumi-dev" />
     <InternalsVisibleTo Include="SchemaChecks" />

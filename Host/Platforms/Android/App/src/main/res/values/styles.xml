@@ -1,0 +1,11 @@
+<resources>
+    <style name="Orisumi" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">#F8FAFC</item>
+        <item name="android:navigationBarColor">#F8FAFC</item>
+        <item name="android:windowBackground">#F8FAFC</item>
+        <item name="android:colorAccent">#125FC3</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

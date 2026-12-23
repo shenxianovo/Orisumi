@@ -5,20 +5,34 @@ using Orisumi.Core;
 
 namespace Orisumi.Collectors.Sync;
 
-internal sealed record SyncConfig(string? Listen = null, string[]? Peers = null, long BytesPerSecond = 2_000_000,
+public sealed record SyncConfig(string? Listen = null, string[]? Peers = null, long BytesPerSecond = 2_000_000,
     string[]? Sources = null, int? SinceDays = null)
 {
-    internal static SyncConfig Read(Instance instance, out string? contents)
+    public static SyncConfig Read(Instance instance, out string? contents)
     {
         try { contents = File.ReadAllText(instance.Store.SyncConfig); }
         catch (FileNotFoundException) { contents = null; return new(); }
         var config = JsonSerializer.Deserialize(contents, SyncJson.Default.SyncConfig) ?? throw new InvalidDataException("Empty config");
-        if (config.BytesPerSecond <= 0) throw new InvalidDataException("bytes_per_second must be positive");
-        if (config.Sources?.Any(s => !Instance.IsName(s)) == true || config.SinceDays <= 0)
-            throw new InvalidDataException("Invalid sources or since_days");
-        if (config.Listen is not null) _ = config.Listener(instance.SyncPort);
-        foreach (var peer in config.Peers ?? []) _ = Address(peer, instance.SyncPort);
+        config.Validate(instance);
         return config;
+    }
+
+    public void Save(Instance instance)
+    {
+        Validate(instance);
+        var path = instance.Store.SyncConfig;
+        var temp = path + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(this, SyncJson.Default.SyncConfig));
+        AtomicFile.Replace(temp, path);
+    }
+
+    private void Validate(Instance instance)
+    {
+        if (BytesPerSecond <= 0) throw new InvalidDataException("bytes_per_second must be positive");
+        if (Sources?.Any(s => !Instance.IsName(s)) == true || SinceDays <= 0)
+            throw new InvalidDataException("Invalid sources or since_days");
+        if (Listen is not null) _ = Listener(instance.SyncPort);
+        foreach (var peer in Peers ?? []) _ = Address(peer, instance.SyncPort);
     }
 
     internal TcpListener Listener(int port)

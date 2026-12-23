@@ -1,0 +1,49 @@
+using System.Text.Json;
+using Android.App;
+using Android.OS;
+using Android.Runtime;
+using Android.Util;
+using Orisumi.Collectors.Android;
+using Orisumi.Core;
+
+namespace Orisumi.Phone;
+
+[Application(Name = "dev.orisumi.PhoneApplication")]
+public sealed partial class PhoneApplication(IntPtr handle, JniHandleOwnership ownership) : Dev.Orisumi.NativeApplication(handle, ownership)
+{
+    private readonly Lazy<Instance> instance = new(() => Context.PackageName == "dev.orisumi"
+        ? Instance.Create(Instance.ProductionRoot(), "prod") : Instance.Create(Instance.DevelopmentRoot(), "dev"));
+
+    protected override string Capture(long end, bool allowed, string action)
+    {
+        try
+        {
+            bool? pause = action switch { "pause" => true, "resume" => false, _ => null };
+            var paused = AndroidCollector.Capture(instance.Value.Store, end, allowed, pause, Clock(),
+                (from, until) => AndroidCollector.Decode(QueryUsage(from, until)!));
+            return paused ? "paused" : "active";
+        }
+        catch (Exception e)
+        {
+            Log.Error("Orisumi", e.ToString());
+            return "error";
+        }
+    }
+
+    private static DeviceClock Clock() => new(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+        SystemClock.ElapsedRealtimeNanos(), Java.Util.TimeZone.Default!.ID!);
+
+    protected override string? QueryTimeline(long begin, long end)
+    {
+        try
+        {
+            var timeline = UsageTimeline.Read(instance.Value.Store, begin, end);
+            return JsonSerializer.Serialize(timeline, TimelineJson.Default.UsageTimeline);
+        }
+        catch (Exception e)
+        {
+            Log.Error("Orisumi", e.ToString());
+            return null;
+        }
+    }
+}

@@ -21,21 +21,22 @@ Orisumi 要在 macOS、Windows、Android 等多台设备上采集，再合到一
 - 一台机器上两个存储目录：两个库实例，硬件 UUID 相同，读出同一台设备。
 - 重装系统：硬件 UUID 不变，仍是同一台；换主板后加一条人工合并。
 
-macOS 的 `IOPlatformUUID` 和 Windows 的 SMBIOS UUID 来自硬件，Windows 的 `MachineGuid` 属于一次系统安装，重装后可能改变。库里保留读到的原始值，包括固件返回的占位 UUID。Android 计划使用 `ANDROID_ID`，它会随签名密钥或恢复出厂设置而改变。
+macOS 的 `IOPlatformUUID` 和 Windows 的 SMBIOS UUID 来自硬件，Windows 的 `MachineGuid` 属于一次系统安装，重装后可能改变。库里保留读到的原始值，包括固件返回的占位 UUID。Android 在 `hardware_uuid` 保存 [`ANDROID_ID`](https://developer.android.com/reference/android/provider/Settings.Secure#ANDROID_ID)，它与应用签名、系统用户和设备有关，恢复出厂设置后可能改变。
 
 ### 读出设备
 
 | 建库时的标识 | 查询时的主机键 |
 | --- | --- |
 | macOS 硬件 UUID | `macos:<IOPlatformUUID>` |
+| Android 应用可读的设备标识 | `android:<ANDROID_ID>` |
 | Windows 有效的 SMBIOS UUID | `windows:<SMBIOS UUID>` |
 | Windows SMBIOS UUID 缺失、全 0 或全 F，有 `MachineGuid` | `windows:machine-guid:<MachineGuid>` |
 | 缺少可用标识 | `db:<stream_id>`，该流单独成组 |
 
-Windows 主机键中的 GUID 统一转成大写。Android 计划使用 `android:<ANDROID_ID>`。
+Windows 主机键中的 GUID 统一转成大写。
 
 - [`rule/devices`](../query/index.mdx#设备规则) 把多个主机键归到一台设备并命名，未归类的主机键各自是一台设备。
-- 系统用户不算进设备：同一台 Mac 上的两个账号是同一台设备、不同用户。
+- 桌面端系统用户不算进设备。同一台 Mac 上的两个账号是同一台设备、不同用户。Android 多用户各有独立标识。
 - 机器转手需要给规则加生效区间，暂不做。
 
 ## 合并
@@ -51,7 +52,7 @@ Windows 主机键中的 GUID 统一转成大写。Android 计划使用 `android:
 
 ### 配置与拓扑
 
-本机的 `sync.json` 每分钟重读。例如，以下接收方订阅最近 30 天的浏览器封存段，继续接收热段和全局声明。
+桌面常驻进程每分钟重读本机的 `sync.json`。[Android](../capture/sources/android.mdx#同步) 在每轮连接前读取，默认关闭。例如，以下接收方订阅最近 30 天的浏览器封存段，继续接收热段和全局声明。
 
 ```json
 {"peers":["windows-pc"],"sources":["browser"],"since_days":30}
@@ -62,7 +63,7 @@ Windows 主机键中的 GUID 统一转成大写。Android 计划使用 `android:
 | `listen` | 监听的 IP 或 `IP:端口`。未设置时仅连出 |
 | `peers` | 依次连接的主机名或 `主机:端口` |
 | `bytes_per_second` | 本端发送数据的速率上限，默认 2,000,000 字节/秒 |
-| `sources` | 非空名单按来源订阅 facts。readings 按管线名订阅，填写 `readings` 订阅全部管线。statements 始终同步 |
+| `sources` | 不写时接收全部。名单按来源订阅 facts，readings 按管线名订阅，填写 `readings` 订阅全部管线，statements 随名单一起接收。空名单 `[]` 只发送，什么都不接收 |
 | `since_days` | 正整数。事实或读出已封存，且其最新事件或观测时间早于窗口时跳过 |
 
 默认端口为生产 47820、开发 47821。协议依赖可信网络，监听 tailnet 地址时由 Tailscale 提供传输加密。常驻进程每 30 分钟发起一轮。`orisumi sync now [--peer 地址]` 可手动触发。
@@ -85,7 +86,7 @@ Windows 主机键中的 GUID 统一转成大写。Android 计划使用 `android:
 - 每台设备用自己的时钟记 UTC 毫秒，含义见[时间分两种](../capture/index.mdx#时间分两种)。采集时不做跨设备校正。
 - 时区不逐行记。每台设备记时区的初值和变化，其他来源按同一设备、同一时刻对照。
 - 启动 ID 随主机观测每次运行记一次，不逐行记。
-- macOS、Windows 记录墙钟和单调时钟的初值，以及时钟调整后的变化，见[屏幕、会话和时间](../capture/sources/macos.mdx#屏幕会话和时间)。Android 的 `ACTION_TIME_CHANGED` 属于后续计划。
+- macOS、Windows 记录墙钟和单调时钟的初值，以及时钟调整后的变化，见[屏幕、会话和时间](../capture/sources/macos.mdx#屏幕会话和时间)。Android 每次运行记初值，之后墙钟和单调时钟的差变了至少 1 秒再记，见 [Android](../capture/sources/android.mdx#时区时钟和应用名)。
 - 时钟偏差由[同步](#时钟偏差)另记；校正只在派生层做（未实现）：`corrected_at` 为原始时间加该设备当时的偏差，偏差未知时按 0；原始时间不改。
 
 ## 查询与可视化

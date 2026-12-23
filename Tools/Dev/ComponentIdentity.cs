@@ -20,6 +20,8 @@ internal static class ComponentIdentity
             ":(top,exclude,literal)Host/Viz",
             ":(top,exclude,glob)**/Tests/**",
             ":(top,exclude,glob)**/test/**",
+            ":(top,exclude,glob)**/Platforms/Android/**",
+            .. Platforms.Name(rid) == "windows" ? new[] { ":(top,exclude,glob)**/Platforms/Unix/**" } : Array.Empty<string>(),
             ":(top,exclude,glob)**/Platforms/" + (Platforms.Name(rid) == "macos" ? "Windows" : "MacOS") + "/**",
         ]);
 

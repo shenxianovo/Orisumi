@@ -57,6 +57,20 @@ try
     var store = new Store(temp.FullName);
     var from = day.From;
     var now = from - 86_400_000;
+    var phoneStore = new Store(Path.Combine(temp.FullName, "phone"));
+    using (var phone = new SegmentStreamWriter(phoneStore.Root, AndroidSchema.Schema, "fixture"))
+    {
+        phone.Run(r => r.WriteEvent("usage", from + 200, Fields(("occurred_at", from + 100), ("type", "SCREEN_ON"),
+            ("package_name", ""), ("activity", ""), ("occurrence", 1)), eventAtUtcMs: from + 100));
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = phone.CurrentPath, Pooling = false }.ToString());
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "UPDATE _segment SET platform='android',hardware_uuid='123456789abcdef0',machine_guid=NULL";
+        cmd.ExecuteNonQuery();
+    }
+    var phoneEvents = SourceReaders.Events(phoneStore, day, ["android"], [], null).ToArray();
+    Check(phoneEvents is [{ Kind: "usage", Device: "android:123456789abcdef0" }] && phoneEvents[0].At == from + 100,
+        "Android events use source time without synthetic desktop presence");
     SegmentStreamWriter Writer(StreamSchema schema) => new(store.Root, schema, "fixture", clockUtcMs: () => now);
 
     using (var statements = Writer(StatementsSchema.Schema))

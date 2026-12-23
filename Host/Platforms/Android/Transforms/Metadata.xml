@@ -1,0 +1,5 @@
+<metadata>
+  <remove-node path="/api/package[@name='dev.orisumi']/*[@name!='Orisumi']" />
+  <attr path="/api/package/class[@name='Orisumi']" name="managedName">NativeApplication</attr>
+  <remove-node path="/api/package/class[@name='Orisumi']/method[starts-with(@name,'sync') or @name='background' or @name='refresh' or @name='saveSync']" />
+</metadata>

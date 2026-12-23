@@ -46,6 +46,7 @@ public static partial class DriftSchemas
 {
     public static DriftPolicy? For(string source) => source switch
     {
+        "android" => Android,
         "claude" => Claude,
         "codex" => Codex,
         "antigravity" => Antigravity,

@@ -31,6 +31,9 @@ internal static class SourceReaders
     internal static bool Interprets(string source, string table) =>
         Readers.TryGetValue(source, out var registered) && registered.Reads.Contains(table);
 
+    internal static bool HasDesktop(FactDevice facts) =>
+        Readers.GetValueOrDefault(facts.Platform)?.Read == DaySystem.Read && facts.Sources.ContainsKey(facts.Platform);
+
     private static void Scan(DeviceDays days)
     {
         foreach (var (source, streams) in days.Facts.Sources)
@@ -92,7 +95,7 @@ internal static class SourceReaders
         foreach (var facts in FactDevice.Read(store, [.. opened]))
         {
             var events = new EventSink(facts, sources, kinds, match);
-            var desktop = facts.Sources.ContainsKey(facts.Platform);
+            var desktop = HasDesktop(facts);
             var attention = desktop && events.Emits(facts.Platform) && events.Wants("attention");
             var days = new DeviceDays(facts, false, range, attention ? titles.Value : null, events);
             devices.Add(days);
@@ -125,7 +128,7 @@ internal sealed class DeviceDays(FactDevice facts, bool thisHost, QueryRange ran
     internal DesktopTimeline? Timeline => field ??= events == null ? null : new(facts, AgentWindows);
     internal IEnumerable<DayDevice> Results => range is DayRange day ? [Get(day)] : days.Values;
 
-    internal bool NeedsIdleFacts => facts.Sources.ContainsKey(facts.Platform) &&
+    internal bool NeedsIdleFacts => SourceReaders.HasDesktop(facts) &&
         (events == null || events.Emits(facts.Platform) && events.Wants("presence"));
 
     internal void Accompany(long start, long end, string kind, FactRef reference, string? app = null, long? originalStart = null) =>

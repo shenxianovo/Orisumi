@@ -83,6 +83,134 @@
     "_progress.value_json": "随事实一起提交的进度值（JSON）"
   },
   "sources": {
+    "android": [
+      {
+        "name": "app",
+        "shape": "state",
+        "keyMeaning": "包名",
+        "description": "使用记录里出现过的应用",
+        "limitations": "读到使用记录时才查一次名称，之间的改名看不到",
+        "fields": [
+          {
+            "name": "name",
+            "sqlType": "TEXT",
+            "description": "当时系统语言下的应用显示名，已卸载或不可见时读不到",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "clock",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "系统时间和单调时钟的采样",
+        "limitations": "每次运行开始时采样，之后两者的差比上次采样变了至少 1 秒才再记",
+        "fields": [
+          {
+            "name": "event_kind",
+            "sqlType": "TEXT",
+            "description": "采样原因，snapshot 为运行开始，changed 为时钟变化",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "monotonic_ns",
+            "sqlType": "INTEGER",
+            "description": "开机以来的单调时钟读数，包含休眠",
+            "unit": "ns",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          }
+        ]
+      },
+      {
+        "name": "system",
+        "shape": "state",
+        "keyMeaning": "单例，键为空字符串 ''",
+        "description": "手机的系统设置",
+        "limitations": "系统通知变化时立即读，通知没送到时等下一次采集",
+        "fields": [
+          {
+            "name": "time_zone",
+            "sqlType": "TEXT",
+            "description": "IANA 时区标识",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "usage",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "Android 使用情况日志中的一次屏幕、锁屏、开关机或 Activity 生命周期变化",
+        "limitations": "系统只短期保留事件，可能延迟上报。Activity 恢复不代表独占前台。系统没有提供稳定的事件 ID",
+        "fields": [
+          {
+            "name": "occurred_at",
+            "sqlType": "INTEGER",
+            "description": "系统记录的发生时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "type",
+            "sqlType": "TEXT",
+            "description": "事件类型，区分屏幕交互、锁屏界面、Activity 和设备启停",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "package_name",
+            "sqlType": "TEXT",
+            "description": "事件所属的包名，未提供时为空串",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "activity",
+            "sqlType": "TEXT",
+            "description": "Activity 类名，未提供时为空串",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "occurrence",
+            "sqlType": "INTEGER",
+            "description": "同一毫秒内类型、包名和类名都相同的第几次事件，从 1 开始",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          }
+        ]
+      }
+    ],
     "antigravity": [
       {
         "name": "conversation",

@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0-android</TargetFramework>
+    <RuntimeIdentifier>android-arm64</RuntimeIdentifier>
+    <ApplicationVersion>3</ApplicationVersion>
+    <ApplicationDisplayVersion>0.2.0</ApplicationDisplayVersion>
+    <AndroidPackageFormats>apk</AndroidPackageFormats>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefaultItemExcludes>$(DefaultItemExcludes);App/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <!-- The two packages install side by side. PhoneApplication picks the instance by package name. -->
+  <PropertyGroup Condition="'$(Configuration)' != 'Release'">
+    <ApplicationId>dev.orisumi.dev</ApplicationId>
+    <AndroidManifestPlaceholders>appLabel=Orisumi Dev</AndroidManifestPlaceholders>
+  </PropertyGroup>
+  <!-- ANDROID_ID and in-place updates follow this key, so production never falls back to another one. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <ApplicationId>dev.orisumi</ApplicationId>
+    <AndroidManifestPlaceholders>appLabel=Orisumi</AndroidManifestPlaceholders>
+    <AndroidKeyStore>true</AndroidKeyStore>
+    <AndroidSigningKeyStore>$(HOME)/.android/orisumi.keystore</AndroidSigningKeyStore>
+    <AndroidSigningKeyAlias>orisumi</AndroidSigningKeyAlias>
+    <!-- apksigner takes the second password from the second line of the same file. -->
+    <AndroidSigningKeyPass>file:$(HOME)/.android/orisumi.pass</AndroidSigningKeyPass>
+    <AndroidSigningStorePass>file:$(HOME)/.android/orisumi.pass</AndroidSigningStorePass>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' != 'Release' and Exists('$(HOME)/.android/debug.keystore')">
+    <AndroidKeyStore>true</AndroidKeyStore>
+    <AndroidSigningKeyStore>$(HOME)/.android/debug.keystore</AndroidSigningKeyStore>
+    <AndroidSigningKeyAlias>androiddebugkey</AndroidSigningKeyAlias>
+    <AndroidSigningKeyPass>android</AndroidSigningKeyPass>
+    <AndroidSigningStorePass>android</AndroidSigningStorePass>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../Collectors/Android/Orisumi.Collectors.Android.csproj" />
+    <ProjectReference Include="../../../Collectors/Sync/Orisumi.Collectors.Sync.csproj" />
+    <AndroidGradleProject Include="App/build.gradle.kts" />
+    <_GradleInputs Include="../../../Collectors/Android/Native/**/*.kt;../../../Assets/android.png" />
+    <PackageReference Include="Xamarin.Kotlin.StdLib" Version="2.2.10" />
+  </ItemGroup>
+  <Target Name="CheckAndroidTarget" BeforeTargets="AndroidPrepareForBuild">
+    <Error Condition="'$(OrisumiPlatform)' != 'Android'" Text="Build with -p:OrisumiPlatform=Android to target the Android platform in shared projects." />
+    <Error Condition="'$(Configuration)' == 'Release' and !Exists('$(AndroidSigningKeyStore)')" Text="Missing production signing key $(AndroidSigningKeyStore). See Docs/content/docs/development/release.mdx." />
+  </Target>
+</Project>

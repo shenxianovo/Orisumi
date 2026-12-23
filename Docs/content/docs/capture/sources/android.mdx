@@ -1,0 +1,39 @@
+---
+title: Android
+description: 在手机本地记录和查看屏幕、锁屏、应用界面事件，与其他设备交换分段。
+---
+
+## 开始记录
+
+1. 在 Android 10 及以上的 ARM64 手机上安装 APK，打开 Orisumi，点「去授权」，允许访问使用情况。如果系统显示应用列表，先选 Orisumi。
+2. 回到 Orisumi 确认已开启。切换到另一个应用、锁屏再唤醒，回来查看结果。
+3. 小米手机在系统的应用信息里打开「自启动」，并把「省电策略」改成「无限制」。HyperOS 2 实测，自启动关着时应用没在运行就收不到时区变化的通知，限制后台时定时读取到点也不执行，应用会显示「采集需要留意」。
+4. 点日期选一天，按「屏幕」或「应用」筛选。点记录可看包名、Activity、发生和观测时间。日期按手机当前时区划分，应用名按当前安装情况显示，查不到时显示包名。
+
+记录来自 Android 的[使用情况事件](https://developer.android.com/reference/android/app/usage/UsageEvents.Event)。亮息屏指屏幕进入或退出可操作状态。锁屏界面隐藏不一定是本人解锁。前台、暂停、停止是单个 Activity 的变化，应用内部跳转也会产生事件，分屏时可同时有多个前台界面。以 QQ 为例，能看到打开和离开哪个界面，读不到聊天内容。
+
+从首次检测到授权开始。回到应用或点「刷新」时立即读取，另向系统申请每 15 分钟执行一次持久任务。系统可能推迟执行，[使用情况日志只保留几天](https://developer.android.com/reference/android/app/usage/UsageStatsManager)。临时停记用「暂停」，恢复后从当下重新开始。权限和补读边界见[覆盖与恢复](../recovery.mdx#恢复边界)。
+
+## 怎么看出哪段时间采到了
+
+系统日志一直在记，应用只是定时来读。`_runs` 的一行从开始采集算起，每次读成功就把 `confirmed_until_at` 推进到读到的时刻，这段时间没有事件就是没用手机。暂停和撤权结束这次运行，恢复时用 `_coverage` 的 `interrupted` 记下空档。超过一天没读时记 `retention_uncertain`，这段可能不全。
+
+## 时区、时钟和应用名
+
+- **时区和时钟**：系统在时区或时间被改时叫醒应用，当场读一次。没收到通知时等下一次采集，中间改过又改回的时区就漏了。
+- **应用名**：读到某个应用的事件时，记下它当时的显示名。应用在读取前就卸载了，名字列入 `unknown`。
+- **没存的事件**：用户交互、快捷方式、分享目标、通知和前台服务可能和人有关，还没定要不要采。手机遇到时在 `_coverage` 留一次信号，用 `orisumi capture drift` 查看，编号对应 `UsageEvents.Event` 的常量。其余不采的类型和理由写在 `AndroidDrift.cs`。
+
+## 同步
+
+默认关闭。手机只发送自己的记录，不接收其他设备的数据（`sources` 固定为空名单）。正式版使用 `prod` 实例，开发版使用 `dev` 实例，只和同名实例同步。连接由手机发起，见[设备同步](../../overview/devices.mdx#同步)。
+
+1. 在每台要接收的电脑上给同名实例的 `sync.json` 设置 `listen`，绑定到可信网络地址，启动同步采集器。若电脑已有 `sources` 名单，把 `android` 加进去。协议依赖可信网络，不要把端口暴露在公网。
+2. 在手机点「同步」，填电脑在 Tailscale 里的名称，多个用逗号分隔。Android 17 起，局域网连接需要[本地网络权限](https://developer.android.com/privacy-and-security/local-network-permission)。
+3. 点「保存并同步」，之后系统约每 30 分钟安排一次，一台电脑离线不影响发给另一台。电脑上用 `orisumi events --source android` 查发生时间，用 `orisumi raw rows android.usage` 查原始行。关闭同步会停止后续连接，已发出的副本仍保留。
+
+卸载或清除应用数据会删除手机实例。覆盖安装须沿用[同一签名](../../development/release.mdx#android-签名)。
+
+## 表和字段
+
+<SchemaTables of="android" />

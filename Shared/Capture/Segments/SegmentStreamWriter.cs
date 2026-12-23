@@ -18,7 +18,7 @@ public sealed class SegmentStreamWriter : IDisposable
     private readonly Func<long> clock;
     private readonly Func<string, string, IReadOnlyDictionary<string, object?>, bool> shouldCarry;
     private readonly long maxBytes;
-    private readonly bool scopedWriter;
+    private readonly bool scopedWriter, resumable;
     private readonly object sync = new();
     private bool stopped;
     private string? cachedPath;
@@ -29,10 +29,11 @@ public sealed class SegmentStreamWriter : IDisposable
     public string StreamId { get; private set; } = "";
     public string CurrentPath { get; private set; } = "";
     public long RunId { get; }
+    public bool Resumed { get; }
 
     public SegmentStreamWriter(string store, StreamSchema schema, string collectorVersion, string? lockIdentity = null,
         string? configJson = null, long maxSegmentBytes = 128L * 1024 * 1024, Func<long>? clockUtcMs = null,
-        Func<string, string, IReadOnlyDictionary<string, object?>, bool>? shouldCarry = null)
+        Func<string, string, IReadOnlyDictionary<string, object?>, bool>? shouldCarry = null, bool resumable = false)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxSegmentBytes, 1);
         this.store = new(store);
@@ -44,6 +45,7 @@ public sealed class SegmentStreamWriter : IDisposable
         this.shouldCarry = shouldCarry ?? ((_, _, _) => true);
         maxBytes = maxSegmentBytes;
         scopedWriter = lockIdentity != null;
+        this.resumable = resumable;
         host = HostIdentity.Read();
         binding = new(host.Platform, host.HardwareUuid, host.MachineGuid);
         var prefix = $"v6.{schema.Category}.{schema.Source}";
@@ -60,9 +62,19 @@ public sealed class SegmentStreamWriter : IDisposable
             var now = clock();
             using var db = OpenCurrent(now, starting: true);
             using var cmd = db.CreateCommand();
-            RunId = checked(Math.Max(priorRun, (long)cmd.Scalar("SELECT coalesce(max(run),0) FROM _runs")!) + 1);
-            cmd.Execute("INSERT INTO _runs(run,started_at,collector_version,host_json,config_json) VALUES($p0,$p1,$p2,$p3,$p4)",
-                RunId, now, collectorVersion, JsonSerializer.Serialize(host, SegmentJson.Default.HostIdentity), configJson);
+            var latest = Math.Max(priorRun, (long)cmd.Scalar("SELECT coalesce(max(run),0) FROM _runs")!);
+            var hostJson = JsonSerializer.Serialize(host, SegmentJson.Default.HostIdentity);
+            // One observation can outlive the process. A new version, boot or system starts another run.
+            Resumed = resumable && cmd.Scalar("""
+                SELECT 1 FROM _runs WHERE run=$p0 AND stopped_at IS NULL AND collector_version=$p1 AND host_json=$p2 AND config_json IS $p3
+                """, latest, collectorVersion, hostJson, configJson) != null;
+            RunId = Resumed ? latest : checked(latest + 1);
+            // The earlier process left it open on purpose. It ended with its last confirmed round.
+            if (resumable && !Resumed)
+                cmd.Execute("UPDATE _runs SET stopped_at=coalesce(confirmed_until_at,started_at),stop_reason='completed' WHERE run=$p0 AND stopped_at IS NULL", latest);
+            if (!Resumed)
+                cmd.Execute("INSERT INTO _runs(run,started_at,collector_version,host_json,config_json) VALUES($p0,$p1,$p2,$p3,$p4)",
+                    RunId, now, collectorVersion, hostJson, configJson);
         }
         catch { writerLock.Dispose(); throw; }
     }
@@ -134,7 +146,17 @@ public sealed class SegmentStreamWriter : IDisposable
         }
     }
 
-    public void Dispose() => Stop();
+    // A resumable run stays open for the next process. Only Stop ends it.
+    public void Dispose()
+    {
+        if (!resumable) { Stop(); return; }
+        lock (sync)
+        {
+            if (stopped) return;
+            stopped = true;
+            writerLock.Dispose();
+        }
+    }
 
     private void Point(string path, long baseBytes = 0)
     {

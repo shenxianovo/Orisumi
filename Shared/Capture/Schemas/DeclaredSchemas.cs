@@ -7,7 +7,7 @@ public static class DeclaredSchemas
 {
     internal static IReadOnlyList<StreamSchema> All { get; } =
     [
-        AntigravitySchema.Schema, BilibiliSchema.Schema, BrowserSchema.Schema, ClaudeSchema.Schema, CodexSchema.Schema,
+        AndroidSchema.Schema, AntigravitySchema.Schema, BilibiliSchema.Schema, BrowserSchema.Schema, ClaudeSchema.Schema, CodexSchema.Schema,
         DesktopSchema.For("macos"), DesktopSchema.For("windows"), StatementsSchema.Schema, SyncSchema.Schema, VRChatSchema.Schema,
         ValorantSchema.Schema, XSchema.Schema, XiaomiSchema.Schema
     ];

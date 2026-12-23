@@ -41,6 +41,27 @@ orisumi-dev check CaptureStatus Instance
 
 新增采集器的要求见[采集开发](../capture/index.mdx)。
 
+## Android
+
+桌面端的常规构建不需要手机工具链。单独打包 [Android 应用](../capture/sources/android.mdx) 时，使用 .NET 11、JDK 25、Android SDK Platform 37.0 和 Build Tools 37.0.0。设置 `JAVA_HOME` 和 `ANDROID_HOME` 后，在仓库根目录运行：
+
+```sh
+dotnet workload install android --version 11.0.100
+dotnet build Host/Platforms/Android/Orisumi.App.Android.csproj -t:SignAndroidPackage \
+  -p:OrisumiPlatform=Android -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME"
+```
+
+Gradle 负责原生界面和系统取数，.NET 把 AAR 和共享库打进同一 APK。两个版本可以同时装在一台手机上：
+
+| 版本 | 构建 | 包名和名称 | 实例 | 签名 |
+| --- | --- | --- | --- | --- |
+| 开发版 | 上面的命令 | `dev.orisumi.dev`，Orisumi Dev | `dev` | 有 `~/.android/debug.keystore` 时沿用它 |
+| 正式版 | 加 `-c Release` | `dev.orisumi`，Orisumi | `prod` | [固定的正式密钥](./release.mdx#android-签名) |
+
+APK 在 `Host/Platforms/Android/bin/<Debug 或 Release>/net11.0-android/android-arm64/<包名>-Signed.apk`。
+
+`orisumi-dev check Android Schema Day Sync` 验证回放、事务、分段、查询和同步。在 `Host/Platforms/Android/App` 运行 `./gradlew connectedDebugAndroidTest lintDebug` 验证原生列表和界面代码。联调时在手机切换应用、锁屏、唤醒，再同步，核对桌面 `events --source android` 和手机时间线，确认手机也收到桌面副本。
+
 ## 行数统计
 
 `orisumi-dev dev loc [--json]` 统计当前工作区，包括未提交的修改和未被忽略的新文件。统计时跳过空行、纯注释和符号链接。文档、配置和生成文件（含锁文件）单列为 `Outside code`，无法分类的文件列在 `Unclassified files`，都不计入代码总数。

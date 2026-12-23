@@ -1,16 +1,23 @@
 <Project>
   <PropertyGroup>
     <WarningsAsErrors>$(WarningsAsErrors);CA1416</WarningsAsErrors>
-    <RuntimeIdentifiers>osx-arm64;win-x64</RuntimeIdentifiers>
+    <RuntimeIdentifiers Condition="'$(OrisumiPlatform)' != 'Android'">osx-arm64;win-x64</RuntimeIdentifiers>
+    <OrisumiFramework>net11.0</OrisumiFramework>
+    <OrisumiFramework Condition="'$(OrisumiPlatform)' == 'Android'">net11.0-android</OrisumiFramework>
+    <SupportedOSPlatformVersion Condition="'$(OrisumiPlatform)' == 'Android'">29</SupportedOSPlatformVersion>
+    <BaseIntermediateOutputPath Condition="'$(OrisumiPlatform)' == 'Android'">obj/android/</BaseIntermediateOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj/**;bin/**</DefaultItemExcludes>
     <OrisumiRuntimeIdentifier>$(RuntimeIdentifier)</OrisumiRuntimeIdentifier>
     <OrisumiRuntimeIdentifier Condition="'$(OrisumiRuntimeIdentifier)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</OrisumiRuntimeIdentifier>
     <OrisumiPlatform Condition="'$(OrisumiRuntimeIdentifier)' == 'osx-arm64'">MacOS</OrisumiPlatform>
     <OrisumiPlatform Condition="'$(OrisumiRuntimeIdentifier)' == 'win-x64'">Windows</OrisumiPlatform>
     <DefaultItemExcludes Condition="'$(OrisumiPlatform)' != 'MacOS'">$(DefaultItemExcludes);**/Platforms/MacOS/**</DefaultItemExcludes>
     <DefaultItemExcludes Condition="'$(OrisumiPlatform)' != 'Windows'">$(DefaultItemExcludes);**/Platforms/Windows/**</DefaultItemExcludes>
+    <DefaultItemExcludes Condition="'$(OrisumiPlatform)' != 'Android'">$(DefaultItemExcludes);**/Platforms/Android/**</DefaultItemExcludes>
+    <DefaultItemExcludes Condition="'$(OrisumiPlatform)' == 'Windows'">$(DefaultItemExcludes);**/Platforms/Unix/**</DefaultItemExcludes>
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(OrisumiPlatform)' != '' and '$(MSBuildProjectExtension)' == '.csproj'">
+  <ItemGroup Condition="'$(OrisumiPlatform)' != '' and '$(OrisumiPlatform)' != 'Android' and '$(MSBuildProjectExtension)' == '.csproj'">
     <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
       <_Parameter1>$(OrisumiPlatform.ToLowerInvariant())</_Parameter1>
     </AssemblyAttribute>
