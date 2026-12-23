@@ -5,15 +5,17 @@ using System.Text.Json.Nodes;
 namespace Orisumi.Cli;
 
 // Corrections supersede earlier observations, but different source devices are independent measurements.
+// A night is reported again while it goes on, each time under a later waking, so its bedtime tells it from other nights.
 internal static class XiaomiSamples
 {
-    private sealed record Reading(FactStamp Stamp, long? Updated, string? Zone, long? Offset, string Content);
+    private sealed record Reading(FactStamp Stamp, long Time, long? Updated, string? Zone, long? Offset, string Content);
 
     internal static void Read(string source, IReadOnlyList<FactStream> streams, DeviceDays days)
     {
         var sink = days.Events;
         if (sink?.Emits(source) == false) return;
-        var latest = new Dictionary<(string Account, string Metric, string? Sid, long Time, string? SportKey), Reading>();
+        var latest = new Dictionary<(string Account, string Metric, string? Sid, long Start, string? SportKey), Reading>();
+        // Sleep is filed under the time of waking, so a night under way at the end of the range is filed after it.
         foreach (var stream in streams)
         foreach (var row in SegmentRows.Read(stream.Paths, """
             SELECT seq,at,account,metric,sid,sampled_at,updated_at,zone_name,zone_offset,content,sport_key
@@ -21,20 +23,22 @@ internal static class XiaomiSamples
             """, days.Range.From, days.Range.To))
         {
             var metric = row.GetString(3);
-            // Sleep is filed under the time of waking, so a night under way at the end of the range is filed after it.
-            if (sink == null ? row.GetInt64(5) >= days.Range.To : !sink.Wants(metric)) continue;
-            var id = (row.GetString(2), metric, row.Text(4), row.GetInt64(5), row.Text(10));
+            if (sink?.Wants(metric) == false) continue;
+            var (time, content) = (row.GetInt64(5), row.GetString(9));
+            var start = metric == "sleep" ? Time(JsonNode.Parse(content), "bedtime") ?? time : time;
+            var id = (row.GetString(2), metric, row.Text(4), start, row.Text(10));
             var stamp = new FactStamp(row.GetInt64(1), new(source, stream.Id, row.GetInt64(0)));
             var updated = row.Number(6);
             if (latest.TryGetValue(id, out var old) && (Nullable.Compare(old.Updated, updated) > 0 ||
                 old.Updated == updated && FactStamp.Latest(old.Stamp, stamp) == old.Stamp)) continue;
-            latest[id] = new(stamp, updated, row.Text(7), row.Number(8), row.GetString(9));
+            latest[id] = new(stamp, time, updated, row.Text(7), row.Number(8), content);
         }
         foreach (var (id, record) in latest)
         {
             if (sink == null)
             {
-                var counts = days.At(id.Time).Rows;
+                if (record.Time >= days.Range.To) continue;
+                var counts = days.At(record.Time).Rows;
                 if (!counts.TryGetValue(source, out var metrics)) counts[source] = metrics = [];
                 metrics[id.Metric] = metrics.GetValueOrDefault(id.Metric) + 1;
                 continue;
@@ -45,7 +49,7 @@ internal static class XiaomiSamples
                 ["account"] = id.Account, ["sid"] = id.Sid, ["sport_key"] = id.SportKey, ["updated_at"] = record.Updated,
                 ["zone_name"] = record.Zone, ["zone_offset"] = record.Offset, ["value"] = value
             };
-            var (at, end) = (id.Time, (long?)null);
+            var (at, end) = (record.Time, (long?)null);
             if (id.Metric == "sleep" && Time(value, "bedtime") is { } asleep && Time(value, "wake_up_time") is { } awake && asleep < awake)
             {
                 (at, end) = (Math.Max(asleep, days.Range.From), Math.Min(awake, days.Range.To));

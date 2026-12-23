@@ -96,7 +96,7 @@ finally { temp.Delete(recursive: true); }
 // File.Move with overwrite fails on Windows while the target is open; shared code replaces through AtomicFile.
 var moves = Directory.EnumerateFiles(".", "*.cs", SearchOption.AllDirectories)
     .Select(path => path.Replace('\\', '/'))
-    .Where(path => !path.Contains("/bin/") && !path.Contains("/obj/") && !path.StartsWith("./Tests/") && !path.Contains("/Platforms/MacOS/"))
+    .Where(path => !path.Contains("/bin/") && !path.Contains("/obj/") && !path.StartsWith("./Tests/") && !path.StartsWith("./.claude/") && !path.Contains("/Platforms/MacOS/"))
     .Where(path => File.ReadAllText(path).Contains("overwrite: true"))
     .ToList();
 Check(moves.Count == 0, $"replace files with AtomicFile.Replace, not File.Move overwrite: {string.Join(", ", moves)}");

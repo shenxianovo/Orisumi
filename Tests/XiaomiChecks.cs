@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Cli;
+using Orisumi.Cli.Day;
 using Orisumi.Collectors.Xiaomi;
 using Orisumi.Core;
 
@@ -173,6 +174,32 @@ try
     Check(new[] { evening, morning }.All(e => e.Data["stages"]!.AsArray().Select(s => s!["stage"]!.GetValue<string>()).SequenceEqual(["light", "deep"])),
         "both days carry every named stage");
     Check(Sleep(midnight - 86400, midnight - 3600).Length == 0 && Sleep(midnight + 5400, midnight + 86400).Length == 0, "no night outside its span");
+    // Xiaomi reports a night again while it goes on: bedtime stays, waking and the filing time move. The first report is
+    // before midnight, a second sleep after getting up is a night of its own.
+    var third = midnight + 2 * 86400;
+    JsonElement Report(long bedtime, long wake, bool open) => Json($$"""
+        {"key":"sleep","sid":"A","time":{{wake}},"update_time":{{wake}},"value":{"bedtime":{{bedtime}},"wake_up_time":{{wake}},"is_uncomplete":{{(open ? "true" : "false")}},"items":[
+        {"start_time":{{bedtime}},"end_time":{{wake}},"state":3}]} }
+        """);
+    var reports = new[]
+    {
+        Report(third - 7200, third - 1800, true), Report(third - 7200, third + 5400, true), Report(third - 7200, third + 10800, false),
+        Report(third + 18000, third + 28800, false)
+    };
+    using (var writer = Open())
+        await XiaomiCollector.Pull(writer, account, "sleep", third - 7200, third + 30000,
+            (_, first, last, _) => Task.FromResult(new Batch(reports.Where(r => r.GetProperty("time").GetInt64() is var at && first <= at && at <= last).ToList())), default);
+    Check(SegmentRows.Read(stream.Paths, "SELECT sampled_at FROM sample WHERE metric='sleep' AND sampled_at>=$from", (third - 7200) * 1000).Count() == 4,
+        "every report of a night is kept");
+    Check(Sleep(third - 86400, third + 86400).Select(e => (e.At, e.End)).SequenceEqual(
+        [((third - 7200) * 1000, (third + 10800) * 1000), ((third + 18000) * 1000, (third + 28800) * 1000)]),
+        "a night reported again while it goes on is one night, a second sleep another");
+    Check(Sleep(third - 86400, third).Single() is { } before && (before.At, before.End) == ((third - 7200) * 1000, third * 1000) &&
+        !before.Data["value"]!["is_uncomplete"]!.GetValue<bool>(), "the range before midnight reads the last report");
+    long Nights(long first) => SourceReaders.Read(store,
+            new DayRange(DateOnly.FromDateTime(DateTime.UnixEpoch.AddSeconds(first)), TimeZoneInfo.Utc, first * 1000, (first + 86400) * 1000))
+        .Single().Rows.GetValueOrDefault("xiaomi")?.GetValueOrDefault("sleep") ?? 0;
+    Check((Nights(third - 86400), Nights(third)) == (0, 2), "day counts a night once, on the day of waking");
     Console.WriteLine("PASS: Xiaomi protocol, paging, recovery, drift, rollover, backfill, auth and query");
 }
 finally { temp.Delete(true); }
