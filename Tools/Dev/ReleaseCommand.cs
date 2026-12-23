@@ -75,10 +75,7 @@ internal static class ReleaseCommand
                 if (rid == "osx-arm64")
                 {
                     var site = temporary.CreateSubdirectory("viz").FullName;
-                    if (await Development.Run("npm", Path.Combine(checkout, DevCommand.VizDirectory), token, "ci") != 0)
-                        throw new IOException("Viz: npm ci 失败。");
-                    output.Write(await Repository.Query(dotnet, checkout, token,
-                        ReleaseBuild.VizArguments(site, $"{version}+{source.Commit}")));
+                    await PublishViz(site);
                     var viz = await Pack(site, ReleaseVersion.VizAsset(version));
                     built = built with { Viz = viz };
                     built.Write(Path.Combine(directory, ReleaseManifest.FileName));
@@ -114,6 +111,23 @@ internal static class ReleaseCommand
                     environment: new Dictionary<string, string> { ["COPYFILE_DISABLE"] = "1" });
                 return new(name, ReleaseManifest.HashFile(path));
             }
+        }
+
+        async Task PublishViz(string site)
+        {
+            // Keep npm ci away from a running Vite server and Tailwind's source scan outside the ignored bin tree.
+            var root = Directory.CreateTempSubdirectory("orisumi-viz-");
+            try
+            {
+                var snapshot = Path.Combine(root.FullName, "source.zip");
+                await Git("archive", "--format=zip", "-o", snapshot, source.Commit, "--", "Directory.Build.props", "Host/Viz", "Viz");
+                ZipFile.ExtractToDirectory(snapshot, root.FullName);
+                if (await Development.Run("npm", Path.Combine(root.FullName, DevCommand.VizDirectory), token, "ci") != 0)
+                    throw new IOException("Viz: npm ci 失败。");
+                output.Write(await Repository.Query(dotnet, root.FullName, token,
+                    ReleaseBuild.VizArguments(site, $"{version}+{source.Commit}")));
+            }
+            finally { root.Delete(recursive: true); }
         }
 
         async Task<Dictionary<string, string?>> EnsureRelease()
