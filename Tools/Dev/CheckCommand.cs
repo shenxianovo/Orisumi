@@ -29,7 +29,7 @@ internal static class CheckCommand
             FileCheck("Segment"),
             FileCheck("CaptureIntegration"),
             FileCheck("BrowserIntegration"),
-            FileCheck("DocsContent"),
+            new("DocsContent", [RunFile("DocsContent"), Dotnet(dev, "dev", "docs", "schema", "--check")]),
             FileCheck("CaptureCoverage"),
             FileCheck("CaptureDrift"),
             FileCheck("Day"),

@@ -83,6 +83,9 @@ try
             segment.Source == schema.Source && segment.SchemaHash == schema.SchemaHash,
             $"{schema.Category}/{schema.Source} segment: {string.Join(", ", check.Errors)}");
         using var db = Open(writer.CurrentPath);
+        foreach (var table in SegmentSchema.Tables)
+            foreach (var column in SegmentDb.Columns(db, table).Keys)
+                Check(SegmentDescriptions.Column(table, column).Length > 0, $"missing description for {table}.{column}");
         Check(Number(db, "SELECT count(*) FROM _kinds") == count, $"{schema.Source} kinds");
     }
     Console.WriteLine($"PASS: all {schemas.Length} declared stream schemas pass drift, registration and segment contract checks");

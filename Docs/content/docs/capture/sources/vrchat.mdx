@@ -3,7 +3,7 @@ title: VRChat
 description: VRChat 输出日志里的启动、位置、同场玩家、模型、媒体和通知。
 ---
 
-只在 Windows 上运行，读 VRChat 写的输出日志，不调用 VRChat API。目录取 `VRCHAT_LOG_DIR`，默认 `%LocalAppData%Low\VRChat\VRChat`。字段见 `Shared/Capture/Schemas/VRChatSchema.cs`，事件种类见 `Collectors/VRChat/LogParser.cs`。
+只在 Windows 上运行，读 VRChat 写的输出日志，不调用 VRChat API。目录取 `VRCHAT_LOG_DIR`，默认 `%LocalAppData%Low\VRChat\VRChat`。事件种类见 `Collectors/VRChat/LogParser.cs`。
 
 例如接受邀请后去另一个世界，日志依次给出 `destination`、`left_room`、`joining`、`entered`，同场的人随后各记一条 `player_joined`。
 
@@ -23,3 +23,7 @@ description: VRChat 输出日志里的启动、位置、同场玩家、模型、
 - `sticker`、`portal_spawned`、`moderation` 和 VR 模式按 VRCX 解析器的格式识别，本机日志里还没有出现过。
 - 头显独立运行（Quest）时日志在头显上，不采。
 - 日志是自由文本，VRChat 改了措辞，对应事件就静默消失。进世界时检查这次启动是否已有账号、模式和位置，缺了记[结构漂移](../index.mdx#结构漂移)；其他事件整句改词目前发现不了。
+
+## 表和字段
+
+<SchemaTables of="vrchat" />

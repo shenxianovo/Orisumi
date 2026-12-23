@@ -3,7 +3,7 @@ title: 浏览器
 description: Chrome 的访问记录、标签和窗口、下载和书签。
 ---
 
-扩展转发 Chrome 的通知和定时快照，接收端与库里的最后已知状态比较后写入，流程见[架构](../../overview/architecture.mdx#各来源怎么走)。字段见 `Shared/Capture/Schemas/BrowserSchema.cs`。
+扩展转发 Chrome 的通知和定时快照，接收端与库里的最后已知状态比较后写入，流程见[架构](../../overview/architecture.mdx#各来源怎么走)。
 
 | 内容 | 怎么取 |
 | --- | --- |
@@ -38,3 +38,7 @@ description: Chrome 的访问记录、标签和窗口、下载和书签。
 扩展和接收端一起构建。Chrome 启动时按清单的数字版本和后台脚本地址注册扩展。正式版用发布版本号，开发版用组件标识生成数字版本。后台脚本的文件名带完整组件版本，脚本从自己的地址读取版本，避免旧脚本把新清单的版本报给接收端。
 
 连接时版本不一致，接收端记下 `extension_version_mismatch` 并要求扩展重载。对同一目标版本，扩展只尝试一次，仍不一致就照常投递。版本匹配后清除重载记录，之后切回同一版本也能自动升级。
+
+## 表和字段
+
+<SchemaTables of="browser" />

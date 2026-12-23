@@ -25,4 +25,8 @@ orisumi events --source valorant --kind match_ended --from 2026-12-21 --to 2026-
 - 地图、模式和英雄保留游戏内部名。标准爆破的模式名无法区分普通和排位。回合编号从 0 起，最后一回合可能只有整局结算。一回合内可多次出现 `gameplay_started`。
 - 结算用同局己方聊天频道的红蓝队和获胜队推算 `result`，缺依据留空。投票平局记为 `draw`。日志里没有可靠的比分、KDA 和完整队友名单。
 
-事件识别见 `Collectors/Valorant/LogParser.cs`，字段见 `Shared/Capture/Schemas/ValorantSchema.cs`。只取选定的动作和字段，不保存整行、请求网址或聊天正文。自由文本整句改写后可能认不出来。
+事件识别见 `Collectors/Valorant/LogParser.cs`。只取选定的动作和字段，不保存整行、请求网址或聊天正文。自由文本整句改写后可能认不出来。
+
+## 表和字段
+
+<SchemaTables of="valorant" />

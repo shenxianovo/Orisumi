@@ -6,9 +6,9 @@ public static class StatementsSchema
 {
     public static StreamSchema Schema { get; } = new("statements", "statements", [
         new("statement", KindShape.State, 1, true, "manual", "statement_key",
-            "User or agent statement, keyed by purpose (e.g. rule/titles).", "", [
-                new("kind", "TEXT", "Statement category, e.g. title_rules, device_merge, note."),
-                new("body_json", "TEXT", "JSON payload of the statement."),
-                new("note", "TEXT", "Optional human or agent rationale.", EmptyMeaning: "none")])
+            "用户或 Agent 写下的声明，按用途标识，例如 rule/titles", "", [
+                new("kind", "TEXT", "声明类别，例如 title_rules、device_rules 或 note"),
+                new("body_json", "TEXT", "以 JSON 保存的声明内容"),
+                new("note", "TEXT", "用户或 Agent 可选填的理由", EmptyMeaning: "无")])
     ]);
 }

@@ -10,7 +10,7 @@ orisumi raw rows <来源>.<表> [--limit N] [--after <cursor>] [条件]
 orisumi raw state <来源>.<表> [--key <对象>] [--device <设备键>] [--from T] [--to T] [--time-zone <IANA 时区>]
 ```
 
-只按 `_kinds`、`_fields` 读，不认识具体来源：不去重、不套规则。`values` 把各条流的行加在一起数，`state` 每条流各自折叠。查采集写得对不对、一个字段能不能用时用它；想知道人做了什么，用 [`day`](./day.mdx)、[`events`](./events.mdx)。只读采集事实，规则用 [`orisumi rules`](./index.mdx#规则)。
+按各段的 `_kinds`、`_fields` 读取原始行，不去重、不套规则。`values` 把各条流的行加在一起数，`state` 每条流各自折叠。查采集写得对不对、一个字段能不能用时用它；想知道人做了什么，用 [`day`](./day.mdx)、[`events`](./events.mdx)。只读采集事实，规则用 [`orisumi rules`](./index.mdx#规则)。
 
 输出都是 JSON Lines，时间是 UTC 毫秒。
 
@@ -34,7 +34,7 @@ orisumi raw state <来源>.<表> [--key <对象>] [--device <设备键>] [--from
 
 一行一张表：声明、字段声明、`has_reader`（有没有[来源读取器](./index.mdx#来源读取器)登记读它；只当伴随事实输入的表不算），和 `parts`。`parts` 一项一个分段，`fields` 里每个字段是 `[有值, 其中为空, 读不到, 明确清空]` 的行数；这里没有的字段，在那个分段里不存在或者那个分段没有行。一个分段只属于一个月（同一个月可以有几段），所以逐月比较就能看出字段从哪个月开始填、哪个月开始读不到。
 
-声明取最新的分段。每段都有的 `channel`、`_coverage`、`_runs`、`_progress` 也列出，`shape` 是 `shared`。
+表和字段各取最近包含它的分段，说明是段里存的原文。每段都有的 `channel`、`_coverage`、`_runs`、`_progress` 也列出，`shape` 是 `shared`。
 
 ## `values`
 

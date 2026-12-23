@@ -124,6 +124,8 @@ description: 采集范围、原则、取数方式、恢复和数据库约定。
 
 每个来源的结构声明在 `Shared/Capture/Schemas/`，字段含义写在声明里，并随每个段写进 `_readme`、`_kinds`、`_fields`：拿到一个段文件不看代码也能读懂。`orisumi check segment <路径>` 校验段是否符合契约。
 
+段的校验值包含表和字段的说明，所以改了说明，写入方就会封段再开新段。大批改说明时停下采集，用一次性脚本改库里存着的说明并重算校验值（正在写的段原地改，封存段写成下一个修订），再换上新程序，就不会分段。字段含义或键的构成实际改变时要递增表的 `Version`，即使 SQL 类型不变也要分段。更新文档站见[文档维护](../development/contributing.mdx)。
+
 ## 开发与验证
 
 1. 每类事实先想清楚：对象身份、取数方式、时间含义、能还原到什么程度。
@@ -137,4 +139,4 @@ description: 采集范围、原则、取数方式、恢复和数据库约定。
 1. 创建 `Collectors/<来源>/Orisumi.Collectors.<来源>.csproj` 并登记到 `Orisumi.slnx`。共享构建设置位于 `Collectors/Directory.Build.props`。
 2. 声明来源的分段结构。采集器用 `SegmentStreamWriter` 管理单写入锁、运行、事务和分段，用 `CollectorCommand` 提供常驻命令与 `describe`。
 3. 在 `Tests/` 加来源行为验证，并登记到[开发验证](../development/index.mdx#验证)。`SchemaChecks` 核对项目、命令描述与完整分段契约。采集器须支持 NativeAOT。
-4. 字段含义写进结构声明。`capture/sources/` 只写声明里放不下的：取数方式、为什么这样记、会丢什么；恢复能力写进[覆盖与恢复](./recovery.mdx#恢复边界)。
+4. 字段含义写进结构声明。`capture/sources/` 引入生成的字段表，正文写取数方式、为什么这样记、会丢什么；恢复能力写进[覆盖与恢复](./recovery.mdx#恢复边界)。

@@ -113,25 +113,7 @@ export function monthsBetween(first: string, last: string) {
   }
 }
 
-// The columns and tables every segment has, described once by the segment contract.
-const envelope: Record<string, string> = {
-  seq: "流内序号，与来源和流 ID 共同组成 ref",
-  obs: "同一次观测写入的批次编号",
-  run: "写入该行的采集运行 ID",
-  at: "观测时间",
-  via: "观测途径",
-  key: "对象标识",
-  op: "操作类型：set 写入变化，gone 对象消失，carry 继承上段基线",
-  unknown: "本次读不到的字段列表",
-  cleared: "来源明确清空的字段列表",
-}
-export const sharedTables: Record<string, string> = {
-  channel: "各采集通道的可用与中断状态",
-  _coverage: "快照、缺口与读取失败记录",
-  _runs: "采集器每次运行的起止时间",
-  _progress: "读取游标等采集进度（原地更新）",
-}
-export const describe = (field: Field) => field.description || (envelope[field.name] ?? "")
+export const describe = (field: Field) => field.description
 
 export const shapes: Record<Shape, { label: string; hint: string }> = {
   state: { label: "状态", hint: "首行记初值，后续仅记变更字段" },

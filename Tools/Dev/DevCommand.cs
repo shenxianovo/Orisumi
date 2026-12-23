@@ -37,6 +37,7 @@ internal static class DevCommand
             result.GetRequiredValue(components), Platforms.CurrentRid, RunProcess.Dotnet, Console.Out, token));
 
         var docs = new Command("docs", "启动本地文档站 http://127.0.0.1:3020/docs，或管理文档站。");
+        docs.Add(SchemaDocs.Create());
         docs.SetAction((_, token) => Development.Run("npm", Path.Combine(Repository.Require(), DocsDirectory), token, "run", "dev"));
         AddNpmCommand(docs, "install", "安装锁定版本的文档站依赖。", DocsDirectory, "ci");
         AddNpmCommand(docs, "check", "检查文档站类型和路由。", DocsDirectory, "run", "types:check");

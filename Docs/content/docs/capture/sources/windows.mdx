@@ -3,7 +3,7 @@ title: Windows
 description: 前台应用、窗口、输入、离开、屏幕与会话、音频和摄像头。
 ---
 
-`orisumi-windows foreground` 是一个 C# 进程：一条线程跑隐藏顶层窗口的消息循环，WinEvent 钩子、Raw Input、会话和电源通知都在这条线程上，比较也在这里做，变化按批入库。表和读法与 [macOS](./macos.mdx) 共用 `DesktopSchema`，下面只写 Windows 的不同。不需要授权。
+`orisumi-windows foreground` 是一个 C# 进程：一条线程跑隐藏顶层窗口的消息循环，WinEvent 钩子、Raw Input、会话和电源通知都在这条线程上，比较也在这里做，变化按批入库。[表和字段](#表和字段)、读法与 [macOS](./macos.mdx) 共用，下面只写 Windows 的不同。不需要授权。
 
 ## 应用和窗口
 
@@ -39,3 +39,7 @@ description: 前台应用、窗口、输入、离开、屏幕与会话、音频�
 - 会话结束（Expired、断开、端点移除或枚举里没有了）记消失，之前在用的先记 0。WASAPI 会把同一个实例标识给新会话，所以按出现和消失区分会话，不按标识。
 - 摄像头只知道设备在不在，系统不提供哪个设备在用。谁在用摄像头或麦克风从 `capability_access`（`CapabilityAccessManager\ConsentStore`）看：每个应用只留最近一次使用，停止期间的多次使用只剩最后一次。系统在用时把结束时间写成 0，这时记 `in_use = 1`、`stopped_ft` 列入 `cleared`；开始时间早于本次开机的未结束记录是应用异常退出留下的残留。每段连续观测重新记全部键的初值。
 - 音频、设备和 ConsentStore 都是读现值：通知只触发读取；音频和设备每秒核对，ConsentStore 每 60 秒核对，两次读取之间的往返会丢。新会话通知直接带着会话对象交给观测线程，枚举里还没出现的会话也能记下。非提权的采集器能看到提权进程的会话。
+
+## 表和字段
+
+<SchemaTables of="windows" />

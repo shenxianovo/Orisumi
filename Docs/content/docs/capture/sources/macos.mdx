@@ -3,7 +3,7 @@ title: macOS
 description: 前台应用、窗口、输入、离开、屏幕与音视频设备。
 ---
 
-Swift 助手观测、在内存里比较，把变化连同观测时间以 JSONL 交给 `orisumi-macos foreground` 入库，流程见[架构](../../overview/architecture.mdx#各来源怎么走)。`at` 是 Swift 读到值或收到通知的时间。表和字段由 macOS、Windows 共用，见 `Shared/Capture/Schemas/DesktopSchema.cs`。窗口和输入需要辅助功能权限（macOS 27 上有它就能监听键鼠，「输入监控」不需要条目）；缺哪个只停用对应通道。
+Swift 助手观测、在内存里比较，把变化连同观测时间以 JSONL 交给 `orisumi-macos foreground` 入库，流程见[架构](../../overview/architecture.mdx#各来源怎么走)。`at` 是 Swift 读到值或收到通知的时间。[表和字段](#表和字段)由 macOS、Windows 共用。窗口和输入需要辅助功能权限（macOS 27 上有它就能监听键鼠，「输入监控」不需要条目）；缺哪个只停用对应通道。
 
 ## 应用和窗口
 
@@ -34,3 +34,7 @@ Swift 助手观测、在内存里比较，把变化连同观测时间以 JSONL �
 - 音频和摄像头是读现值：通知只触发读取，每秒再核对一次，一秒内的往返会丢。读属性失败时再列一次对象：对象已不在就记消失（短命的音频进程常在两次读取之间退出），还在或列不出才记未知和失败，失败记录带 selector 和 OSStatus。这几个通道不需要授权。
 
 `orisumi macos timeline` 把活动、屏幕状态、权限和通道合成一条时间线。
+
+## 表和字段
+
+<SchemaTables of="macos" />

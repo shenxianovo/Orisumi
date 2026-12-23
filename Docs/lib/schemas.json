@@ -1,0 +1,5939 @@
+{
+  "columns": {
+    "seq": "流内写入序号，与来源和流 ID 共同组成 ref",
+    "obs": "同一次观测写入的批次编号",
+    "run": "采集运行 ID",
+    "at": "观测时间（UTC 毫秒）",
+    "via": "观测途径",
+    "key": "对象标识",
+    "op": "操作类型，set 写入变化，gone 表示对象消失，carry 继承上段基线",
+    "unknown": "本次读不到的字段列表",
+    "cleared": "来源明确清空的非文本字段列表",
+    "attr": "属性名",
+    "value": "属性值，NULL 表示读不到"
+  },
+  "shared": {
+    "_readme": "分段的读取约定",
+    "_segment": "数据流、设备、段号、修订号和时间范围",
+    "_kinds": "各业务表的结构、含义和限制",
+    "_fields": "业务字段的顺序、类型、单位、通道和含义",
+    "channel": "采集通道的可用与中断状态",
+    "_coverage": "快照、缺口与读取失败记录",
+    "_runs": "采集器每次运行的起止时间和确认进度",
+    "_progress": "读取游标等采集进度，原地更新"
+  },
+  "sharedFields": {
+    "_readme.singleton": "固定为 1，整段只有一行说明",
+    "_readme.text": "分段读取约定和公共字段说明",
+    "_segment.singleton": "固定为 1，整段只有一行元数据",
+    "_segment.contract_version": "分段契约版本",
+    "_segment.category": "数据类别，facts 为事实，statements 为声明，readings 为读出",
+    "_segment.stream_id": "数据流 ID",
+    "_segment.source": "来源或管线名称",
+    "_segment.segment_no": "流内段号，从 1 开始",
+    "_segment.revision": "同一段号的修订号，从 1 开始",
+    "_segment.schema_hash": "表结构与业务声明的校验值，包含业务表和字段说明",
+    "_segment.platform": "建段主机的平台",
+    "_segment.hardware_uuid": "采集设备的硬件 UUID，macOS 取平台 UUID，Windows 取 SMBIOS UUID",
+    "_segment.machine_guid": "Windows 安装的 MachineGuid",
+    "_segment.created_at": "建段时间",
+    "_segment.sealed_at": "封存时间，热段为 NULL",
+    "_segment.event_time_min": "最早事件时间",
+    "_segment.event_time_max": "最晚事件时间",
+    "_segment.observed_time_min": "最早观测时间",
+    "_segment.observed_time_max": "最晚观测时间",
+    "_segment.seq_min": "段内最小写入序号",
+    "_segment.seq_max": "段内最大写入序号",
+    "_kinds.name": "业务表名",
+    "_kinds.version": "业务表版本",
+    "_kinds.shape": "表的形态，state 为状态，event 为事件，attr 为属性",
+    "_kinds.carry": "跨段时是否继承状态（0/1）",
+    "_kinds.mode": "取数方式",
+    "_kinds.key_meaning": "对象键的含义或组成",
+    "_kinds.description": "表记录的内容",
+    "_kinds.limitations": "取数和解读的限制",
+    "_fields.kind": "所属业务表名",
+    "_fields.ordinal": "声明中的字段序号，从 0 开始",
+    "_fields.name": "字段名",
+    "_fields.sql_type": "SQL 列类型",
+    "_fields.unit": "字段单位",
+    "_fields.channel": "字段依赖的采集通道",
+    "_fields.together": "须一起观测的字段组名",
+    "_fields.empty_meaning": "来源明确给出空值时的含义",
+    "_fields.description": "字段记录的内容",
+    "channel.name": "采集通道名",
+    "channel.available": "通道是否可用（0/1），NULL 表示未报告",
+    "channel.mode": "通道的采集方式",
+    "channel.reason": "通道状态变化的原因",
+    "_coverage.scope": "覆盖记录适用的范围",
+    "_coverage.mode": "覆盖记录的类型或取数方式",
+    "_coverage.start_at": "区间起点或单次观测时刻",
+    "_coverage.end_at": "区间终点",
+    "_coverage.evidence": "判断覆盖情况的依据",
+    "_coverage.detail": "补充信息或错误详情",
+    "_runs.started_at": "本次运行开始时间",
+    "_runs.stopped_at": "运行结束时间，未确认结束时为 NULL",
+    "_runs.confirmed_until_at": "本次运行最近一次确认到的时间",
+    "_runs.stop_reason": "结束原因，completed 为正常结束，failed 为失败",
+    "_runs.error": "运行失败时的错误信息",
+    "_runs.collector_version": "采集器版本",
+    "_runs.host_json": "运行时的主机、系统和用户信息（JSON）",
+    "_runs.config_json": "本次运行的配置（JSON）",
+    "_progress.scope": "读取进度的标识",
+    "_progress.value_json": "随事实一起提交的进度值（JSON）"
+  },
+  "sources": {
+    "antigravity": [
+      {
+        "name": "conversation",
+        "shape": "state",
+        "keyMeaning": "conversation_id",
+        "description": "从本地数据库定期读取的对话摘要",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "parent_conversation",
+            "sqlType": "TEXT",
+            "description": "父对话 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "根节点",
+            "notNull": false
+          },
+          {
+            "name": "title",
+            "sqlType": "TEXT",
+            "description": "标题",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "无标题",
+            "notNull": false
+          },
+          {
+            "name": "preview",
+            "sqlType": "TEXT",
+            "description": "预览文本",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "内容为空",
+            "notNull": false
+          },
+          {
+            "name": "workspace_uris",
+            "sqlType": "TEXT",
+            "description": "摘要中保存的工作区 URI",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "agent_name",
+            "sqlType": "TEXT",
+            "description": "Agent 名称",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "无",
+            "notNull": false
+          },
+          {
+            "name": "nesting_depth",
+            "sqlType": "INTEGER",
+            "description": "嵌套层数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "status",
+            "sqlType": "TEXT",
+            "description": "状态",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "step_count",
+            "sqlType": "INTEGER",
+            "description": "步骤数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "last_modified_at",
+            "sqlType": "INTEGER",
+            "description": "最后修改时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "last_user_input_at",
+            "sqlType": "INTEGER",
+            "description": "最后一次用户输入时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "killed",
+            "sqlType": "INTEGER",
+            "description": "对话是否被强制结束（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "source_file",
+        "shape": "state",
+        "keyMeaning": "conversation_id",
+        "description": "对话记录文件的生命周期",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "path",
+            "sqlType": "TEXT",
+            "description": "观测到的源文件路径",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "kind",
+            "sqlType": "TEXT",
+            "description": "文件状态变化类型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "file_identity",
+            "sqlType": "TEXT",
+            "description": "物理文件标识",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "previous_offset",
+            "sqlType": "INTEGER",
+            "description": "变化前最后提交的字节偏移量",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "observed_length",
+            "sqlType": "INTEGER",
+            "description": "观测到的文件长度（字节）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "step",
+        "shape": "state",
+        "keyMeaning": "<conversation_id>/<step_index>",
+        "description": "对话记录中的步骤及后续修订",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "conversation",
+            "sqlType": "TEXT",
+            "description": "对话 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "step_index",
+            "sqlType": "INTEGER",
+            "description": "步骤序号",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "source",
+            "sqlType": "TEXT",
+            "description": "来源",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "step_type",
+            "sqlType": "TEXT",
+            "description": "步骤类型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "status",
+            "sqlType": "TEXT",
+            "description": "状态",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "created_at",
+            "sqlType": "INTEGER",
+            "description": "创建时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "model",
+            "sqlType": "TEXT",
+            "description": "模型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "input_tokens",
+            "sqlType": "INTEGER",
+            "description": "来源报告的输入 token 数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "cache_read_tokens",
+            "sqlType": "INTEGER",
+            "description": "从缓存读取的 token 数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "output_tokens",
+            "sqlType": "INTEGER",
+            "description": "输出 token 数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "content",
+            "sqlType": "TEXT",
+            "description": "从原始记录中提取的内容",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "tool_calls_json",
+            "sqlType": "TEXT",
+            "description": "按原始顺序排列的工具名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "未调用工具",
+            "notNull": false
+          },
+          {
+            "name": "error",
+            "sqlType": "TEXT",
+            "description": "错误信息",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "raw_zstd",
+            "sqlType": "BLOB",
+            "description": "用 Zstandard 压缩的对话 JSON",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      }
+    ],
+    "bilibili": [
+      {
+        "name": "action",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "本浏览器中经 B 站确认的操作",
+        "limitations": "每个收藏夹的变化各记一行，一键三连记一行",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的 mid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "action",
+            "sqlType": "TEXT",
+            "description": "操作类型，含 like/unlike、coin、triple、favorite/unfavorite、follow/unfollow、follow_season/unfollow_season、comment/reply/comment_delete",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "media_key",
+            "sqlType": "TEXT",
+            "description": "媒体标识，格式为 av:<aid>、ep:<epid>、pgc:<season_id>、cv:<cvid> 或 fav<type>:<id>",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "target",
+            "sqlType": "TEXT",
+            "description": "关注对象，格式为 mid:<mid> 或 pgc:<season_id>",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "folder_id",
+            "sqlType": "TEXT",
+            "description": "收藏夹 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "comment_id",
+            "sqlType": "TEXT",
+            "description": "评论 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "coins",
+            "sqlType": "INTEGER",
+            "description": "本次操作花费的硬币数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "comment",
+        "shape": "state",
+        "keyMeaning": "<rpid>",
+        "description": "当前账号的评论，或其回复的直接父评论",
+        "limitations": "确认删除时写入 gone，包括跨段删除",
+        "fields": [
+          {
+            "name": "rpid",
+            "sqlType": "TEXT",
+            "description": "评论本身的 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "oid",
+            "sqlType": "TEXT",
+            "description": "来源对象 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "oid_type",
+            "sqlType": "INTEGER",
+            "description": "来源对象类型码",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "media_key",
+            "sqlType": "TEXT",
+            "description": "媒体标识，格式为 av:<aid>、ep:<epid>、pgc:<season_id>、cv:<cvid> 或 fav<type>:<id>",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "root_id",
+            "sqlType": "TEXT",
+            "description": "评论串的根评论 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "没有上级评论",
+            "notNull": false
+          },
+          {
+            "name": "parent_id",
+            "sqlType": "TEXT",
+            "description": "父评论 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "没有父评论",
+            "notNull": false
+          },
+          {
+            "name": "author_id",
+            "sqlType": "TEXT",
+            "description": "作者的 mid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "text",
+            "sqlType": "TEXT",
+            "description": "评论正文",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "created_at",
+            "sqlType": "INTEGER",
+            "description": "评论时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "engagement",
+        "shape": "state",
+        "keyMeaning": "<account>/<media_key>",
+        "description": "当前账号与媒体的关系",
+        "limitations": "各字段独立更新，列表里找不到某项时保留已有值",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的 mid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "media_key",
+            "sqlType": "TEXT",
+            "description": "媒体标识，格式为 av:<aid>、ep:<epid>、pgc:<season_id>、cv:<cvid> 或 fav<type>:<id>",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "liked",
+            "sqlType": "INTEGER",
+            "description": "是否点赞（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "coins",
+            "sqlType": "INTEGER",
+            "description": "已知投币数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "coined_at",
+            "sqlType": "INTEGER",
+            "description": "最近投币列表报告的投币时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "favorited",
+            "sqlType": "INTEGER",
+            "description": "是否至少在一个收藏夹中（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "folder",
+        "shape": "state",
+        "keyMeaning": "<account>/<folder_id>",
+        "description": "当前账号的收藏夹",
+        "limitations": "列表中缺失不能证明已删除",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的 mid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "folder_id",
+            "sqlType": "TEXT",
+            "description": "收藏夹 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "name",
+            "sqlType": "TEXT",
+            "description": "收藏夹名称",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "private",
+            "sqlType": "INTEGER",
+            "description": "是否私密（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "folder_item",
+        "shape": "state",
+        "keyMeaning": "<account>/<folder_id>/<media_key>",
+        "description": "媒体与收藏夹的归属关系",
+        "limitations": "只在明确移除时确认不再属于该收藏夹",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的 mid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "folder_id",
+            "sqlType": "TEXT",
+            "description": "收藏夹 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "media_key",
+            "sqlType": "TEXT",
+            "description": "媒体标识，格式为 av:<aid>、ep:<epid>、pgc:<season_id>、cv:<cvid> 或 fav<type>:<id>",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "present",
+            "sqlType": "INTEGER",
+            "description": "是否在收藏夹中（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "favorited_at",
+            "sqlType": "INTEGER",
+            "description": "列表报告的加入时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "follow",
+        "shape": "state",
+        "keyMeaning": "<account>/<target>",
+        "description": "当前账号关注的 UP 主或追的剧集",
+        "limitations": "列表只能确认已关注的对象",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的 mid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "target",
+            "sqlType": "TEXT",
+            "description": "关注对象，格式为 mid:<mid> 或 pgc:<season_id>",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "following",
+            "sqlType": "INTEGER",
+            "description": "是否关注（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "followed_at",
+            "sqlType": "INTEGER",
+            "description": "列表报告的关注时间，剧集不提供",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "history_item",
+        "shape": "state",
+        "keyMeaning": "<account>/<business>:<oid>",
+        "description": "对象最新的一条历史记录",
+        "limitations": "viewed_at 更新不一定代表再次打开，不含直播",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的 mid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "business",
+            "sqlType": "TEXT",
+            "description": "历史记录的业务类型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "media_key",
+            "sqlType": "TEXT",
+            "description": "媒体标识，格式为 av:<aid>、ep:<epid>、pgc:<season_id>、cv:<cvid> 或 fav<type>:<id>",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "cid",
+            "sqlType": "TEXT",
+            "description": "视频分 P 的 cid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "page",
+            "sqlType": "INTEGER",
+            "description": "分 P 序号，从 1 开始",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "viewed_at",
+            "sqlType": "INTEGER",
+            "description": "B 站报告的最近观看时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "progress_ms",
+            "sqlType": "INTEGER",
+            "description": "来源报告的播放进度",
+            "unit": "ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "finished",
+            "sqlType": "INTEGER",
+            "description": "是否标记为已看完（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "device_type",
+            "sqlType": "INTEGER",
+            "description": "来源报告的设备码",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "inbox_message",
+        "shape": "state",
+        "keyMeaning": "<account>/<kind>/<id>",
+        "description": "消息中心的回复或提及",
+        "limitations": "只能观测到用户已加载的消息",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的 mid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "kind",
+            "sqlType": "TEXT",
+            "description": "消息类型，reply 为回复，at 为提及",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "message_id",
+            "sqlType": "TEXT",
+            "description": "消息 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "sender_id",
+            "sqlType": "TEXT",
+            "description": "发送者的 mid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "happened_at",
+            "sqlType": "INTEGER",
+            "description": "消息时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "oid",
+            "sqlType": "TEXT",
+            "description": "来源对象 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "oid_type",
+            "sqlType": "INTEGER",
+            "description": "来源对象类型码",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "media_key",
+            "sqlType": "TEXT",
+            "description": "媒体标识，格式为 av:<aid>、ep:<epid>、pgc:<season_id>、cv:<cvid> 或 fav<type>:<id>",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "source_id",
+            "sqlType": "TEXT",
+            "description": "来源条目 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "target_id",
+            "sqlType": "TEXT",
+            "description": "目标条目 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "root_id",
+            "sqlType": "TEXT",
+            "description": "评论串的根评论 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "没有上级评论",
+            "notNull": false
+          },
+          {
+            "name": "source_text",
+            "sqlType": "TEXT",
+            "description": "回复或提及的正文",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "target_text",
+            "sqlType": "TEXT",
+            "description": "被回复的评论正文",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "title",
+            "sqlType": "TEXT",
+            "description": "关联标题",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "list_read",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "当前账号列表的一页",
+        "limitations": "保留响应顺序，缺失不能证明已移除",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的 mid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "list",
+            "sqlType": "TEXT",
+            "description": "列表类型，取值为 history、folders、folder、likes、coins、seasons、followings、reply 或 at",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "folder_id",
+            "sqlType": "TEXT",
+            "description": "收藏夹 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "first_page",
+            "sqlType": "INTEGER",
+            "description": "是否为第一页（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "keys_json",
+            "sqlType": "TEXT",
+            "description": "按顺序排列的 JSON 数组，元素为历史记录的 business:oid、收藏夹 ID、媒体标识、关注对象或消息 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "sync_id",
+            "sqlType": "TEXT",
+            "description": "后台标签页这次刷新的 UUID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "media",
+        "shape": "state",
+        "keyMeaning": "<media_key>",
+        "description": "与当前账号有关的媒体",
+        "limitations": "列表返回的元数据可能不完整",
+        "fields": [
+          {
+            "name": "media_key",
+            "sqlType": "TEXT",
+            "description": "媒体标识，格式为 av:<aid>、ep:<epid>、pgc:<season_id>、cv:<cvid> 或 fav<type>:<id>",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "bvid",
+            "sqlType": "TEXT",
+            "description": "视频 BV 号",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "season_id",
+            "sqlType": "TEXT",
+            "description": "剧集 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "title",
+            "sqlType": "TEXT",
+            "description": "媒体标题",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "description",
+            "sqlType": "TEXT",
+            "description": "媒体简介",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "简介为空",
+            "notNull": false
+          },
+          {
+            "name": "author_id",
+            "sqlType": "TEXT",
+            "description": "UP 主的 mid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "category",
+            "sqlType": "TEXT",
+            "description": "分区名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "tags_json",
+            "sqlType": "TEXT",
+            "description": "标签名组成的 JSON 数组",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "duration_ms",
+            "sqlType": "INTEGER",
+            "description": "总时长",
+            "unit": "ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "published_at",
+            "sqlType": "INTEGER",
+            "description": "发布时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "part_count",
+            "sqlType": "INTEGER",
+            "description": "分 P 数量",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "part",
+        "shape": "state",
+        "keyMeaning": "<cid>",
+        "description": "视频的单个分 P",
+        "limitations": "分 P 信息可能在播放后才取得",
+        "fields": [
+          {
+            "name": "cid",
+            "sqlType": "TEXT",
+            "description": "视频分 P 的 cid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "media_key",
+            "sqlType": "TEXT",
+            "description": "媒体标识，格式为 av:<aid>、ep:<epid>、pgc:<season_id>、cv:<cvid> 或 fav<type>:<id>",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "page",
+            "sqlType": "INTEGER",
+            "description": "分 P 序号，从 1 开始",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "title",
+            "sqlType": "TEXT",
+            "description": "分 P 标题",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "duration_ms",
+            "sqlType": "INTEGER",
+            "description": "分 P 时长",
+            "unit": "ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "playback",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "播放设置不变的一段连续播放",
+        "limitations": "身份字段可能未知。正常播放时每 15 秒保存进度，中断后只能确认到最后一次保存成功的时刻",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的 mid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "media_key",
+            "sqlType": "TEXT",
+            "description": "媒体标识，格式为 av:<aid>、ep:<epid>、pgc:<season_id>、cv:<cvid> 或 fav<type>:<id>",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "cid",
+            "sqlType": "TEXT",
+            "description": "视频分 P 的 cid",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "page",
+            "sqlType": "INTEGER",
+            "description": "分 P 序号，从 1 开始",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "play_id",
+            "sqlType": "TEXT",
+            "description": "播放实例 UUID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "browser_session",
+            "sqlType": "TEXT",
+            "description": "原 Chrome 会话 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "tab_id",
+            "sqlType": "INTEGER",
+            "description": "Chrome 标签页 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "区间起点",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "ended_at",
+            "sqlType": "INTEGER",
+            "description": "区间终点或上次保存的观测时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "from_ms",
+            "sqlType": "INTEGER",
+            "description": "起始播放位置",
+            "unit": "ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "to_ms",
+            "sqlType": "INTEGER",
+            "description": "跳转前最后的连续播放位置",
+            "unit": "ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "rate",
+            "sqlType": "REAL",
+            "description": "播放倍速",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "muted",
+            "sqlType": "INTEGER",
+            "description": "播放器是否静音（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "visible",
+            "sqlType": "INTEGER",
+            "description": "页面是否可见（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "end",
+            "sqlType": "TEXT",
+            "description": "结束原因，取值为 pause、seek、rate、muted、visibility、source、ended、leave 或 lost",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          }
+        ]
+      },
+      {
+        "name": "sync",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "一次后台列表刷新",
+        "limitations": "按运行时的浏览器配置、网址和含两端的时间区间匹配访问。跳过刷新时没有标签页",
+        "fields": [
+          {
+            "name": "sync_id",
+            "sqlType": "TEXT",
+            "description": "刷新 UUID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "trigger",
+            "sqlType": "TEXT",
+            "description": "触发方式，alarm 为定时，manual 为手动",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "browser_session",
+            "sqlType": "TEXT",
+            "description": "Chrome 会话 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "tab_id",
+            "sqlType": "INTEGER",
+            "description": "后台 Chrome 标签页 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "刷新开始时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "ended_at",
+            "sqlType": "INTEGER",
+            "description": "刷新结束时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "urls_json",
+            "sqlType": "TEXT",
+            "description": "导航到的 HTTPS 网址组成的 JSON 数组",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "result",
+            "sqlType": "TEXT",
+            "description": "刷新结果，取值为 anchor_reached、anchor_missing、empty、failed、risk_blocked、skipped_no_account 或 skipped_no_window",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          }
+        ]
+      },
+      {
+        "name": "user",
+        "shape": "state",
+        "keyMeaning": "<mid>",
+        "description": "当前账号、作者、消息发送者或关注的用户",
+        "limitations": "显示名可以更改",
+        "fields": [
+          {
+            "name": "mid",
+            "sqlType": "TEXT",
+            "description": "B 站用户 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "name",
+            "sqlType": "TEXT",
+            "description": "显示名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      }
+    ],
+    "browser": [
+      {
+        "name": "bookmark",
+        "shape": "state",
+        "keyMeaning": "chrome/<profile_id>/<bookmark_id>",
+        "description": "书签树节点",
+        "limitations": "最近使用时间从快照中采样",
+        "fields": [
+          {
+            "name": "node_kind",
+            "sqlType": "TEXT",
+            "description": "节点类型，root 为根，folder 为文件夹，bookmark 为书签",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "added_at",
+            "sqlType": "INTEGER",
+            "description": "节点创建时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "parent",
+            "sqlType": "TEXT",
+            "description": "父书签节点的键",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "根节点",
+            "notNull": false
+          },
+          {
+            "name": "title",
+            "sqlType": "TEXT",
+            "description": "节点标题",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "标题为空",
+            "notNull": false
+          },
+          {
+            "name": "url",
+            "sqlType": "TEXT",
+            "description": "收藏的网址",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "没有网址",
+            "notNull": false
+          },
+          {
+            "name": "last_used_at",
+            "sqlType": "INTEGER",
+            "description": "最近使用时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "browser",
+        "shape": "state",
+        "keyMeaning": "<profile_id>/<browser_session>",
+        "description": "Chrome 会话及聚焦的窗口",
+        "limitations": "焦点只在当前浏览器配置内判断",
+        "fields": [
+          {
+            "name": "browser",
+            "sqlType": "TEXT",
+            "description": "浏览器产品名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "profile_id",
+            "sqlType": "TEXT",
+            "description": "扩展安装对应的配置 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "browser_session",
+            "sqlType": "TEXT",
+            "description": "浏览器会话 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "focused_window",
+            "sqlType": "TEXT",
+            "description": "聚焦窗口的键",
+            "unit": "",
+            "channel": "tabs",
+            "together": "",
+            "emptyMeaning": "没有 Chrome 窗口聚焦",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "download",
+        "shape": "state",
+        "keyMeaning": "chrome/<profile_id>/<download_id>",
+        "description": "下载记录和传输状态",
+        "limitations": "快照只能看到 Chrome 仍保留的记录",
+        "fields": [
+          {
+            "name": "url",
+            "sqlType": "TEXT",
+            "description": "请求的网址",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "下载开始时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "final_url",
+            "sqlType": "TEXT",
+            "description": "重定向后的最终网址",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "total_bytes",
+            "sqlType": "INTEGER",
+            "description": "来源报告的下载大小",
+            "unit": "bytes",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "mime_type",
+            "sqlType": "TEXT",
+            "description": "响应的 MIME 类型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "state",
+            "sqlType": "TEXT",
+            "description": "下载状态，in_progress 为进行中，complete 为完成，interrupted 为中断",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "ended_at",
+            "sqlType": "INTEGER",
+            "description": "下载结束时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "local_path",
+            "sqlType": "TEXT",
+            "description": "本地文件名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "page",
+        "shape": "state",
+        "keyMeaning": "chrome/<profile_id>/<url>",
+        "description": "历史记录中的页面标题",
+        "limitations": "标题以读取历史记录时为准",
+        "fields": [
+          {
+            "name": "browser",
+            "sqlType": "TEXT",
+            "description": "浏览器产品名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "profile_id",
+            "sqlType": "TEXT",
+            "description": "扩展安装对应的配置 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "url",
+            "sqlType": "TEXT",
+            "description": "历史记录中的网址",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "title",
+            "sqlType": "TEXT",
+            "description": "页面标题",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "标题为空",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "rejected_delivery",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "被永久拒收的扩展投递",
+        "limitations": "只能确认身份可识别的投递",
+        "fields": [
+          {
+            "name": "profile_id",
+            "sqlType": "TEXT",
+            "description": "扩展安装对应的配置 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "queue_id",
+            "sqlType": "TEXT",
+            "description": "发件队列 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "sequence",
+            "sqlType": "INTEGER",
+            "description": "发件队列序号",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "scope",
+            "sqlType": "TEXT",
+            "description": "投递范围",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "payload_json",
+            "sqlType": "TEXT",
+            "description": "原始投递内容",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "error",
+            "sqlType": "TEXT",
+            "description": "拒收原因",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          }
+        ]
+      },
+      {
+        "name": "tab",
+        "shape": "state",
+        "keyMeaning": "<profile_id>/<browser_session>/t/<tab_id>",
+        "description": "标签页位置和页面信息",
+        "limitations": "标签页 ID 只在本次会话内有效",
+        "fields": [
+          {
+            "name": "window",
+            "sqlType": "TEXT",
+            "description": "所属窗口的键",
+            "unit": "",
+            "channel": "tabs",
+            "together": "",
+            "emptyMeaning": "标签页已脱离窗口或正在拖动",
+            "notNull": false
+          },
+          {
+            "name": "url",
+            "sqlType": "TEXT",
+            "description": "标签页网址",
+            "unit": "",
+            "channel": "tabs",
+            "together": "",
+            "emptyMeaning": "网址为空",
+            "notNull": false
+          },
+          {
+            "name": "title",
+            "sqlType": "TEXT",
+            "description": "标签页标题",
+            "unit": "",
+            "channel": "tabs",
+            "together": "",
+            "emptyMeaning": "标题为空",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "visit",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "浏览器历史里保留的单次访问",
+        "limitations": "回放前历史记录可能已被移除",
+        "fields": [
+          {
+            "name": "browser",
+            "sqlType": "TEXT",
+            "description": "浏览器产品名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "profile_id",
+            "sqlType": "TEXT",
+            "description": "扩展安装对应的配置 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "visit_id",
+            "sqlType": "TEXT",
+            "description": "Chrome 访问记录 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "visited_at",
+            "sqlType": "INTEGER",
+            "description": "访问时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "url",
+            "sqlType": "TEXT",
+            "description": "访问的网址",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "transition",
+            "sqlType": "TEXT",
+            "description": "导航方式",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "referring_visit_id",
+            "sqlType": "TEXT",
+            "description": "引发本次访问的访问记录 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "无",
+            "notNull": false
+          },
+          {
+            "name": "is_local",
+            "sqlType": "INTEGER",
+            "description": "是否在本机访问（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "window",
+        "shape": "state",
+        "keyMeaning": "<profile_id>/<browser_session>/w/<window_id>",
+        "description": "Chrome 窗口及其活动标签页",
+        "limitations": "窗口 ID 只在本次会话内有效",
+        "fields": [
+          {
+            "name": "browser_key",
+            "sqlType": "TEXT",
+            "description": "所属浏览器的键",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "window_id",
+            "sqlType": "INTEGER",
+            "description": "Chrome 窗口 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "active_tab",
+            "sqlType": "TEXT",
+            "description": "活动标签页的键",
+            "unit": "",
+            "channel": "tabs",
+            "together": "",
+            "emptyMeaning": "没有活动标签页",
+            "notNull": false
+          }
+        ]
+      }
+    ],
+    "claude": [
+      {
+        "name": "event",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "对话事件及提取的消息或工具元数据",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "session",
+            "sqlType": "TEXT",
+            "description": "会话 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "uuid",
+            "sqlType": "TEXT",
+            "description": "事件 UUID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "parent_uuid",
+            "sqlType": "TEXT",
+            "description": "上一事件的 UUID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "链首",
+            "notNull": false
+          },
+          {
+            "name": "row_type",
+            "sqlType": "TEXT",
+            "description": "记录类型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "block_type",
+            "sqlType": "TEXT",
+            "description": "内容块类型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "created_at",
+            "sqlType": "INTEGER",
+            "description": "创建时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "cwd",
+            "sqlType": "TEXT",
+            "description": "工作目录",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "git_branch",
+            "sqlType": "TEXT",
+            "description": "Git 分支",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "entrypoint",
+            "sqlType": "TEXT",
+            "description": "启动入口",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "response_id",
+            "sqlType": "TEXT",
+            "description": "模型响应 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "prompt_source",
+            "sqlType": "TEXT",
+            "description": "提示词来源",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "permission_mode",
+            "sqlType": "TEXT",
+            "description": "权限模式",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "tool_use_id",
+            "sqlType": "TEXT",
+            "description": "工具调用 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "is_sidechain",
+            "sqlType": "INTEGER",
+            "description": "是否为支链或子 Agent 事件（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "agent_id",
+            "sqlType": "TEXT",
+            "description": "子 Agent ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "content",
+            "sqlType": "TEXT",
+            "description": "从原始记录中提取的内容",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "raw_zstd",
+            "sqlType": "BLOB",
+            "description": "用 Zstandard 压缩的对话 JSON",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "src",
+            "sqlType": "TEXT",
+            "description": "源文件和行号",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "pull_request",
+        "shape": "state",
+        "keyMeaning": "<session_id>/<url>",
+        "description": "会话关联的拉取请求，每个请求在每个会话中只记一次",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "session",
+            "sqlType": "TEXT",
+            "description": "会话 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "url",
+            "sqlType": "TEXT",
+            "description": "拉取请求网址",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "repository",
+            "sqlType": "TEXT",
+            "description": "仓库名，格式为 owner/name",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "number",
+            "sqlType": "INTEGER",
+            "description": "拉取请求编号",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "linked_at",
+            "sqlType": "INTEGER",
+            "description": "首次关联时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "session",
+        "shape": "state",
+        "keyMeaning": "session_id",
+        "description": "会话的继承关系、观测到的标题和客户端版本",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "parent_session",
+            "sqlType": "TEXT",
+            "description": "父会话 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "根会话",
+            "notNull": false
+          },
+          {
+            "name": "derived_from",
+            "sqlType": "TEXT",
+            "description": "直接或间接延续的会话，存为无固定顺序的 {id, via} JSON 数组，via 取 clear、compact、fork 或 subprocess",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "client_version",
+            "sqlType": "TEXT",
+            "description": "写入主对话记录的 Claude Code 版本",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "custom_title",
+            "sqlType": "TEXT",
+            "description": "自定义标题",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "未设置",
+            "notNull": false
+          },
+          {
+            "name": "ai_title",
+            "sqlType": "TEXT",
+            "description": "自动生成的会话标题",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "未设置",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "source_file",
+        "shape": "state",
+        "keyMeaning": "source_id",
+        "description": "对话记录文件的生命周期",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "path",
+            "sqlType": "TEXT",
+            "description": "观测到的源文件路径",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "kind",
+            "sqlType": "TEXT",
+            "description": "文件状态变化类型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "file_identity",
+            "sqlType": "TEXT",
+            "description": "物理文件标识",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "previous_offset",
+            "sqlType": "INTEGER",
+            "description": "变化前最后提交的字节偏移量",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "observed_length",
+            "sqlType": "INTEGER",
+            "description": "观测到的文件长度（字节）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "usage",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "流式响应片段报告的 token 总量",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "session",
+            "sqlType": "TEXT",
+            "description": "会话 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "response_id",
+            "sqlType": "TEXT",
+            "description": "模型响应 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "recorded_at",
+            "sqlType": "INTEGER",
+            "description": "记录时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "model",
+            "sqlType": "TEXT",
+            "description": "模型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "input_tokens",
+            "sqlType": "INTEGER",
+            "description": "报告的输入 token 数，包含缓存部分",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "cache_read_tokens",
+            "sqlType": "INTEGER",
+            "description": "从缓存读取的 token 数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "cache_write_tokens",
+            "sqlType": "INTEGER",
+            "description": "写入缓存的 token 数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "output_tokens",
+            "sqlType": "INTEGER",
+            "description": "输出 token 数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "reasoning_tokens",
+            "sqlType": "INTEGER",
+            "description": "推理 token 数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      }
+    ],
+    "codex": [
+      {
+        "name": "item",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "rollout 事件及提取的条目内容",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "thread",
+            "sqlType": "TEXT",
+            "description": "线程 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "turn_id",
+            "sqlType": "TEXT",
+            "description": "轮次 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "kind",
+            "sqlType": "TEXT",
+            "description": "源记录类型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "item_id",
+            "sqlType": "TEXT",
+            "description": "rollout 条目 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "item_type",
+            "sqlType": "TEXT",
+            "description": "条目类型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "call_id",
+            "sqlType": "TEXT",
+            "description": "工具调用 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "recorded_at",
+            "sqlType": "INTEGER",
+            "description": "记录时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "开始时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "completed_at",
+            "sqlType": "INTEGER",
+            "description": "完成时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "content",
+            "sqlType": "TEXT",
+            "description": "从原始记录中提取的内容",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "raw_zstd",
+            "sqlType": "BLOB",
+            "description": "用 Zstandard 压缩的对话 JSON",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "src",
+            "sqlType": "TEXT",
+            "description": "源文件和行号",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "source_file",
+        "shape": "state",
+        "keyMeaning": "rollout_name",
+        "description": "rollout 文件的生命周期",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "path",
+            "sqlType": "TEXT",
+            "description": "观测到的源文件路径",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "kind",
+            "sqlType": "TEXT",
+            "description": "文件状态变化类型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "file_identity",
+            "sqlType": "TEXT",
+            "description": "物理文件标识",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "previous_offset",
+            "sqlType": "INTEGER",
+            "description": "变化前最后提交的字节偏移量",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "observed_length",
+            "sqlType": "INTEGER",
+            "description": "观测到的文件长度（字节）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "thread",
+        "shape": "state",
+        "keyMeaning": "thread_id",
+        "description": "线程继承关系、rollout 元数据和采样得到的应用状态",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "created_at",
+            "sqlType": "INTEGER",
+            "description": "创建时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "cwd",
+            "sqlType": "TEXT",
+            "description": "工作目录",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "git_branch",
+            "sqlType": "TEXT",
+            "description": "Git 分支",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "git_sha",
+            "sqlType": "TEXT",
+            "description": "Git 提交的 SHA",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "git_origin_url",
+            "sqlType": "TEXT",
+            "description": "Git 远端地址",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "source",
+            "sqlType": "TEXT",
+            "description": "来源",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "originator",
+            "sqlType": "TEXT",
+            "description": "发起方",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "parent_thread",
+            "sqlType": "TEXT",
+            "description": "父线程 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "根线程",
+            "notNull": false
+          },
+          {
+            "name": "name",
+            "sqlType": "TEXT",
+            "description": "名称",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "未命名",
+            "notNull": false
+          },
+          {
+            "name": "archived",
+            "sqlType": "INTEGER",
+            "description": "是否归档",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "pinned",
+            "sqlType": "INTEGER",
+            "description": "是否置顶",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "turn",
+        "shape": "state",
+        "keyMeaning": "<thread_id>/<turn_id>",
+        "description": "轮次的生命周期和执行上下文",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "thread",
+            "sqlType": "TEXT",
+            "description": "线程 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "开始时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "ended_at",
+            "sqlType": "INTEGER",
+            "description": "结束时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "status",
+            "sqlType": "TEXT",
+            "description": "状态",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "context_json",
+            "sqlType": "TEXT",
+            "description": "以 JSON 保存的部分轮次设置",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "usage",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "每个线程中各响应的用量",
+        "limitations": "同一响应的模型名补上或变化时会再记一行，汇总时每个响应只取最后一行",
+        "fields": [
+          {
+            "name": "thread",
+            "sqlType": "TEXT",
+            "description": "线程 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "turn_id",
+            "sqlType": "TEXT",
+            "description": "轮次 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "response_id",
+            "sqlType": "TEXT",
+            "description": "模型响应 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "recorded_at",
+            "sqlType": "INTEGER",
+            "description": "记录时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "model",
+            "sqlType": "TEXT",
+            "description": "模型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "input_tokens",
+            "sqlType": "INTEGER",
+            "description": "来源报告的输入 token 数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "cache_read_tokens",
+            "sqlType": "INTEGER",
+            "description": "从缓存读取的 token 数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "cache_write_tokens",
+            "sqlType": "INTEGER",
+            "description": "写入缓存的 token 数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "output_tokens",
+            "sqlType": "INTEGER",
+            "description": "输出 token 数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "reasoning_tokens",
+            "sqlType": "INTEGER",
+            "description": "推理 token 数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "total_tokens",
+            "sqlType": "INTEGER",
+            "description": "token 总数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      }
+    ],
+    "macos": [
+      {
+        "name": "audio_session",
+        "shape": "state",
+        "keyMeaning": "音频进程或会话的键",
+        "description": "音频客户端的身份和活动",
+        "limitations": "首个样本之后才可能得知所属进程",
+        "fields": [
+          {
+            "name": "direction",
+            "sqlType": "TEXT",
+            "description": "音频方向，输入、输出或双向",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "endpoint",
+            "sqlType": "TEXT",
+            "description": "Windows 音频端点 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "endpoint_name",
+            "sqlType": "TEXT",
+            "description": "端点显示名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "session_identifier",
+            "sqlType": "TEXT",
+            "description": "WASAPI 会话标识",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "session_instance",
+            "sqlType": "TEXT",
+            "description": "WASAPI 会话实例标识",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "object_id",
+            "sqlType": "INTEGER",
+            "description": "CoreAudio 对象 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "pid",
+            "sqlType": "INTEGER",
+            "description": "客户端进程 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "launched_at",
+            "sqlType": "INTEGER",
+            "description": "客户端进程启动时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "app_id",
+            "sqlType": "TEXT",
+            "description": "客户端的 Bundle ID 或 AUMID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "app_name",
+            "sqlType": "TEXT",
+            "description": "客户端应用名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "executable_path",
+            "sqlType": "TEXT",
+            "description": "客户端可执行文件路径",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "elevated",
+            "sqlType": "INTEGER",
+            "description": "Windows 客户端令牌是否已提升权限（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "process",
+            "sqlType": "TEXT",
+            "description": "归属的应用进程键",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "未能确定归属",
+            "notNull": false
+          },
+          {
+            "name": "input_active",
+            "sqlType": "INTEGER",
+            "description": "麦克风是否活跃（0/1）",
+            "unit": "",
+            "channel": "microphone",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "output_active",
+            "sqlType": "INTEGER",
+            "description": "音频输出是否活跃（0/1）",
+            "unit": "",
+            "channel": "audio_output",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "camera",
+        "shape": "state",
+        "keyMeaning": "规范化的摄像头设备键",
+        "description": "摄像头身份及观测到的运行状态",
+        "limitations": "Windows 通过枚举确认设备是否存在",
+        "fields": [
+          {
+            "name": "uid",
+            "sqlType": "TEXT",
+            "description": "设备 UID 或 Windows 接口 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "instance_id",
+            "sqlType": "TEXT",
+            "description": "Windows 设备实例 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "object_id",
+            "sqlType": "INTEGER",
+            "description": "macOS 设备对象 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "name",
+            "sqlType": "TEXT",
+            "description": "摄像头显示名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "running",
+            "sqlType": "INTEGER",
+            "description": "摄像头是否运行（0/1）",
+            "unit": "",
+            "channel": "camera",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "capability_access",
+        "shape": "state",
+        "keyMeaning": "<capability>/<pkg|nonpkg>/<canonical_entry_key>",
+        "description": "Windows 权限记录中的设备访问情况",
+        "limitations": "只能看到当前用户可读的注册表项",
+        "fields": [
+          {
+            "name": "capability",
+            "sqlType": "TEXT",
+            "description": "访问的设备，webcam 为摄像头，microphone 为麦克风",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "is_packaged",
+            "sqlType": "INTEGER",
+            "description": "是否为打包应用（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "entry_key",
+            "sqlType": "TEXT",
+            "description": "注册表项原名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "in_use",
+            "sqlType": "INTEGER",
+            "description": "设备是否正在使用（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "started_ft",
+            "sqlType": "INTEGER",
+            "description": "上次开始使用时间，格式为 Windows FILETIME",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "stopped_ft",
+            "sqlType": "INTEGER",
+            "description": "上次停止使用时间，格式为 Windows FILETIME",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "clock",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "系统时间和单调时钟的采样",
+        "limitations": "在启动和时钟变化时采样",
+        "fields": [
+          {
+            "name": "event_kind",
+            "sqlType": "TEXT",
+            "description": "采样原因",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "monotonic_ns",
+            "sqlType": "INTEGER",
+            "description": "单调时钟读数",
+            "unit": "ns",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          }
+        ]
+      },
+      {
+        "name": "focus",
+        "shape": "state",
+        "keyMeaning": "单例，键为空字符串 ''",
+        "description": "前台应用和聚焦窗口",
+        "limitations": "应用和窗口的观测可能分开到达",
+        "fields": [
+          {
+            "name": "process",
+            "sqlType": "TEXT",
+            "description": "前台进程的键",
+            "unit": "",
+            "channel": "applications",
+            "together": "",
+            "emptyMeaning": "没有前台应用",
+            "notNull": false
+          },
+          {
+            "name": "window",
+            "sqlType": "TEXT",
+            "description": "聚焦窗口的键",
+            "unit": "",
+            "channel": "windows",
+            "together": "",
+            "emptyMeaning": "没有聚焦窗口",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "key_press",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "一次按键，以观测到的按下时间为起点",
+        "limitations": "只有观测到松开时才有持续时间",
+        "fields": [
+          {
+            "name": "code",
+            "sqlType": "INTEGER",
+            "description": "平台按键码",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "scan_code",
+            "sqlType": "INTEGER",
+            "description": "Windows 扫描码",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "is_extended",
+            "sqlType": "INTEGER",
+            "description": "Windows 扩展键标志",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "mods",
+            "sqlType": "INTEGER",
+            "description": "按下时的修饰键组合，未记录时为 NULL",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "held_ms",
+            "sqlType": "INTEGER",
+            "description": "观测到的持续时间",
+            "unit": "ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "mouse_press",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "一次鼠标按键，以观测到的按下时间为起点",
+        "limitations": "松开时间和光标位置可能未知",
+        "fields": [
+          {
+            "name": "button",
+            "sqlType": "INTEGER",
+            "description": "平台鼠标按钮编号",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "x",
+            "sqlType": "REAL",
+            "description": "按下时的横坐标",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "y",
+            "sqlType": "REAL",
+            "description": "按下时的纵坐标",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "held_ms",
+            "sqlType": "INTEGER",
+            "description": "观测到的持续时间",
+            "unit": "ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "up_x",
+            "sqlType": "REAL",
+            "description": "松开时的横坐标",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "up_y",
+            "sqlType": "REAL",
+            "description": "松开时的纵坐标",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "process",
+        "shape": "state",
+        "keyMeaning": "进程实例的键",
+        "description": "观测到的应用进程和平台属性",
+        "limitations": "进程身份取决于可读取的进程信息",
+        "fields": [
+          {
+            "name": "pid",
+            "sqlType": "INTEGER",
+            "description": "操作系统进程 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "app_id",
+            "sqlType": "TEXT",
+            "description": "应用的 Bundle ID 或 AUMID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "没有应用 ID",
+            "notNull": false
+          },
+          {
+            "name": "app_name",
+            "sqlType": "TEXT",
+            "description": "应用显示名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "未命名",
+            "notNull": false
+          },
+          {
+            "name": "executable_path",
+            "sqlType": "TEXT",
+            "description": "可执行文件路径",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "无",
+            "notNull": false
+          },
+          {
+            "name": "launched_at",
+            "sqlType": "INTEGER",
+            "description": "进程启动时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "policy",
+            "sqlType": "TEXT",
+            "description": "macOS 激活策略，取值为 regular、accessory 或 prohibited",
+            "unit": "",
+            "channel": "applications",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "on_taskbar",
+            "sqlType": "INTEGER",
+            "description": "Windows 进程是否有任务栏窗口（0/1）",
+            "unit": "",
+            "channel": "applications",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "elevated",
+            "sqlType": "INTEGER",
+            "description": "Windows 令牌是否已提升权限（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "system",
+        "shape": "state",
+        "keyMeaning": "单例，键为空字符串 ''",
+        "description": "桌面会话、电源、空闲状态和时区",
+        "limitations": "只在活动状态切换时采样空闲时长",
+        "fields": [
+          {
+            "name": "locked",
+            "sqlType": "INTEGER",
+            "description": "会话是否锁定（0/1）",
+            "unit": "",
+            "channel": "screen_lock",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "display_asleep",
+            "sqlType": "INTEGER",
+            "description": "显示器是否休眠（0/1）",
+            "unit": "",
+            "channel": "display_sleep",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "asleep",
+            "sqlType": "INTEGER",
+            "description": "系统是否休眠（0/1）",
+            "unit": "",
+            "channel": "system_sleep",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "user_active",
+            "sqlType": "INTEGER",
+            "description": "用户会话是否活跃（0/1）",
+            "unit": "",
+            "channel": "user_session",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "afk_state",
+            "sqlType": "TEXT",
+            "description": "活动状态，active 为活跃，idle 为空闲",
+            "unit": "",
+            "channel": "afk",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "idle_ms",
+            "sqlType": "INTEGER",
+            "description": "距上次输入的时间",
+            "unit": "ms",
+            "channel": "afk",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "time_zone",
+            "sqlType": "TEXT",
+            "description": "系统时区标识",
+            "unit": "",
+            "channel": "time_zone",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "tz_kind",
+            "sqlType": "TEXT",
+            "description": "时区标识体系，取值为 iana 或 windows",
+            "unit": "",
+            "channel": "time_zone",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "window",
+        "shape": "state",
+        "keyMeaning": "聚焦窗口实例的键",
+        "description": "一次连续聚焦期间的窗口",
+        "limitations": "能否读取标题取决于窗口访问权限",
+        "fields": [
+          {
+            "name": "process",
+            "sqlType": "TEXT",
+            "description": "所属进程的键",
+            "unit": "",
+            "channel": "windows",
+            "together": "",
+            "emptyMeaning": "无",
+            "notNull": false
+          },
+          {
+            "name": "hwnd",
+            "sqlType": "INTEGER",
+            "description": "Windows 窗口句柄",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "title",
+            "sqlType": "TEXT",
+            "description": "观测到的窗口标题",
+            "unit": "",
+            "channel": "window_title",
+            "together": "",
+            "emptyMeaning": "窗口标题为空",
+            "notNull": false
+          }
+        ]
+      }
+    ],
+    "windows": [
+      {
+        "name": "audio_session",
+        "shape": "state",
+        "keyMeaning": "音频进程或会话的键",
+        "description": "音频客户端的身份和活动",
+        "limitations": "首个样本之后才可能得知所属进程",
+        "fields": [
+          {
+            "name": "direction",
+            "sqlType": "TEXT",
+            "description": "音频方向，输入、输出或双向",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "endpoint",
+            "sqlType": "TEXT",
+            "description": "Windows 音频端点 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "endpoint_name",
+            "sqlType": "TEXT",
+            "description": "端点显示名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "session_identifier",
+            "sqlType": "TEXT",
+            "description": "WASAPI 会话标识",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "session_instance",
+            "sqlType": "TEXT",
+            "description": "WASAPI 会话实例标识",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "object_id",
+            "sqlType": "INTEGER",
+            "description": "CoreAudio 对象 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "pid",
+            "sqlType": "INTEGER",
+            "description": "客户端进程 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "launched_at",
+            "sqlType": "INTEGER",
+            "description": "客户端进程启动时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "app_id",
+            "sqlType": "TEXT",
+            "description": "客户端的 Bundle ID 或 AUMID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "app_name",
+            "sqlType": "TEXT",
+            "description": "客户端应用名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "executable_path",
+            "sqlType": "TEXT",
+            "description": "客户端可执行文件路径",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "elevated",
+            "sqlType": "INTEGER",
+            "description": "Windows 客户端令牌是否已提升权限（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "process",
+            "sqlType": "TEXT",
+            "description": "归属的应用进程键",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "未能确定归属",
+            "notNull": false
+          },
+          {
+            "name": "input_active",
+            "sqlType": "INTEGER",
+            "description": "麦克风是否活跃（0/1）",
+            "unit": "",
+            "channel": "microphone",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "output_active",
+            "sqlType": "INTEGER",
+            "description": "音频输出是否活跃（0/1）",
+            "unit": "",
+            "channel": "audio_output",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "camera",
+        "shape": "state",
+        "keyMeaning": "规范化的摄像头设备键",
+        "description": "摄像头身份及观测到的运行状态",
+        "limitations": "Windows 通过枚举确认设备是否存在",
+        "fields": [
+          {
+            "name": "uid",
+            "sqlType": "TEXT",
+            "description": "设备 UID 或 Windows 接口 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "instance_id",
+            "sqlType": "TEXT",
+            "description": "Windows 设备实例 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "object_id",
+            "sqlType": "INTEGER",
+            "description": "macOS 设备对象 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "name",
+            "sqlType": "TEXT",
+            "description": "摄像头显示名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "running",
+            "sqlType": "INTEGER",
+            "description": "摄像头是否运行（0/1）",
+            "unit": "",
+            "channel": "camera",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "capability_access",
+        "shape": "state",
+        "keyMeaning": "<capability>/<pkg|nonpkg>/<canonical_entry_key>",
+        "description": "Windows 权限记录中的设备访问情况",
+        "limitations": "只能看到当前用户可读的注册表项",
+        "fields": [
+          {
+            "name": "capability",
+            "sqlType": "TEXT",
+            "description": "访问的设备，webcam 为摄像头，microphone 为麦克风",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "is_packaged",
+            "sqlType": "INTEGER",
+            "description": "是否为打包应用（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "entry_key",
+            "sqlType": "TEXT",
+            "description": "注册表项原名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "in_use",
+            "sqlType": "INTEGER",
+            "description": "设备是否正在使用（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "started_ft",
+            "sqlType": "INTEGER",
+            "description": "上次开始使用时间，格式为 Windows FILETIME",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "stopped_ft",
+            "sqlType": "INTEGER",
+            "description": "上次停止使用时间，格式为 Windows FILETIME",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "clock",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "系统时间和单调时钟的采样",
+        "limitations": "在启动和时钟变化时采样",
+        "fields": [
+          {
+            "name": "event_kind",
+            "sqlType": "TEXT",
+            "description": "采样原因",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "monotonic_ns",
+            "sqlType": "INTEGER",
+            "description": "单调时钟读数",
+            "unit": "ns",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          }
+        ]
+      },
+      {
+        "name": "focus",
+        "shape": "state",
+        "keyMeaning": "单例，键为空字符串 ''",
+        "description": "前台应用和聚焦窗口",
+        "limitations": "应用和窗口的观测可能分开到达",
+        "fields": [
+          {
+            "name": "process",
+            "sqlType": "TEXT",
+            "description": "前台进程的键",
+            "unit": "",
+            "channel": "applications",
+            "together": "",
+            "emptyMeaning": "没有前台应用",
+            "notNull": false
+          },
+          {
+            "name": "window",
+            "sqlType": "TEXT",
+            "description": "聚焦窗口的键",
+            "unit": "",
+            "channel": "windows",
+            "together": "",
+            "emptyMeaning": "没有聚焦窗口",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "key_press",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "一次按键，以观测到的按下时间为起点",
+        "limitations": "只有观测到松开时才有持续时间",
+        "fields": [
+          {
+            "name": "code",
+            "sqlType": "INTEGER",
+            "description": "平台按键码",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "scan_code",
+            "sqlType": "INTEGER",
+            "description": "Windows 扫描码",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "is_extended",
+            "sqlType": "INTEGER",
+            "description": "Windows 扩展键标志",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "mods",
+            "sqlType": "INTEGER",
+            "description": "按下时的修饰键组合，未记录时为 NULL",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "held_ms",
+            "sqlType": "INTEGER",
+            "description": "观测到的持续时间",
+            "unit": "ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "mouse_press",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "一次鼠标按键，以观测到的按下时间为起点",
+        "limitations": "松开时间和光标位置可能未知",
+        "fields": [
+          {
+            "name": "button",
+            "sqlType": "INTEGER",
+            "description": "平台鼠标按钮编号",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "x",
+            "sqlType": "REAL",
+            "description": "按下时的横坐标",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "y",
+            "sqlType": "REAL",
+            "description": "按下时的纵坐标",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "held_ms",
+            "sqlType": "INTEGER",
+            "description": "观测到的持续时间",
+            "unit": "ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "up_x",
+            "sqlType": "REAL",
+            "description": "松开时的横坐标",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "up_y",
+            "sqlType": "REAL",
+            "description": "松开时的纵坐标",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "process",
+        "shape": "state",
+        "keyMeaning": "进程实例的键",
+        "description": "观测到的应用进程和平台属性",
+        "limitations": "进程身份取决于可读取的进程信息",
+        "fields": [
+          {
+            "name": "pid",
+            "sqlType": "INTEGER",
+            "description": "操作系统进程 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "app_id",
+            "sqlType": "TEXT",
+            "description": "应用的 Bundle ID 或 AUMID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "没有应用 ID",
+            "notNull": false
+          },
+          {
+            "name": "app_name",
+            "sqlType": "TEXT",
+            "description": "应用显示名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "未命名",
+            "notNull": false
+          },
+          {
+            "name": "executable_path",
+            "sqlType": "TEXT",
+            "description": "可执行文件路径",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "无",
+            "notNull": false
+          },
+          {
+            "name": "launched_at",
+            "sqlType": "INTEGER",
+            "description": "进程启动时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "policy",
+            "sqlType": "TEXT",
+            "description": "macOS 激活策略，取值为 regular、accessory 或 prohibited",
+            "unit": "",
+            "channel": "applications",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "on_taskbar",
+            "sqlType": "INTEGER",
+            "description": "Windows 进程是否有任务栏窗口（0/1）",
+            "unit": "",
+            "channel": "applications",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "elevated",
+            "sqlType": "INTEGER",
+            "description": "Windows 令牌是否已提升权限（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "system",
+        "shape": "state",
+        "keyMeaning": "单例，键为空字符串 ''",
+        "description": "桌面会话、电源、空闲状态和时区",
+        "limitations": "只在活动状态切换时采样空闲时长",
+        "fields": [
+          {
+            "name": "locked",
+            "sqlType": "INTEGER",
+            "description": "会话是否锁定（0/1）",
+            "unit": "",
+            "channel": "screen_lock",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "display_asleep",
+            "sqlType": "INTEGER",
+            "description": "显示器是否休眠（0/1）",
+            "unit": "",
+            "channel": "display_sleep",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "asleep",
+            "sqlType": "INTEGER",
+            "description": "系统是否休眠（0/1）",
+            "unit": "",
+            "channel": "system_sleep",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "user_active",
+            "sqlType": "INTEGER",
+            "description": "用户会话是否活跃（0/1）",
+            "unit": "",
+            "channel": "user_session",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "afk_state",
+            "sqlType": "TEXT",
+            "description": "活动状态，active 为活跃，idle 为空闲",
+            "unit": "",
+            "channel": "afk",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "idle_ms",
+            "sqlType": "INTEGER",
+            "description": "距上次输入的时间",
+            "unit": "ms",
+            "channel": "afk",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "time_zone",
+            "sqlType": "TEXT",
+            "description": "系统时区标识",
+            "unit": "",
+            "channel": "time_zone",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "tz_kind",
+            "sqlType": "TEXT",
+            "description": "时区标识体系，取值为 iana 或 windows",
+            "unit": "",
+            "channel": "time_zone",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "window",
+        "shape": "state",
+        "keyMeaning": "聚焦窗口实例的键",
+        "description": "一次连续聚焦期间的窗口",
+        "limitations": "能否读取标题取决于窗口访问权限",
+        "fields": [
+          {
+            "name": "process",
+            "sqlType": "TEXT",
+            "description": "所属进程的键",
+            "unit": "",
+            "channel": "windows",
+            "together": "",
+            "emptyMeaning": "无",
+            "notNull": false
+          },
+          {
+            "name": "hwnd",
+            "sqlType": "INTEGER",
+            "description": "Windows 窗口句柄",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "title",
+            "sqlType": "TEXT",
+            "description": "观测到的窗口标题",
+            "unit": "",
+            "channel": "window_title",
+            "together": "",
+            "emptyMeaning": "窗口标题为空",
+            "notNull": false
+          }
+        ]
+      }
+    ],
+    "statements": [
+      {
+        "name": "statement",
+        "shape": "state",
+        "keyMeaning": "statement_key",
+        "description": "用户或 Agent 写下的声明，按用途标识，例如 rule/titles",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "kind",
+            "sqlType": "TEXT",
+            "description": "声明类别，例如 title_rules、device_rules 或 note",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "body_json",
+            "sqlType": "TEXT",
+            "description": "以 JSON 保存的声明内容",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "note",
+            "sqlType": "TEXT",
+            "description": "用户或 Agent 可选填的理由",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "无",
+            "notNull": false
+          }
+        ]
+      }
+    ],
+    "sync": [
+      {
+        "name": "clock_sample",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "与对端一次时钟交换的四个时间戳",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "session_id",
+            "sqlType": "TEXT",
+            "description": "关联同步会话的 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "sample_index",
+            "sqlType": "INTEGER",
+            "description": "样本序号",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "local_sent_us",
+            "sqlType": "INTEGER",
+            "description": "发起方发送请求的时间",
+            "unit": "utc_us",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "peer_received_us",
+            "sqlType": "INTEGER",
+            "description": "响应方收到请求的时间",
+            "unit": "utc_us",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "peer_sent_us",
+            "sqlType": "INTEGER",
+            "description": "响应方发送响应的时间",
+            "unit": "utc_us",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "local_received_us",
+            "sqlType": "INTEGER",
+            "description": "发起方收到响应的时间",
+            "unit": "utc_us",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          }
+        ]
+      },
+      {
+        "name": "session",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "与对端的一次同步会话",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "session_id",
+            "sqlType": "TEXT",
+            "description": "关联同步会话的 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "role",
+            "sqlType": "TEXT",
+            "description": "本机角色，发起方或响应方",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "peer_endpoint",
+            "sqlType": "TEXT",
+            "description": "对端地址",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "peer_device_key",
+            "sqlType": "TEXT",
+            "description": "对端设备键",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "peer_instance",
+            "sqlType": "TEXT",
+            "description": "对端实例",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "peer_version",
+            "sqlType": "TEXT",
+            "description": "对端版本",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "开始时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "ended_at",
+            "sqlType": "INTEGER",
+            "description": "结束时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "outcome",
+            "sqlType": "TEXT",
+            "description": "会话结果，完成、失败、拒绝或繁忙",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "error",
+            "sqlType": "TEXT",
+            "description": "错误信息",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "bytes_sent",
+            "sqlType": "INTEGER",
+            "description": "发送的字节数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "bytes_received",
+            "sqlType": "INTEGER",
+            "description": "接收的字节数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          }
+        ]
+      },
+      {
+        "name": "transfer",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "一次分段传输决策",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "session_id",
+            "sqlType": "TEXT",
+            "description": "关联同步会话的 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "direction",
+            "sqlType": "TEXT",
+            "description": "传输方向，拉取或推送",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "category",
+            "sqlType": "TEXT",
+            "description": "数据类别",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "source",
+            "sqlType": "TEXT",
+            "description": "来源",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "stream_id",
+            "sqlType": "TEXT",
+            "description": "流 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "segment",
+            "sqlType": "TEXT",
+            "description": "含修订号的分段文件名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "mode",
+            "sqlType": "TEXT",
+            "description": "传输方式，sealed_zstd 为封存文件，hot_pages 为热段差异页",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "outcome",
+            "sqlType": "TEXT",
+            "description": "传输结果，创建、替换、被更高修订取代、拒绝或失败",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "reason",
+            "sqlType": "TEXT",
+            "description": "原因",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "size_bytes",
+            "sqlType": "INTEGER",
+            "description": "未压缩的快照大小",
+            "unit": "bytes",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "pages",
+            "sqlType": "INTEGER",
+            "description": "页数",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "payload_bytes",
+            "sqlType": "INTEGER",
+            "description": "传输的数据帧有效载荷大小",
+            "unit": "bytes",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "progress_run",
+            "sqlType": "INTEGER",
+            "description": "进度对应的运行 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "progress_seq",
+            "sqlType": "INTEGER",
+            "description": "进度对应的序号",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "progress_at",
+            "sqlType": "INTEGER",
+            "description": "进度对应的时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      }
+    ],
+    "vrchat": [
+      {
+        "name": "event",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "VRChat 输出日志中的一次事件",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "launch",
+            "sqlType": "TEXT",
+            "description": "去掉扩展名的日志文件名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "line",
+            "sqlType": "INTEGER",
+            "description": "条目首行的行号，从 1 开始",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "kind",
+            "sqlType": "TEXT",
+            "description": "事件类型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "logged_at",
+            "sqlType": "INTEGER",
+            "description": "首行的时间戳",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "player_id",
+            "sqlType": "TEXT",
+            "description": "来源中的玩家 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "player_name",
+            "sqlType": "TEXT",
+            "description": "玩家显示名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "location",
+            "sqlType": "TEXT",
+            "description": "当前或目标实例",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "content",
+            "sqlType": "TEXT",
+            "description": "各事件类型特有的字段，存为 JSON",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "launch",
+        "shape": "state",
+        "keyMeaning": "log_name",
+        "description": "VRChat 的一次启动及观测到的配置",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "从日志文件名取得的启动时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "utc_offset_min",
+            "sqlType": "INTEGER",
+            "description": "启动时本地时间相对 UTC 的偏移（分钟）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "environment_json",
+            "sqlType": "TEXT",
+            "description": "客户端提供的环境信息",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "settings_json",
+            "sqlType": "TEXT",
+            "description": "按节分组的客户端设置",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "mode",
+            "sqlType": "TEXT",
+            "description": "运行模式，VR 或桌面",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "hmd_model",
+            "sqlType": "TEXT",
+            "description": "头显型号",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "user_id",
+            "sqlType": "TEXT",
+            "description": "登录账号 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "user_name",
+            "sqlType": "TEXT",
+            "description": "登录账号显示名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "quit_at",
+            "sqlType": "INTEGER",
+            "description": "首条应用退出记录",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "source_file",
+        "shape": "state",
+        "keyMeaning": "log_name",
+        "description": "输出日志文件的生命周期",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "path",
+            "sqlType": "TEXT",
+            "description": "观测到的源文件路径",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "kind",
+            "sqlType": "TEXT",
+            "description": "文件状态变化类型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "file_identity",
+            "sqlType": "TEXT",
+            "description": "物理文件标识",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "previous_offset",
+            "sqlType": "INTEGER",
+            "description": "变化前最后提交的字节偏移量",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "observed_length",
+            "sqlType": "INTEGER",
+            "description": "观测到的文件长度（字节）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      }
+    ],
+    "valorant": [
+      {
+        "name": "event",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "客户端日志中的一次事件。一局可跨多次启动，选人后也可能未进入对局",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "edition",
+            "sqlType": "TEXT",
+            "description": "客户端版本，cn 为国服（WeGame），global 为国际服（Riot）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "launch",
+            "sqlType": "TEXT",
+            "description": "版本和日志打开时间，轮转后的备份沿用这个标识",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "line",
+            "sqlType": "INTEGER",
+            "description": "本次启动的 ShooterGame 日志行号，从 1 开始",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "kind",
+            "sqlType": "TEXT",
+            "description": "客户端操作、对局流程、回合或结算信号",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "logged_at",
+            "sqlType": "INTEGER",
+            "description": "日志行的 UTC 时间，或按文件头时差换算的日志打开时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "match_id",
+            "sqlType": "TEXT",
+            "description": "客户端提供的对局或选人阶段 ID，可能未知",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "party_id",
+            "sqlType": "TEXT",
+            "description": "操作指向的队伍 ID，无法据此确认队伍成员",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "content",
+            "sqlType": "TEXT",
+            "description": "提取的字段，存为 JSON。地图、模式和英雄用内部名，回合从 0 编号，队伍取自客户端的队伍频道",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "source_file",
+        "shape": "state",
+        "keyMeaning": "launch",
+        "description": "ShooterGame 日志轮转前后的位置和生命周期",
+        "limitations": "",
+        "fields": [
+          {
+            "name": "path",
+            "sqlType": "TEXT",
+            "description": "观测到的源文件路径",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "kind",
+            "sqlType": "TEXT",
+            "description": "文件状态变化类型",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "file_identity",
+            "sqlType": "TEXT",
+            "description": "物理文件标识",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "previous_offset",
+            "sqlType": "INTEGER",
+            "description": "变化前最后提交的字节偏移量",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "observed_length",
+            "sqlType": "INTEGER",
+            "description": "观测到的文件长度（字节）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      }
+    ],
+    "x": [
+      {
+        "name": "action",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "本浏览器中经 X 确认的操作",
+        "limitations": "at 是观测到确认响应的时间",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的用户 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "action",
+            "sqlType": "TEXT",
+            "description": "操作类型，含 like/unlike、bookmark/unbookmark、repost/unrepost、post/reply/quote/delete、follow/unfollow 或 folder_add/remove/create/rename/delete",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "post_id",
+            "sqlType": "TEXT",
+            "description": "目标帖或新发布帖子的 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "user_id",
+            "sqlType": "TEXT",
+            "description": "关注对象 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "folder_id",
+            "sqlType": "TEXT",
+            "description": "书签集合 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "engagement",
+        "shape": "state",
+        "keyMeaning": "<account>/<post_id>",
+        "description": "当前账号与帖子的关系",
+        "limitations": "各标记独立更新，列表缺项时保留原值",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的用户 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "post_id",
+            "sqlType": "TEXT",
+            "description": "X 帖子 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "liked",
+            "sqlType": "INTEGER",
+            "description": "是否点赞（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "bookmarked",
+            "sqlType": "INTEGER",
+            "description": "是否加入书签（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "reposted",
+            "sqlType": "INTEGER",
+            "description": "是否转发（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "folder",
+        "shape": "state",
+        "keyMeaning": "<account>/<folder_id>",
+        "description": "书签文件夹",
+        "limitations": "删除操作得到确认时写入 gone",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的用户 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "folder_id",
+            "sqlType": "TEXT",
+            "description": "书签集合 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "name",
+            "sqlType": "TEXT",
+            "description": "收藏夹名称",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "folder_item",
+        "shape": "state",
+        "keyMeaning": "<account>/<folder_id>/<post_id>",
+        "description": "帖子与书签文件夹的归属关系",
+        "limitations": "只在明确移除时确认不再属于该收藏夹",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的用户 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "folder_id",
+            "sqlType": "TEXT",
+            "description": "书签集合 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "post_id",
+            "sqlType": "TEXT",
+            "description": "X 帖子 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "present",
+            "sqlType": "INTEGER",
+            "description": "是否属于该文件夹（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "inbox_message",
+        "shape": "state",
+        "keyMeaning": "<account>/<post_id>",
+        "description": "他人回复、引用或提及当前账号的帖子",
+        "limitations": "只能观测到用户已加载的通知，帖子内容见 tweet",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的用户 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "kind",
+            "sqlType": "TEXT",
+            "description": "互动类型，reply 为回复当前账号的帖子，quote 为引用该帖，mention 为提及",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "post_id",
+            "sqlType": "TEXT",
+            "description": "X 帖子 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "list_read",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "当前账号列表的一页",
+        "limitations": "按响应顺序保留，排除置顶帖。缺失不能证明已移除",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "当前账号的用户 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "list",
+            "sqlType": "TEXT",
+            "description": "列表类型，取值为 likes、bookmarks、folder、posts（本人的帖子和回复）或 reposts",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "folder_id",
+            "sqlType": "TEXT",
+            "description": "书签集合 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "first_page",
+            "sqlType": "INTEGER",
+            "description": "请求是否未带游标（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "post_ids",
+            "sqlType": "TEXT",
+            "description": "按顺序排列的帖子 ID 数组（JSON）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "sync_id",
+            "sqlType": "TEXT",
+            "description": "在刷新标签页读取时对应的刷新 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "sync",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "一次后台列表刷新",
+        "limitations": "按运行时的浏览器配置、网址和含两端的时间区间匹配访问。跳过刷新时没有标签页",
+        "fields": [
+          {
+            "name": "sync_id",
+            "sqlType": "TEXT",
+            "description": "刷新 UUID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "trigger",
+            "sqlType": "TEXT",
+            "description": "触发方式，alarm 为定时，manual 为手动",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "browser_session",
+            "sqlType": "TEXT",
+            "description": "Chrome 会话 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "tab_id",
+            "sqlType": "INTEGER",
+            "description": "后台 Chrome 标签页 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "刷新开始时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "ended_at",
+            "sqlType": "INTEGER",
+            "description": "刷新结束时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "urls_json",
+            "sqlType": "TEXT",
+            "description": "导航到的 HTTPS 网址组成的 JSON 数组",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "result",
+            "sqlType": "TEXT",
+            "description": "刷新结果，取值为 anchor_reached、anchor_missing、empty、failed、skipped_no_account 或 skipped_no_window",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          }
+        ]
+      },
+      {
+        "name": "tweet",
+        "shape": "state",
+        "keyMeaning": "<post_id>",
+        "description": "相关帖子和直接引用的内容，多个账号共用",
+        "limitations": "帖子不可见时保留旧记录，截断的文本不覆盖完整文本",
+        "fields": [
+          {
+            "name": "post_id",
+            "sqlType": "TEXT",
+            "description": "X 帖子 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "created_at",
+            "sqlType": "INTEGER",
+            "description": "X 报告的发布或转发时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "author_id",
+            "sqlType": "TEXT",
+            "description": "作者的用户 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "text",
+            "sqlType": "TEXT",
+            "description": "长文正文或旧版全文",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "正文为空",
+            "notNull": false
+          },
+          {
+            "name": "text_complete",
+            "sqlType": "INTEGER",
+            "description": "文本是否完整（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "lang",
+            "sqlType": "TEXT",
+            "description": "X 报告的语言",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "conversation_id",
+            "sqlType": "TEXT",
+            "description": "对话根帖 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "in_reply_to_id",
+            "sqlType": "TEXT",
+            "description": "父帖 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "quoted_id",
+            "sqlType": "TEXT",
+            "description": "引用的帖子 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "retweet_of_id",
+            "sqlType": "TEXT",
+            "description": "当前账号转发的原帖 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "urls_json",
+            "sqlType": "TEXT",
+            "description": "展开后的 HTTPS 链接组成的 JSON 数组",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "media_json",
+            "sqlType": "TEXT",
+            "description": "媒体列表，JSON 数组中每项含类型、HTTPS 网址和可选的替代文本",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "card_json",
+            "sqlType": "TEXT",
+            "description": "链接预览中选取的字段，存为 JSON",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "article_title",
+            "sqlType": "TEXT",
+            "description": "关联的 X 文章标题",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "client",
+            "sqlType": "TEXT",
+            "description": "X 标注的发布客户端，只保留当前账号自己发布的帖子的客户端",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "edit_ids",
+            "sqlType": "TEXT",
+            "description": "按编辑顺序排列的帖子 ID 数组（JSON）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "user",
+        "shape": "state",
+        "keyMeaning": "<user_id>",
+        "description": "当前账号、作者或关注的用户",
+        "limitations": "名称和用户名均可能更改",
+        "fields": [
+          {
+            "name": "user_id",
+            "sqlType": "TEXT",
+            "description": "X 用户 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "handle",
+            "sqlType": "TEXT",
+            "description": "去掉 @ 的用户名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "name",
+            "sqlType": "TEXT",
+            "description": "显示名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      }
+    ],
+    "xiaomi": [
+      {
+        "name": "sample",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "小米运动健康记录的一个版本，按账号、指标、运动键、sid 和来源时间识别，睡眠用 content 中的 bedtime 代替来源时间。优先取 updated_at 最新的版本，相同时在同一个流里取 seq 最大的，不同的流之间取 at 最晚的",
+        "limitations": "云端快照可能延迟或修订，sid 可能重复。缺测不能当作零，来源不提供删除通知",
+        "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "小米账号 ID 的 SHA-256 摘要",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "metric",
+            "sqlType": "TEXT",
+            "description": "小米数据键，运动记录使用 sport",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "sport_key",
+            "sqlType": "TEXT",
+            "description": "运动记录的原始键，来源可能未提供",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "sid",
+            "sqlType": "TEXT",
+            "description": "小米提供的来源标识，可能缺失",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "sampled_at",
+            "sqlType": "INTEGER",
+            "description": "小米报告的记录时间，日汇总可能使用当地零点",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "updated_at",
+            "sqlType": "INTEGER",
+            "description": "该版本在云端的最后修改时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "zone_name",
+            "sqlType": "TEXT",
+            "description": "小米提供的记录时区名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "zone_offset",
+            "sqlType": "INTEGER",
+            "description": "相对 UTC 的偏移量（秒）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "content",
+            "sqlType": "TEXT",
+            "description": "测量值或汇总值，存为 JSON。来源提供睡眠阶段时包含嵌套的阶段数据",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          }
+        ]
+      }
+    ]
+  }
+}

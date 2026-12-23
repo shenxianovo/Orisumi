@@ -3,7 +3,7 @@ title: Claude
 description: Claude Code 会话日志里的提问、回答、工具调用和用量。
 ---
 
-只读 `CLAUDE_CONFIG_DIR`（默认 `~/.claude`）的 `projects/` 会话 JSONL，含子 Agent。Claude Code 默认保留 30 天会话，过期前没读到的日志无法回填。字段见 `Shared/Capture/Schemas/ClaudeSchema.cs`。
+只读 `CLAUDE_CONFIG_DIR`（默认 `~/.claude`）的 `projects/` 会话 JSONL，含子 Agent。Claude Code 默认保留 30 天会话，过期前没读到的日志无法回填。
 
 - 每个会话内的 UUID 是一个节点，`parent_uuid` 连到父节点，链首为 `''`。`src` 是文件路径和行号，可以回原日志核对。
 - `event.content` 按首块提取：可见文本、图像或文档；工具调用保留工具名和输入；工具结果只留权限决定、拒绝方式、内容长度和错误文本。思考内容大多加密，不采。
@@ -14,3 +14,7 @@ description: Claude Code 会话日志里的提问、回答、工具调用和用�
 - `pull_request` 是会话关联的 GitHub PR。来源会反复写同一个 PR，每个会话只记第一次。
 - `session.client_version` 只看主会话日志，不看子 Agent 的：两者分开读，混在一起会来回跳。
 - 自定义标题和 AI 标题独立记录变化。
+
+## 表和字段
+
+<SchemaTables of="claude" />

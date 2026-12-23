@@ -66,24 +66,21 @@ internal static class RawCommand
         cmd.Execute("BEGIN");
         cmd.CommandText = "SELECT source FROM _segment";
         var source = (string)cmd.ExecuteScalar()!;
-        var declarations = new List<string[]>();
-        cmd.CommandText = "SELECT name,shape,mode,key_meaning,description,limitations FROM _kinds ORDER BY name";
-        using (var rows = cmd.ExecuteReader())
-            while (rows.Read()) declarations.Add([.. Enumerable.Range(0, 6).Select(rows.GetString)]);
-        declarations.AddRange(RawTable.Shared.Select(name => new[] { name, "shared", "", "", "", "" }));
-        foreach (var declaration in declarations)
+        var kinds = SegmentSchema.Read(db, "facts", source).Kinds.ToDictionary(k => k.Name);
+        foreach (var name in kinds.Keys.Concat(RawTable.Shared))
         {
-            var table = new RawTable(source, declaration[0]);
-            var declared = new Dictionary<string, Field>();
-            cmd.CommandText = "SELECT name,sql_type,unit,channel,together,empty_meaning,description FROM _fields WHERE kind=$p0";
-            cmd.Parameters.Clear();
-            cmd.Parameters.AddWithValue("$p0", table.Name);
-            using (var rows = cmd.ExecuteReader())
-                while (rows.Read())
-                    declared.Add(rows.GetString(0), new(rows.GetString(0), rows.GetString(1), true, rows.GetString(2),
-                        rows.GetString(3), rows.GetString(4), rows.GetString(5), rows.GetString(6)));
-            var fields = SegmentDb.Columns(db, table.Name)
-                .Select(c => declared.GetValueOrDefault(c.Key) ?? new(c.Key, c.Value.Type, false, "", "", "", "", "")).ToArray();
+            var table = new RawTable(source, name);
+            var kind = kinds.GetValueOrDefault(name);
+            string[] declaration = kind == null
+                ? [name, "shared", "", "", SegmentDescriptions.Tables[name], ""]
+                : [name, kind.ShapeText, kind.Mode, kind.KeyMeaning, kind.Description, kind.Limitations];
+            var fields = SegmentDb.Columns(db, name).Select(c =>
+            {
+                var f = kind?.Fields.FirstOrDefault(f => f.Name == c.Key);
+                return f == null
+                    ? new Field(c.Key, c.Value.Type, false, "", "", "", "", SegmentDescriptions.Column(name, c.Key))
+                    : new Field(f.Name, f.SqlType, true, f.Unit, f.Channel, f.Together, f.EmptyMeaning, f.Description);
+            }).ToArray();
             var from = $"FROM {SegmentDb.Identifier(table.Name)}";
             var ops = new Dictionary<string, long>();
             cmd.Parameters.Clear();

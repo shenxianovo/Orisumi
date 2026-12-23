@@ -3,7 +3,11 @@ title: 同步
 description: 设备间同步的会话、时钟采样和传输记录。
 ---
 
-常驻采集器把每次同步会话写入 `facts/sync/`，同一轮的 `session`、`clock_sample`、`transfer` 共用 `session_id`。字段见 `Shared/Capture/Schemas/SyncSchema.cs`，协议和订阅见[多设备同步](../../overview/devices.mdx#同步)。
+常驻采集器把每次同步会话写入 `facts/sync/`，同一轮的 `session`、`clock_sample`、`transfer` 共用 `session_id`。协议和订阅见[多设备同步](../../overview/devices.mdx#同步)。
 
 - `clock_sample` 是发起方的五组四时间戳往返（UTC 微秒），原样保存，偏差在读的时候算，见[时钟偏差](../../overview/devices.mdx#时钟偏差)。
 - 空闲时也更新 `_runs.confirmed_until_at`。读配置或绑定监听地址失败时，`_coverage` 记范围 `config` 的 `read_failed`。
+
+## 表和字段
+
+<SchemaTables of="sync" />

@@ -51,6 +51,9 @@ try
     Check(Text(window, "shape") == "state" && window.GetProperty("has_reader").GetBoolean() &&
         Text(window.GetProperty("fields").EnumerateArray().Single(f => Text(f, "name") == "title"), "channel") == "window_title",
         "a table carries its own declaration");
+    Check(Text(window.GetProperty("fields")[0], "description")?.Length > 0 &&
+        Text(tables.Single(t => Text(t, "table") == "macos._runs"), "description")?.Length > 0,
+        "descriptions for shared tables and envelope");
     var parts = window.GetProperty("parts").EnumerateArray().ToArray();
     Check(parts.Length == 2 && Text(parts[0], "month") == "2026-07" && parts[0].GetProperty("rows").GetInt64() == 5 &&
         parts[0].GetProperty("ops").GetProperty("gone").GetInt64() == 1 && parts[1].GetProperty("ops").GetProperty("carry").GetInt64() == 2,

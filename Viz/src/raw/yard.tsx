@@ -1,10 +1,10 @@
 // Every table as a box: a slot for each of its columns, and the more rows it has the further back it goes.
 import { useMemo } from "react"
 import type { Colors } from "../world/paint"
-import { count, describe, makeupsOf, nameOf, rowsOf, shapes, sharedTables, short, type Source, type Table } from "./data"
+import { count, describe, makeupsOf, nameOf, rowsOf, shapes, short, type Source, type Table } from "./data"
 import { inkOn, makeupText, paintOf, Slot, tipFor, useTurn, useTurns, vars } from "./marks"
 
-export const about = (table: Table) => table.description || sharedTables[nameOf(table)] || ""
+export const about = (table: Table) => table.description
 
 type Open = (table: string, field?: string) => void
 

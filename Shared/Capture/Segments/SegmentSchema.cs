@@ -142,7 +142,7 @@ public sealed record StreamSchema(string Category, string Source, IReadOnlyList<
 
 internal static class SegmentSchema
 {
-    internal static readonly string[] Tables = ["_readme", "_segment", "_kinds", "_fields", "_runs", "_coverage", "channel", "_progress"];
+    internal static IEnumerable<string> Tables => SegmentDescriptions.Tables.Keys;
     internal const string SharedDdl = """
         CREATE TABLE _readme (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), text TEXT NOT NULL);
         CREATE TABLE _segment (
@@ -175,35 +175,10 @@ internal static class SegmentSchema
         CREATE TABLE _progress (scope TEXT PRIMARY KEY, value_json TEXT NOT NULL);
         """;
 
-    private const string Readme = """
-        Orisumi segment contract 1. All timestamps are Unix milliseconds in UTC. _segment identifies the stream,
-        source, device, revision and time envelope. Select the highest revision of each segment number. A sealed
-        segment is an immutable, standalone SQLite file. A live segment may have committed pages in its WAL.
-        (stream_id, seq) permanently addresses one observation row across all kinds, channels and coverage rows.
-        seq orders writes, even if clocks move backwards or the source supplies an earlier event time.
-
-        _kinds describes each payload table. Events record individual occurrences. State rows patch a native
-        text key. Attr rows patch one named attribute of an open object; a NULL attribute value means unreadable.
-        obs groups rows from one observation. A set starts or updates an object, gone ends it, carry supplies
-        a baseline for reading a later segment independently. Carry retains the original run and observation time.
-        _fields lists fields in declaration order, including their SQL type, unit, channel, and limitations on
-        interpreting empty values. Fields sharing a nonempty together name are observed as a group.
-
-        In a state patch, NULL omits the field and retains its previous value. Empty text ('') is a known value.
-        unknown lists fields that could not be read. cleared lists explicitly empty non-text fields. Both lists
-        are comma-separated field names, with NULL for no names. A listed field has a NULL business column.
-        A complete snapshot records only changes and disappearances, followed by a point in _coverage.
-        A failed read records a coverage diagnostic. _progress contains transactional source cursors.
-
-        Fold in segment and seq order, ignoring repeated carry baselines when joining segments. End a field span
-        at its next change, disappearance or run end (stopped_at, otherwise confirmed_until_at). Clip to the
-        half-open query interval and the field's channel availability. A run alone cannot establish availability.
-        """;
-
     internal static void Create(SqliteCommand cmd, StreamSchema schema)
     {
         cmd.Execute(SharedDdl);
-        cmd.InsertRow("_readme", 1, Readme + $"\n\n{schema.Category}/{schema.Source}: " + string.Join(", ", schema.Kinds.Select(k => k.Name)));
+        cmd.InsertRow("_readme", 1, SegmentDescriptions.Readme(schema));
         foreach (var k in schema.Kinds)
         {
             cmd.Execute(k.Ddl);
