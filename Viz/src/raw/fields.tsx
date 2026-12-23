@@ -1,94 +1,100 @@
-import { useState } from "react"
-import {
-  byMonth, count, describe, makeupOf, makeupOfValues, percent, rowsOf, span, textOf, type Field, type Filter, type Table, type Values,
-} from "./data"
-import { Days, MakeupBar, makeupText, Rug, silence, textures } from "./marks"
+// One bar for each column, as long as all the rows: what they hold stands on it, and where they hold nothing it says how.
+import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { byMonth, count, describe, makeupOf, makeupOfValues, measure, ownOf, percent, rowsOf, short, span, textOf, type Field, type Filter, type Table, type Values } from "./data"
+import { DayBars, inkOn, labelOf, makeupText, Profile, Slot, Spread, textures, thinned, tipFor, vars, whereOf } from "./marks"
 
-export function FieldList({ table, values, months, filter, onWhere, onDay }: {
-  table: Table; values: Map<string, Values> | null; months: string[]; filter: Filter
-  onWhere: (condition: string) => void; onDay: (day: string) => void
-}) {
-  // The observation time leads: its days are what the page can be narrowed to.
-  const time = table.fields.filter((f) => f.name === timeOf(table))
-  const own = [...time, ...table.fields.filter((f) => f.declared)]
-  const envelope = table.fields.filter((f) => !f.declared && !time.includes(f))
-  const narrowed = filter.where.length > 0 || !!filter.day
-  const row = (f: Field) => (
-    <FieldRow key={f.name} field={f} table={table} values={values?.get(f.name)} asked={!!values} months={months} narrowed={narrowed}
-      day={f.name === timeOf(table) ? filter.day : undefined} onWhere={onWhere} onDay={f.name === timeOf(table) ? onDay : undefined} />
+type Props = { table: Table; values: Map<string, Values> | null; months: string[]; filter: Filter; color: string; aimed?: string; onWhere: (condition: string) => void }
+
+export function FieldList({ aimed, ...rest }: Props) {
+  const { table } = rest
+  const own = ownOf(table)
+  const envelope = table.fields.filter((f) => !own.includes(f))
+  const [open, setOpen] = useState(() => new Set(aimed ? [aimed] : []))
+  const [all, setAll] = useState(!!aimed && envelope.some((f) => f.name === aimed))
+  // Two columns that each go down on their own: opening one does not move the other.
+  const half = Math.ceil(own.length / 2)
+  const list = (fields: Field[]) => (
+    <div className="min-w-0 space-y-3.5">
+      {fields.map((f, i) => <FieldBar key={f.name} field={f} after={Math.min(i, 16) * 14} open={open.has(f.name)} aimed={f.name === aimed} {...rest}
+        onOpen={() => setOpen((now) => { const next = new Set(now); if (!next.delete(f.name)) next.add(f.name); return next })} />)}
+    </div>
   )
   return (
-    <div className="space-y-6">
-      <div>{own.map(row)}</div>
-      {envelope.length > 0 && (table.shape === "shared" ? <div>{envelope.map(row)}</div> : (
-        <details>
-          <summary className="cursor-pointer text-sm text-stone-600">公共字段：{envelope.map((f) => f.name).join("、")}</summary>
-          <div className="mt-2">{envelope.map(row)}</div>
-        </details>
-      ))}
+    <div>
+      <div className="grid gap-x-11 gap-y-3.5 xl:grid-cols-2">{list(own.slice(0, half))}{list(own.slice(half))}</div>
+      {envelope.length > 0 && (
+        <div className="mt-8">
+          <button type="button" aria-expanded={all} onClick={() => setAll(!all)} className="mark -ml-1.5 px-1.5 py-1 text-left text-[13px]"><b className="font-semibold">公共字段</b> <span className="text-muted">{envelope.map((f) => f.name).join("　")}</span></button>
+          {all && <div className="mt-3 grid gap-x-11 gap-y-3.5 xl:grid-cols-2">{list(envelope.slice(0, Math.ceil(envelope.length / 2)))}{list(envelope.slice(Math.ceil(envelope.length / 2)))}</div>}
+        </div>
+      )}
     </div>
   )
 }
 
-// The column the CLI's --from and --to cut by.
-export const timeOf = (table: Table) =>
-  ({ _coverage: "start_at", _runs: "started_at", _progress: "" })[table.table.split(".")[1]] ?? "at"
+const kinds = (v: Values | undefined) => (v?.distinct && !v.sizes ? `${short(v.distinct)} 种` : "")
 
-function FieldRow({ field, table, values, asked, months, narrowed, day, onWhere, onDay }: {
-  field: Field; table: Table; values?: Values; asked: boolean; months: string[]; narrowed: boolean; day?: string
-  onWhere: (condition: string) => void; onDay?: (day: string) => void
-}) {
+function FieldBar({ field, table, values, months, filter, color, open, aimed, after, onOpen, onWhere }: Omit<Props, "values" | "aimed"> & { field: Field; after: number; values: Map<string, Values> | null; open: boolean; aimed: boolean; onOpen: () => void }) {
+  const v = values?.get(field.name)
+  const narrowed = filter.where.length > 0 || !!filter.day
   // The catalog already knows the unfiltered makeup; only a filtered one waits for the values.
-  const makeup = values ? makeupOfValues(field, values) : narrowed ? null : makeupOf(field, table.parts)
-  const monthly = byMonth(table.parts)
+  const makeup = v ? makeupOfValues(field, v) : narrowed ? null : makeupOf(field, table.parts)
+  const [box, setBox] = useState<HTMLElement | null>(null)
+  useEffect(() => { if (aimed) box?.scrollIntoView({ block: "center" }) }, [aimed, box])
   return (
-    <section className="grid gap-x-6 gap-y-2 border-t border-stone-200 py-3 md:grid-cols-[15rem_13rem_minmax(0,1fr)]">
-      <div className="min-w-0">
-        <h3 className="font-mono text-[13px] font-medium break-all">{field.name}
-          <span className="ml-2 font-sans text-[11px] font-normal text-stone-500">{[field.type.toLowerCase(), field.unit].filter(Boolean).join(" · ")}</span>
-        </h3>
-        <p className="text-xs text-stone-600">{describe(field)}</p>
-        {field.empty_meaning && <p className="text-xs text-stone-500">空值表示 {field.empty_meaning}</p>}
-        {field.channel && <p className="text-xs text-stone-500">采集通道 <span className="font-mono">{field.channel}</span></p>}
-        {field.together && <p className="text-xs text-stone-500">与 <span className="font-mono">{table.fields.filter((f) => f.together === field.together && f !== field).map((f) => f.name).join("、")}</span> 同步变更</p>}
+    <section ref={setBox} className="appear" style={vars({ "--after": `${after}ms` })}>
+      <button type="button" aria-expanded={open} onClick={onOpen} className="mark -mx-1.5 flex w-[calc(100%+0.75rem)] items-baseline gap-3 px-1.5 py-0.5 text-left">
+        <b className={`shrink-0 text-[13px] font-semibold ${aimed ? "bg-you px-1 text-[#17191c]" : ""}`}>{field.name}</b>
+        <span className="min-w-0 grow truncate text-xs text-muted">{describe(field)}</span>
+        <span className="shrink-0 text-xs text-muted">{kinds(v)}</span>
+        <span className="w-11 shrink-0 text-right text-xs">{makeup?.base ? percent(makeup.value, makeup.base) : ""}</span>
+      </button>
+      <div className="mt-2 flex h-6 bg-well text-[11.5px] font-semibold" style={vars({ "--fill": "var(--ink)" })}>
+        {!makeup || makeup.base === 0 ? <p className={`px-2 leading-6 font-normal text-muted ${values ? "" : "animate-pulse"}`}>{values ? (v ? "没有数据" : "这些行里还没有这个字段") : ""}</p> : <>
+          {makeup.value > 0 && <div key={v ? "held" : "wait"} className={`flex h-full ${v ? "run" : ""}`} style={{ width: `max(${(makeup.value / makeup.base) * 100}%, 2px)` }}>
+            {v ? <Held field={field} v={v} held={makeup.value} base={makeup.base} color={color} onWhere={onWhere} /> : <i className="solid grow animate-pulse" style={vars({ "--b": "var(--pale)" })} />}
+          </div>}
+          {textures.slice(1).filter((t) => makeup[t.key] > 0).map((t) => {
+            const share = makeup[t.key] / makeup.base
+            return <button key={t.key} type="button" onClick={() => onWhere(whereOf(field.name, t.key))} aria-label={labelOf(t, table.shape)} {...tipFor(labelOf(t, table.shape), `${percent(makeup[t.key], makeup.base)}　${count(makeup[t.key])} 行`)}
+              className={`pressable min-w-0 overflow-hidden text-left ${t.key === "silent" ? "" : `flex-none ${t.className}`}`} style={{ width: `max(${share * 100}%, 2px)` }}>
+              {share > 0.14 && t.key !== "silent" && <span className="ml-1 bg-ground px-1 font-normal">{t.label}</span>}
+            </button>
+          })}
+        </>}
       </div>
-      <div className="space-y-1.5">
-        {makeup && makeup.base > 0 ? (
-          <>
-            <MakeupBar makeup={makeup} shape={table.shape} />
-            <ul className="text-xs text-stone-600">
-              {textures.filter((t) => makeup[t.key] > 0).map((t) => (
-                <li key={t.key} className="flex justify-between">
-                  <button type="button" className="hover:text-stone-950 hover:underline"
-                    onClick={() => onWhere(t.key === "empty" ? `${field.name}=` : `${field.name}:${t.key === "silent" ? "null" : t.key}`)}>
-                    {t.key === "silent" ? silence(table.shape) : t.label}
-                  </button>
-                  <span className="tabular-nums" title={count(makeup[t.key])}>{percent(makeup[t.key], makeup.base)}</span>
-                </li>
-              ))}
-            </ul>
-          </>
-        ) : <p className="text-xs text-stone-400">{makeup || asked ? "无数据" : "统计中…"}</p>}
-        {!narrowed && months.length > 1 && (
-          <div className="flex items-end gap-px pt-0.5" aria-label="逐月填写情况">
-            <span className="mr-1 text-[11px] text-stone-500">{Number(months[0].slice(5))} 月</span>
-            {months.map((m) => {
-              const parts = monthly.get(m) ?? []
-              const has = rowsOf(parts) > 0 && parts.some((p) => p.fields[field.name])
-              const monthMakeup = makeupOf(field, parts)
-              return (
-                <span key={m} title={has ? `${m}：${makeupText(monthMakeup, table.shape)}` : `${m}：无数据`}>
-                  {has ? <MakeupBar makeup={monthMakeup} shape={table.shape} vertical /> : <span className="block h-6 w-2 border-b border-stone-300" />}
-                </span>
-              )
-            })}
-            <span className="ml-1 text-[11px] text-stone-500">{Number(months.at(-1)!.slice(5))} 月</span>
-          </div>
-        )}
-      </div>
-      <div className="min-w-0">{asked && !values ? <p className="text-xs text-stone-400">当前筛选的行中尚无此字段</p> : values ? <Content field={field} values={values} day={day} onWhere={onWhere} onDay={onDay} />
-        : <div className="h-8 animate-pulse bg-stone-100" />}</div>
+      {open && makeup && <Detail field={field} table={table} v={v} makeup={makeup} months={narrowed ? [] : months} color={color} onWhere={onWhere} />}
     </section>
+  )
+}
+
+const spread = (v: Values) => v.percentiles && (v.distinct ?? 0) > 20
+// The commonest values together are a sliver of the rows, so a ranking would say nothing: show what one looks like.
+const scattered = (v: Values) => (v.distinct ?? 0) > 20 && (v.top ?? []).slice(0, 6).reduce((s, t) => s + t.count, 0) < v.filled * 0.05
+
+// What the rows with a value hold: the values one after another, or their course from the smallest to the largest.
+function Held({ field, v, held, base, color, onWhere }: { field: Field; v: Values; held: number; base: number; color: string; onWhere: (condition: string) => void }) {
+  if (spread(v)) return <div className="grow" style={vars({ "--b": color })} {...tipFor(`中位 ${measure(v.percentiles![50], field.unit)}`, `${measure(v.percentiles![0], field.unit)} – ${measure(v.percentiles![100], field.unit)}`)}><Profile values={v.percentiles!} className="h-full w-full" /></div>
+  const top = (v.top ?? []).filter((t) => t.value !== "")
+  const flat = !!v.sizes || scattered(v)
+  const listed = flat ? [] : top.filter((t) => t.count / base > 0.008)
+  const rest = held - listed.reduce((n, t) => n + t.count, 0)
+  const example = v.sizes ? `中位 ${measure(v.sizes[50], "bytes")}` : flat && top[0] ? textOf(top[0].value, field.unit) : ""
+  return (
+    <>
+      {listed.map((t, i) => {
+        const white = Math.min(0.6, i * 0.13), text = textOf(t.value, field.unit)
+        return (
+          <button key={JSON.stringify(t.value)} type="button" disabled={!!t.length} onClick={() => onWhere(`${field.name}=${textOf(t.value)}`)} aria-label={text} {...tipFor(text.slice(0, 300), `${percent(t.count, base)}　${count(t.count)} 行`)}
+            className="solid pressable mr-px min-w-0 flex-none text-left" style={vars({ "--b": white ? thinned(color, white) : color }, { width: `calc(${(t.count / held) * 100}% - 1px)`, color: inkOn(color, white) })}>
+            {t.count / base > 0.07 && <span className="block truncate px-1.5">{text}</span>}
+          </button>
+        )
+      })}
+      {rest > 0 && <div className="solid min-w-0 grow font-normal text-muted" style={vars({ "--b": "var(--pale)" })} {...(listed.length ? tipFor("其余的值", `${percent(rest, base)}　${count(rest)} 行`) : tipFor(example.slice(0, 300) || "有值", `${percent(rest, base)}　${count(rest)} 行`))}>
+        {example && rest / base > 0.1 && <span className="block truncate px-2 leading-6">{example}</span>}
+      </div>}
+    </>
   )
 }
 
@@ -101,84 +107,67 @@ function lagText(lag: number[]) {
   return `${live < 1 ? "几乎均为事后补采" : `${live}% 在发生后 1 分钟内观测到`}；中位延迟 ${lag[50] >= 0 && lag[50] < 60_000 ? "1 分钟内" : span(lag[50])}，最大 ${span(lag[100])}${early}`
 }
 
-const isFlag = (v: Values) => !!v.top?.length && v.distinct! <= 2 && v.top.every((t) => t.value === 0 || t.value === 1)
-
-// The drawing follows the data, not the field's name: repeated values are ranked, continuous ones get a distribution.
-function Content({ field, values, day, onWhere, onDay }: {
-  field: Field; values: Values; day?: string; onWhere: (condition: string) => void; onDay?: (day: string) => void
-}) {
-  const [all, setAll] = useState(false)
-  if (values.filled === 0) return <p className="text-xs text-stone-400">从未写入值</p>
-  if (values.sizes) return <Note text="压缩后体积（展开原始行可查看解压内容）"><Rug values={values.sizes} unit="bytes" /></Note>
-  if (values.days) return (
-    <div className="space-y-1">
-      <Days days={values.days} selected={day} onPick={onDay} />
-      {values.lag_ms && <p className="text-xs text-stone-500">{lagText(values.lag_ms)}</p>}
-    </div>
-  )
-  if (values.keys && values.objects! > values.filled / 2) return (
-    <Note text={`JSON 对象（${count(values.distinct!)} 种），各键出现比例：`}>
-      <ul className="flex flex-wrap gap-1">
-        {Object.entries(values.keys).map(([key, n]) => (
-          <li key={key} title={`${count(n)} 行`} className="relative overflow-hidden rounded-sm bg-stone-100 px-1.5 py-0.5 font-mono text-[11px] text-stone-800">
-            <i className="absolute inset-y-0 left-0 bg-sky-200" style={{ width: `${(n / values.objects!) * 100}%` }} />
-            <span className="relative">{key} <span className="text-stone-500">{percent(n, values.objects!)}</span></span>
-          </li>
-        ))}
-      </ul>
-    </Note>
-  )
-  const top = values.top ?? []
-  const distinct = values.distinct ?? 0
-  const pick = (t: (typeof top)[number]) => (t.length ? undefined : () => onWhere(`${field.name}=${textOf(t.value)}`))
-
-  if (isFlag(values)) {
-    const on = top.find((t) => t.value === 1)?.count ?? 0
-    return (
-      <div className="w-70 text-xs">
-        <span className="flex h-2.5 bg-stone-300"><i className="bg-sky-700" style={{ width: `${(on / values.filled) * 100}%` }} /></span>
-        <p className="mt-1 flex justify-between text-stone-600">
-          <button type="button" className="hover:underline" onClick={() => onWhere(`${field.name}=1`)}>1 · {count(on)}</button>
-          <button type="button" className="hover:underline" onClick={() => onWhere(`${field.name}=0`)}>0 · {count(values.filled - on)}</button>
-        </p>
-      </div>
-    )
-  }
-  const head = `${count(distinct)} 种值`
-  // The commonest values together are a sliver of the rows, so a ranking would say nothing: show what one looks like.
-  if (distinct > 20 && top.slice(0, 6).reduce((s, t) => s + t.count, 0) < values.filled * 0.05) {
-    if (values.percentiles) return <Rug values={values.percentiles} unit={field.unit} />
-    return (
-      <Note text={`${distinct === values.filled ? "每行唯一" : head}，示例：`}>
-        <p className="line-clamp-2 font-mono text-xs break-all text-stone-700">{textOf((top.find((t) => t.value !== "") ?? top[0]).value)}</p>
-        {values.lengths && values.lengths[100] > 80 && <Note text="长度（字符）"><Rug values={values.lengths} unit="" /></Note>}
-      </Note>
-    )
-  }
-  const numeric = values.percentiles && distinct > 20
-  const listed = top.slice(0, all ? top.length : numeric ? 3 : 6)
+// All that is known of the column, hanging on a rail below its bar.
+function Detail({ field, table, v, makeup, months, color, onWhere }: { field: Field; table: Table; v?: Values; makeup: ReturnType<typeof makeupOf>; months: string[]; color: string; onWhere: (condition: string) => void }) {
+  const monthly = useMemo(() => byMonth(table.parts), [table])
+  const together = field.together ? table.fields.filter((f) => f.together === field.together && f !== field).map((f) => f.name) : []
+  const notes = [
+    ["类型", [field.type.toLowerCase(), field.unit].filter(Boolean).join(" · ")], ["说明", describe(field)], ["空值表示", field.empty_meaning], ["采集通道", field.channel], ["同步变更", together.join("、")],
+  ].filter(([, text]) => text)
+  const top = v?.top ?? []
   return (
-    <div className="space-y-2">
-      {numeric && <Rug values={values.percentiles!} unit={field.unit} />}
-      <ul className="text-xs">
-        {listed.map((t) => (
-          <li key={JSON.stringify(t.value)} className="flex items-center gap-2">
-            <span className="w-14 flex-none text-right tabular-nums text-stone-500" title={count(t.count)}>{percent(t.count, values.filled)}</span>
-            <span className="h-2 w-20 flex-none bg-stone-100"><i className="block h-full bg-sky-700" style={{ width: `${(t.count / top[0].count) * 100}%` }} /></span>
-            <button type="button" disabled={!pick(t)} onClick={pick(t)} title={t.length ? `共 ${count(t.length)} 字符（仅显示开头）` : textOf(t.value, field.unit)}
-              className="min-w-0 truncate text-left font-mono text-stone-800 enabled:hover:text-sky-800 enabled:hover:underline">
-              {t.value === "" ? <em className="font-sans text-stone-500 not-italic">（空）</em> : textOf(t.value, field.unit)}
-            </button>
-          </li>
+    <div className="mt-3 mb-6 space-y-4 border-l-2 border-ink pl-4 text-xs" style={vars({ "--b": color, "--fill": "var(--ink)" })}>
+      <dl className="grid grid-cols-[4rem_minmax(0,1fr)] gap-x-3 gap-y-0.5">{notes.map(([name, text]) => <div key={name} className="contents"><dt className="text-muted">{name}</dt><dd className="wrap-anywhere">{text}</dd></div>)}</dl>
+      {makeup.base > 0 && (
+        <div className="flex flex-wrap items-end gap-x-8 gap-y-3">
+          <ul className="w-56">
+            {textures.filter((t) => makeup[t.key] > 0).map((t) => (
+              <li key={t.key}><button type="button" onClick={() => onWhere(whereOf(field.name, t.key))} className="mark -mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 px-1.5 py-0.5 text-left">
+                <i className={`size-2.5 shrink-0 ${t.className}`} /><span className="grow">{labelOf(t, table.shape)}</span><span>{count(makeup[t.key])}</span><span className="w-11 text-right text-muted">{percent(makeup[t.key], makeup.base)}</span>
+              </button></li>
+            ))}
+          </ul>
+          {months.length > 1 && (
+            <div className="flex items-end gap-0.5" aria-label="逐月填写情况">
+              {months.map((m, i) => {
+                const parts = monthly.get(m) ?? []
+                const has = rowsOf(parts) > 0 && parts.some((p) => p.fields[field.name])
+                const of = makeupOf(field, parts)
+                return <span key={m} className="w-4 text-center text-[10px] leading-4 text-muted" {...tipFor(m, has ? makeupText(of, table.shape) : "没有数据")}>{has ? <Slot makeup={of} className="h-9 bg-well" /> : <i className="block h-9 border-b border-line" />}{i === 0 || i === months.length - 1 || m.endsWith("-01") ? Number(m.slice(5)) : ""}&#8203;</span>
+              })}
+            </div>
+          )}
+        </div>
+      )}
+      {!v ? null : v.filled === 0 ? <p className="text-muted">从未写入值</p> : <>
+        {v.sizes && <Note text="压缩后体积"><Spread values={v.sizes} unit="bytes" /></Note>}
+        {v.days && <Note text="每天"><DayBars days={v.days} color={color} tall={40} /></Note>}
+        {v.lag_ms && <p>{lagText(v.lag_ms)}</p>}
+        {!v.days && spread(v) && <Note text="从小到大"><Spread values={v.percentiles!} unit={field.unit} /></Note>}
+        {v.keys && v.objects! > v.filled / 2 ? (
+          <Note text={`JSON 对象，${count(v.distinct!)} 种。各键出现比例`}>
+            <ul className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-x-4 gap-y-1">
+              {Object.entries(v.keys).map(([key, n]) => <li key={key} {...tipFor(key, `${count(n)} 行`)}><p className="flex justify-between gap-2"><span className="truncate">{key}</span><span className="text-muted">{percent(n, v.objects!)}</span></p><i className="block h-0.5 bg-line"><i className="block h-full bg-ink" style={{ width: `${(n / v.objects!) * 100}%` }} /></i></li>)}
+            </ul>
+          </Note>
+        ) : !v.sizes && !v.days && top.length > 0 && (scattered(v) ? !spread(v) && (
+          <Note text={v.distinct === v.filled ? "每行都不同，例如" : "例如"}><p className="line-clamp-4 text-[13px] wrap-anywhere">{textOf((top.find((t) => t.value !== "") ?? top[0]).value, field.unit)}</p></Note>
+        ) : (
+          <Note text={v.distinct! > top.length ? `最多的 ${top.length} 种` : "所有的值"}>
+            <ul>
+              {top.map((t) => (
+                <li key={JSON.stringify(t.value)}><button type="button" disabled={!!t.length} onClick={() => onWhere(`${field.name}=${textOf(t.value)}`)} title={t.length ? `共 ${count(t.length)} 字符` : textOf(t.value, field.unit)} className="mark -mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2.5 px-1.5 py-0.5 text-left">
+                  <span className="h-2 w-16 shrink-0 bg-well"><i className="block h-full bg-(--b) ring-1 ring-edge" style={{ width: `${(t.count / top[0].count) * 100}%` }} /></span>
+                  <span className="min-w-0 grow truncate">{t.value === "" ? "（空）" : textOf(t.value, field.unit)}</span><span className="shrink-0">{count(t.count)}</span><span className="w-11 shrink-0 text-right text-muted">{percent(t.count, v.filled)}</span>
+                </button></li>
+              ))}
+            </ul>
+          </Note>
         ))}
-      </ul>
-      <p className="text-xs text-stone-500">{head}
-        {top.length > listed.length && <button type="button" onClick={() => setAll(true)} className="ml-2 text-sky-800 hover:underline">展开前 {top.length} 种</button>}
-      </p>
+        {v.lengths && v.lengths[100] > 80 && <Note text="长度（字符）"><Spread values={v.lengths} unit="" /></Note>}
+      </>}
     </div>
   )
 }
 
-function Note({ text, children }: { text: string; children: React.ReactNode }) {
-  return <div className="space-y-1"><p className="text-xs text-stone-500">{text}</p>{children}</div>
-}
+const Note = ({ text, children }: { text: string; children: ReactNode }) => <div><p className="mb-1.5 text-muted">{text}</p>{children}</div>

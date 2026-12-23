@@ -1,19 +1,10 @@
 import { execFile } from "node:child_process"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import type { Plugin } from "vite"
+import listed from "./commands.json" with { type: "json" }
 
-// The page reads only what the CLI prints. Each command and option is listed here; anything else is refused.
-const commands: Record<string, readonly string[]> = {
-  overview: ["from", "to", "time-zone"],
-  day: ["date", "time-zone"],
-  events: ["from", "to", "time-zone", "source", "kind", "match"],
-  said: ["from", "to", "time-zone", "replies", "around", "context"],
-  show: ["ref"],
-  "raw/tables": [],
-  "raw/values": ["table", "device", "where", "from", "to", "time-zone"],
-  "raw/rows": ["table", "device", "where", "from", "to", "time-zone", "limit", "after"],
-  "raw/state": ["table", "device", "key", "from", "to", "time-zone"],
-}
+// The page reads only what the CLI prints. Each command and option is listed in commands.json, which Host/Viz reads too; anything else is refused.
+const commands: Record<string, readonly string[]> = listed
 
 const flags = new Set(["replies"])
 // Matched in full: an argument that starts with "-" or "@" would reach the CLI as an option or a response file.

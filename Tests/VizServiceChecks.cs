@@ -38,6 +38,7 @@ Check(!site.SameOrigin(request), "cross-origin");
 
 Check(Args("events", "?kind=a&kind=b&match=%40file").SequenceEqual(["events", "--kind=a", "--kind=b", "--match=@file"]), "repeated options");
 Check(Args("raw/rows", "?table=agent.event&where=field").SequenceEqual(["raw", "rows", "agent.event", "--where=field"]), "raw query");
+Check(Args("raw/values", "?table=agent.event&field=at&time-zone=Asia%2FTokyo").SequenceEqual(["raw", "values", "agent.event", "--field=at", "--time-zone=Asia/Tokyo"]), "one field of a raw table");
 Reject("rules", "?key=test");
 Reject("events", "?store=other");
 Reject("show", "?ref=%40file");

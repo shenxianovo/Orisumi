@@ -14,11 +14,10 @@ export function Choice<T extends string>({
 }) {
   return (
     <SegmentedControl aria-label={label} value={value} onValueChange={(v) => v !== null && onChange(v as T)}
-      className="relative isolate inline-flex flex-wrap rounded-control bg-well p-0.5 text-sm">
-      <SegmentedControlIndicator className="absolute -z-10 rounded-control bg-surface transition-[top,left,width,height] duration-160 ease-out not-data-visible:hidden top-(--segmented-control-indicator-top) left-(--segmented-control-indicator-left) w-(--segmented-control-indicator-width) h-(--segmented-control-indicator-height)" />
+      className="relative -ml-2 flex gap-1 text-sm">
+      <SegmentedControlIndicator className="absolute h-[3px] bg-ink transition-[left,width] duration-160 ease-out not-data-visible:hidden top-[calc(var(--segmented-control-indicator-top)+var(--segmented-control-indicator-height)-3px)] left-(--segmented-control-indicator-left) w-(--segmented-control-indicator-width)" />
       {options.map((o) => (
-        <SegmentedControlItem key={o.value} value={o.value}
-          className="rounded-control px-2.5 py-1 text-muted hover:text-ink data-checked:text-ink">
+        <SegmentedControlItem key={o.value} value={o.value} className="mark px-2 pt-1 pb-1.75 text-muted data-checked:font-semibold data-checked:text-ink">
           {o.label}
         </SegmentedControlItem>
       ))}

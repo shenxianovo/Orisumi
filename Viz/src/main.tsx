@@ -11,7 +11,11 @@ const queries = new QueryClient({ defaultOptions: { queries: { staleTime: Infini
 const root = createRootRoute()
 const world = createRoute({ getParentRoute: () => root, path: "/", validateSearch: placeOf, component: App })
 const raw = createRoute({ getParentRoute: () => root, path: "/raw", validateSearch: rawViewOf, component: RawPage })
-const router = createRouter({ routeTree: root.addChildren([world, raw]) })
+const router = createRouter({
+  routeTree: root.addChildren([world, raw]),
+  // Between the scene and the raw pages the one that is left dissolves. Within each of them, things move on their own.
+  defaultViewTransition: { types: ({ fromLocation, pathChanged }) => (fromLocation && pathChanged && !document.hidden && !matchMedia("(prefers-reduced-motion: reduce)").matches ? ["page"] : false) },
+})
 
 declare module "@tanstack/react-router" {
   interface Register {

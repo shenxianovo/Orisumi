@@ -144,7 +144,7 @@ export function Doings({ days, chosen, onChoose }: { days: Day[]; chosen?: strin
 
 export function Title({ big, children, onBack, onNext }: { big: string; children?: ReactNode; onBack?: () => void; onNext?: () => void }) {
   return (
-    <div className="flex items-end gap-3">
+    <div className="enter flex items-end gap-3">
       <h1 className="wide text-[58px] leading-[0.8] whitespace-nowrap small:text-[42px]">{big}</h1>
       <div className="-mb-1 shrink-0">
         <p className="mb-1 flex h-5 items-center gap-1.5 text-[13px] whitespace-nowrap">{children}</p>

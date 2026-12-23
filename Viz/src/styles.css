@@ -7,25 +7,23 @@
 /* Roles, not colors. */
 @theme inline {
   --color-ground: var(--ground);
-  --color-surface: var(--ground);
   --color-well: var(--well);
   --color-line: var(--line);
   --color-ink: var(--ink);
   --color-muted: var(--muted);
-  --color-accent: var(--accent);
   --color-glass: var(--glass);
   --color-edge: var(--edge);
   --color-pulse: var(--pulse);
   --color-you: var(--you);
-  --radius-control: 6px;
   --font-sans: "Archivo Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
 :root {
   color-scheme: light;
   --ground: #ffffff; --well: rgb(0 0 0 / 0.05); --line: rgb(0 0 0 / 0.14);
-  --ink: #17191c; --muted: #646a72; --accent: #257de0;
+  --ink: #17191c; --muted: #646a72;
   --glass: rgb(247 248 249 / 0.92); --edge: rgb(0 0 0 / 0.14); --pulse: #ff6a4d;
+  --floor-far: #eceeef; --floor-near: #dfe1e3; --speck: rgb(0 0 0 / 0.11); --pale: #dfe3e6; --lost: #ff4a26;
   --you: #f7d800; /* the person: now, what they said, what they point at */
 }
 
@@ -34,6 +32,7 @@
   color-scheme: dark;
   --ground: #0b0a0c; --well: rgb(255 255 255 / 0.09); --line: rgb(255 255 255 / 0.18);
   --ink: #f1f1f3; --muted: #9b9aa3; --glass: rgb(20 19 22 / 0.92); --edge: rgb(255 255 255 / 0.3); --pulse: #d93a1c;
+  --floor-far: #141316; --floor-near: #0b0a0c; --speck: rgb(255 255 255 / 0.13); --pale: #2d2c32; --lost: #ff6a4d;
 }
 
 body { color: var(--ink); background: var(--ground); font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -41,11 +40,7 @@ body { color: var(--ink); background: var(--ground); font-size: 14px; font-varia
 /* Numbers in the voice of the signs in the picture. */
 .wide { font-family: var(--font-sans); font-stretch: 125%; font-weight: 800; letter-spacing: -0.02em; }
 
-/* Pressing answers with a tint of the ink, whatever the surface underneath. */
 @layer components {
-  .press { transition: background-color 160ms ease-out; }
-  .press:not(:disabled):hover { background-image: linear-gradient(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.05)); }
-  .press:not(:disabled):active { background-image: linear-gradient(rgb(0 0 0 / 0.11), rgb(0 0 0 / 0.11)); }
   .mark { cursor: pointer; transition: background-color 120ms ease-out, color 120ms ease-out, opacity 160ms ease-out; }
   /* A finger does not hover: what it touched would stay marked. */
   @media (hover: hover) {
@@ -84,17 +79,57 @@ body { color: var(--ink); background: var(--ground); font-size: 14px; font-varia
 }
 /* The numbers make room at once and come back group by group. */
 @keyframes enter { from { opacity: 0; transform: translateX(-1.25rem); } }
-.numbers > * { --wait: 0ms; animation: enter 320ms cubic-bezier(0.2, 0.7, 0.1, 1) var(--wait) backwards; transition: opacity 260ms ease-out var(--wait), transform 320ms cubic-bezier(0.2, 0.7, 0.1, 1) var(--wait); }
-.numbers > :nth-child(2) { --wait: 60ms; }
-.numbers > :nth-child(n + 3) { --wait: 120ms; }
+.entering > *, .enter { --wait: 0ms; animation: enter 320ms cubic-bezier(0.2, 0.7, 0.1, 1) var(--wait) backwards; }
+.entering > :nth-child(2) { --wait: 60ms; }
+.entering > :nth-child(n + 3) { --wait: 120ms; }
+.numbers > * { transition: opacity 260ms ease-out var(--wait), transform 320ms cubic-bezier(0.2, 0.7, 0.1, 1) var(--wait); }
 .numbers[inert] > * { opacity: 0; transform: translateX(-1.25rem); transition: opacity 110ms linear, transform 110ms ease-in; }
 @media (max-width: 820px) { .numbers[inert] { display: none; } }
-@media (prefers-reduced-motion: reduce) { .side, .side *, .numbers > * { animation: none !important; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { .side, .side *, .entering > *, .enter, .numbers > * { animation: none !important; transition: none !important; } }
 
-/* Raw tables: a column that could not be read, and one the source said holds nothing. */
-.bg-unknown {
-  background: repeating-linear-gradient(135deg, #f59e0b 0 2px, #fef3c7 2px 4px);
+/* The floor of the raw pages. */
+.floor { background: radial-gradient(circle, var(--speck) 1px, transparent 1.3px) 0 0 / 22px 22px, linear-gradient(160deg, var(--floor-far), var(--floor-near) 70%) fixed; }
+/* A box seen from the front, a little from above and from the right, so that what stands on its front keeps its measure. --d is how far back it goes. */
+@layer components {
+  .solid { --d: 8px; position: relative; background: var(--b); box-shadow: calc(var(--d) * 0.7 + 3px) 2px 9px -2px rgb(0 0 0 / 0.2); }
+  .solid::before, .solid::after { content: ""; position: absolute; }
+  .solid::before { inset: auto 0 100%; height: calc(var(--d) * 0.5); background: color-mix(in srgb, var(--b), #fff 24%); transform: skewX(-51.12deg); transform-origin: bottom; }
+  .solid::after { inset: 0 auto 0 100%; width: calc(var(--d) * 0.62); background: color-mix(in srgb, var(--b), #1a1d22 30%); transform: skewY(-38.88deg); transform-origin: left; }
+  .pressable { cursor: pointer; }
+  .pressable:focus-visible { outline: 2px solid var(--you); outline-offset: 3px; }
+  @media (hover: hover) { .pressable:hover { filter: brightness(1.12); } }
 }
-.bg-cleared {
-  background: radial-gradient(circle, #be123c 1px, #ffe4e6 1.2px) 0 0 / 4px 4px;
+/* On the raw pages what was written comes up from its line, a box goes back as far as it is deep, and a bar runs out to its length. --after is its turn. */
+@property --d { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@keyframes box { from { clip-path: inset(100% -3rem 0 -0.25rem); --d: 0px; } to { clip-path: inset(-3rem -3rem -1rem -0.25rem); } }
+@keyframes stand { from { transform: scaleY(0); } }
+@keyframes run { from { clip-path: inset(-1rem 100% -1rem 0); } to { clip-path: inset(-1rem -1rem -1rem 0); } }
+@keyframes appear { from { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  .box { animation: box 380ms cubic-bezier(0.2, 0.7, 0.1, 1) var(--after, 0ms) backwards; }
+  .stand { transform-box: fill-box; transform-origin: bottom; animation: stand 380ms cubic-bezier(0.2, 0.7, 0.1, 1) var(--after, 0ms) backwards; }
+  .run { animation: run 380ms cubic-bezier(0.2, 0.7, 0.1, 1) var(--after, 0ms) backwards; }
+  .appear, .sheet { animation: appear 240ms ease-out var(--after, 0ms) backwards; }
 }
+/* The page that is left lies on top and dissolves; the one that comes is there from the start and can be used. */
+::view-transition { pointer-events: none; }
+::view-transition-old(root) { z-index: 1; mix-blend-mode: normal; animation: 160ms ease-out both leave; }
+::view-transition-new(root) { mix-blend-mode: normal; animation: none; }
+@keyframes leave { to { opacity: 0; } }
+/* A column without a value: the source said it holds nothing, said it was cleared, or could not be read. */
+.is-empty { box-shadow: inset 0 0 0 1px var(--fill); }
+.is-cleared { background: repeating-linear-gradient(135deg, var(--fill) 0 1.5px, transparent 1.5px 4.5px); }
+.is-unknown { background: radial-gradient(circle, var(--lost) 1.1px, transparent 1.4px) 0 0 / 4px 4px var(--under, transparent); }
+.reach { appearance: none; background: none; cursor: ew-resize; }
+.reach::-webkit-slider-thumb { appearance: none; width: var(--window); height: var(--tall); border: 3px solid var(--you); border-top: 0; }
+.reach::-moz-range-thumb { box-sizing: border-box; width: var(--window); height: var(--tall); border: 3px solid var(--you); border-top: 0; border-radius: 0; background: none; }
+.reach:focus-visible { outline: 2px solid var(--you); outline-offset: 3px; }
+.sheet { --fill: var(--ink); max-height: 74dvh; overflow: auto; scrollbar-width: thin; border-top: 2px solid var(--ink); }
+.sheet table { min-width: 100%; font-size: 12px; text-align: left; }
+.sheet thead { position: sticky; top: 0; z-index: 1; background: var(--floor-near); }
+.sheet tbody { background: color-mix(in srgb, var(--floor-near) 88%, transparent); }
+.sheet th { padding: 0.4rem 0.6rem; font-weight: 600; white-space: nowrap; }
+.sheet td { padding: 0.28rem 0.6rem; }
+.sheet .line { cursor: pointer; border-top: 1px solid var(--well); }
+.sheet .line[aria-expanded="true"] { background: var(--well); }
+@media (hover: hover) { .sheet .line:hover { background: var(--well); } }

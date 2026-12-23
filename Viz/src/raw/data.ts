@@ -12,7 +12,7 @@ export type Part = {
 export type Shape = "state" | "event" | "attr" | "shared"
 export type Table = {
   table: string; shape: Shape; mode: string; key_meaning: string; description: string; limitations: string
-  has_reader: boolean; fields: Field[]; parts: Part[]
+  fields: Field[]; parts: Part[]
 }
 export type Scalar = string | number | { bytes: number }
 export type Values = {
@@ -39,8 +39,27 @@ function query(params: Record<string, string | string[] | undefined>) {
 const ranged = (f: Filter) => ({ device: f.device, where: f.where, from: f.day, to: f.day, "time-zone": zone })
 
 export const readTables = async () => lines<Table>(await read("/api/raw/tables"))
-export const readValues = async (table: string, filter: Filter, signal?: AbortSignal) =>
-  lines<Values>(await read(`/api/raw/values?${query({ table, ...ranged(filter) })}`, signal))
+export const readValues = async (table: string, filter: Filter, signal?: AbortSignal, field?: string) =>
+  lines<Values>(await read(`/api/raw/values?${query({ table, field, ...ranged(filter) })}`, signal))
+
+// The column the CLI's --from and --to cut by.
+export const timeOf = (table: Table) =>
+  ({ _coverage: "start_at", _runs: "started_at", _progress: "" })[table.table.split(".")[1]] ?? "at"
+
+// How many rows each day wrote. Every table is asked for them at once, and the service takes only so many readings at a time.
+let free = 4
+const waiting: (() => void)[] = []
+export async function readDays(table: Table, filter: Filter, signal?: AbortSignal): Promise<Record<string, number>> {
+  if (free > 0) free--
+  else await new Promise<void>((go) => waiting.push(go))
+  try {
+    signal?.throwIfAborted()
+    return (await readValues(table.table, filter, signal, timeOf(table)))[0]?.days ?? {}
+  } finally {
+    const next = waiting.shift()
+    if (next) next(); else free++
+  }
+}
 export const pageSize = 100
 export const readRows = async (table: string, filter: Filter, after?: string, signal?: AbortSignal) =>
   lines<Row>(await read(`/api/raw/rows?${query({ table, ...ranged(filter), limit: String(pageSize), after })}`, signal))
@@ -166,4 +185,20 @@ export function readable(where: string) {
   if (op === "~") return `${field} 包含 “${value}”`
   if (op === "=") return value === "" ? `${field} 明确为空` : `${field} = ${value}`
   return `${field} ${{ value: "有值", null: "没提到", unknown: "读不到", cleared: "明确清空" }[value] ?? value}`
+}
+
+export const sourceOf = (table: Table) => table.table.slice(0, table.table.indexOf("."))
+export const nameOf = (table: Table) => table.table.slice(table.table.indexOf(".") + 1)
+export const ownOf = (table: Table) => table.fields.filter((f) => f.declared || table.shape === "shared")
+export const makeupsOf = (table: Table) => ownOf(table).map((field) => ({ field, makeup: makeupOf(field, table.parts) }))
+
+export type Source = { name: string; tables: Table[]; rows: number }
+
+// By how much each has written; the tables every segment has are counted for nobody.
+export function sourcesOf(tables: Table[]): Source[] {
+  const rows = (t: Table) => rowsOf(t.parts)
+  return [...Map.groupBy(tables, sourceOf)].map(([name, list]) => ({
+    name, rows: list.filter((t) => t.shape !== "shared").reduce((n, t) => n + rows(t), 0),
+    tables: list.sort((a, b) => Number(a.shape === "shared") - Number(b.shape === "shared") || rows(b) - rows(a)),
+  })).sort((a, b) => b.rows - a.rows)
 }

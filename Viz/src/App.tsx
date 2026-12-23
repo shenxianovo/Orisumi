@@ -6,10 +6,12 @@ import { turn, useDays, useDetail, useInventory, useYear } from "./days"
 import { Callout } from "./hud/callout"
 import { useFrame } from "./hud/frame"
 import { IconButton } from "./hud/icons"
+import { Nav, views } from "./hud/nav"
 import { HitPanel, Panel, Pressed, rowsOf, Side } from "./hud/panel"
 import { Records, type Row } from "./hud/records"
 import { Caption, Strip } from "./hud/strip"
 import { Apps, DayFigures, Doings, RangeFigures, Title, Today } from "./hud/summary"
+import { light } from "./light"
 import { appsOf } from "./range"
 import { isProject, matches } from "./records"
 import { isBlank } from "./world/model"
@@ -18,8 +20,6 @@ import { isNight } from "./world/mood"
 import { you } from "./world/paint"
 import { World, type Hit, type View } from "./world/world"
 
-const views: [View, string][] = [["day", "一天"], ["month", "一个月"], ["year", "一年"], ["apps", "应用"]]
-
 // What the URL keeps, so a view can be bookmarked or opened directly. Anything malformed falls back to today.
 type Place = { view: View; day?: string }
 export function placeOf({ view, day }: Record<string, unknown>): Place {
@@ -27,8 +27,6 @@ export function placeOf({ view, day }: Record<string, unknown>): Place {
   return { view: views.find(([v]) => v === view)?.[0] ?? "day", day: typeof day === "string" && isDate(day) && day < thisDay() ? day : undefined }
 }
 export const placeAt = (ms: number): Place => placeOf({ view: "day", day: dayOf(ms) })
-
-let hour: number | undefined // of the light, once it has been chosen by hand
 
 type Open = { kind: "hit"; hit: Hit } | { kind: "said" } | { kind: "liked" } | { kind: "pressed"; click: boolean; key?: number } | { kind: "group"; key: string } // a project, or a site
 
@@ -50,7 +48,7 @@ function useWorld() {
   useLayoutEffect(() => {
     let made: World
     try { made = new World(canvas.current!) } catch (e) { return setError(e as Error) }
-    made.hour = hour
+    made.hour = light.hour
     made.calm = matchMedia("(prefers-reduced-motion: reduce)").matches
     const watch = new ResizeObserver(([e]) => made.resize(e.contentRect.width, e.contentRect.height, Math.min(2, devicePixelRatio)))
     watch.observe(canvas.current!)
@@ -205,7 +203,7 @@ export function App() {
   const group = !q && open?.kind === "group" ? open.key : undefined
   const said = open?.kind === "said" ? rowsOf(view !== "day" ? scope.toReversed() : day ? [day] : [], (r) => isProject(r.key)) : []
   const liked = open?.kind === "liked" && day ? rowsOf([day], (r) => r.key === "liked") : []
-  const light = () => { if (world) { world.hour = hour = dark ? 13 : 22; world.wake() } }
+  const relight = () => { if (world) { world.hour = light.hour = dark ? 13 : 22; world.wake() } }
   const wrong = error ?? failed ?? detail.error ?? year.error
 
   return (
@@ -221,7 +219,7 @@ export function App() {
             {view === "year" ? null : recent ? `${monthDay(addDays(today, -29))}–${monthDay(today)}` : date.slice(0, 4)}
           </Title>
         )}
-        <div key={view} inert={away} className="numbers space-y-6 small:space-y-3">
+        <div key={view} inert={away} className="numbers entering space-y-6 small:space-y-3">
           {view === "day" ? day && <DayFigures day={day} detail={detail.data} onSaid={() => setOpen({ kind: "said" })} onPressed={openPressed} onLiked={() => setOpen({ kind: "liked" })} />
             : !scope.every((d) => isBlank(d)) ? <RangeFigures days={scope} onSaid={() => setOpen({ kind: "said" })} />
             : !loading && !year.loading && <p className="text-muted">没有记录</p>}
@@ -231,18 +229,15 @@ export function App() {
         </div>
       </section>
 
-      <nav className="absolute top-7 right-5.5 flex items-center gap-1 text-sm small:top-2 small:right-auto small:left-2 small:gap-0.5">
+      <Nav on={view} onView={(v) => go({ view: v })} tight={searching}
+        raw={(look) => <Link to="/raw" search={{ view: "fields", where: [], day: view === "day" ? asked : undefined }} className={look}>原始数据</Link>}>
         {moved && <button type="button" onClick={whole} className="mark mr-1 px-2.5 py-1.5 font-semibold small:fixed small:top-15 small:right-2 small:mr-0 small:px-2">看全部</button>}
         {searching ? (
           <input autoFocus type="search" value={query} placeholder="搜索" aria-label="搜索" onChange={(e) => setQuery(e.target.value)} onBlur={() => { if (!query) setSearching(false) }}
             className="mr-2 w-60 border-b-2 border-ink bg-transparent px-1 py-1 outline-none placeholder:text-muted narrow:w-36 [&::-webkit-search-cancel-button]:hidden" />
         ) : <IconButton icon="search" label="搜索" onClick={() => setSearching(true)} />}
-        <IconButton icon={dark ? "sun" : "moon"} label={dark ? "换成白天" : "换成夜里"} className={`mr-3 p-2 small:mr-1 ${searching ? "narrow:hidden" : ""}`} onClick={light} />
-        {views.map(([v, name]) => (
-          <button key={v} type="button" aria-pressed={view === v} onClick={() => go({ view: v })} className={`mark border-y-3 border-t-transparent px-2.5 py-1 small:px-1.5 ${view === v ? "border-b-you font-semibold" : "border-b-transparent text-muted"}`}>{name}</button>
-        ))}
-        <Link to="/raw" search={{ view: "fields", where: [], day: view === "day" ? date : undefined }} className={`mark ml-3 px-2.5 py-1.5 text-muted small:ml-1 small:px-1.5 ${searching ? "narrow:hidden" : ""}`}>原始数据</Link>
-      </nav>
+        <IconButton icon={dark ? "sun" : "moon"} label={dark ? "换成白天" : "换成夜里"} className={`mr-3 p-2 small:mr-1 ${searching ? "narrow:hidden" : ""}`} onClick={relight} />
+      </Nav>
 
       {world && <Side world={world} tied={!rows && open?.kind === "hit"} onSize={setSize}>{rows ? (
         <Panel key="found" title={group ? rows[0]?.record.label : `“${query.trim()}”`} color={group && you} big={rows.length} unit={group && isProject(group) ? "句" : "条"} dated onClose={close}>
