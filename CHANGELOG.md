@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [6.9.0] - 2026-12-23
+
 - 桌面端可同步接收 Android 设备的分段，用 `orisumi events --source android` 查看屏幕、锁屏和应用界面事件。
 - `sync.json` 的 `sources` 写成空名单 `[]` 时只发送、不接收。原来空名单等于接收全部，要接收全部请去掉这一项。
 
