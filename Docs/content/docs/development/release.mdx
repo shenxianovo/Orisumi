@@ -64,6 +64,7 @@ macOS 在本机签名，Windows 在本机编译 NativeAOT。两端可以并行�
 2. 把仓库根目录 `CHANGELOG.md` 中 `## [Unreleased]` 下的条目移到新节 `## [6.x.y] - YYYY-MM-DD`，提交并推送到 `main`。
 3. 并行运行 `orisumi-dev release` 和 `orisumi-dev on --env HTTPS_PROXY=http://127.0.0.1:7897 windows-pc release`。默认取 `CHANGELOG.md` 中第一个版本节，也可用 `release <版本>` 指定。先完成打包的一端创建 GitHub Release，说明只取该版本节正文。另一端核对标签后追加自己的文件。
 4. 每端看到 `orisumi update <版本> --from '<绝对路径>'` 后，就可在对应机器的另一个终端运行这条命令。无需等上传结束。最后确认两端的 `release` 都成功退出。
+5. Android 有改动时，运行 [`orisumi-dev dev android --release`](./index.mdx#android)，装到手机。没有改动就不用重装，手机的版本可以停在更早的发布。
 
 `HEAD` 必须等于拉取后的 `origin/main`，已有的版本标签也必须指向这个提交。允许 detached HEAD。`release` 在临时目录检出这个提交再构建，工作树里没提交的改动不会进包，也不会被动到；只有 `Tools/Dev` 不能有未提交的改动，它决定怎么构建和打包。每个桌面组件的标识必须与本机开发实例一致。
 

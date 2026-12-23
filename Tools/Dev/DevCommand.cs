@@ -62,7 +62,7 @@ internal static class DevCommand
         AddNpmCommand(viz, "install", "安装锁定版本的可视化页面依赖。", VizDirectory, "ci");
         AddNpmCommand(viz, "check", "检查可视化页面的类型。", VizDirectory, "run", "types:check");
 
-        return new Command("dev", "环境安装、构建、文档站、可视化页面与行数统计。") { SetupCommand.Create(), build, aot, docs, viz, Loc.LocCommand.Create() };
+        return new Command("dev", "环境安装、构建、Android 打包、文档站、可视化页面与行数统计。") { SetupCommand.Create(), build, aot, AndroidBuild.Create(), docs, viz, Loc.LocCommand.Create() };
     }
 
     private static void AddNpmCommand(Command parent, string name, string description, string directory, params string[] arguments)

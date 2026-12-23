@@ -47,8 +47,7 @@ orisumi-dev check CaptureStatus Instance
 
 ```sh
 dotnet workload install android --version 11.0.100
-dotnet build Host/Platforms/Android/Orisumi.App.Android.csproj -t:SignAndroidPackage \
-  -p:OrisumiPlatform=Android -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME"
+orisumi-dev dev android
 ```
 
 Gradle 负责原生界面和系统取数，.NET 把 AAR 和共享库打进同一 APK。两个版本可以同时装在一台手机上：
@@ -56,11 +55,11 @@ Gradle 负责原生界面和系统取数，.NET 把 AAR 和共享库打进同一
 | 版本 | 构建 | 包名和名称 | 实例 | 签名 |
 | --- | --- | --- | --- | --- |
 | 开发版 | 上面的命令 | `dev.orisumi.dev`，Orisumi Dev | `dev` | 有 `~/.android/debug.keystore` 时沿用它 |
-| 正式版 | 加 `-c Release` | `dev.orisumi`，Orisumi | `prod` | [固定的正式密钥](./release.mdx#android-签名) |
+| 正式版 | 加 `--release` | `dev.orisumi`，Orisumi | `prod` | [固定的正式密钥](./release.mdx#android-签名) |
 
-APK 在 `Host/Platforms/Android/bin/<Debug 或 Release>/net11.0-android/android-arm64/<包名>-Signed.apk`。
+版本和桌面版共用一个，取 `CHANGELOG.md` 最新的版本节，系统要求递增的 `versionCode` 由它换算（6.9.0 是 60900）。命令最后打印完整版本和 APK 路径，用 `adb install -r <APK>` 覆盖安装，数据保留。
 
-`orisumi-dev check Android Schema Day Sync` 验证回放、事务、分段、查询和同步。在 `Host/Platforms/Android/App` 运行 `./gradlew connectedDebugAndroidTest lintDebug` 验证原生列表和界面代码。联调时在手机切换应用、锁屏、唤醒，再同步，核对桌面 `events --source android` 和手机时间线，确认手机也收到桌面副本。
+`orisumi-dev check Android Schema Day Sync` 验证回放、事务、分段、查询和同步。在 `Host/Platforms/Android/App` 运行 `./gradlew connectedDebugAndroidTest lintDebug` 验证原生列表和界面代码。联调时在手机切换应用、锁屏、唤醒，再同步，核对桌面 `events --source android` 和手机时间线。
 
 ## 行数统计
 

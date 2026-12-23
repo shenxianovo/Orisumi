@@ -3,8 +3,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0-android</TargetFramework>
     <RuntimeIdentifier>android-arm64</RuntimeIdentifier>
-    <ApplicationVersion>3</ApplicationVersion>
-    <ApplicationDisplayVersion>0.2.0</ApplicationDisplayVersion>
+    <OrisumiVersionMissing Condition="'$(ApplicationVersion)' == ''">true</OrisumiVersionMissing>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -43,6 +42,7 @@
   </ItemGroup>
   <Target Name="CheckAndroidTarget" BeforeTargets="AndroidPrepareForBuild">
     <Error Condition="'$(OrisumiPlatform)' != 'Android'" Text="Build with -p:OrisumiPlatform=Android to target the Android platform in shared projects." />
+    <Error Condition="'$(OrisumiVersionMissing)' == 'true'" Text="Build with orisumi-dev dev android, which sets the version." />
     <Error Condition="'$(Configuration)' == 'Release' and !Exists('$(AndroidSigningKeyStore)')" Text="Missing production signing key $(AndroidSigningKeyStore). See Docs/content/docs/development/release.mdx." />
   </Target>
 </Project>
