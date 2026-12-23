@@ -5,7 +5,6 @@ namespace Orisumi.Desktop;
 internal sealed class MacInstallation(Instance instance, SystemLocations locations, HostBundle.Tools host,
     string certificate = HostBundle.ReleaseCertificateSha256) : IDesktopInstallation
 {
-    public IVizInstallation? Viz { get; } = MacVizInstallation.Find(instance, locations);
     public bool CollectorsStartFromHost => true;
     public string HostExecutable(string directory) => HostBundle.Executable(directory);
     public CommandProcess RunHost => host.Run;

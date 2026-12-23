@@ -4,11 +4,6 @@ namespace Orisumi.Dev;
 
 internal static class ReleaseBuild
 {
-    internal static string[] VizArguments(string destination, string version) =>
-        ["publish", "Host/Viz/Orisumi.Viz.csproj", "-c", "Release", "-r", "osx-arm64", "--self-contained",
-            "-p:RuntimeFrameworkVersion=11.0.1", $"-p:InformationalVersion={version}",
-            "-p:IncludeSourceRevisionInInformationalVersion=false", "-warnaserror", "-o", destination];
-
     internal static async Task CheckAot(string checkout, string devRoot, string[] components, string rid, string dotnet,
         TextWriter output, CancellationToken token)
     {

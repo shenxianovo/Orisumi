@@ -182,8 +182,14 @@ function Figures({ all, sources, colors, view, day, shared, only, onShared, onOn
 // Which program and which store the numbers came from; they differ between a checkout and an installed release.
 function About() {
   const about = useQuery({ queryKey: ["about"], queryFn: async () => JSON.parse(await read("/api/about")) as { version: string; viz: string; store: string | null } })
-  const short = (v: string) => v.replace(/(\+\w{8})\w+/, "$1")
-  return about.data ? <p className="max-w-60 text-[11px] wrap-anywhere text-muted">Viz {short(about.data.viz)}<br />CLI {short(about.data.version)}<br />{about.data.store ?? "默认目录"}</p> : null
+  if (!about.data) return null
+  const [viz, commit] = about.data.viz.split("+") // the day and the hash of its commit, or "dev"
+  return (
+    <p className="max-w-60 text-[11px] wrap-anywhere text-muted">
+      Viz {viz} {commit && <a href={`https://github.com/shenxianovo/Orisumi/tree/${commit}`} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">{commit.slice(0, 8)}</a>}
+      <br />CLI {about.data.version.replace(/(\+\w{8})\w+/, "$1")}<br />{about.data.store ?? "默认目录"}
+    </p>
+  )
 }
 
 // Two machines can share a host name; the end of the device key then tells them apart.

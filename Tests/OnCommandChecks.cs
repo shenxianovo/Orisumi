@@ -109,6 +109,7 @@ try
         output.ToString().TrimEnd() == $"progress{Environment.NewLine}mirror {tree}: check 退出码 23", "command, env and final line");
     Check(await Run("mirror", "release", "--dev-store", "a’s b'$", "-c", "--json", "--", "") == exit &&
         script.Contains("@('release', '--dev-store', 'a’’s b''$', '-c', '--json', '--', '')"), "remote options and empty argument");
+    Check(await Remote("rev-parse", "sync") == head, "a release sends the commit, without unfinished work");
     verified = false;
     exit = 1;
     Check(await Run("mirror", "check") == 1 && output.ToString() == "", "no command summary before verification");

@@ -5,20 +5,21 @@ description: 在 Mac mini 上运行，需要 Casdoor 登录。
 
 [可视化页面](./viz.mdx)的常驻版由 `Host/Viz` 提供。Catnet 在 Mac mini 终止 HTTPS，保留原域名转给回环端口。登录页可选 Catnet 管理员和 QQ空间，两个组织看到同一份完整数据，包括对话和原始记录。匿名访问只能检查健康状态和发起登录。
 
-服务调用已安装的 `~/.local/bin/orisumi` 读取正式库。在「原始数据」左栏底部可查看 Viz 和 CLI 各自的版本。改动开发目录不会影响正在运行的页面。
+服务调用已安装的 `~/.local/bin/orisumi` 读取正式库。「原始数据」左栏底部写着站点和 CLI 各自的版本：站点没有版本号，写的是提交日期和提交号，点开是这份源码。改动开发目录不会影响正在运行的页面。
 
 ## 首次安装
 
 1. 在 Catnet 配好源站、证书和共享的 Casdoor 应用。回调路径为 `/auth/callback`，健康检查用 `/healthz`。配置文件为 `~/.config/orisumi-viz/oidc.json`（0600），含 `publicUrl`、`issuer`、`clientId`、`clientSecret` 和数字 `port`。前两项都是 HTTPS 站点根地址。
-2. 先安装同版的生产 CLI。在构建机的仓库根目录，用 [Mac 发布](../development/release.mdx#发布)生成的站点包安装。下面以 6.6.0 为例。
+2. 先[安装生产 CLI](../development/release.mdx#更新)，再在仓库根目录构建站点。
 
 ```sh
 site="$HOME/Library/Application Support/Orisumi-Viz"
 agent="$HOME/Library/LaunchAgents/local.orisumi.viz.plist"
-mkdir -m 700 "$site" && tar -xf bin/release/orisumi-6.6.0-osx-arm64-viz.tar.gz -C "$site"
+mkdir -m 700 "$site" && npm --prefix Viz ci
+dotnet publish Host/Viz/Orisumi.Viz.csproj -c Release -r osx-arm64 --self-contained -o "$site"
 ```
 
-3. 加载登录项。
+3. 加载登录项，再按[更新](#更新)上线一次。
 
 ```sh
 sed "s|@SITE@|$site|g" Host/Viz/local.orisumi.viz.plist.in > "$agent"
@@ -29,4 +30,15 @@ plutil -lint "$agent" && launchctl bootstrap "gui/$(id -u)" "$agent"
 
 ## 更新
 
-运行 [`orisumi update`](../development/release.mdx#更新) 同时更新 CLI 和站点。更新后登录检查三维场景和原始数据页。
+```sh
+orisumi-dev publish viz
+```
+
+把当前提交的站点换到线上，不用发版。提交要先推送到 `origin/main`；要退回旧版，撤销那次改动的提交再上线一次。
+
+1. 只从提交构建，工作树里没提交的改动不会上线。
+2. 构建前逐个核对页面用到的命令和选项，已安装的 `orisumi` 缺一个就停下：先发布并更新桌面版。
+3. 原子交换站点目录并重启服务，日志接着写。
+4. 从回环端口检查 `/healthz`、匿名 API 返回 401、首页跳到配置的登录服务。没通过就换回原来的站点并重启。首次跳转需要服务能连到 Casdoor。
+
+上线后登录看一遍三维场景和原始数据页。

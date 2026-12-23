@@ -28,25 +28,45 @@ finally { temp.Delete(recursive: true); }
 
 async Task Viz()
 {
-    var home = DirectoryPaths.Resolve(Directory.CreateDirectory(Under("site")).FullName);
-    var staged = Directory.CreateDirectory(Under("next site")).FullName;
-    var locations = Locations(home);
-    Directory.CreateDirectory(locations.Agents);
-    File.WriteAllText(Path.Combine(locations.Agents, "local.orisumi.viz.plist"), "");
-    Check(MacVizInstallation.Find(Instance.Create(Under("other prod"), "prod"), locations) is null,
-        "a test store cannot replace the user's site");
-    File.WriteAllText(Path.Combine(home, "Orisumi.Viz"), "");
-    File.WriteAllText(Path.Combine(home, "viz.log"), "before");
-    Directory.CreateDirectory(Path.Combine(staged, "wwwroot"));
-    foreach (var file in new[] { "Orisumi.Viz", "commands.json", "wwwroot/index.html" })
-        File.WriteAllText(Path.Combine(staged, file), "");
-    new MacVizInstallation(home, locations, "").Prepare(staged);
-    File.AppendAllText(Path.Combine(home, "viz.log"), " after");
-    Check(File.ReadAllText(Path.Combine(staged, "viz.log")) == "before after", "Viz log survives the exchange");
+    var root = DirectoryPaths.Resolve(Directory.CreateDirectory(Under("site")).FullName);
+    var site = new VizSite(root, Locations(root), "");
+    File.WriteAllText(Path.Combine(root, "Orisumi.Viz"), "old");
+    File.WriteAllText(Path.Combine(root, "viz.log"), "before");
+    site.Require();
+    void Stage(params string[] files)
+    {
+        Directory.CreateDirectory(Path.Combine(site.Staged, "wwwroot"));
+        foreach (var file in files) File.WriteAllText(Path.Combine(site.Staged, file), "new");
+    }
+    string Live() => File.ReadAllText(Path.Combine(root, "Orisumi.Viz"));
+    var restarts = new List<string>();
+    Task Restart(CancellationToken token) { restarts.Add(Live()); return Task.CompletedTask; }
+
+    Stage("Orisumi.Viz", "commands.json");
+    await ExpectAsync<IOException>(() => site.Replace(Restart, _ => Task.CompletedTask, default), "index.html");
+    Check(Live() == "old" && restarts.Count == 0, "an incomplete build never goes live");
+    Stage("wwwroot/index.html");
+    await ExpectAsync<IOException>(() => site.Replace(Restart, _ => throw new IOException("login failed"), default), "login failed");
+    Check(Live() == "old" && restarts.SequenceEqual(["new", "old"]), "a failed check brings the old site back and starts it");
+    Directory.Delete(site.Staged, recursive: true);
+    Stage("Orisumi.Viz", "commands.json", "wwwroot/index.html");
+    using (var log = File.AppendText(Path.Combine(root, "viz.log")))
+    {
+        await site.Replace(Restart, _ => Task.CompletedTask, default);
+        log.Write(" after");
+    }
+    Check(!Directory.Exists(site.Staged), "the old site goes once the new one has passed");
+    Check(Live() == "new" && File.ReadAllText(Path.Combine(root, "viz.log")) == "before after", "the log goes on across the exchange");
+
+    const string help = "Usage:\n  orisumi raw values <table> [options]\n\nOptions:\n  --from <from>  start\n";
+    Check(!PublishCommand.Missing(help, "raw values", ["table", "from"]).Any() &&
+        PublishCommand.Missing(help, "raw values", ["ref", "until"]).SequenceEqual(["raw values ref", "raw values until"]) &&
+        PublishCommand.Missing(help, "raw rows", ["table"]).SequenceEqual(["raw rows"]),
+        "the released CLI lacks a command or an option that the site asks for");
 
     var probe = new Probe();
     using var client = new HttpClient(probe) { BaseAddress = new Uri("http://127.0.0.1/") };
-    Task Verify() => MacVizInstallation.Check(client, new Uri("https://login.example.org"), default);
+    Task Verify() => VizSite.Check(client, new Uri("https://login.example.org"), default);
     await Verify();
     probe.Login = new Uri("https://other.example.org/");
     await ExpectAsync<IOException>(Verify, "跳转");

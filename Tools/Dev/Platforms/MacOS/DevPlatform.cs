@@ -13,6 +13,7 @@ internal static class DevPlatform
         static ICollectorJobs Jobs(Instance instance) => new MacCollectorJobs(instance, SystemLocations.Current);
         root.Add(Deploy.Create(Platforms.CurrentRid, Jobs, host));
         root.Add(ReleaseCommand.Create(Platforms.CurrentRid, host));
+        root.Add(PublishCommand.Create());
         root.Add(DevInstance.ResetCommand(Jobs));
     }
 
@@ -43,7 +44,7 @@ internal static class DevPlatform
         new("macOS app", [("swift", ["test", "--package-path", MacHostBuilder.AppPackage])]),
         new("Viz", (_, temporary, _) => Task.FromResult<(string, string[])[]>([
             ("npm", ["--prefix", DevCommand.VizDirectory, "run", "types:check"]),
-            (RunProcess.Dotnet, ReleaseBuild.VizArguments(Path.Combine(temporary, "viz"), "dev")),
+            (RunProcess.Dotnet, PublishCommand.VizArguments(Path.Combine(temporary, "viz"), "dev")),
         ])),
         new("Docs", [("npm", ["--prefix", DevCommand.DocsDirectory, "run", "types:check"])]),
     ];

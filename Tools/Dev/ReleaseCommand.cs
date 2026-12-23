@@ -23,13 +23,28 @@ internal static class ReleaseCommand
     internal static async Task Run(string checkout, string? requested, string devRoot, string rid, string dotnet, TextWriter output,
         CancellationToken token, IHostBuilder host)
     {
-        var source = await ReleaseBuild.Source(checkout, token);
-        if (!source.Clean) throw new InvalidDataException("工作树有未提交的改动。");
         await Git("fetch", "origin", "--tags", "--prune");
         const string main = "refs/remotes/origin/main";
-        if ((await Git("for-each-ref", "--format=%(refname) %(objectname)", main)).Trim() != $"{main} {source.Commit}")
+        var commit = (await Git("rev-parse", "HEAD")).Trim();
+        if ((await Git("for-each-ref", "--format=%(refname) %(objectname)", main)).Trim() != $"{main} {commit}")
             throw new InvalidDataException("HEAD 必须等于 origin/main。请先推送提交，再发布。");
+        if ((await Git("status", "--porcelain", "--", "Tools/Dev")).Length > 0)
+            throw new InvalidDataException("Tools/Dev 有未提交的改动，它决定怎么构建和打包。请先提交。");
+        var local = Path.Combine(checkout, "bin", "release");
 
+        // Built from the commit in a checkout of its own: others may be editing this one.
+        var copy = Path.Combine(DirectoryPaths.Resolve(Path.GetTempPath()), "orisumi-release-" + Path.GetRandomFileName());
+        await Git("worktree", "add", "--detach", copy, commit);
+        try { await RunIn(copy, local, requested, devRoot, rid, dotnet, output, token, host); }
+        finally { await Repository.Query("git", checkout, CancellationToken.None, ["worktree", "remove", "--force", copy]); }
+
+        Task<string> Git(params string[] arguments) => Repository.Query("git", checkout, token, arguments);
+    }
+
+    private static async Task RunIn(string checkout, string local, string? requested, string devRoot, string rid, string dotnet,
+        TextWriter output, CancellationToken token, IHostBuilder host)
+    {
+        var source = await ReleaseBuild.Source(checkout, token);
         var entry = ReleaseChangelog.Resolve(ReleaseChangelog.Read(checkout), requested);
         var version = entry.Version;
         var tag = $"v{version}";
@@ -41,7 +56,6 @@ internal static class ReleaseCommand
 
         var inputs = await ReleaseBuild.ReadInputs(checkout, [], rid, dotnet, token);
         var (dev, installed) = VerifyDev(inputs.Identities);
-        var local = Path.Combine(source.Checkout, "bin", "release");
         var prefix = ReleaseVersion.AssetPrefix(version, rid);
         var packageName = prefix + ".tar.gz";
         var manifestName = prefix + ".json";
@@ -66,32 +80,24 @@ internal static class ReleaseCommand
         async Task<ReleaseManifest> BuildPackage()
         {
             // Stage on the same volume so the package and then its completion marker can be renamed atomically.
-            var temporary = Directory.CreateDirectory(Path.Combine(local, Path.GetRandomFileName()));
+            var staging = Directory.CreateDirectory(Path.Combine(local, Path.GetRandomFileName()));
             try
             {
-                var directory = temporary.CreateSubdirectory("release").FullName;
+                var directory = staging.CreateSubdirectory("release").FullName;
                 var built = await ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), [], rid, dotnet, token, host,
                     inputs: inputs);
-                if (rid == "osx-arm64")
-                {
-                    var site = temporary.CreateSubdirectory("viz").FullName;
-                    await PublishViz(site);
-                    var viz = await Pack(site, ReleaseVersion.VizAsset(version));
-                    built = built with { Viz = viz };
-                    built.Write(Path.Combine(directory, ReleaseManifest.FileName));
-                }
-                var archive = Path.Combine(temporary.FullName, packageName);
-                var json = Path.Combine(temporary.FullName, manifestName);
-                built = built with { Package = await Pack(directory, packageName) };
+                var archive = Path.Combine(staging.FullName, packageName);
+                var json = Path.Combine(staging.FullName, manifestName);
+                await Repository.Query("tar", checkout, token, ["-czf", archive, "-C", directory, "."],
+                    environment: new Dictionary<string, string> { ["COPYFILE_DISABLE"] = "1" });
+                built = built with { Package = new(packageName, ReleaseManifest.HashFile(archive)) };
                 built.Write(json);
 
                 if (built.Source != source || await ReleaseBuild.Source(checkout, token) != source)
-                    throw new InvalidDataException("构建期间工作树或 HEAD 发生变化，请重新运行 release。");
+                    throw new InvalidDataException("构建改动了源码，请重新运行 release。");
                 var (current, verified) = VerifyDev(inputs.Identities);
                 await WriteDevStatus(current.Store, verified, output, token, host);
 
-                if (built.Viz is { } extra)
-                    AtomicFile.Replace(Path.Combine(temporary.FullName, extra.Name), Path.Combine(local, extra.Name));
                 AtomicFile.Replace(archive, package);
                 AtomicFile.Replace(json, manifest);
                 foreach (var file in Directory.EnumerateFiles(local, "orisumi-*")
@@ -102,32 +108,7 @@ internal static class ReleaseCommand
                 }
                 return built;
             }
-            finally { temporary.Delete(recursive: true); }
-
-            async Task<ReleasePackage> Pack(string directory, string name)
-            {
-                var path = Path.Combine(temporary.FullName, name);
-                await Repository.Query("tar", checkout, token, ["-czf", path, "-C", directory, "."],
-                    environment: new Dictionary<string, string> { ["COPYFILE_DISABLE"] = "1" });
-                return new(name, ReleaseManifest.HashFile(path));
-            }
-        }
-
-        async Task PublishViz(string site)
-        {
-            // Keep npm ci away from a running Vite server and Tailwind's source scan outside the ignored bin tree.
-            var root = Directory.CreateTempSubdirectory("orisumi-viz-");
-            try
-            {
-                var snapshot = Path.Combine(root.FullName, "source.zip");
-                await Git("archive", "--format=zip", "-o", snapshot, source.Commit, "--", "Directory.Build.props", "Host/Viz", "Viz");
-                ZipFile.ExtractToDirectory(snapshot, root.FullName);
-                if (await Development.Run("npm", Path.Combine(root.FullName, DevCommand.VizDirectory), token, "ci") != 0)
-                    throw new IOException("Viz: npm ci 失败。");
-                output.Write(await Repository.Query(dotnet, root.FullName, token,
-                    ReleaseBuild.VizArguments(site, $"{version}+{source.Commit}")));
-            }
-            finally { root.Delete(recursive: true); }
+            finally { staging.Delete(recursive: true); }
         }
 
         async Task<Dictionary<string, string?>> EnsureRelease()
@@ -156,27 +137,19 @@ internal static class ReleaseCommand
 
         async Task Upload(Dictionary<string, string?> assets)
         {
-            var packages = new List<ReleasePackage> { release.Package! };
-            if (release.Viz is { } viz) packages.Add(viz);
-            var pending = packages.Where(item => !string.Equals(assets.GetValueOrDefault(item.Name),
-                "sha256:" + item.Sha256, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var pending = !string.Equals(assets.GetValueOrDefault(packageName), "sha256:" + release.Package!.Sha256,
+                StringComparison.OrdinalIgnoreCase);
             if (assets.TryGetValue(manifestName, out var digest))
             {
-                if (pending.Length != 0 || !string.Equals(digest, "sha256:" + ReleaseManifest.HashFile(manifest), StringComparison.OrdinalIgnoreCase))
+                if (pending || !string.Equals(digest, "sha256:" + ReleaseManifest.HashFile(manifest), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"发布 {tag} 已有 {rid} 的清单，远端清单或发布包与本地不一致。");
                 output.WriteLine($"Already published: {tag} {rid}");
                 return;
             }
             output.WriteLine(FormatUpdateCommand(version, local, rid));
             output.Flush();
-            foreach (var item in pending)
-            {
-                var path = Path.Combine(local, item.Name);
-                string[] uploadArgs = assets.ContainsKey(item.Name)
-                    ? ["release", "upload", tag, path, "--clobber"]
-                    : ["release", "upload", tag, path];
-                output.Write(await Gh(uploadArgs));
-            }
+            if (pending)
+                output.Write(await Gh(["release", "upload", tag, package, .. assets.ContainsKey(packageName) ? new[] { "--clobber" } : []]));
             output.Write(await Gh("release", "upload", tag, manifest));
         }
 
@@ -230,7 +203,7 @@ internal static class ReleaseCommand
         if (dash <= 0) return null;
         var version = ReleaseVersion.Parse(rest[..dash]);
         var platform = rest[(dash + 1)..];
-        return version is not null && (platform is "osx-arm64" or "win-x64" || filename == ReleaseVersion.VizAsset(version)) ? version : null;
+        return version is not null && (platform is "osx-arm64" or "win-x64") ? version : null;
     }
 
     private static ReleaseManifest? LocalRelease(string manifest, string package, Version version, string rid, ReleaseSource source, ReleaseManifest installed)
@@ -248,12 +221,6 @@ internal static class ReleaseCommand
             release.Source is not { Clean: true } || release.Source.Commit != source.Commit ||
             !installed.HasSameComponents(release) ||
             release.Package?.Name != Path.GetFileName(package)) return null;
-        if (rid == "osx-arm64")
-        {
-            if (release.Viz is not { } viz) return null;
-            var path = Path.Combine(Path.GetDirectoryName(package)!, viz.Name);
-            if (!File.Exists(path) || !ReleaseManifest.HashFile(path).Equals(viz.Sha256, StringComparison.OrdinalIgnoreCase)) return null;
-        }
         var hash = ReleaseManifest.HashFile(package);
         if (!hash.Equals(release.Package.Sha256, StringComparison.OrdinalIgnoreCase)) return null;
         var packaged = ReadPackagedManifest(package);

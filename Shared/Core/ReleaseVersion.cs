@@ -13,5 +13,4 @@ internal static class ReleaseVersion
         throw new ArgumentException($"无效的发布版本：{value}，请使用 5.2.0 或 v5.2.0 格式。");
 
     internal static string AssetPrefix(Version version, string rid) => $"orisumi-{version}-{rid}";
-    internal static string VizAsset(Version version) => AssetPrefix(version, "osx-arm64") + "-viz.tar.gz";
 }

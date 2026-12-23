@@ -1,47 +1,65 @@
 using System.Net;
 using System.Text.Json;
 using Orisumi.Core;
+using Orisumi.Desktop;
 
-namespace Orisumi.Desktop;
+namespace Orisumi.Dev;
 
-internal sealed class MacVizInstallation(string site, SystemLocations locations, string config) : IVizInstallation
+// The live site: a directory that launchd serves behind the login.
+internal sealed class VizSite(string root, SystemLocations locations, string config)
 {
     private const string Label = "local.orisumi.viz";
-    public string Site => site;
+    internal string Root => root;
+    // Beside the site, because only directories on one volume can be exchanged.
+    internal string Staged => root + ".staged";
 
-    internal static MacVizInstallation? Find(Instance instance, SystemLocations locations)
+    internal static VizSite Current()
     {
-        if (instance.Name != "prod" || instance.Store.Root != Instance.ProductionRoot() ||
-            !File.Exists(Path.Combine(locations.Agents, Label + ".plist"))) return null;
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return new(Path.Combine(home, "Library", "Application Support", "Orisumi-Viz"), locations,
+        return new(Path.Combine(home, "Library", "Application Support", "Orisumi-Viz"), SystemLocations.Current,
             Path.Combine(home, ".config", "orisumi-viz", "oidc.json"));
     }
 
-    public void Prepare(string staged)
+    internal void Require()
     {
-        if (DirectoryPaths.Resolve(Site) != Site || !File.Exists(Path.Combine(Site, "Orisumi.Viz")))
-            throw new IOException($"找不到已安装的 Viz：{Site}");
-        foreach (var file in new[] { "Orisumi.Viz", "commands.json", "wwwroot/index.html" })
-            if (!File.Exists(Path.Combine(staged, file))) throw new IOException($"Viz 安装包缺少 {file}。");
-        File.SetUnixFileMode(staged, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        // launchd keeps writing here across the directory exchange and a possible rollback.
-        var log = Path.Combine(Site, "viz.log");
-        if (File.Exists(log)) File.CreateHardLink(Path.Combine(staged, "viz.log"), log);
+        if (DirectoryPaths.Resolve(root) != root || !File.Exists(Path.Combine(root, "Orisumi.Viz")))
+            throw new IOException($"找不到已安装的站点：{root}");
     }
 
-    public async Task Apply(CancellationToken token)
+    // Puts what is in Staged live. If it does not start or answer as it should, the old site is back before this throws.
+    internal async Task Replace(Func<CancellationToken, Task> restart, Func<CancellationToken, Task> check, CancellationToken token)
     {
-        await Restart(token);
+        foreach (var file in new[] { "Orisumi.Viz", "commands.json", "wwwroot/index.html" })
+            if (!File.Exists(Path.Combine(Staged, file))) throw new IOException($"站点构建缺少 {file}。");
+        File.SetUnixFileMode(Staged, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        // launchd keeps writing here across the exchange and a possible return.
+        var log = Path.Combine(root, "viz.log");
+        if (File.Exists(log)) File.CreateHardLink(Path.Combine(Staged, "viz.log"), log);
+        DirectoryExchange.Exchange(Staged, root);
+        try
+        {
+            await restart(token);
+            await check(token);
+        }
+        catch
+        {
+            DirectoryExchange.Exchange(Staged, root);
+            await restart(CancellationToken.None);
+            throw;
+        }
+        Directory.Delete(Staged, recursive: true);
+    }
+
+    internal async Task Check(CancellationToken token)
+    {
         using var json = JsonDocument.Parse(File.ReadAllBytes(config));
-        var root = json.RootElement;
+        var settings = json.RootElement;
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false })
         {
-            BaseAddress = new Uri($"http://127.0.0.1:{root.GetProperty("port").GetInt32()}/")
+            BaseAddress = new Uri($"http://127.0.0.1:{settings.GetProperty("port").GetInt32()}/")
         };
-        client.DefaultRequestHeaders.Host = new Uri(root.GetProperty("publicUrl").GetString()!).Authority;
-        var issuer = new Uri(root.GetProperty("issuer").GetString()!);
-        await Check(client, issuer, token);
+        client.DefaultRequestHeaders.Host = new Uri(settings.GetProperty("publicUrl").GetString()!).Authority;
+        await Check(client, new Uri(settings.GetProperty("issuer").GetString()!), token);
     }
 
     internal static async Task Check(HttpClient client, Uri issuer, CancellationToken token)
@@ -78,9 +96,7 @@ internal sealed class MacVizInstallation(string site, SystemLocations locations,
         catch (HttpRequestException error) { throw new IOException($"Viz 启动检查失败：{error.Message}", error); }
     }
 
-    public Task Restore(CancellationToken token) => Restart(token);
-
-    private async Task Restart(CancellationToken token)
+    internal async Task Restart(CancellationToken token)
     {
         var service = Launchd.Service(Label);
         var before = await Launchd.Print(locations, service, token);

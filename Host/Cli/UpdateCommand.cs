@@ -58,12 +58,6 @@ internal static class UpdateCommand
                     JsonSerializer.SerializeToElement(release with { Package = null }, ReleaseJson.Default.ReleaseManifest)))
                 throw new InvalidDataException("安装包中的清单与发布清单不符。");
             await platform.VerifyHost(ReleaseManifest.ComponentDirectory(extracted, "host"), requireReleaseCertificate: true, token);
-            if (release.Viz is { } viz && platform.Viz is not null)
-            {
-                var site = await GetAsset(viz.Name);
-                viz.Verify(site);
-                File.Move(site, Path.Combine(extracted, viz.Name));
-            }
 
             string? previous;
             using (Store.WaitLock(store.AppLock))
@@ -100,8 +94,7 @@ internal static class UpdateCommand
 
         bool IsCurrent(ReleaseManifest release, ReleaseManifest? installed)
         {
-            if (!release.HasSameComponents(installed) ||
-                release.Viz is not null && platform.Viz is not null && release.Viz != installed!.Viz) return false;
+            if (!release.HasSameComponents(installed)) return false;
             output.WriteLine($"Orisumi is up to date ({installed?.Version ?? version.ToString()}).");
             return true;
         }

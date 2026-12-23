@@ -71,9 +71,11 @@ internal static class OnCommand
         if (urls.Length != 1)
             throw new InvalidDataException($"Git remote {device} 必须恰好只有一个推送地址，当前有 {urls.Length} 个。");
         var (host, path, port) = ParseRemote(urls[0]);
-        var tree = await Repository.WorkTree(checkout, token);
         var head = await Git("rev-parse", "HEAD");
-        var clean = (await Git("--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all")).Length == 0;
+        // A release builds the pushed commit, so unfinished work stays here.
+        var release = command is ["release", ..];
+        var tree = release ? await Git("rev-parse", head + "^{tree}") : await Repository.WorkTree(checkout, token);
+        var clean = release || (await Git("--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all")).Length == 0;
         if (clean && await Git("rev-parse", head + "^{tree}") != tree)
             throw new InvalidDataException("本地工作树与 HEAD 的 tree 不一致，已停止同步。");
         var commit = clean ? head : await Git("commit-tree", tree, "-p", head, "-m", "orisumi-dev on sync");

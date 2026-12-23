@@ -20,9 +20,6 @@ internal sealed record ReleaseManifest(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ReleasePackage? Package { get; init; }
 
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public ReleasePackage? Viz { get; init; }
-
     internal static string ComponentDirectory(string release, string name) =>
         name == "host" ? Path.Combine(release, "host") : Path.Combine(release, "collectors", name);
 
@@ -53,9 +50,6 @@ internal sealed record ReleaseManifest(
             Source.Checkout is null || !Path.IsPathFullyQualified(Source.Checkout) ||
             Source.Branch is { Length: 0 } || Components is not { Count: > 0 })
             throw new InvalidDataException("发布清单缺少有效的版本、来源或组件。");
-        if (Viz is not null && (rid != "osx-arm64" || instanceName != "prod" || Version is null ||
-            Viz.Name != ReleaseVersion.VizAsset(ReleaseVersion.Require(Version)) || !Viz.HasDigest))
-            throw new InvalidDataException("发布清单的 Viz 安装包无效。");
         foreach (var (name, component) in Components)
             if (!Orisumi.Core.Instance.IsName(name) || !Platforms.Runs(name, rid) ||
                 component is null || !IsTreeId(component.Identity) ||

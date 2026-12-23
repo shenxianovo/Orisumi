@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 所有采集表和字段的说明都改成中文，[各来源](Docs/content/docs/capture/index.mdx)文档、原始数据页和分段库共用同一份。
+- `orisumi update` 不再带着可视化站点，它改用 [`orisumi-dev publish viz`](Docs/content/docs/query/viz-service.mdx#更新) 单独上线。
 
 ## [6.7.0] - 2026-12-23
 

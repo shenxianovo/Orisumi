@@ -29,18 +29,6 @@ internal static class InstallCommand
         var manifest = Path.Combine(staging, ReleaseManifest.FileName);
         try
         {
-            var viz = release.Viz is null ? null : platform.Viz;
-            var stagedSite = Path.Combine(staging, "viz");
-            if (viz is not null && release.Viz is { } package && package != installed?.Viz)
-            {
-                var archive = Path.Combine(source, package.Name);
-                if (!File.Exists(archive))
-                    throw new FileNotFoundException($"缺少 {package.Name}。请使用新包里的 orisumi update 更新已安装的 Viz。");
-                package.Verify(archive);
-                Directory.CreateDirectory(stagedSite);
-                await platform.ExtractPackage(archive, stagedSite, token);
-                viz.Prepare(stagedSite);
-            }
             foreach (var (name, component) in release.Components.OrderBy(item => item.Key, StringComparer.Ordinal))
             {
                 token.ThrowIfCancellationRequested();
@@ -78,7 +66,6 @@ internal static class InstallCommand
             (release with
             {
                 Components = components,
-                Viz = viz is null ? null : release.Viz,
                 InstalledAtUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             }).Write(manifest);
             var changedCollectors = changes.Where(change => change.Name != "host").Select(change => change.Name).ToArray();
@@ -130,13 +117,6 @@ internal static class InstallCommand
                     }
                 }
                 await jobs.WaitUntilRunning(started, token);
-                if (viz is not null && release.Viz != installed?.Viz)
-                {
-                    payloads.Push(platform.ActivateDirectory(stagedSite, viz.Site));
-                    registrations.Push(("Viz", viz.Restore));
-                    await viz.Apply(token);
-                    results.Add($"Viz: installed {release.Version}");
-                }
                 AtomicFile.Replace(manifest, store.Manifest);
             }
             catch

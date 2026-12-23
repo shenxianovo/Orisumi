@@ -53,14 +53,6 @@ switch (name, args)
             name = component, version, arguments = component == "host" ? null : new[] { "capture" },
         }));
         return 0;
-    case ("publish-fixture", ["publish", "Host/Viz/Orisumi.Viz.csproj", "-c", "Release", "-r", "osx-arm64",
-        "--self-contained", _, var vizVersion, .., "-o", var site]):
-        Directory.CreateDirectory(site);
-        File.WriteAllText(Path.Combine(site, "Orisumi.Viz"), vizVersion["-p:InformationalVersion=".Length..]);
-        return 0;
-    case ("npm", ["ci"]) when File.Exists("src/main.tsx"):
-        // A running Vite process owns the checkout's node_modules and its lock.
-        return Directory.Exists("../.git") ? 17 : 0;
     case ("npm", ["ci"]) when File.Exists("manifest.json"):
         return 0;
     case ("npm", ["run", "build", "--", "--outDir", var output]) when File.Exists("manifest.json"):
