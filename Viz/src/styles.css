@@ -67,6 +67,9 @@ body { color: var(--ink); background: var(--ground); font-size: 14px; font-varia
 .side .tie { stroke-dasharray: 1; animation: tie 240ms ease-out 60ms backwards; }
 .side .rail { animation: rail 300ms cubic-bezier(0.3, 0, 0.1, 1) 180ms backwards; }
 @media (max-width: 820px) { .side .rail { animation-name: rail-flat; } }
+.side section { transition: opacity 160ms linear; }
+.side[data-waiting] section { opacity: 0.35; }
+.side[data-waiting] .list { pointer-events: none; }
 .side[data-state="leaving"] { opacity: 0; transition: opacity 110ms linear; }
 /* A list that goes on past its ends thins out there. A date stays in sight for as long as its day lasts. */
 .list { mask-image: linear-gradient(transparent, #000 0.75rem, #000 calc(100% - 2rem), transparent); padding: 0.5rem 0.75rem 1.5rem 0; scrollbar-width: thin; }

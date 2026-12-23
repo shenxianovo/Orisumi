@@ -3,7 +3,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { clock, duration } from "../data"
 import type { Day } from "../range"
-import { isProject, type Rec } from "../records"
+import { trackOf } from "../tracks"
+import { isProject } from "../tracks/projects"
+import type { Rec } from "../tracks/track"
 import { keys } from "../world/keys"
 import { nameOf, pressesIn, unnamed, type Detail } from "../world/model"
 import { you, day as tone, type Colors } from "../world/paint"
@@ -14,11 +16,13 @@ import { Records, reveal, type Row } from "./records"
 import { Count } from "./summary"
 
 // Holds what is open, and what was closed for as long as it takes to leave. `tied` when it is about one thing in the picture.
-export function Side({ world, tied, onSize, children }: { world: World; tied: boolean; onSize: (size: { w: number; h: number }) => void; children: ReactNode }) {
+// Another day has to be read first: for as long as it is `waiting`, what was there stays in its place.
+export function Side({ world, tied, waiting, onSize, children }: { world: World; tied: boolean; waiting: boolean; onSize: (size: { w: number; h: number }) => void; children: ReactNode }) {
   const last = useRef<ReactNode>(null)
   const [state, setState] = useState<"opening" | "open" | "gone">("gone")
   const open = !!children
-  if (open) last.current = children
+  const held = open && waiting && !!last.current
+  if (open && !held) last.current = children
   useEffect(() => {
     if (open) setState("opening")
     const wait = setTimeout(() => {
@@ -60,7 +64,7 @@ export function Side({ world, tied, onSize, children }: { world: World; tied: bo
   useFrame(world, place)
   if (!shown) return null
   return (
-    <div data-state={!open ? "leaving" : state === "open" ? "open" : "opening"} inert={!open} className="side pointer-events-none absolute inset-0">
+    <div data-state={!open ? "leaving" : state === "open" ? "open" : "opening"} data-waiting={held || undefined} inert={!open} className="side pointer-events-none absolute inset-0">
       <svg className="absolute inset-0 size-full fill-none">
         <defs><path ref={line} id="tie" pathLength={1} /></defs>
         <use href="#tie" className="tie stroke-ground/60" strokeWidth={5} />
@@ -69,13 +73,13 @@ export function Side({ world, tied, onSize, children }: { world: World; tied: bo
       </svg>
       <aside ref={box} onScrollCapture={place} className="pointer-events-auto absolute top-24 right-8 flex max-h-[calc(100%-14rem)] flex-col pl-5 text-[13px] small:inset-x-4 small:top-auto small:bottom-0 small:max-h-[calc(50%-0.5rem)] small:pt-3 small:pb-4 small:pl-0">
         <i className="rail absolute inset-y-0 left-0 w-0.5 bg-ink small:inset-x-0 small:top-0 small:h-0.5 small:w-auto"><i ref={mark} className="absolute -left-px w-1 bg-you small:hidden" /></i>
-        {open ? children : last.current}
+        {last.current}
       </aside>
     </div>
   )
 }
 
-export function Panel({ title, color, big, unit, note, below, dated, children, onBack, onClose }: { title: ReactNode; color?: string; big: number | string; unit?: string; note?: ReactNode; below?: ReactNode; dated?: boolean; children: ReactNode; onBack?: () => void; onClose: () => void }) {
+export function Panel({ title, color, big, unit, note, below, dated, children, onBack, onClose }: { title: ReactNode; color?: string; big?: number | string; unit?: string; note?: ReactNode; below?: ReactNode; dated?: boolean; children: ReactNode; onBack?: () => void; onClose: () => void }) {
   return (
     <section className={`flex min-h-0 flex-col small:w-auto ${dated ? "w-110" : "w-95"}`}>
       <header {...reveal(0, "relative pr-10 pb-4")}>
@@ -84,7 +88,7 @@ export function Panel({ title, color, big, unit, note, below, dated, children, o
           {color && <i className="size-2.5 shrink-0 ring-1 ring-edge" style={{ background: color }} />}
           <span className="min-w-0 truncate">{title}</span>
         </h2>
-        <p className="mt-1 whitespace-nowrap"><Count n={big} unit={unit} />{note && <span className="ml-3 text-xs text-muted">{note}</span>}</p>
+        {big !== undefined && <p className="mt-1 whitespace-nowrap"><Count n={big} unit={unit} />{note && <span className="ml-3 text-xs text-muted">{note}</span>}</p>}
         {below && <p className="mt-1.5 text-xs text-muted">{below}</p>}
         <IconButton icon="close" label="关闭" className="absolute -top-1 -right-2 p-2" onClick={onClose} />
       </header>
@@ -114,7 +118,7 @@ function worksOf(calls: Float32Array) {
 export function HitPanel({ hit, world, day, detail, colors, onChoose, onTalk, onTime, onWatch, onClose }: Props & { hit: Hit }) {
   if (hit.kind === "record" || hit.kind === "lane") {
     const { lane } = hit
-    const mine = isProject(lane.key) || lane.key === "rest"
+    const { shape, unit, tally } = trackOf(lane.key)
     const calls = lane.calls.reduce((n, v) => n + v, 0)
     // Agents that others had sent there: nobody said anything, but there is what they did.
     if (!lane.records.length) {
@@ -135,8 +139,8 @@ export function HitPanel({ hit, world, day, detail, colors, onChoose, onTalk, on
       )
     }
     return (
-      <Panel title={lane.name} color={mine ? you : undefined} big={lane.records.length} unit={mine ? "句" : "条"} note={calls > 0 && `工具调用 ${calls.toLocaleString("en")} 次`} onClose={onClose}>
-        <Records key={`${day.date} ${lane.key}`} rows={lane.records.map((record) => ({ day, record }))} named={lane.key === "rest"} chosen={hit.kind === "record" ? hit.record : undefined} onChoose={onChoose} onTalk={onTalk} />
+      <Panel title={lane.name} color={shape === "cube" ? you : undefined} big={lane.records.length} unit={unit} note={calls > 0 ? `工具调用 ${calls.toLocaleString("en")} 次` : tally?.(lane.records)} onClose={onClose}>
+        <Records key={`${day.date} ${lane.key}`} rows={lane.records.map((record) => ({ day, record }))} named={!isProject(lane.key) && shape === "cube"} chosen={hit.kind === "record" ? hit.record : undefined} onChoose={onChoose} onTalk={onTalk} />
       </Panel>
     )
   }
@@ -154,7 +158,8 @@ export function HitPanel({ hit, world, day, detail, colors, onChoose, onTalk, on
   }
   const all = [...titles].filter(([, t]) => t.ms >= 5000).sort((x, y) => y[1].ms - x[1].ms)
   const rows = all.length === 1 && all[0][0] === nameOf(cell) ? [] : all // a single window that has nothing to say
-  const said = day.records.filter((r) => isProject(r.key) && r.at >= a && r.at < b)
+  // What was said meanwhile, and what went on in the app itself.
+  const said = day.records.filter((r) => (isProject(r.key) && r.at >= a || trackOf(r.key).app?.name.test(cell.app) && (r.end ?? r.at) > a) && r.at < b)
   const pressed = detail?.presses.filter((p) => p.ms >= a && p.ms < b && p.app.toLowerCase() === (cell.app || unnamed).toLowerCase()) ?? []
   const [clicks, typed] = [true, false].map((click) => pressed.filter((p) => p.click === click).length)
   return (

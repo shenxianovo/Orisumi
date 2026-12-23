@@ -5,7 +5,8 @@ import {
 } from "three"
 import { clock } from "../data"
 import { bins, type Day } from "../range"
-import { isProject, together } from "../records"
+import { trackOf } from "../tracks"
+import { isProject } from "../tracks/projects"
 import type { Models } from "./gantry"
 import { Hands, Played, upTo, type Moment } from "./hands"
 import { board, mouse } from "./keys"
@@ -141,7 +142,7 @@ export class Cabin {
     })
   }
   // Which of the day's videos the phone shows, if any.
-  watched(ms: number) { return this.detail?.lanes.find((l) => l.key === "bilibili")?.records.findLast((r) => r.phone && r.at <= ms && r.at > ms - 10 * 60_000) }
+  watched(ms: number) { return this.detail?.lanes.flatMap((l) => l.records.filter((r) => r.phone && r.at <= ms && r.at > ms - 10 * 60_000)).sort((a, b) => a.at - b.at).at(-1) }
   // The computer behind a screen.
   computer(name: Seen) { return this.detail?.computers[name === "right" ? 1 : 0] }
 
@@ -196,12 +197,10 @@ export class Cabin {
     const longest = [...sums.values()].sort((a, b) => b.ms - a.ms)[0]?.front
     if (!longest) return sure ? { app: "", title: "", sure } : undefined
     const { app, title, remote } = longest
-    if (app === "VRChat") {
-      // Its window only says its name again. The visit says more.
-      const visit = this.detail!.lanes.find((l) => l.key === "vrchat")?.records.findLast((r) => r.at <= ms && (r.end ?? r.at) > ms)
-      return { app, title: visit ? `${visit.text}　${together((visit.guests ?? []).filter((g) => g.a <= ms && g.b > ms))}` : "", sure }
-    }
-    return { app, title, remote, sure }
+    // Some windows only say their name again. The track of what goes on in them says more.
+    const lane = this.detail!.lanes.find((l) => trackOf(l.key).app?.name.test(app))
+    const now = lane?.records.findLast((r) => r.at <= ms && (r.end ?? r.at) > ms)
+    return { app, title: now ? trackOf(now.key).app!.says(now, ms) : title, remote, sure }
   }
 
   private paint(pen: Pen, [x, y, w, h]: [number, number, number, number], i: number, colors: Colors, m: Moment, inner = false) {
@@ -327,7 +326,7 @@ export class Cabin {
       pen.fillStyle = watched ? "#f4f6f7" : black; pen.fillRect(0, 0, w, h)
       if (!watched) return
       pen.fillStyle = tone.ink
-      font(pen, 46, true); pen.fillText("B站", 18, 68)
+      font(pen, 46, true); pen.fillText(watched.label, 18, 68)
       font(pen, 38); lines(pen, watched.text, w - 32, 9).forEach((l, k) => pen.fillText(l, 18, 132 + k * 47))
     })
     return Math.abs(goal - this.bright) > 0.005 || (going && m.mode === "live" && (levels.some(Boolean) || clicked.some(Boolean)))

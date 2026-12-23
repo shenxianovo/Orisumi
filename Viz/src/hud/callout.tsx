@@ -1,8 +1,8 @@
 // Brackets around what the pointer is on, and a line to what it is called.
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { clock, duration, hours, monthDay, weekdayName, type Device } from "../data"
 import { bins, type Day } from "../range"
-import { isProject } from "../records"
+import { trackOf } from "../tracks"
 import { keys } from "../world/keys"
 import { before, nameOf, pressesIn, type Detail } from "../world/model"
 import type { Hit, World } from "../world/world"
@@ -18,7 +18,7 @@ function wordsOf(hit: Hit, world: World, detail: Detail | undefined, days: Day[]
   const pulse = "bin" in hit ? detail?.heart[hit.bin + before] : undefined
   switch (hit.kind) {
     case "record": return { title: hit.lane.name, time: clock(hit.record.at), text: hit.record.text, pulse }
-    case "lane": return { title: hit.lane.name, time: hit.lane.records.length ? `${hit.lane.records.length} ${isProject(hit.lane.key) || hit.lane.key === "rest" ? "句" : "条"}` : undefined }
+    case "lane": return { title: hit.lane.name, time: hit.lane.records.length ? `${hit.lane.records.length} ${trackOf(hit.lane.key).unit}` : undefined }
     case "rest": {
       const { asleep, a, b } = hit.rest
       const steps = asleep ? 0 : (detail?.steps.slice(a * 5, b * 5).reduce((n, v) => n + v, 0) ?? 0)
@@ -56,10 +56,12 @@ function wordsOf(hit: Hit, world: World, detail: Detail | undefined, days: Day[]
   }
 }
 
-export function Callout({ world, hit, detail, days, devices, chosen, pinned }: { world: World; hit: Hit | undefined; detail: Detail | undefined; days: Day[]; devices: Map<string, Device>; chosen: string | undefined; pinned: number | undefined }) {
+export function Callout({ world, detail, days, devices, chosen, pinned }: { world: World; detail: Detail | undefined; days: Day[]; devices: Map<string, Device>; chosen: string | undefined; pinned: number | undefined }) {
   const frame = useRef<HTMLDivElement>(null)
   const label = useRef<HTMLDivElement>(null)
   const leader = useRef<SVGPathElement>(null)
+  const [hit, setHit] = useState<Hit>() // here, so that nothing else is drawn anew wherever the pointer goes
+  useEffect(() => { world.onHover = setHit }, [world])
   const [until, setUntil] = useState<number>() // how far the day has got, unless it is on its way
   const words = hit && !world.isOpen(hit) ? wordsOf(hit, world, detail, days, devices, chosen, pinned, until) : undefined
   useFrame(world, () => {

@@ -1,7 +1,7 @@
 // What the band knows of a day: the nights, the pulse, and the steps while nobody was at a computer.
 import { clock, duration } from "../data"
 import { bins, type Day } from "../range"
-import { timed } from "../records"
+import { timed } from "../tracks"
 import { before, type Detail } from "../world/model"
 import { day as tone, type Colors } from "../world/paint"
 import type { Hit, World } from "../world/world"

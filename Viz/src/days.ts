@@ -1,11 +1,12 @@
 // What each view reads: today by itself, so that it is there first and stays fresh, the days around it, and a year by the month.
 import { keepPreviousData, queryOptions, useQueries, useQuery } from "@tanstack/react-query"
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { lines, read, zone } from "./api"
-import { addDays, dateRange, devicesOf, firstYear, thisDay, type Inventory } from "./data"
-import { appsOf, eventsUrl, hostOf, readRange, type Day } from "./range"
-import { visitOf, type EventLine } from "./records"
-import { isBlank, readDetail } from "./world/model"
+import { addDays, dateRange, devicesOf, firstYear, hostOf, thisDay, type Inventory } from "./data"
+import { appsOf, eventsUrl, readRange, type Day } from "./range"
+import { visitOf, type Visit } from "./tracks/browser"
+import type { EventLine } from "./tracks/track"
+import { isBlank, readDetail, type Detail } from "./world/model"
 import { givenPaints, keepPaints, paintsOf } from "./world/paint"
 
 const minute = 60_000
@@ -81,12 +82,15 @@ export function useDays(date: string) {
   }, [recent, date === today, lately.data, now.data, month.data, paints, now.dataUpdatedAt, lately.dataUpdatedAt, month.dataUpdatedAt, now.error, lately.error, month.error])
 }
 
-// Read again whenever the day itself has been.
+// Read again whenever the day itself has been. If that fails, what was read before still holds.
 export function useDetail(day: Day | undefined, names: Map<string, string>, updated: number) {
-  return useQuery({
+  const last = useRef<Detail>(undefined)
+  const read = useQuery({
     queryKey: ["detail", day?.date, updated, names.size], queryFn: ({ signal }) => readDetail(day!, names, signal), enabled: !!day?.last, staleTime: Infinity,
     placeholderData: (before) => (before?.date === day?.date ? before : undefined),
   })
+  if (read.data) last.current = read.data
+  return { ...read, data: last.current?.date === day?.date ? last.current : undefined }
 }
 
 // Every page of one site that a browser opened in these days. Counted with the days they are, but not kept there.
@@ -94,8 +98,8 @@ export function useVisits(days: Day[], browser: string | undefined, host: string
   const [from, to] = [days[0]?.date, days.at(-1)?.date]
   return useQuery({
     queryKey: ["visits", from, to, browser, host], enabled: !!host && !!browser && !!from, staleTime: minute,
-    queryFn: async ({ signal }) => lines<EventLine>(await read(`${eventsUrl(from!, to!, ["visit"])}&match=${encodeURIComponent(host!)}`, signal))
-      .filter((l) => l.data?.url && hostOf(l.data.url) === host && browser!.toLowerCase().includes(l.data.browser ?? "?")).map((l) => visitOf(l, host!)),
+    queryFn: async ({ signal }) => lines<EventLine<Visit>>(await read(`${eventsUrl(from!, to!, ["visit"])}&match=${encodeURIComponent(host!)}`, signal))
+      .filter((l) => l.data?.url && hostOf(l.data.url) === host && browser!.toLowerCase().includes(l.data.browser ?? "?")).map(visitOf),
   })
 }
 

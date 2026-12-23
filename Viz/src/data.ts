@@ -61,6 +61,10 @@ export const firstYear = (inventory: Inventory) => inventory.devices.flatMap((d)
 // Names differ between systems only by ".exe" and case. Games built with Unreal Engine carry their build in the file name.
 export const appName = (app: string | null | undefined, id: string | null | undefined) => (app ?? id ?? "?").replace(/\.exe$/i, "").replace(/-Win64-Shipping$/i, "")
 
+export const hostOf = (url: string) => {
+  try { const { protocol, hostname } = new URL(url); return protocol.startsWith("http") ? hostname.replace(/^www\./, "") : undefined } catch { return undefined }
+}
+
 const agents: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" }
 export const agent = (key: string) => agents[key] ?? key
 

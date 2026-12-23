@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { placeAt } from "../App"
+import { placeAt } from "../place"
 import { Fragment, useState } from "react"
 import { dayOf, describe, pageSize, readRows, readShown, tail, textOf, timeOf, type Field, type Filter, type Row, type Scalar, type Table } from "./data"
 import { silence, State } from "./marks"

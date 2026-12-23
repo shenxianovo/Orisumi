@@ -4,7 +4,8 @@ import {
   BackSide, BoxGeometry, CatmullRomCurve3, Color, Group, Matrix4, Mesh, MeshStandardMaterial, TubeGeometry, Vector3, type InstancedMesh, type IUniform,
 } from "three"
 import { bins, runs, type Day } from "../range"
-import { isProject, timed, type Rec } from "../records"
+import { timed, trackOf } from "../tracks"
+import type { Block, Rec } from "../tracks/track"
 import { Blocks, type Place } from "./blocks"
 import { crowd, type Models } from "./gantry"
 import { D, lane0, pitch, topOf } from "./layouts"
@@ -22,7 +23,7 @@ export const pulseZ = -6.4
 const depth: Record<string, number> = { deep: 3.6, light: 2.1, asleep: 2.1, rem: 1.1, awake: 0.12 }
 const trench = 7
 const top = 0.24 // of a lane's belt
-const models: Record<string, string> = { x: "post", bilibili: "video", download: "fetch" }
+const tall = 1.5 // a block on it
 // The same day grows the same grass every time.
 const dice = (n: number) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s) }
 
@@ -80,7 +81,8 @@ export class DayParts {
   private shown = NaN
   private found?: Set<string>
 
-  constructor(private models: Models, private clock: IUniform) {
+  // `room` says how much of it a label takes.
+  constructor(private models: Models, private clock: IUniform, private room: (l: Label) => number) {
     for (const b of this.blocks) { b.uniforms.uClock = clock; this.group.add(b.mesh) }
     this.glass.mesh.material.transparent = true
     this.glass.mesh.material.opacity = 0.62
@@ -210,9 +212,10 @@ export class DayParts {
     this.fins.paint(() => new Color("#eef1f3"), undefined, true)
   }
 
-  // A lane per project and per site: what the agents did as plates, what the person said as yellow cubes.
+  // A lane per project and per track: what the agents did as plates, what the person said as yellow cubes, and everything else
+  // in the shape its track gives it.
   private rows(detail: Detail, day: Day, bin: (ms: number) => number, slabs: Pile, crates: Pile, tokens: Token[], now: number, home: number) {
-    const rooms = new Pile()
+    const glass = new Pile()
     this.lanes = detail.lanes
     detail.lanes.forEach((lane, i) => {
       const z = lane0 + i * pitch
@@ -228,33 +231,43 @@ export class DayParts {
         const b = Math.floor(bin(r.at))
         if (b < 0 || b >= bins) continue
         const spot = (x: number, y: number, at: number, w: number, h: number, d = 1) => this.spots.push({ min: new Vector3(x - w / 2, y, at - d / 2), max: new Vector3(x + w / 2, y + h, at + d / 2), record: r, lane })
-        if (r.key === "vrchat" && r.end) {
-          const w = Math.max(0.6, Math.min(bins, bin(r.end)) - bin(r.at))
-          rooms.put({ x: bin(r.at) + w / 2, y: top, z, w: w - 0.08, h: 1.5, d: 1.9, when: b }, "#cfe0ff")
-          this.labels.push({ text: r.text, x: bin(r.at) + 0.5, y: top + 1.52, z: z + 0.36, size: 0.72, on: "top", color: tone.ink, max: w - 1, when: b + 2 })
-          spot(bin(r.at) + w / 2, top, z, w, 1.5)
+        const { shape } = trackOf(r.key)
+        if (typeof shape === "object" && "block" in shape) {
+          const from = bin(r.at), w = Math.max(0.6, Math.min(bins, bin(r.end ?? r.at)) - from)
+          const look = shape.block(r)
+          this.block(look, from, w, z, bin, look.glass ? glass : crates, r)
+          spot(from + w / 2, top, z, w, tall)
           continue
         }
         const k = heaps.get(b) ?? 0
         heaps.set(b, k + 1)
         const [column, up] = [Math.floor(k / 5), k % 5]
-        if (isProject(r.key)) {
+        if (shape === "cube") {
           const [y, at] = [top + up * 0.72, z + 0.72 - column * 0.72]
           crates.put({ x: b + 0.5, y, z: at, w: 0.7, h: 0.68, d: 0.68, when: b }, you, r)
           spot(b + 0.5, y, at, 0.7, 0.68, 0.68)
         } else {
           // One on top of another would hide its shape: they step back instead.
           const at = z + 0.45 - column * 0.8 - up * 0.42
-          tokens.push({ model: models[r.key] ?? "mark", x: b + 0.5, y: top, z: at, when: b, size: 1, turn: 0, record: r })
+          tokens.push({ model: shape.model, x: b + 0.5, y: top, z: at, when: b, size: 1, turn: 0, record: r })
           spot(b + 0.5, top, at, 1, 1.2)
         }
       }
       // Names stand in one column beside the gantry.
       this.names.push({ text: lane.name, x: Math.max(to, home + 3.4) + 0.7, y: 0, z: z + 0.1, size: 1.45, on: "floor", color: tone.ink, max: 20, shrink: true, when: Math.min(to, now - 3) })
     })
-    this.glass.arrange(rooms.places)
-    this.glass.paint((i) => new Color(rooms.tints[i]), undefined, true)
+    this.glass.arrange(glass.places)
+    this.glass.paint((i) => new Color(glass.tints[i]), undefined, true)
     this.front = lane0 + detail.lanes.length * pitch - pitch / 2 + 0.6
+  }
+
+  // As long as it took, in the pieces it came in, and with the longest of its names that has room on it.
+  private block({ tint, names, cuts = [] }: Block, from: number, w: number, z: number, bin: (ms: number) => number, pile: Pile, record: Rec) {
+    const ends = [...cuts.map(bin).filter((x) => x > from && x < from + w), from + w]
+    ends.forEach((b, i) => { const a = i ? ends[i - 1] : from; pile.put({ x: (a + b) / 2, y: top, z, w: Math.max(0.05, b - a - (i < ends.length - 1 ? 0.03 : 0.08)), h: tall, d: 1.9, when: Math.floor(a) }, tint, record) })
+    const label = (text: string): Label => ({ text, x: from + 0.3, y: top + tall + 0.02, z: z + 0.36, size: 0.72, on: "top", color: tone.ink, max: w - 0.5, when: Math.floor(from) + 2 })
+    const fits = names.map(label).find((l) => this.room({ ...l, max: undefined }) * 0.8 <= w - 0.5)
+    if (fits) this.labels.push(fits)
   }
 
   // The pulse hangs behind the line, with a staff every three hours to read it against. Where nothing was measured it is cut.

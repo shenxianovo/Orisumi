@@ -1,7 +1,9 @@
 // What the world is built from: one cell per five minutes at a computer, and what else a single day holds.
 import { each } from "../api"
-import { add, appKey, bins, eventsUrl, longest, nightOf, type Day, type Night } from "../range"
-import { isProject, projectOf, things, type EventLine, type Rec } from "../records"
+import { add, appKey, bins, eventsUrl, nightOf, type Attention, type Day, type Night, type Presence, type Sleep } from "../range"
+import { tracks } from "../tracks"
+import { isProject, keyOf as laneOf, projectOf, projects as rest } from "../tracks/projects"
+import type { EventLine, Rec } from "../tracks/track"
 import { keyOf, type Code } from "./keys"
 
 export type Cell = {
@@ -51,7 +53,7 @@ export function cellsOf(days: Day[]): Cell[] {
   return out
 }
 
-// A row of the day's floor: a project with its agents' work, or a site.
+// A row of the day's floor: a project with its agents' work, or what a track has of the day.
 export type Lane = {
   key: string; name: string
   calls: Float32Array // tool calls per minute
@@ -85,7 +87,6 @@ export const isBlank = (day: Day, detail?: Detail) =>
   !day.records.length && !day.states.some(Boolean) && !day.asleepMs && !detail?.lanes.length && !detail?.heart.slice(before).some(Boolean)
 const most = 7
 const agents = ["claude", "codex", "antigravity"]
-const sites = ["x", "bilibili", "vrchat", "download", "bookmark"]
 
 // Beyond the records of the range: every press, every tool call, and the pulse of one day.
 export async function readDetail(day: Day, names: Map<string, string>, signal?: AbortSignal): Promise<Detail> {
@@ -103,8 +104,8 @@ export async function readDetail(day: Day, names: Map<string, string>, signal?: 
   const called = new Map<string, string>()
   const present = new Map<string, Pick<Computer, "active" | "unknown">>()
   const early = new Date(day.start - before * size).toISOString()
-  const url = (kinds: string[], { sources = [], from }: { sources?: string[]; from?: string } = {}) => {
-    const plain = eventsUrl(day.date, day.date, kinds) + sources.map((s) => `&source=${s}`).join("")
+  const url = (kinds: string[], { sources, from }: { sources?: string[]; from?: string } = {}) => {
+    const plain = eventsUrl(day.date, day.date, kinds, sources)
     return from ? plain.replace(/from=[^&]*/, `from=${encodeURIComponent(from)}`) : plain
   }
   const at = (l: EventLine, unit: number) => Math.floor((Date.parse(l.at) - day.start) / unit)
@@ -115,16 +116,16 @@ export async function readDetail(day: Day, names: Map<string, string>, signal?: 
     }, signal),
     each<EventLine & { data: { id?: string; cwd?: string | null } }>(url(["session"], { sources: agents }), (l) => { if (l.data.id) homes.set(`${l.source} ${l.data.id}`, l.data.cwd ?? "") }, signal),
     each<EventLine & { data: { session?: string } }>(url(["tool"], { sources: agents }), (l) => tools.push([`${l.source} ${l.data.session}`, at(l, minute)]), signal),
-    each<EventLine>(url(["heart_rate"], { from: early }), (l) => { const v = l.data?.value?.bpm; if (v) beats[at(l, size) + before]?.push(v) }, signal),
-    each<EventLine>(url(["steps"]), (l) => { const v = l.data?.value?.steps, m = at(l, minute); if (v && m >= 0 && m < steps.length) steps[m] += v }, signal),
-    each<EventLine>(url(["sleep"], { from: early }), (l) => sleeps.push(nightOf(l)), signal),
-    each<EventLine>(url(["presence"]), (l) => {
+    each<EventLine<{ value?: { bpm?: number } }>>(url(["heart_rate"], { from: early }), (l) => { const v = l.data?.value?.bpm; if (v) beats[at(l, size) + before]?.push(v) }, signal),
+    each<EventLine<{ value?: { steps?: number } }>>(url(["steps"]), (l) => { const v = l.data?.value?.steps, m = at(l, minute); if (v && m >= 0 && m < steps.length) steps[m] += v }, signal),
+    each<Sleep>(url(["sleep"], { from: early }), (l) => sleeps.push(nightOf(l)), signal),
+    each<Presence>(url(["presence"]), (l) => {
       const state = l.data?.state
       if (!l.end || state !== "active" && state !== "unknown") return
       if (!present.has(l.device)) present.set(l.device, { active: [], unknown: [] })
       present.get(l.device)![state].push([Date.parse(l.at), Date.parse(l.end)])
     }, signal),
-    each<EventLine>(url(["attention"]), (l) => {
+    each<Attention>(url(["attention"]), (l) => {
       if (!l.end) return
       called.set(l.device, l.device_name ?? l.device)
       const app = names.get(appKey(l)) ?? ""
@@ -137,7 +138,7 @@ export async function readDetail(day: Day, names: Map<string, string>, signal?: 
   for (const [session, m] of tools) {
     if (m < 0 || m >= keys.length) continue
     const name = projectOf(homes.get(session))
-    const key = `p:${name.toLowerCase()}`
+    const key = laneOf(name)
     projectNames.set(key, name)
     let list = calls.get(key)
     if (!list) calls.set(key, (list = new Float32Array(bins * 5)))
@@ -150,10 +151,10 @@ export async function readDetail(day: Day, names: Map<string, string>, signal?: 
     .sort((a, b) => b.records.length - a.records.length || sum(b.calls) - sum(a.calls))
   // Those that do not fit share the last row, so nothing goes missing.
   if (projects.length > most + 1) {
-    const rest = projects.splice(most)
+    const others = projects.splice(most)
     const together = new Float32Array(bins * 5)
-    for (const p of rest) p.calls.forEach((n, i) => (together[i] += n))
-    projects.push({ key: "rest", name: `其他 ${rest.length} 个项目`, calls: together, records: rest.flatMap((p) => p.records).sort((a, b) => a.at - b.at) })
+    for (const p of others) p.calls.forEach((n, i) => (together[i] += n))
+    projects.push({ key: rest.key, name: `其他 ${others.length} 个项目`, calls: together, records: others.flatMap((p) => p.records).sort((a, b) => a.at - b.at) })
   }
   const all = [...byDevice].filter(([device]) => present.has(device)).map(([device, list]): Computer => {
     // No smaller than the farthest click says.
@@ -164,8 +165,8 @@ export async function readDetail(day: Day, names: Map<string, string>, signal?: 
   const computers = all.toSorted((a, b) => long(b.active) - long(a.active) || long(b.unknown) - long(a.unknown)).slice(0, 2)
     .sort((a, b) => b.device.localeCompare(a.device)) // always the same one on the left
   return {
-    date: day.date, keys, clicks, presses, steps, computers, all, fronts, night: longest(sleeps).flat().filter((s) => s.start < day.end).map((s) => ({ ...s, end: Math.min(s.end, day.end) })).sort((a, b) => a.start - b.start),
-    lanes: [...projects, ...sites.flatMap((key) => (records.has(key) ? [{ key, name: things[key], calls: quiet, records: records.get(key)! }] : []))],
+    date: day.date, keys, clicks, presses, steps, computers, all, fronts, night: sleeps.flat().filter((s) => s.start < day.end).map((s) => ({ ...s, end: Math.min(s.end, day.end) })).sort((a, b) => a.start - b.start),
+    lanes: [...projects, ...tracks.flatMap(({ key, name, untimed }) => (records.has(key) && !untimed ? [{ key, name, calls: quiet, records: records.get(key)! }] : []))],
     heart: beats.map((b) => (b.length ? b.reduce((n, v) => n + v, 0) / b.length : undefined)),
   }
 }

@@ -74,7 +74,8 @@ export function DaysPanel({ days, by, onBy, onDay, onClose }: { days: Day[]; by:
   const rest = (d: Day) => /[六日]/.test(weekdayName(d.date))
   const apart = [list.filter((d) => !rest(d)), list.filter(rest)]
   const tabs: [By, string, boolean][] = [["desk", "在电脑前", whole.length > 0], ["sleep", "睡眠", nights.length > 0], ["span", "几点到几点", whole.length > 0]]
-  const title = tabs.filter(([, , there]) => there).map(([key, name]) => <button key={key} type="button" aria-pressed={key === by} onClick={() => { onBy(key); setTurned(false) }} className={`mark -my-1 mr-1.5 border-b-3 py-0.5 ${key === by ? "border-you" : "border-transparent font-normal text-muted"}`}>{name}</button>)
+  const title = tabs.filter(([key, , there]) => there || key === by).map(([key, name]) => <button key={key} type="button" aria-pressed={key === by} onClick={() => { onBy(key); setTurned(false) }} className={`mark -my-1 mr-1.5 border-b-3 py-0.5 ${key === by ? "border-you" : "border-transparent font-normal text-muted"}`}>{name}</button>)
+  if (!list.length) return <Panel title={title} onClose={onClose}><p className="text-muted">没有记录</p></Panel>
   return (
     <Panel title={title} big={span ? (begin === undefined || finish === undefined ? "" : `${atBin(begin)}–${atBin(finish)}`) : about(list) + hours(mean(list.map(value)))} unit={span ? undefined : "小时"}
       note={!span && apart.every((l) => l.length) && `工作日 ${hours(mean(apart[0].map(value)))}　周末 ${hours(mean(apart[1].map(value)))}`}

@@ -1,8 +1,12 @@
 // A range of days out of `orisumi events` and `said`: for each day what state its five-minute bins were in, which app
 // was in front, and the records. Presence and attention are summed while they stream in, not kept.
 import { each, lines, read, zone } from "./api"
-import { appName, dateRange, dayOf, startOfDay, addDays } from "./data"
-import { recordKinds, recordOf, saidOf, type EventLine, type Rec, type SaidLine } from "./records"
+import { addDays, appName, dateRange, dayOf, hostOf, startOfDay } from "./data"
+import { asked, gather, within } from "./tracks"
+import type { Visit } from "./tracks/browser"
+import { saidOf, type SaidLine } from "./tracks/projects"
+import type { EventLine, Rec } from "./tracks/track"
+import { vrchat } from "./tracks/vrchat"
 
 export const bins = 288 // five minutes each; a day with a clock change stretches them
 type State = "" | "some" | "desk" | "unsure" | "vr" | "sleep"
@@ -36,9 +40,10 @@ type Range = { days: Day[]; names: Map<string, string> }
 const span = (from: string, to: string) =>
   ({ from: new Date(startOfDay(from)).toISOString(), to: new Date(startOfDay(addDays(to, 1))).toISOString(), "time-zone": zone })
 
-export const eventsUrl = (from: string, to: string, kinds: string[]) => {
+export const eventsUrl = (from: string, to: string, kinds: string[], sources: string[] = []) => {
   const query = new URLSearchParams(span(from, to))
   for (const kind of kinds) query.append("kind", kind)
+  for (const source of sources) query.append("source", source)
   return `/api/events?${query}`
 }
 
@@ -47,20 +52,15 @@ const readSaid = async (from: string, to: string, signal?: AbortSignal) =>
 
 const asleep = (night: Night) => total(union(night.filter((n) => n.stage !== "awake").map((n): Span => [n.start, n.end])))
 // A short sleep comes without stages.
-export const nightOf = (l: EventLine): Night => l.data?.stages?.length
+export type Sleep = EventLine<{ stages?: { at: string; end: string; stage: string }[] }>
+export const nightOf = (l: Sleep): Night => l.data?.stages?.length
   ? l.data.stages.map((s) => ({ start: Date.parse(s.at), end: Date.parse(s.end), stage: s.stage }))
   : [{ start: Date.parse(l.at), end: Date.parse(l.end ?? l.at), stage: "asleep" }]
-
-// The band sends a night several times while it goes on, each time longer. Only the longest tells all of it.
-export const longest = (sleeps: Night[]) => sleeps.filter((s, i) => !sleeps.some((o, k) => {
-  const more = s[0].start - o[0].start + o.at(-1)!.end - s.at(-1)!.end
-  return o[0].start <= s[0].start && o.at(-1)!.end >= s.at(-1)!.end && (more > 0 || k > i)
-}))
 
 // Getting up for a while does not end a night.
 function nightsOf(sleeps: Night[]) {
   const out: Night[] = []
-  for (const sleep of longest(sleeps).sort((a, b) => a[0].start - b[0].start)) {
+  for (const sleep of sleeps.toSorted((a, b) => a[0].start - b[0].start)) {
     const last = out.at(-1)
     if (last && sleep[0].start - last.at(-1)!.end < 3 * 3_600_000) last.push(...sleep)
     else out.push([...sleep])
@@ -68,17 +68,14 @@ function nightsOf(sleeps: Night[]) {
   return out
 }
 
-export const hostOf = (url: string) => {
-  try { const { protocol, hostname } = new URL(url); return protocol.startsWith("http") ? hostname.replace(/^www\./, "") : undefined } catch { return undefined }
-}
-
-const vrchat = /^vrchat$/i
-
 type Span = [number, number]
 type Front = { a: number; b: number; app: string; remote?: string }
 type Use = { active: Span[]; estimated: Span[]; unknown: Span[]; fronts: Front[] }
 
-export const appKey = (l: EventLine) => (l.data?.app_id ?? l.data?.app ?? "").toLowerCase()
+// Which app was in front of a computer, and whether anyone was at it.
+export type Attention = EventLine<{ app?: string | null; app_id?: string | null; title?: string | null; remote?: { device: string } }>
+export type Presence = EventLine<{ state?: string; estimated?: boolean }>
+export const appKey = (l: Attention) => (l.data?.app_id ?? l.data?.app ?? "").toLowerCase()
 
 // Presence and attention of every device. An app is known by its ID here: its name follows the version and the system
 // language ("msedge", then "Microsoft Edge"). `called` gives the latest name, in one spelling for all apps of that name.
@@ -92,20 +89,25 @@ function collect(known?: Map<string, string>) {
     if (!spelling.has(name.toLowerCase())) spelling.set(name.toLowerCase(), name)
     return spelling.get(name.toLowerCase())!
   }
-  const take = (l: EventLine) => {
+  const at = (l: EventLine): [Use, Span] => {
     let use = uses.get(l.device)
     if (!use) uses.set(l.device, (use = { active: [], estimated: [], unknown: [], fronts: [] }))
-    const [a, b] = [Date.parse(l.at), Date.parse(l.end ?? l.at)]
-    if (l.kind === "attention") {
-      if (!l.data?.app && !l.data?.app_id) return
-      if (l.data.app || !latest.has(appKey(l))) latest.set(appKey(l), appName(l.data.app, l.data.app_id))
-      use.fronts.push({ a, b, app: appKey(l), remote: l.data.remote?.device })
-    } else if (l.data?.state === "active") {
+    return [use, [Date.parse(l.at), Date.parse(l.end ?? l.at)]]
+  }
+  const attend = (l: Attention) => {
+    const [use, [a, b]] = at(l)
+    if (!l.data?.app && !l.data?.app_id) return
+    if (l.data.app || !latest.has(appKey(l))) latest.set(appKey(l), appName(l.data.app, l.data.app_id))
+    use.fronts.push({ a, b, app: appKey(l), remote: l.data.remote?.device })
+  }
+  const attest = (l: Presence) => {
+    const [use, [a, b]] = at(l)
+    if (l.data?.state === "active") {
       use.active.push([a, b])
       if (l.data.estimated) use.estimated.push([a, b])
     } else if (l.data?.state === "unknown") use.unknown.push([a, b])
   }
-  return { uses, take, called, names: () => new Map([...latest.keys()].map((app) => [app, called(app)])) }
+  return { uses, attend, attest, called, names: () => new Map([...latest.keys()].map((app) => [app, called(app)])) }
 }
 
 // Spans by app; what several computers had in front at once counts once.
@@ -148,50 +150,33 @@ export async function readRange(from: string, to: string, signal?: AbortSignal, 
   const index = new Map(dates.map((d, i) => [d, i]))
   const dayAt = (ms: number): Day | undefined => days[index.get(dayOf(ms)) ?? -1]
 
-  const { uses, take: use, called, names } = collect(known)
+  const { uses, attend, attest, called, names } = collect(known)
   const sleeps: Night[] = []
-  const rooms: Span[] = []
-  const [visits, met] = [[] as EventLine[], [] as EventLine[]]
-  const take = (l: EventLine) => {
-    if (l.kind === "room") return void visits.push(l)
-    if (l.kind === "player") return void met.push(l)
-    if (l.kind === "presence" || l.kind === "attention") return use(l)
-    if (l.kind === "sleep") return void sleeps.push(nightOf(l))
-    if (l.kind === "visit") {
-      const { url, browser } = l.data ?? {}
-      const [host, sites] = [url && hostOf(url), dayAt(Date.parse(l.at))?.sites]
-      if (!host || !browser || !sites) return
-      if (!sites.has(browser)) sites.set(browser, new Map())
-      return add(sites.get(browser)!, host, 1)
-    }
-    const record = recordOf(l)
-    if (record) dayAt(record.at)?.records.push(record)
+  const { take, records } = gather()
+  const visit = (l: EventLine<Visit>) => {
+    const { url, browser } = l.data ?? {}
+    const [host, sites] = [url && hostOf(url), dayAt(Date.parse(l.at))?.sites]
+    if (!host || !browser || !sites) return
+    if (!sites.has(browser)) sites.set(browser, new Map())
+    add(sites.get(browser)!, host, 1)
   }
   const [said] = await Promise.all([
     readSaid(from, to, signal),
     // Apart, so that no single answer grows past what a string can hold.
-    each(eventsUrl(from, to, ["presence"]), take, signal),
-    each(eventsUrl(from, to, ["attention"]), take, signal),
-    each(eventsUrl(from, to, ["visit"]), take, signal),
+    each(eventsUrl(from, to, ["presence"]), attest, signal),
+    each(eventsUrl(from, to, ["attention"]), attend, signal),
+    each(eventsUrl(from, to, ["visit"]), visit, signal),
     // The first night began the day before, and the last may go on into the day after, which it then belongs to.
-    each(eventsUrl(addDays(from, -1), addDays(to, 1), ["sleep"]), take, signal),
-    each(eventsUrl(from, to, recordKinds), take, signal),
+    each<Sleep>(eventsUrl(addDays(from, -1), addDays(to, 1), ["sleep"]), (l) => sleeps.push(nightOf(l)), signal),
+    // A day later as well, for what began on the last one and was still going on at six.
+    each(eventsUrl(from, addDays(to, 1), asked.kinds, asked.sources), take, signal),
   ])
-  for (const r of said) dayAt(r.at)?.records.push(r)
-  for (const l of visits) {
-    const [from, to] = [Date.parse(l.at), Date.parse(l.end ?? l.at)]
-    rooms.push([from, to])
-    // One that goes on past six is in both days, each with its part and who was there then.
-    for (const d of days) {
-      const [a, b] = [Math.max(from, d.start), Math.min(to, d.end)]
-      if (a >= b && dayAt(from) !== d) continue
-      const there = met.filter((p) => p.device === l.device && p.data?.instance === l.data?.instance && Date.parse(p.at) < b && Date.parse(p.end ?? p.at) > a)
-      const guests = there.map((p) => ({ name: p.data?.player_name ?? "", a: Date.parse(p.at), b: Date.parse(p.end ?? p.at) })).filter((g) => g.name)
-      // How many there were is told of the whole visit only.
-      const data = a > from || b < to ? { ...l.data, players: undefined } : l.data
-      d.records.push(recordOf({ ...l, data, at: new Date(a).toISOString(), end: new Date(b).toISOString(), guests })!)
-    }
+  const all = [...said, ...records()]
+  for (const r of all) for (const d of r.end === undefined ? [dayAt(r.at)] : days) {
+    const own = d && within(r, d.start, d.end)
+    if (own) d.records.push(own)
   }
+  const rooms = all.flatMap((r): Span[] => (r.key === vrchat.key ? [[r.at, r.end!]] : []))
 
   // Cuts [a, b) at the bins.
   const cut = (a: number, b: number, put: (day: Day, bin: number, ms: number, from: number) => void) => {
@@ -206,15 +191,15 @@ export async function readRange(from: string, to: string, signal?: AbortSignal, 
       }
     }
   }
-  const all = [...uses.values()]
+  const computers = [...uses.values()]
   const busy = new Map(days.map((d) => [d, new Float64Array(bins)]))
   const unsure = new Map(days.map((d) => [d, new Float64Array(bins)]))
   const ahead = new Map(days.map((d) => [d, Array<Map<string, number> | undefined>(bins).fill(undefined)])) // apps in front meanwhile
-  for (const [a, b] of union(all.flatMap((u) => u.active))) cut(a, b, (d, i, ms) => (busy.get(d)![i] += ms))
+  for (const [a, b] of union(computers.flatMap((u) => u.active))) cut(a, b, (d, i, ms) => (busy.get(d)![i] += ms))
   // Time another computer observed is not an estimate.
-  const observed = union(all.flatMap((u) => without(union([...u.active]), union([...u.estimated]))))
-  for (const [a, b] of without(union(all.flatMap((u) => u.estimated)), observed)) cut(a, b, (d, _, ms) => (d.estimatedMs += ms))
-  for (const [a, b] of union(all.flatMap((u) => u.unknown))) cut(a, b, (d, i, ms) => (unsure.get(d)![i] += ms))
+  const observed = union(computers.flatMap((u) => without(union([...u.active]), union([...u.estimated]))))
+  for (const [a, b] of without(union(computers.flatMap((u) => u.estimated)), observed)) cut(a, b, (d, _, ms) => (d.estimatedMs += ms))
+  for (const [a, b] of union(computers.flatMap((u) => u.unknown))) cut(a, b, (d, i, ms) => (unsure.get(d)![i] += ms))
   // Away from an app for less than five minutes is still the same use of it.
   let stay: { app: string; at: number; end: number; ms: number } | undefined
   const keep = () => { const longest = stay && dayAt(stay.at)?.longest; if (longest && stay!.ms > (longest.get(stay!.app)?.ms ?? 0)) longest.set(stay!.app, stay!) }
@@ -227,7 +212,7 @@ export async function readRange(from: string, to: string, signal?: AbortSignal, 
   }
   keep()
   // Per computer, to tell when two were in use at once. A window that shows another computer is that one's work.
-  const apart = all.map((u) => {
+  const apart = computers.map((u) => {
     const seen = new Map<Day, (Front[] | undefined)[]>()
     both(u.fronts.filter((f) => !f.remote), u.active, (f, a, b) => cut(a, b, (d, i, ms, from) => {
       const list = seen.get(d) ?? Array<Front[] | undefined>(bins).fill(undefined)
@@ -237,7 +222,7 @@ export async function readRange(from: string, to: string, signal?: AbortSignal, 
     return seen
   })
   const vague = byApp(called)
-  for (const u of all) both(u.fronts, u.unknown, vague.put)
+  for (const u of computers) both(u.fronts, u.unknown, vague.put)
   for (const { app, a, b } of vague.spans()) cut(a, b, (d, i, ms) => {
     add(ahead.get(d)![i] ??= new Map(), app, ms)
     add(d.unsureApps, app, ms)
@@ -261,7 +246,7 @@ export async function readRange(from: string, to: string, signal?: AbortSignal, 
       day.fronts[i] = used[0]?.[0]
       day.seconds[i] = meanwhile(apart.flatMap((seen) => { const list = seen.get(day)?.[i]; return list ? [list] : [] }), day.fronts[i], size * 0.2)
       day.states.push(share < 0.5 && during(beds, at) ? "sleep"
-        : during(worlds, at) && (share < 0.5 || used.some(([app]) => vrchat.test(app))) ? "vr"
+        : during(worlds, at) && (share < 0.5 || used.some(([app]) => vrchat.app!.name.test(app))) ? "vr"
         : share > 0.6 ? "desk" : share > 0 ? "some" : maybe[i] > 0 ? "unsure" : "")
     }
     day.asleepMs = day.nights.reduce((n, night) => n + asleep(night), 0)

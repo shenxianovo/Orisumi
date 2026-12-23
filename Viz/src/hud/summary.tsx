@@ -2,7 +2,8 @@
 import type { ReactNode } from "react"
 import { atBin, duration, hours, thisDay, weekdayName } from "../data"
 import { add, typical, type App, type Day } from "../range"
-import { isProject, things, timed } from "../records"
+import { timed, trackOf, tracks } from "../tracks"
+import { isProject } from "../tracks/projects"
 import { before, isBlank, type Detail } from "../world/model"
 import { day as tone, dotted, you, type Colors } from "../world/paint"
 import { IconButton } from "./icons"
@@ -126,18 +127,18 @@ export function Apps({ apps, days, colors, most = 8, chosen, site, onChoose, onS
 }
 
 // What the person said in each project, and below it what else they did.
-export function Doings({ days, chosen, onChoose }: { days: Day[]; chosen?: string; onChoose: (key: string | undefined) => void }) {
+export function Doings({ days, chosen, onChoose }: { days: Day[]; chosen?: string; onChoose: (key: string | undefined, name: string) => void }) {
   const all = Map.groupBy(days.flatMap((d) => d.records.filter(timed)), (r) => r.key)
   const projects = [...all].filter(([key]) => isProject(key)).sort((a, b) => b[1].length - a[1].length).slice(0, 6)
-  const others = [...all].filter(([key]) => !isProject(key)).sort(([a], [b]) => Object.keys(things).indexOf(a) - Object.keys(things).indexOf(b))
+  const others = [...all].filter(([key]) => !isProject(key)).sort(([a], [b]) => tracks.indexOf(trackOf(a)) - tracks.indexOf(trackOf(b)))
   return [projects, others].map((group, i) => group.length > 0 && (
     <ul key={i} className={list}>
       {group.map(([key, records]) => (
         <li key={key}>
-          <button type="button" aria-pressed={chosen === key} onClick={() => onChoose(chosen === key ? undefined : key)} className={`mark -mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 px-1.5 py-0.5 text-left ${chosen && chosen !== key ? "opacity-45" : ""}`}>
+          <button type="button" aria-pressed={chosen === key} onClick={() => onChoose(chosen === key ? undefined : key, records[0].label)} className={`mark -mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 px-1.5 py-0.5 text-left ${chosen && chosen !== key ? "opacity-45" : ""}`}>
             <i className="size-2.5 shrink-0" style={{ background: you }} />
             <span className="min-w-0 grow truncate">{records[0].label}</span>
-            <span className="shrink-0"><span className="wide text-[15px]">{records.length.toLocaleString("en")}</span><span className="ml-1 text-[11px] text-muted">{isProject(key) ? "句" : "条"}</span></span>
+            <span className="shrink-0"><span className="wide text-[15px]">{records.length.toLocaleString("en")}</span><span className="ml-1 text-[11px] text-muted">{trackOf(key).unit}</span></span>
           </button>
         </li>
       ))}

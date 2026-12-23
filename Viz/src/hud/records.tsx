@@ -2,7 +2,8 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { clock, monthDay, weekdayName } from "../data"
 import type { Day } from "../range"
-import type { Rec } from "../records"
+import { trackOf } from "../tracks"
+import type { Rec } from "../tracks/track"
 import { Reply } from "./talk"
 
 const page = 200
@@ -36,6 +37,7 @@ export function Records({ rows, query = "", named, dated, chosen, after = 0, onC
   const come = (i: number, more: string) => (fresh.current ? reveal(i + after + 1, more) : { className: more })
   const line = ({ day, record: r }: Row, i: number) => {
     const prior = shown[i - 1]
+    const { More } = trackOf(r.key)
     const same = !!r.talk && prior?.day === day && prior.record.talk === r.talk && prior.record.note === r.note
     return (
       <Fragment key={i}>
@@ -48,8 +50,9 @@ export function Records({ rows, query = "", named, dated, chosen, after = 0, onC
           <span className={`wrap-anywhere ${i === at ? "whitespace-pre-line" : "line-clamp-2"}`}><Marked text={i === at ? r.text : around(r.text, query)} query={query} /></span>
         </span>
       </button>
-      {i === at && (r.url || r.talk && onTalk) && (
+      {i === at && (More || r.url || r.talk && onTalk) && (
         <div className="mb-2 pr-1 pl-[4.05rem]">
+          {More && <More record={r} />}
           {r.url && <a href={r.url} target="_blank" rel="noreferrer" className="mark -ml-1.5 block w-fit px-1.5 py-1 text-xs underline underline-offset-2">打开</a>}
           {r.talk && onTalk && <Reply record={r} onTalk={onTalk} />}
         </div>

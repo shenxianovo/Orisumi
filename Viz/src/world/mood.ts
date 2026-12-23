@@ -13,7 +13,6 @@ const light: (Key & { at: number })[] = [
 ]
 const dark: Key = { sun: "#f1eff6", power: 1.55, turn: -40, lift: 44, sky: "#8f8c9c", fill: 0.13, room: 0.1, back: "#050305" }
 
-export const isNight = (hour: number) => hour < 6 || hour >= 18
 type Mood = { sun: Color; power: number; turn: number; lift: number; sky: Color; fill: number; room: number; back: Color }
 
 const mix = (a: Mood, b: Mood, t: number): Mood => {
