@@ -3,6 +3,8 @@
 #:property PublishAot=false
 
 using System.Security.Claims;
+using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Orisumi.Viz;
@@ -24,6 +26,15 @@ Check(Queries.Lifetime(["events", "--to=2026-12-23T00:00:00Z"], now).TotalMinute
 Check(Queries.Lifetime(["events", "--to=2026-12-21T00:00:00Z"], now).TotalMinutes == 10, "historical data");
 
 var request = new DefaultHttpContext().Request;
+Check(Assets.HasHash("/assets/App-DcAIio-m.js") && Assets.HasHash("/assets/world-C9sIbd-I.glb")
+    && Assets.HasHash("/assets/archivo-latin-wdth-normal-DY7AcnAa.woff2"), "Vite hashed files");
+Check(!Assets.HasHash("/index.html") && !Assets.HasHash("/assets/App.js")
+    && !Assets.HasHash("/api/data-12345678.js"), "no immutable cache outside hashed assets");
+request.Headers.AcceptEncoding = "gzip, br;q=0";
+Check(!Assets.AcceptsBrotli(request), "explicitly disabled Brotli");
+request.Headers.AcceptEncoding = "gzip, BR";
+Check(Assets.AcceptsBrotli(request), "Brotli with other accepted encodings");
+request.Headers.Clear();
 request.Method = "GET";
 Check(site.SameOrigin(request), "same-origin GET without Origin");
 request.Headers["Sec-Fetch-Site"] = "same-site";
@@ -44,7 +55,38 @@ Reject("events", "?store=other");
 Reject("show", "?ref=%40file");
 Reject("raw/rows", "?table=agent.event&table=other.event");
 Reject("raw/rows", "?table=--help");
-Console.WriteLine("PASS: Viz organizations, origins and read-only CLI options");
+
+// A CLI pipe may split a multibyte name, or deliver the end of one row and several more at once.
+var events = """
+    {"kind":"attention","at":"a","end":"b","device":"one","summary":"x","data":{"app":"浏览器","app_id":"id","remote":{"device":"two"},"title":"title","tab":{"url":"url"}}}
+    {"kind":"presence","at":"a","end":"b","device":"one","data":{"state":"active","estimated":true}}
+    {"kind":"mouse_press","at":"c","source":"macos","device":"one","data":{"button":0,"x":null,"y":72,"held_ms":310}}
+    {"kind":"key_press","at":"d","source":"windows","device":"two","data":{"code":3,"scan_code":7,"is_extended":1}}
+    {"kind":"tool","at":"e","source":"codex","data":{"session":"s","parameters":"unused"}}
+    {"kind":"visit","at":"f","data":{"url":"https://example.test","browser":"edge","title":"x"}}
+    """;
+using var output = new MemoryStream();
+var input = Encoding.UTF8.GetBytes(events);
+using (var timeline = new Timeline(output))
+{
+    var split = Array.IndexOf(input, (byte)0xe6) + 1;
+    timeline.Append(input.AsMemory(0, split));
+    timeline.Append(input.AsMemory(split));
+    timeline.Finish();
+}
+var rows = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+    .Select(line => JsonElement.Parse(line)).ToArray();
+var window = rows[0].GetProperty("data");
+Check(rows.Length == 6 && window.GetProperty("app").GetString() == "浏览器" &&
+    window.GetProperty("remote").GetProperty("device").GetString() == "two" &&
+    !window.TryGetProperty("title", out _) && !window.TryGetProperty("tab", out _), "window projection");
+Check(rows[1].GetProperty("data").GetProperty("estimated").GetBoolean(), "keep presence");
+Check(rows[2].GetProperty("data").GetProperty("held_ms").GetInt32() == 310 &&
+    rows[3].GetProperty("data").GetProperty("is_extended").GetInt32() == 1, "control room inputs");
+Check(rows[4].GetProperty("source").GetString() == "codex" &&
+    rows[4].GetProperty("data").GetProperty("session").GetString() == "s" &&
+    rows[5].GetProperty("data").GetProperty("browser").GetString() == "edge", "projects and visits");
+Console.WriteLine("PASS: Viz organizations, origins, read-only CLI options, assets and timeline");
 
 static ClaimsPrincipal User(string owner, string sub = "user") =>
     new(new ClaimsIdentity([new Claim("owner", owner), new Claim("sub", sub)], "test"));

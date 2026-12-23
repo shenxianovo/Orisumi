@@ -1,9 +1,9 @@
 // Matches, put together from what the client wrote down in the course of each.
-import { clock, duration } from "../data"
+import { duration } from "../data"
 import { track, words, type EventLine, type Rec } from "./track"
 
 type Line = EventLine<{ match_id?: string | null; round?: number; map?: string | null; mode?: string | null; agent?: string | null; result?: "win" | "loss" | "draw" | null }>
-type Match = { result?: string; rounds: { n: number; end: number }[] } // counted from one
+export type Match = { result?: string; rounds: { n: number; end: number }[] } // counted from one
 
 // The names of the Chinese client. The log has those the maps, modes and agents were made under.
 const names = (text: string) => new Map(text.trim().split(/\s+/).map((p) => p.split(":") as [string, string]))
@@ -40,21 +40,5 @@ export const valorant = track<Match>({
   reads: { valorant: ["game_entered", "map_loaded", "agent", "round_ended", "match_ended", "game_left"] },
   records: (lines: Line[]) => [...Map.groupBy(lines.filter((l) => l.data?.match_id), (l) => l.data!.match_id!)].flatMap(([id, list]) => matchOf(id, list)),
   tally: (records) => words(...Object.entries(results).map(([key, name]) => { const n = records.filter((r) => r.more!.result === key).length; return n > 0 && `${n} ${name}` })),
-  More: Rounds,
   app: { name: /^valorant$/i, says: (r, ms) => { const round = r.more!.rounds.find((c) => c.end > ms); return words(r.text, round && `第 ${round.n} 回合`) } },
 })
-
-// How long each round took.
-function Rounds({ record: { at, more } }: { record: Rec<Match> }) {
-  const list = more!.rounds.map(({ n, end }, i) => ({ n, end, ms: end - (more!.rounds[i - 1]?.end ?? at) }))
-  if (!list.length) return null
-  const most = Math.max(...list.map((r) => r.ms))
-  return (
-    <div className="mt-1.5">
-      <ul className="flex h-12 items-end gap-px border-b border-ink">
-        {list.map(({ n, end, ms }) => <li key={n} title={`第 ${n} 回合　${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}　${clock(end)} 结束`} className="grow bg-ink hover:bg-you" style={{ height: `${(ms / most) * 100}%` }} />)}
-      </ul>
-      <p className="flex justify-between text-[11px] leading-5 text-muted"><span>{list[0].n}</span><span>{list.at(-1)!.n} 回合</span></p>
-    </div>
-  )
-}

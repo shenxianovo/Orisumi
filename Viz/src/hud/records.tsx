@@ -2,7 +2,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { clock, monthDay, weekdayName } from "../data"
 import type { Day } from "../range"
-import { trackOf } from "../tracks"
+import { moreOf } from "../tracks/more"
 import type { Rec } from "../tracks/track"
 import { Reply } from "./talk"
 
@@ -37,7 +37,7 @@ export function Records({ rows, query = "", named, dated, chosen, after = 0, onC
   const come = (i: number, more: string) => (fresh.current ? reveal(i + after + 1, more) : { className: more })
   const line = ({ day, record: r }: Row, i: number) => {
     const prior = shown[i - 1]
-    const { More } = trackOf(r.key)
+    const More = moreOf(r.key)
     const same = !!r.talk && prior?.day === day && prior.record.talk === r.talk && prior.record.note === r.note
     return (
       <Fragment key={i}>

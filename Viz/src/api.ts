@@ -14,11 +14,21 @@ const exact = (_: string, value: unknown, context?: { source?: string }) =>
 
 export const lines = <T>(text: string) => text.split("\n").filter(Boolean).map((l) => JSON.parse(l, exact) as T)
 
-// Hands over JSON Lines as they arrive: a year of them is over 300 MB, so the caller keeps only what it needs.
-export async function each<T>(url: string, take: (line: T) => void, signal?: AbortSignal) {
-  const res = await fetch(url, { signal })
+export type EventStream = NonNullable<Response["body"]>
+
+export async function eventStream(url: string, signal?: AbortSignal, view?: "timeline"): Promise<EventStream> {
+  const res = await fetch(url, { signal, headers: view && { "X-Orisumi-View": view } })
   if (!res.ok) throw new Error((await res.json()).error)
-  const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
+  return res.body!
+}
+
+export async function each<T>(url: string, take: (line: T) => void, signal?: AbortSignal, view?: "timeline") {
+  return consume(await eventStream(url, signal, view), take)
+}
+
+// Hand over JSON Lines as they arrive so a whole month never has to fit in one string.
+export async function consume<T>(body: EventStream, take: (line: T) => void) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader()
   let rest = ""
   for (;;) {
     const { done, value } = await reader.read()

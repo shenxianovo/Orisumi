@@ -1,6 +1,6 @@
 // A range of days out of `orisumi events` and `said`: for each day what state its five-minute bins were in, which app
-// was in front, and the records. Presence and attention are summed while they stream in, not kept.
-import { each, lines, read, zone } from "./api"
+// was in front, and the records. Only a single day keeps the windows for playback.
+import { consume, each, lines, read, zone, type EventStream } from "./api"
 import { addDays, appName, dateRange, dayOf, hostOf, startOfDay } from "./data"
 import { asked, gather, within } from "./tracks"
 import type { Visit } from "./tracks/browser"
@@ -35,7 +35,7 @@ export type Day = {
   asleepMs: number
 }
 
-type Range = { days: Day[]; names: Map<string, string> }
+export type Range = { days: Day[]; names: Map<string, string> }
 
 const span = (from: string, to: string) =>
   ({ from: new Date(startOfDay(from)).toISOString(), to: new Date(startOfDay(addDays(to, 1))).toISOString(), "time-zone": zone })
@@ -73,22 +73,17 @@ type Front = { a: number; b: number; app: string; remote?: string }
 type Use = { active: Span[]; estimated: Span[]; unknown: Span[]; fronts: Front[] }
 
 // Which app was in front of a computer, and whether anyone was at it.
-export type Attention = EventLine<{ app?: string | null; app_id?: string | null; title?: string | null; remote?: { device: string } }>
-export type Presence = EventLine<{ state?: string; estimated?: boolean }>
+type Attention = EventLine<{ app?: string | null; app_id?: string | null; title?: string | null; remote?: { device: string } }> & { kind: "attention" }
+type Presence = EventLine<{ state?: string; estimated?: boolean }> & { kind: "presence" }
+type VisitLine = EventLine<Visit> & { kind: "visit" }
 export const appKey = (l: Attention) => (l.data?.app_id ?? l.data?.app ?? "").toLowerCase()
 
 // Presence and attention of every device. An app is known by its ID here: its name follows the version and the system
 // language ("msedge", then "Microsoft Edge"). `called` gives the latest name, in one spelling for all apps of that name.
 // A single day takes the names of the range around it, or it would call and color an app differently.
-function collect(known?: Map<string, string>) {
+function collect() {
   const uses = new Map<string, Use>()
   const latest = new Map<string, string>()
-  const spelling = new Map<string, string>()
-  const called = (app: string) => {
-    const name = known?.get(app) ?? latest.get(app) ?? app
-    if (!spelling.has(name.toLowerCase())) spelling.set(name.toLowerCase(), name)
-    return spelling.get(name.toLowerCase())!
-  }
   const at = (l: EventLine): [Use, Span] => {
     let use = uses.get(l.device)
     if (!use) uses.set(l.device, (use = { active: [], estimated: [], unknown: [], fronts: [] }))
@@ -107,7 +102,7 @@ function collect(known?: Map<string, string>) {
       if (l.data.estimated) use.estimated.push([a, b])
     } else if (l.data?.state === "unknown") use.unknown.push([a, b])
   }
-  return { uses, attend, attest, called, names: () => new Map([...latest.keys()].map((app) => [app, called(app)])) }
+  return { uses, attend, attest, latest }
 }
 
 // Spans by app; what several computers had in front at once counts once.
@@ -133,45 +128,80 @@ function inUse(uses: Map<string, Use>, called: (app: string) => string) {
   return spans()
 }
 
-// `known` holds the names that apps go by in the days around.
-export async function readRange(from: string, to: string, signal?: AbortSignal, known?: Map<string, string>): Promise<Range> {
+// Today's windows and presence also drive the control room. Never retain a month's individual windows.
+export type Activity = { attention: Attention[]; presence: Presence[] }
+export async function readActivity(date: string, signal?: AbortSignal, visit?: (line: VisitLine) => void): Promise<Activity> {
+  const activity: Activity = { attention: [], presence: [] }
+  const kinds = visit ? ["attention", "presence", "visit"] : ["attention", "presence"]
+  await each<Attention | Presence | VisitLine>(eventsUrl(date, date, kinds), (l) => {
+    if (l.kind === "attention") activity.attention.push(l)
+    else if (l.kind === "presence") activity.presence.push(l)
+    else visit?.(l)
+  }, signal)
+  return activity
+}
+
+export async function readPeriod(from: string, to: string, signal?: AbortSignal, stream?: Promise<EventStream>) {
+  const now = Date.now()
+  const { uses, attend, attest, latest } = collect()
+  const sites = new Map<string, Day["sites"]>()
+  const sleeps: Night[] = []
+  const { take, records } = gather()
+  const visit = (l: VisitLine) => {
+    const { url, browser } = l.data ?? {}
+    const host = url && hostOf(url)
+    if (!host || !browser) return
+    const date = dayOf(Date.parse(l.at))
+    if (!sites.has(date)) sites.set(date, new Map())
+    const day = sites.get(date)!
+    if (!day.has(browser)) day.set(browser, new Map())
+    add(day.get(browser)!, host, 1)
+  }
+  const windows = async () => {
+    if (!stream) return readActivity(from, signal, visit)
+    await consume<Attention | Presence>(await stream, (l) => {
+      if (l.kind === "attention") attend(l)
+      else attest(l)
+    })
+  }
+  const [said, activity] = await Promise.all([
+    readSaid(from, to, signal),
+    windows(),
+    !stream ? undefined : each(eventsUrl(from, to, ["visit"]), visit, signal, "timeline"),
+    // The first night began the day before, and the last may go on into the day after, which it then belongs to.
+    each<Sleep>(eventsUrl(addDays(from, -1), addDays(to, 1), ["sleep"]), (l) => sleeps.push(nightOf(l)), signal),
+    // A day later as well, for what began on the last one and was still going on at six.
+    each(eventsUrl(from, addDays(to, 1), asked.kinds, asked.sources), take, signal),
+  ])
+  activity?.presence.forEach(attest)
+  activity?.attention.forEach(attend)
+  return { from, to, now, uses, latest, sites, sleeps, all: [...said, ...records()], activity }
+}
+
+// A later spelling may combine two apps. Recompute the bins from their spans without reading the day again.
+export function rangeOf(input: Awaited<ReturnType<typeof readPeriod>>, known?: Map<string, string>): Range {
+  const { from, to, now, uses, latest, sites, sleeps, all } = input
+  const spelling = new Map<string, string>()
+  const called = (app: string) => {
+    const name = known?.get(app) ?? latest.get(app) ?? app
+    if (!spelling.has(name.toLowerCase())) spelling.set(name.toLowerCase(), name)
+    return spelling.get(name.toLowerCase())!
+  }
   const dates = dateRange(from, to)
   const starts = [...dates, addDays(to, 1)].map(startOfDay)
-  const now = Date.now()
   const days: Day[] = dates.map((date, i) => {
     const [start, end] = [starts[i], starts[i + 1]]
     const finished = now >= end
     return {
       date, start, end, finished, last: Math.max(0, Math.min(bins, Math.ceil(((now - start) / (end - start)) * bins))),
       states: [], active: Array(bins).fill(false), used: Array(bins).fill(undefined), fronts: Array(bins).fill(undefined), seconds: Array(bins).fill(undefined), share: Array(bins).fill(0), activeMs: 0, estimatedMs: 0,
-      apps: new Map(), unsureApps: new Map(), sites: new Map(), records: [], longest: new Map(), nights: [], asleepMs: 0,
+      apps: new Map(), unsureApps: new Map(), sites: sites.get(date) ?? new Map(), records: [], longest: new Map(), nights: [], asleepMs: 0,
     }
   })
   const index = new Map(dates.map((d, i) => [d, i]))
   const dayAt = (ms: number): Day | undefined => days[index.get(dayOf(ms)) ?? -1]
 
-  const { uses, attend, attest, called, names } = collect(known)
-  const sleeps: Night[] = []
-  const { take, records } = gather()
-  const visit = (l: EventLine<Visit>) => {
-    const { url, browser } = l.data ?? {}
-    const [host, sites] = [url && hostOf(url), dayAt(Date.parse(l.at))?.sites]
-    if (!host || !browser || !sites) return
-    if (!sites.has(browser)) sites.set(browser, new Map())
-    add(sites.get(browser)!, host, 1)
-  }
-  const [said] = await Promise.all([
-    readSaid(from, to, signal),
-    // Apart, so that no single answer grows past what a string can hold.
-    each(eventsUrl(from, to, ["presence"]), attest, signal),
-    each(eventsUrl(from, to, ["attention"]), attend, signal),
-    each(eventsUrl(from, to, ["visit"]), visit, signal),
-    // The first night began the day before, and the last may go on into the day after, which it then belongs to.
-    each<Sleep>(eventsUrl(addDays(from, -1), addDays(to, 1), ["sleep"]), (l) => sleeps.push(nightOf(l)), signal),
-    // A day later as well, for what began on the last one and was still going on at six.
-    each(eventsUrl(from, addDays(to, 1), asked.kinds, asked.sources), take, signal),
-  ])
-  const all = [...said, ...records()]
+
   for (const r of all) for (const d of r.end === undefined ? [dayAt(r.at)] : days) {
     const own = d && within(r, d.start, d.end)
     if (own) d.records.push(own)
@@ -253,7 +283,7 @@ export async function readRange(from: string, to: string, signal?: AbortSignal, 
     day.records.sort((a, b) => a.at - b.at)
   }
 
-  return { days, names: names() }
+  return { days, names: new Map([...latest.keys()].map((app) => [app, called(app)])) }
 }
 
 export type App = { name: string; ms: number; sure: boolean }

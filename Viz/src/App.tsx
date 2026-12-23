@@ -2,7 +2,7 @@
 import { Link, useNavigate, useSearch } from "@tanstack/react-router"
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react"
 import { addDays, dayOf, monthDay, thisDay } from "./data"
-import { turn, useDays, useDetail, useInventory, useVisits, useYear } from "./days"
+import { turn, useDays, useInventory, useVisits, useYear } from "./days"
 import { Callout } from "./hud/callout"
 import { useFrame, useWorld } from "./hud/frame"
 import { IconButton } from "./hud/icons"
@@ -30,9 +30,7 @@ export function App() {
   const { canvas, world, error } = useWorld()
 
   const { devices, first } = useInventory()
-  const { days, apps, colors, names, recent, read, updated, loading, error: failed } = useDays(date)
-  const day = days.find((d) => d.date === date)
-  const detail = useDetail(view === "day" ? day : undefined, names, updated)
+  const { days, day, detail, apps, colors, names, recent, read, loading, error: failed } = useDays(date, view === "day")
   const year = useYear(date.slice(0, 4), view === "year" && read, days, names)
   const scope = useMemo(() => (view === "year" ? year.days.flatMap((d) => d.day ?? []) : days), [view, year.days, days])
 

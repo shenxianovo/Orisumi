@@ -66,7 +66,8 @@ internal sealed class Queries(CancellationToken stopping)
                 return Results.Json(new { version = System.Text.Encoding.UTF8.GetString(version.AsSpan()).Trim(), viz = Version, store = (string?)null });
             }
             var args = Arguments(name, request.Query);
-            var bytes = await Read(args).WaitAsync(request.HttpContext.RequestAborted);
+            var timeline = name == "events" && request.Headers["X-Orisumi-View"] == "timeline";
+            var bytes = await Read(args, timeline).WaitAsync(request.HttpContext.RequestAborted);
             var type = name == "overview" && !request.Query.ContainsKey("from") ? "application/json" : "application/x-ndjson";
             return Results.Bytes(bytes.AsMemory(), type + "; charset=utf-8");
         }
@@ -83,9 +84,9 @@ internal sealed class Queries(CancellationToken stopping)
         return DateTimeOffset.TryParse(to?[5..], out var end) && end < now ? TimeSpan.FromMinutes(10) : TimeSpan.FromMinutes(1);
     }
 
-    private Task<ArraySegment<byte>> Read(string[] args)
+    private Task<ArraySegment<byte>> Read(string[] args, bool timeline = false)
     {
-        var key = string.Join('\0', args);
+        var key = (timeline ? "timeline\0" : "") + string.Join('\0', args);
         lock (running)
         {
             if (cache.TryGetValue<ArraySegment<byte>>(key, out var bytes)) return Task.FromResult(bytes);
@@ -101,7 +102,7 @@ internal sealed class Queries(CancellationToken stopping)
                     try
                     {
                         if (entry.generation != Volatile.Read(ref generation)) throw new OperationCanceledException();
-                        output = await Run(args);
+                        output = await Run(args, timeline);
                     }
                     finally { workers.Release(); }
                     lock (running)
@@ -119,7 +120,7 @@ internal sealed class Queries(CancellationToken stopping)
         }
     }
 
-    private async Task<ArraySegment<byte>> Run(string[] args)
+    private async Task<ArraySegment<byte>> Run(string[] args, bool timeline)
     {
         var info = new ProcessStartInfo(cli) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var arg in args) info.ArgumentList.Add(arg);
@@ -131,18 +132,24 @@ internal sealed class Queries(CancellationToken stopping)
         {
             var stderr = process.StandardError.ReadToEndAsync(token);
             using var bytes = new MemoryStream();
+            using var projection = timeline ? new Timeline(bytes) : null;
             var buffer = new byte[65536];
+            long received = 0;
             while (await process.StandardOutput.BaseStream.ReadAsync(buffer, token) is var count && count > 0)
             {
-                if (bytes.Length + count > 512 * 1024 * 1024)
+                received += count;
+                if (received > 512 * 1024 * 1024)
                     throw new InvalidDataException("结果超过 512 MiB，请缩短查询范围。");
-                bytes.Write(buffer, 0, count);
+                if (projection == null) bytes.Write(buffer, 0, count);
+                else projection.Append(buffer.AsMemory(0, count));
             }
             await process.WaitForExitAsync(token);
             var message = await stderr;
             if (process.ExitCode != 0) throw new InvalidDataException(message.Trim());
+            projection?.Finish();
             return new ArraySegment<byte>(bytes.GetBuffer(), 0, checked((int)bytes.Length));
         }
+        catch (JsonException error) { throw new InvalidDataException("无法读取时间线事件。", error); }
         finally
         {
             if (!process.HasExited) process.Kill(entireProcessTree: true);

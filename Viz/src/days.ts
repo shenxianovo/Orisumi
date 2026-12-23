@@ -1,17 +1,17 @@
 // What each view reads: today by itself, so that it is there first and stays fresh, the days around it, and a year by the month.
-import { keepPreviousData, queryOptions, useQueries, useQuery } from "@tanstack/react-query"
+import { keepPreviousData, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useMemo, useRef, useState } from "react"
-import { lines, read, zone } from "./api"
+import { eventStream, lines, read, zone } from "./api"
 import { addDays, dateRange, devicesOf, firstYear, hostOf, thisDay, type Inventory } from "./data"
-import { appsOf, eventsUrl, readRange, type Day } from "./range"
+import { appsOf, eventsUrl, rangeOf, readPeriod, type Day, type Range } from "./range"
 import { visitOf, type Visit } from "./tracks/browser"
 import type { EventLine } from "./tracks/track"
-import { isBlank, readDetail, type Detail } from "./world/model"
+import { detailOf, isBlank, readMeasures, type Detail } from "./world/model"
 import { givenPaints, keepPaints, paintsOf } from "./world/paint"
 
 const minute = 60_000
 
-// Two at a time: a year is twelve reads of six commands each.
+// At most two months at once, including those requested by the year view.
 let free = 2
 const line: (() => void)[] = []
 async function inTurn<T>(run: () => Promise<T>): Promise<T> {
@@ -20,9 +20,36 @@ async function inTurn<T>(run: () => Promise<T>): Promise<T> {
   try { return await run() } finally { const next = line.shift(); if (next) next(); else free++ }
 }
 
+async function readMonth(from: string, to: string, signal: AbortSignal, known?: Map<string, string>, started?: () => void) {
+  signal.throwIfAborted()
+  const worker = new Worker(new URL("./period.worker.ts", import.meta.url), { type: "module" })
+  const { promise, resolve, reject } = Promise.withResolvers<Range>()
+  const abort = () => reject(signal.reason)
+  signal.addEventListener("abort", abort)
+  try {
+    worker.onmessage = ({ data }) => {
+      if (data.started) started?.()
+      else if ("error" in data) reject(new Error(data.error))
+      else resolve(data.range)
+    }
+    worker.onerror = (event) => reject(new Error(event.message || "无法加载月份数据，请刷新页面重新登录。"))
+    worker.onmessageerror = () => reject(new Error("无法读取月份数据。"))
+    worker.postMessage({ from, to, known })
+    // Start the slowest query before the other reads fill the browser's connection pool.
+    eventStream(eventsUrl(from, to, ["attention", "presence"]), signal, "timeline")
+      .then((stream) => worker.postMessage(stream, [stream])).catch(reject)
+    return await promise
+  } finally {
+    signal.removeEventListener("abort", abort)
+    worker.terminate()
+  }
+}
+
 // Finished days change as well, when another computer or the band hands in late what it recorded.
-const past = (from: string, to: string, known?: Map<string, string>) => queryOptions({
-  queryKey: ["range", from, to, !!known], queryFn: ({ signal }) => inTurn(() => readRange(from, to, signal, known)), staleTime: 10 * minute, gcTime: 60 * minute,
+const past = (from: string, to: string, known?: Map<string, string>, started?: () => void) => queryOptions({
+  queryKey: ["range", from, to, !!known],
+  queryFn: ({ signal }) => inTurn(() => readMonth(from, to, signal, known, started)),
+  staleTime: 10 * minute, gcTime: 60 * minute,
 })
 
 function monthOf(date: string): [string, string] {
@@ -48,49 +75,89 @@ export function turn(date: string, by: 1 | -1): string | undefined {
   return isRecent(start) ? thisDay() : isRecent(end) ? addDays(recentFrom(), -1) : end
 }
 
+// A key belongs to the window open at the time. Poll both together, even after switching views.
+async function readToday(today: string, detail: boolean, signal: AbortSignal) {
+  const [measures, period] = await Promise.all([
+    detail ? readMeasures(today, true, signal).catch((error: Error) => error) : undefined,
+    readPeriod(today, today, signal),
+  ])
+  return { period, measures }
+}
+
 // The last thirty days, or the month that an earlier date belongs to.
-export function useDays(date: string) {
+export function useDays(date: string, daily: boolean) {
   const today = thisDay()
   const recent = isRecent(date)
   const [given] = useState(givenPaints)
-  const lately = useQuery({ ...past(recentFrom(), addDays(today, -1)), refetchInterval: 10 * minute, placeholderData: keepPreviousData })
+  // Until we have a palette, give the ranking requests first place in the queue. Don't wait for their results.
+  const [started, setStarted] = useState(!!given.size)
+  const lately = useQuery({ ...past(recentFrom(), addDays(today, -1), undefined, () => setStarted(true)), refetchInterval: 10 * minute, placeholderData: keepPreviousData })
+  const ready = started || !!lately.data || !!lately.error
   const known = lately.data?.names
-  const now = useQuery({
-    queryKey: ["range", today, today, !!known], queryFn: ({ signal }) => readRange(today, today, signal, known), refetchInterval: 2 * minute, staleTime: minute, placeholderData: keepPreviousData,
-  })
   const month = useQuery({ ...past(...monthOf(date), known), enabled: !recent && !!known })
+  const updated = (recent ? lately : month).dataUpdatedAt
+  const live = date === today
+  const withDetail = live && daily
+  const client = useQueryClient()
+  const current = useQuery({
+    queryKey: ["today", today, withDetail],
+    queryFn: async ({ signal }) => {
+      const result = await readToday(today, withDetail, signal)
+      // A fresh day already contains the summary. Reading it again would restart the move into the month.
+      if (withDetail && !signal.aborted) client.setQueryData(["today", today, false], { period: result.period })
+      return result
+    },
+    enabled: ready, refetchInterval: 2 * minute, staleTime: minute, placeholderData: keepPreviousData, structuralSharing: false,
+  })
+  const period = current.data?.period
+  const now = useMemo(() => period && rangeOf(period, known), [period, known])
   // Until the ranking of the thirty days is there, the paints of the last visit stand in.
   const paints = useMemo(() => {
-    if (!lately.data || !now.data) return given
-    const next = paintsOf(appsOf([...lately.data.days, ...now.data.days]), given)
+    if (!lately.data || !now) return given
+    const next = paintsOf(appsOf([...lately.data.days, ...now.days]), given)
     keepPaints(next)
     return next
-  }, [given, lately.data, now.data])
-  return useMemo(() => {
-    const parts = recent ? [lately.data, now.data] : [month.data]
+  }, [given, lately.data, now])
+  const range = useMemo(() => {
+    const parts = recent ? [lately.data, now] : [month.data]
     const days = parts.flatMap((p) => p?.days ?? [])
     const apps = appsOf(days)
     return {
       recent, apps, days,
       colors: recent ? paints : paintsOf(apps, paints),
-      names: new Map([...(lately.data?.names ?? []), ...(month.data?.names ?? []), ...(now.data?.names ?? [])]),
+      names: new Map([...(lately.data?.names ?? []), ...(month.data?.names ?? []), ...(now?.names ?? [])]),
       read: !!lately.data, // and with it what apps are called
-      updated: (date === today ? now : recent ? lately : month).dataUpdatedAt,
-      loading: recent ? !lately.data || !now.data : !month.data,
-      error: now.error ?? lately.error ?? month.error,
+      loading: recent ? !lately.data || !now : !month.data,
+      error: current.error ?? lately.error ?? month.error,
     }
-  }, [recent, date === today, lately.data, now.data, month.data, paints, now.dataUpdatedAt, lately.dataUpdatedAt, month.dataUpdatedAt, now.error, lately.error, month.error])
-}
-
-// Read again whenever the day itself has been. If that fails, what was read before still holds.
-export function useDetail(day: Day | undefined, names: Map<string, string>, updated: number) {
-  const last = useRef<Detail>(undefined)
-  const read = useQuery({
-    queryKey: ["detail", day?.date, updated, names.size], queryFn: ({ signal }) => readDetail(day!, names, signal), enabled: !!day?.last, staleTime: Infinity,
-    placeholderData: (before) => (before?.date === day?.date ? before : undefined),
+  }, [recent, lately.data, now, month.data, paints, current.error, lately.error, month.error])
+  const day = range.days.find((d) => d.date === date)
+  const history = useQuery({
+    queryKey: ["detail", date, updated], queryFn: ({ signal }) => readMeasures(date, false, signal),
+    enabled: daily && !live && !!day?.last, staleTime: Infinity, structuralSharing: false,
   })
-  if (read.data) last.current = read.data
-  return { ...read, data: last.current?.date === day?.date ? last.current : undefined }
+  const measures = live ? current.data?.measures : history.data
+  const windows = live ? period?.activity : history.data?.activity
+  // The current day changes every two minutes. Reuse historical detail if the names haven't changed.
+  const previous = useRef(range.names)
+  const names = useMemo(() => {
+    const before = previous.current
+    if (before.size !== range.names.size || ![...range.names].every(([id, name]) => before.get(id) === name))
+      previous.current = range.names
+    return previous.current
+  }, [range.names])
+  const last = useRef<Detail>(undefined)
+  const detail = useMemo(() => daily && day?.last && windows && measures && !(measures instanceof Error)
+    ? detailOf(day, names, measures, windows) : undefined, [daily, day, names, measures, windows])
+  if (detail) last.current = detail
+  return {
+    ...range, day,
+    detail: {
+      data: daily && last.current?.date === date ? last.current : undefined,
+      error: daily && (live ? measures instanceof Error && measures : history.error),
+      isFetching: daily && (live ? current.isFetching : history.isFetching),
+    },
+  }
 }
 
 // Every page of one site that a browser opened in these days. Counted with the days they are, but not kept there.
@@ -106,9 +173,15 @@ export function useVisits(days: Day[], browser: string | undefined, host: string
 // The latest month first, so that the land rises from the front while the rest is still being read.
 export function useYear(year: string, on: boolean, around: Day[], names: Map<string, string>) {
   const yesterday = addDays(thisDay(), -1)
+  const covered = new Set(around.map((day) => day.date))
   const months = Array.from({ length: 12 }, (_, i) => monthOf(`${year}-${String(12 - i).padStart(2, "0")}-01`)).filter(([from]) => from <= yesterday)
   const read = useQueries({
-    queries: months.map(([from, to]) => ({ ...past(from, to < yesterday ? to : yesterday, names), enabled: on })),
+    queries: months.flatMap(([from, to]) => {
+      const end = to < yesterday ? to : yesterday
+      // A complete month already wins over these same dates below.
+      return covered.has(from) && dateRange(from, end).every((day) => covered.has(day))
+        ? [] : [{ ...past(from, end, names), enabled: on }]
+    }),
     combine: (all) => ({ ranges: all.map((q) => q.data), error: all.find((q) => q.error)?.error ?? null }),
   })
   return useMemo(() => {

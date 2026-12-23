@@ -67,6 +67,18 @@ export class Stage {
     this.ends.shallow.renderToScreen = true
   }
 
+  // The first scene pass draws into the composer's buffer. Compile those variants before the opening move.
+  prepare() {
+    if (this.renderer.getContext().isContextLost()) return
+    const target = this.renderer.getRenderTarget()
+    try {
+      this.renderer.setRenderTarget(this.composer.inputBuffer)
+      return this.renderer.compileAsync(this.scene, this.rig.camera)
+    } finally {
+      this.renderer.setRenderTarget(target)
+    }
+  }
+
   resize(w: number, h: number, ratio: number) {
     this.size = { w, h }
     words.uSize.value.set(w, h)

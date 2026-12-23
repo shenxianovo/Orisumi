@@ -1,6 +1,5 @@
 // What a track is: one source of things a person did, from the lines it is read from to how they stand on the day.
 // Everything the page has to know about a source is in its own file here. The rest of the page asks its track.
-import type { ComponentType } from "react"
 
 // A line of `orisumi events`. What else `data` holds is up to its source and kind.
 export type EventLine<D = object> = {
@@ -55,7 +54,6 @@ export type Track<M = unknown> = {
   shape: Shape<M> // of one on its lane
   untimed?: boolean // only the day is known, so it has no lane
   tally?: (records: Rec<M>[]) => string // what stands beside their number
-  More?: ComponentType<{ record: Rec<M> }> // below the words of the one that is open
   // The app it goes on in, whose window does not say what.
   app?: { name: RegExp; says: (r: Rec<M>, ms: number) => string }
 }

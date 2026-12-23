@@ -69,6 +69,7 @@ const nameOf = (h: Hit) => `${h.kind} ${
 const same = (a: Hit | undefined, b: Hit | undefined) => (a && b ? nameOf(a) === nameOf(b) && ("bin" in a ? a.bin : 0) === ("bin" in b ? b.bin : 0) : a === b)
 
 export class World {
+  private disposed = false
   stage: Stage
   parts!: DayParts
   private gantry!: Gantry
@@ -150,12 +151,14 @@ export class World {
 
   async open() {
     const [models] = await Promise.all([loadModels(), ready()])
+    if (this.disposed) return
     this.parts = new DayParts(models, this.clocks.parts, (l) => this.labels.room(l))
     this.gantry = new Gantry(models)
     this.stacks.open(models)
     this.cabin.open(models)
     this.gantry.group.add(this.cabin.group)
     this.stage.scene.add(this.parts.group, this.gantry.group, this.stacks.group)
+    await this.stage.prepare()
   }
 
   resize(w: number, h: number, ratio: number) {
@@ -1165,6 +1168,7 @@ export class World {
   }
 
   dispose() {
+    this.disposed = true
     cancelAnimationFrame(this.frame)
     clearTimeout(this.nap)
     this.frame = 0

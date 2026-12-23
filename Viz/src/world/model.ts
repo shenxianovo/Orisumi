@@ -1,6 +1,7 @@
 // What the world is built from: one cell per five minutes at a computer, and what else a single day holds.
 import { each } from "../api"
-import { add, appKey, bins, eventsUrl, nightOf, type Attention, type Day, type Night, type Presence, type Sleep } from "../range"
+import { addDays, startOfDay } from "../data"
+import { add, appKey, bins, eventsUrl, nightOf, readActivity, type Activity, type Day, type Night, type Sleep } from "../range"
 import { tracks } from "../tracks"
 import { isProject, keyOf as laneOf, projectOf, projects as rest } from "../tracks/projects"
 import type { EventLine, Rec } from "../tracks/track"
@@ -88,11 +89,14 @@ export const isBlank = (day: Day, detail?: Detail) =>
 const most = 7
 const agents = ["claude", "codex", "antigravity"]
 
+type Input = EventLine & { data: Code & { x?: number | null; y?: number | null; held_ms?: number | null; value?: { steps?: number } } }
+
 // Beyond the records of the range: every press, every tool call, and the pulse of one day.
-export async function readDetail(day: Day, names: Map<string, string>, signal?: AbortSignal): Promise<Detail> {
-  const size = (day.end - day.start) / bins
+export async function readMeasures(date: string, live: boolean, signal: AbortSignal) {
+  const start = startOfDay(date)
+  const size = (startOfDay(addDays(date, 1)) - start) / bins
   const minute = size / 5
-  const [keys, clicks, steps] = [0, 1, 2].map(() => new Float32Array(bins * 5))
+  const steps = new Float32Array(bins * 5)
   const beats = Array.from({ length: bins + before }, () => [] as number[])
   const calls = new Map<string, Float32Array>()
   const projectNames = new Map<string, string>()
@@ -100,43 +104,34 @@ export async function readDetail(day: Day, names: Map<string, string>, signal?: 
   const tools: [string, number][] = []
   const sleeps: Night[] = []
   const pressed: Press[] = []
-  const fronts: Front[] = []
-  const called = new Map<string, string>()
-  const present = new Map<string, Pick<Computer, "active" | "unknown">>()
-  const early = new Date(day.start - before * size).toISOString()
+  const early = new Date(start - before * size).toISOString()
   const url = (kinds: string[], { sources, from }: { sources?: string[]; from?: string } = {}) => {
-    const plain = eventsUrl(day.date, day.date, kinds, sources)
+    const plain = eventsUrl(date, date, kinds, sources)
     return from ? plain.replace(/from=[^&]*/, `from=${encodeURIComponent(from)}`) : plain
   }
-  const at = (l: EventLine, unit: number) => Math.floor((Date.parse(l.at) - day.start) / unit)
-  await Promise.all([
-    each<EventLine & { data: Code & { x?: number | null; y?: number | null; held_ms?: number | null } }>(url(["key_press", "mouse_press"]), ({ at, device, source, kind, data: d }) => {
+  const at = (l: EventLine, unit: number) => Math.floor((Date.parse(l.at) - start) / unit)
+  const [activity] = await Promise.all([
+    live ? undefined : readActivity(date, signal),
+    each<Input>(url(["key_press", "mouse_press", "steps"]), ({ at, device, source, kind, data: d }) => {
       const ms = Date.parse(at)
-      pressed.push({ at: (ms - day.start) / size, ms, device, click: kind === "mouse_press", key: keyOf(source, d), app: "", held: d.held_ms ?? 0, x: d.x ?? undefined, y: d.y ?? undefined })
-    }, signal),
-    each<EventLine & { data: { id?: string; cwd?: string | null } }>(url(["session"], { sources: agents }), (l) => { if (l.data.id) homes.set(`${l.source} ${l.data.id}`, l.data.cwd ?? "") }, signal),
-    each<EventLine & { data: { session?: string } }>(url(["tool"], { sources: agents }), (l) => tools.push([`${l.source} ${l.data.session}`, at(l, minute)]), signal),
-    each<EventLine<{ value?: { bpm?: number } }>>(url(["heart_rate"], { from: early }), (l) => { const v = l.data?.value?.bpm; if (v) beats[at(l, size) + before]?.push(v) }, signal),
-    each<EventLine<{ value?: { steps?: number } }>>(url(["steps"]), (l) => { const v = l.data?.value?.steps, m = at(l, minute); if (v && m >= 0 && m < steps.length) steps[m] += v }, signal),
-    each<Sleep>(url(["sleep"], { from: early }), (l) => sleeps.push(nightOf(l)), signal),
-    each<Presence>(url(["presence"]), (l) => {
-      const state = l.data?.state
-      if (!l.end || state !== "active" && state !== "unknown") return
-      if (!present.has(l.device)) present.set(l.device, { active: [], unknown: [] })
-      present.get(l.device)![state].push([Date.parse(l.at), Date.parse(l.end)])
-    }, signal),
-    each<Attention>(url(["attention"]), (l) => {
-      if (!l.end) return
-      called.set(l.device, l.device_name ?? l.device)
-      const app = names.get(appKey(l)) ?? ""
-      fronts.push({ a: Date.parse(l.at), b: Date.parse(l.end), device: l.device, app, title: titleOf(app, l.data?.title ?? ""), remote: l.data?.remote?.device })
+      if (kind === "steps") {
+        const v = d?.value?.steps, m = Math.floor((ms - start) / minute)
+        if (v && m >= 0 && m < steps.length) steps[m] += v
+        return
+      }
+      pressed.push({ at: (ms - start) / size, ms, device, click: kind === "mouse_press", key: keyOf(source, d), app: "", held: d.held_ms ?? 0, x: d.x ?? undefined, y: d.y ?? undefined })
+    }, signal, "timeline"),
+    each<EventLine<{ id?: string; cwd?: string | null; session?: string }>>(url(["session", "tool"], { sources: agents }), (l) => {
+      if (l.kind === "tool") tools.push([`${l.source} ${l.data?.session}`, at(l, minute)])
+      else if (l.data?.id) homes.set(`${l.source} ${l.data.id}`, l.data.cwd ?? "")
+    }, signal, "timeline"),
+    each<EventLine<{ value?: { bpm?: number } }> & Sleep>(url(["heart_rate", "sleep"], { from: early }), (l) => {
+      if (l.kind === "sleep") sleeps.push(nightOf(l))
+      else if (l.data?.value?.bpm) beats[at(l, size) + before]?.push(l.data.value.bpm)
     }, signal),
   ])
-  const byDevice = Map.groupBy(fronts, (f) => f.device)
-  const presses = once(pressed, byDevice).filter((p) => p.at >= 0 && p.at < bins)
-  for (const p of presses) (p.click ? clicks : keys)[Math.floor(p.at * 5)]++
   for (const [session, m] of tools) {
-    if (m < 0 || m >= keys.length) continue
+    if (m < 0 || m >= steps.length) continue
     const name = projectOf(homes.get(session))
     const key = laneOf(name)
     projectNames.set(key, name)
@@ -144,6 +139,31 @@ export async function readDetail(day: Day, names: Map<string, string>, signal?: 
     if (!list) calls.set(key, (list = new Float32Array(bins * 5)))
     list[m]++
   }
+  return { activity, steps, calls, projectNames, sleeps, pressed, beats }
+}
+
+export function detailOf(day: Day, names: Map<string, string>, measures: Awaited<ReturnType<typeof readMeasures>>, activity: Activity): Detail {
+  const { steps, calls, sleeps, pressed, beats } = measures
+  const projectNames = new Map(measures.projectNames)
+  const keys = new Float32Array(bins * 5), clicks = new Float32Array(bins * 5)
+  const fronts: Front[] = []
+  const called = new Map<string, string>()
+  const present = new Map<string, Pick<Computer, "active" | "unknown">>()
+  for (const l of activity.presence) {
+    const state = l.data?.state
+    if (!l.end || state !== "active" && state !== "unknown") continue
+    if (!present.has(l.device)) present.set(l.device, { active: [], unknown: [] })
+    present.get(l.device)![state].push([Date.parse(l.at), Date.parse(l.end)])
+  }
+  for (const l of activity.attention) {
+    if (!l.end) continue
+    called.set(l.device, l.device_name ?? l.device)
+    const app = names.get(appKey(l)) ?? ""
+    fronts.push({ a: Date.parse(l.at), b: Date.parse(l.end), device: l.device, app, title: titleOf(app, l.data?.title ?? ""), remote: l.data?.remote?.device })
+  }
+  const byDevice = Map.groupBy(fronts, (f) => f.device)
+  const presses = once(pressed.map((p) => ({ ...p })), byDevice).filter((p) => p.at >= 0 && p.at < bins)
+  for (const p of presses) (p.click ? clicks : keys)[Math.floor(p.at * 5)]++
   const records = Map.groupBy(day.records, (r) => r.key)
   for (const [key, list] of records) if (isProject(key)) projectNames.set(key, list[0].label)
   const quiet = new Float32Array(bins * 5)

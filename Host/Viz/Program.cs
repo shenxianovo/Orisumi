@@ -8,7 +8,6 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http.Extensions;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.ResponseCompression;
-using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Orisumi.Viz;
 
@@ -87,9 +86,7 @@ app.Use(async (context, next) =>
     await next(context);
 });
 app.UseResponseCompression();
-var types = new FileExtensionContentTypeProvider();
-types.Mappings[".glb"] = "model/gltf-binary";
-app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = types });
+app.UseVizFiles(app.Environment.WebRootFileProvider);
 app.MapPost("/auth/logout", async (HttpContext context) =>
 {
     await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
