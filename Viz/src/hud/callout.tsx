@@ -1,6 +1,6 @@
 // Brackets around what the pointer is on, and a line to what it is called.
 import { useRef, useState } from "react"
-import { clock, duration, monthDay, weekdayName, type Device } from "../data"
+import { clock, duration, hours, monthDay, weekdayName, type Device } from "../data"
 import { bins, type Day } from "../range"
 import { isProject } from "../records"
 import { keys } from "../world/keys"
@@ -24,7 +24,11 @@ function wordsOf(hit: Hit, world: World, detail: Detail | undefined, days: Day[]
       const steps = asleep ? 0 : (detail?.steps.slice(a * 5, b * 5).reduce((n, v) => n + v, 0) ?? 0)
       return { title: asleep ? "睡眠" : "离开电脑", time: between(world, a, b), text: `${duration(world.timeAt(b) - world.timeAt(a))}${steps ? `　走了 ${steps.toLocaleString("en")} 步` : ""}`, pulse }
     }
+    case "pulse": return { title: "心率", time: clock(world.timeAt(hit.bin)), pulse }
     case "room": return { title: "进入控制室" }
+    case "keys": return { title: hit.click ? "鼠标" : "键盘" }
+    case "month": return { title: `${Number(hit.date.slice(5, 7))} 月`, time: hit.ms ? `${hours(hit.ms)} 小时` : undefined }
+    case "seen": return { title: { agents: "项目", phone: "手机", visor: "头显", hands: "键盘和鼠标", left: "", right: "" }[hit.seen] || world.nameOf(hit.seen) }
     // As many as lie there. While the day plays their number changes from picture to picture.
     case "key": {
       const { name } = keys[hit.key]

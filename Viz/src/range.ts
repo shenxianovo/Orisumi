@@ -26,6 +26,7 @@ export type Day = {
   unsureApps: Map<string, number> // in front, but nothing tells whether anyone was there
   sites: Map<string, Map<string, number>> // visits per browser and host
   records: Rec[]
+  longest: Map<string, { at: number; ms: number }> // the longest use of each app that began this day
   nights: Night[] // those that ended this day
   asleepMs: number
 }
@@ -50,10 +51,16 @@ export const nightOf = (l: EventLine): Night => l.data?.stages?.length
   ? l.data.stages.map((s) => ({ start: Date.parse(s.at), end: Date.parse(s.end), stage: s.stage }))
   : [{ start: Date.parse(l.at), end: Date.parse(l.end ?? l.at), stage: "asleep" }]
 
+// The band sends a night several times while it goes on, each time longer. Only the longest tells all of it.
+export const longest = (sleeps: Night[]) => sleeps.filter((s, i) => !sleeps.some((o, k) => {
+  const more = s[0].start - o[0].start + o.at(-1)!.end - s.at(-1)!.end
+  return o[0].start <= s[0].start && o.at(-1)!.end >= s.at(-1)!.end && (more > 0 || k > i)
+}))
+
 // Getting up for a while does not end a night.
 function nightsOf(sleeps: Night[]) {
   const out: Night[] = []
-  for (const sleep of sleeps.sort((a, b) => a[0].start - b[0].start)) {
+  for (const sleep of longest(sleeps).sort((a, b) => a[0].start - b[0].start)) {
     const last = out.at(-1)
     if (last && sleep[0].start - last.at(-1)!.end < 3 * 3_600_000) last.push(...sleep)
     else out.push([...sleep])
@@ -61,7 +68,7 @@ function nightsOf(sleeps: Night[]) {
   return out
 }
 
-const hostOf = (url: string) => {
+export const hostOf = (url: string) => {
   try { const { protocol, hostname } = new URL(url); return protocol.startsWith("http") ? hostname.replace(/^www\./, "") : undefined } catch { return undefined }
 }
 
@@ -135,7 +142,7 @@ export async function readRange(from: string, to: string, signal?: AbortSignal, 
     return {
       date, start, end, finished, last: Math.max(0, Math.min(bins, Math.ceil(((now - start) / (end - start)) * bins))),
       states: [], active: Array(bins).fill(false), used: Array(bins).fill(undefined), fronts: Array(bins).fill(undefined), seconds: Array(bins).fill(undefined), share: Array(bins).fill(0), activeMs: 0, estimatedMs: 0,
-      apps: new Map(), unsureApps: new Map(), sites: new Map(), records: [], nights: [], asleepMs: 0,
+      apps: new Map(), unsureApps: new Map(), sites: new Map(), records: [], longest: new Map(), nights: [], asleepMs: 0,
     }
   })
   const index = new Map(dates.map((d, i) => [d, i]))
@@ -208,10 +215,17 @@ export async function readRange(from: string, to: string, signal?: AbortSignal, 
   const observed = union(all.flatMap((u) => without(union([...u.active]), union([...u.estimated]))))
   for (const [a, b] of without(union(all.flatMap((u) => u.estimated)), observed)) cut(a, b, (d, _, ms) => (d.estimatedMs += ms))
   for (const [a, b] of union(all.flatMap((u) => u.unknown))) cut(a, b, (d, i, ms) => (unsure.get(d)![i] += ms))
-  for (const { app, a, b } of inUse(uses, called)) cut(a, b, (d, i, ms) => {
-    add(d.used[i] ??= new Map(), app, ms)
-    add(d.apps, app, ms)
-  })
+  // Away from an app for less than five minutes is still the same use of it.
+  let stay: { app: string; at: number; end: number; ms: number } | undefined
+  const keep = () => { const longest = stay && dayAt(stay.at)?.longest; if (longest && stay!.ms > (longest.get(stay!.app)?.ms ?? 0)) longest.set(stay!.app, stay!) }
+  for (const { app, a, b } of inUse(uses, called)) {
+    cut(a, b, (d, i, ms) => {
+      add(d.used[i] ??= new Map(), app, ms)
+      add(d.apps, app, ms)
+    })
+    if (stay?.app === app && a - stay.end < 300_000) { stay.end = b; stay.ms += b - a } else { keep(); stay = { app, at: a, end: b, ms: b - a } }
+  }
+  keep()
   // Per computer, to tell when two were in use at once. A window that shows another computer is that one's work.
   const apart = all.map((u) => {
     const seen = new Map<Day, (Front[] | undefined)[]>()
@@ -341,13 +355,18 @@ export function runs<T>(list: readonly T[], from = 0) {
 
 const middle = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)] as number | undefined
 
-// The usual day, over finished days with a known presence. A morning begins after the longest absence before 18:00,
-// so a night that ran past six does not count as an early start.
+// When a day begins. Who is still there past six and then gone for three hours or more has slept: such a day begins after that.
+export function beginOf(d: Day) {
+  const first = d.active.indexOf(true)
+  return first < 12 && runs(d.active).find((r) => !r.value && r.a > first && r.a < 144 && r.b < bins && r.b - r.a >= 36)?.b || first
+}
+export const finishOf = (d: Day) => d.active.lastIndexOf(true) + 1
+
+// The usual day, over finished days with a known presence.
 export function typical(days: Day[]) {
   const whole = days.filter((d) => d.finished && d.activeMs > 0)
-  const begins = whole.flatMap((d) => {
-    const gaps = runs(d.active).filter((r) => !r.value && r.a < 144 && r.b < bins)
-    return gaps.length ? [gaps.reduce((x, y) => (y.b - y.a > x.b - x.a ? y : x)).b] : []
-  })
-  return { begin: middle(begins), finish: middle(whole.map((d) => d.active.lastIndexOf(true) + 1)) }
+  return { begin: middle(whole.map(beginOf)), finish: middle(whole.map(finishOf)) }
 }
+
+// How long one app was among them, however its name is spelled.
+export const spentOn = (sums: Map<string, number> | undefined, app: string) => [...(sums ?? [])].reduce((n, [name, ms]) => n + (name.toLowerCase() === app.toLowerCase() ? ms : 0), 0)

@@ -1,9 +1,10 @@
 // What each view reads: today by itself, so that it is there first and stays fresh, the days around it, and a year by the month.
 import { keepPreviousData, queryOptions, useQueries, useQuery } from "@tanstack/react-query"
 import { useMemo, useState } from "react"
-import { read, zone } from "./api"
+import { lines, read, zone } from "./api"
 import { addDays, dateRange, devicesOf, firstYear, thisDay, type Inventory } from "./data"
-import { appsOf, readRange, type Day } from "./range"
+import { appsOf, eventsUrl, hostOf, readRange, type Day } from "./range"
+import { visitOf, type EventLine } from "./records"
 import { isBlank, readDetail } from "./world/model"
 import { givenPaints, keepPaints, paintsOf } from "./world/paint"
 
@@ -85,6 +86,16 @@ export function useDetail(day: Day | undefined, names: Map<string, string>, upda
   return useQuery({
     queryKey: ["detail", day?.date, updated, names.size], queryFn: ({ signal }) => readDetail(day!, names, signal), enabled: !!day?.last, staleTime: Infinity,
     placeholderData: (before) => (before?.date === day?.date ? before : undefined),
+  })
+}
+
+// Every page of one site that a browser opened in these days. Counted with the days they are, but not kept there.
+export function useVisits(days: Day[], browser: string | undefined, host: string | undefined) {
+  const [from, to] = [days[0]?.date, days.at(-1)?.date]
+  return useQuery({
+    queryKey: ["visits", from, to, browser, host], enabled: !!host && !!browser && !!from, staleTime: minute,
+    queryFn: async ({ signal }) => lines<EventLine>(await read(`${eventsUrl(from!, to!, ["visit"])}&match=${encodeURIComponent(host!)}`, signal))
+      .filter((l) => l.data?.url && hostOf(l.data.url) === host && browser!.toLowerCase().includes(l.data.browser ?? "?")).map((l) => visitOf(l, host!)),
   })
 }
 

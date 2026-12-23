@@ -18,7 +18,7 @@ type Token = { model: string; x: number; y: number; z: number; when: number; siz
 type Night = { a: number; b: number }
 
 const pulseAt = (bpm: number) => 8.4 + (bpm - 40) * 0.1
-const pulseZ = -6.4
+export const pulseZ = -6.4
 const depth: Record<string, number> = { deep: 3.6, light: 2.1, asleep: 2.1, rem: 1.1, awake: 0.12 }
 const trench = 7
 const top = 0.24 // of a lane's belt
@@ -64,6 +64,7 @@ export class DayParts {
   holes: [number, number, number, number][] = []
   spots: Spot[] = []
   rests: Rest[] = []
+  beats: { bin: number; y: number }[] = [] // the pulse, as high as it hangs
   lanes: Lane[] = []
   names: Label[] = [] // of the lanes
   labels: Label[] = []
@@ -90,7 +91,7 @@ export class DayParts {
     for (const b of this.blocks) b.arrange([])
     for (const m of this.made) m.dispose()
     this.extra.clear()
-    this.made = []; this.tokens = []; this.spots = []; this.rests = []; this.labels = []; this.holes = []; this.lanes = []; this.names = []; this.lines = []
+    this.made = []; this.tokens = []; this.spots = []; this.rests = []; this.beats = []; this.labels = []; this.holes = []; this.lanes = []; this.names = []; this.lines = []
     this.first = this.start = 0
     this.staffs = undefined
     this.front = lane0
@@ -259,6 +260,7 @@ export class DayParts {
   // The pulse hangs behind the line, with a staff every three hours to read it against. Where nothing was measured it is cut.
   private pulse(detail: Detail, now: number) {
     const known = detail.heart.flatMap((h, i) => (h && i - before < now ? [{ x: i - before, bpm: h }] : []))
+    this.beats = known.map(({ x, bpm }) => ({ bin: x, y: pulseAt(bpm) }))
     let line: Vector3[] = []
     const flush = () => {
       if (line.length > 1) {

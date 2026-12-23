@@ -1,6 +1,6 @@
 // What the world is built from: one cell per five minutes at a computer, and what else a single day holds.
 import { each } from "../api"
-import { add, appKey, bins, eventsUrl, nightOf, type Day, type Night } from "../range"
+import { add, appKey, bins, eventsUrl, longest, nightOf, type Day, type Night } from "../range"
 import { isProject, projectOf, things, type EventLine, type Rec } from "../records"
 import { keyOf, type Code } from "./keys"
 
@@ -67,7 +67,8 @@ export type Detail = {
   lanes: Lane[]
   night: Night // every stage that touches the day or the night before it
   fronts: Front[] // on all computers
-  computers: Computer[] // the two that were used most
+  all: Computer[]
+  computers: Computer[] // the two of them that were used most
 }
 // A key or a button that went down: when, in bins and in milliseconds; which one, if it has a place; and into which app. A click
 // also says where on the screen.
@@ -96,7 +97,7 @@ export async function readDetail(day: Day, names: Map<string, string>, signal?: 
   const projectNames = new Map<string, string>()
   const homes = new Map<string, string>()
   const tools: [string, number][] = []
-  const night: Night = []
+  const sleeps: Night[] = []
   const pressed: Press[] = []
   const fronts: Front[] = []
   const called = new Map<string, string>()
@@ -116,7 +117,7 @@ export async function readDetail(day: Day, names: Map<string, string>, signal?: 
     each<EventLine & { data: { session?: string } }>(url(["tool"], { sources: agents }), (l) => tools.push([`${l.source} ${l.data.session}`, at(l, minute)]), signal),
     each<EventLine>(url(["heart_rate"], { from: early }), (l) => { const v = l.data?.value?.bpm; if (v) beats[at(l, size) + before]?.push(v) }, signal),
     each<EventLine>(url(["steps"]), (l) => { const v = l.data?.value?.steps, m = at(l, minute); if (v && m >= 0 && m < steps.length) steps[m] += v }, signal),
-    each<EventLine>(url(["sleep"], { from: early }), (l) => night.push(...nightOf(l)), signal),
+    each<EventLine>(url(["sleep"], { from: early }), (l) => sleeps.push(nightOf(l)), signal),
     each<EventLine>(url(["presence"]), (l) => {
       const state = l.data?.state
       if (!l.end || state !== "active" && state !== "unknown") return
@@ -160,10 +161,10 @@ export async function readDetail(day: Day, names: Map<string, string>, signal?: 
     for (const p of pressed) if (p.device === device) [w, h] = [Math.max(w, (p.x ?? 0) + 1), Math.max(h, (p.y ?? 0) + 1)]
     return { device, name: called.get(device)!.replace(/\.local$/, ""), w, h: Math.max(h, w / 1.6), fronts: list, ...present.get(device)! }
   })
-  const computers = all.sort((a, b) => long(b.active) - long(a.active) || long(b.unknown) - long(a.unknown)).slice(0, 2)
+  const computers = all.toSorted((a, b) => long(b.active) - long(a.active) || long(b.unknown) - long(a.unknown)).slice(0, 2)
     .sort((a, b) => b.device.localeCompare(a.device)) // always the same one on the left
   return {
-    date: day.date, keys, clicks, presses, steps, computers, fronts, night: night.filter((s) => s.start < day.end).map((s) => ({ ...s, end: Math.min(s.end, day.end) })).sort((a, b) => a.start - b.start),
+    date: day.date, keys, clicks, presses, steps, computers, all, fronts, night: longest(sleeps).flat().filter((s) => s.start < day.end).map((s) => ({ ...s, end: Math.min(s.end, day.end) })).sort((a, b) => a.start - b.start),
     lanes: [...projects, ...sites.flatMap((key) => (records.has(key) ? [{ key, name: things[key], calls: quiet, records: records.get(key)! }] : []))],
     heart: beats.map((b) => (b.length ? b.reduce((n, v) => n + v, 0) / b.length : undefined)),
   }

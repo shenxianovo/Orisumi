@@ -75,11 +75,12 @@ export function Side({ world, tied, onSize, children }: { world: World; tied: bo
   )
 }
 
-export function Panel({ title, color, big, unit, note, below, dated, children, onClose }: { title: ReactNode; color?: string; big: number | string; unit?: string; note?: ReactNode; below?: ReactNode; dated?: boolean; children: ReactNode; onClose: () => void }) {
+export function Panel({ title, color, big, unit, note, below, dated, children, onBack, onClose }: { title: ReactNode; color?: string; big: number | string; unit?: string; note?: ReactNode; below?: ReactNode; dated?: boolean; children: ReactNode; onBack?: () => void; onClose: () => void }) {
   return (
     <section className={`flex min-h-0 flex-col small:w-auto ${dated ? "w-110" : "w-95"}`}>
       <header {...reveal(0, "relative pr-10 pb-4")}>
         <h2 className="flex items-center gap-2 text-[15px] leading-6 font-semibold">
+          {onBack && <IconButton icon="back" label="返回" className="-my-1 -mr-1 -ml-2 p-2" onClick={onBack} />}
           {color && <i className="size-2.5 shrink-0 ring-1 ring-edge" style={{ background: color }} />}
           <span className="min-w-0 truncate">{title}</span>
         </h2>
@@ -92,27 +93,66 @@ export function Panel({ title, color, big, unit, note, below, dated, children, o
   )
 }
 
-type Props = { world: World; day: Day; detail: Detail | undefined; colors: Colors; onChoose: (row: Row) => void; onClose: () => void }
+type Props = {
+  world: World; day: Day; detail: Detail | undefined; colors: Colors
+  onChoose: (row: Row) => void; onTalk: (record: Rec) => void; onTime: (bin: number) => void
+  onWatch: (ms: number, device: string) => void // what a computer showed then
+  onClose: () => void
+}
 
-export function HitPanel({ hit, world, day, detail, colors, onChoose, onClose }: Props & { hit: Hit }) {
+// When agents were at work: what they called within ten minutes of each other is one piece of it.
+function worksOf(calls: Float32Array) {
+  const out: { a: number; b: number; n: number }[] = []
+  calls.forEach((n, m) => {
+    if (!n) return
+    const last = out.at(-1)
+    if (last && m - last.b <= 10) { last.b = m + 1; last.n += n } else out.push({ a: m, b: m + 1, n })
+  })
+  return out
+}
+
+export function HitPanel({ hit, world, day, detail, colors, onChoose, onTalk, onTime, onWatch, onClose }: Props & { hit: Hit }) {
   if (hit.kind === "record" || hit.kind === "lane") {
     const { lane } = hit
     const mine = isProject(lane.key) || lane.key === "rest"
+    const calls = lane.calls.reduce((n, v) => n + v, 0)
+    // Agents that others had sent there: nobody said anything, but there is what they did.
+    if (!lane.records.length) {
+      const works = worksOf(lane.calls), most = Math.max(...works.map((w) => w.n))
+      return (
+        <Panel title={lane.name} big={calls} unit="次工具调用" onClose={onClose}>
+          <ul>
+            {works.map((w, i) => (
+              <li key={w.a} {...reveal(i + 1)}>
+                <button type="button" onClick={() => onTime(Math.floor((w.a + w.b) / 10))} className="mark block w-full px-1.5 py-1 text-left">
+                  <span className="flex items-baseline"><time className="grow">{clock(world.timeAt(w.a / 5))}–{clock(world.timeAt(w.b / 5))}</time><span className="wide text-[15px]">{w.n.toLocaleString("en")}</span></span>
+                  <i className="mt-1 block h-0.5 bg-line"><i className="block h-full bg-current" style={{ width: `${(w.n / most) * 100}%` }} /></i>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )
+    }
     return (
-      <Panel title={lane.name} color={mine ? you : undefined} big={lane.records.length} unit={mine ? "句" : "条"} onClose={onClose}>
-        <Records key={`${day.date} ${lane.key}`} rows={lane.records.map((record) => ({ day, record }))} named={lane.key === "rest"} chosen={hit.kind === "record" ? hit.record : undefined} onChoose={onChoose} />
+      <Panel title={lane.name} color={mine ? you : undefined} big={lane.records.length} unit={mine ? "句" : "条"} note={calls > 0 && `工具调用 ${calls.toLocaleString("en")} 次`} onClose={onClose}>
+        <Records key={`${day.date} ${lane.key}`} rows={lane.records.map((record) => ({ day, record }))} named={lane.key === "rest"} chosen={hit.kind === "record" ? hit.record : undefined} onChoose={onChoose} onTalk={onTalk} />
       </Panel>
     )
   }
   if (hit.kind !== "cell") return null
   const { cell } = hit
   const [a, b] = [cell.bin - cell.run, cell.bin - cell.run + cell.length].map((n) => world.timeAt(n))
-  const titles = new Map<string, number>()
-  for (const w of detail?.fronts ?? []) {
-    const ms = Math.min(b, w.b) - Math.max(a, w.a), title = w.title || nameOf(cell)
-    if (ms > 0 && w.app.toLowerCase() === cell.app.toLowerCase()) titles.set(title, (titles.get(title) ?? 0) + ms)
+  const titles = new Map<string, { ms: number; most: number; at: number; device: string }>() // and when it was longest in use
+  // A window stays in front while nobody is there, and its screen is dark then.
+  const there = new Map(detail?.all.map((c) => [c.device, cell.kind === "unsure" ? c.unknown : c.active]))
+  for (const w of detail?.fronts ?? []) if (w.app.toLowerCase() === cell.app.toLowerCase()) for (const [from, to] of there.get(w.device) ?? []) {
+    const [x, y] = [Math.max(a, w.a, from), Math.min(b, w.b, to)], ms = y - x, title = w.title || nameOf(cell)
+    if (ms <= 0) continue
+    const was = titles.get(title)
+    titles.set(title, { ...(was && was.most >= ms ? was : { most: ms, at: (x + y) / 2, device: w.device }), ms: (was?.ms ?? 0) + ms })
   }
-  const all = [...titles].filter(([, ms]) => ms >= 5000).sort((x, y) => y[1] - x[1])
+  const all = [...titles].filter(([, t]) => t.ms >= 5000).sort((x, y) => y[1].ms - x[1].ms)
   const rows = all.length === 1 && all[0][0] === nameOf(cell) ? [] : all // a single window that has nothing to say
   const said = day.records.filter((r) => isProject(r.key) && r.at >= a && r.at < b)
   const pressed = detail?.presses.filter((p) => p.ms >= a && p.ms < b && p.app.toLowerCase() === (cell.app || unnamed).toLowerCase()) ?? []
@@ -120,14 +160,16 @@ export function HitPanel({ hit, world, day, detail, colors, onChoose, onClose }:
   return (
     <Panel title={nameOf(cell)} color={colors.get(cell.app.toLowerCase()) ?? tone.other} big={`${clock(a)}–${clock(b)}`} note={duration(b - a)} onClose={onClose}
       below={[typed && `键盘 ${typed.toLocaleString("en")} 次`, clicks && `鼠标 ${clicks.toLocaleString("en")} 次`].filter(Boolean).join("　")}>
-      <ul className="space-y-2.5">
-        {rows.slice(0, 60).map(([title, ms], i) => (
+      <ul className="-ml-1.5 space-y-0.5">
+        {rows.slice(0, 60).map(([title, { ms, at, device }], i) => (
           <li key={title} {...reveal(i + 1)}>
-            <p className="flex items-baseline gap-4">
-              <span className="line-clamp-2 min-w-0 grow wrap-anywhere">{title}</span>
-              <span className="shrink-0 text-xs text-muted">{duration(ms)}</span>
-            </p>
-            {rows.length > 1 && <i className="mt-1 block h-0.5 bg-line"><i className="block h-full bg-ink" style={{ width: `${Math.min(100, (ms / (b - a)) * 100)}%` }} /></i>}
+            <button type="button" onClick={() => onWatch(at, device)} className="mark block w-full px-1.5 py-1 text-left">
+              <span className="flex items-baseline gap-4">
+                <span className="line-clamp-2 min-w-0 grow wrap-anywhere">{title}</span>
+                <span className="shrink-0 text-xs text-muted">{duration(ms)}</span>
+              </span>
+              {rows.length > 1 && <i className="mt-1 block h-0.5 bg-line"><i className="block h-full bg-current" style={{ width: `${Math.min(100, (ms / (b - a)) * 100)}%` }} /></i>}
+            </button>
           </li>
         ))}
       </ul>

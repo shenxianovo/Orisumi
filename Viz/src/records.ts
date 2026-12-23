@@ -47,7 +47,7 @@ export type EventLine = {
   }
 }
 
-export type SaidLine = { ref: string; at: string; device: string; source: string; session: string; title: string | null; cwd: string | null; text: string }
+export type SaidLine = { ref: string; at: string; device: string; source: string; session: string; title: string | null; cwd: string | null; text: string; role?: string }
 
 export type Rec = {
   id: string // stays the same when the day is read again
@@ -107,6 +107,9 @@ export function recordOf(l: EventLine): Rec | undefined {
   }
 }
 
+// A page that was opened. It has no lane of its own.
+export const visitOf = (l: EventLine, host: string): Rec => ({ id: `visit ${l.ref} ${l.at}`, at: Date.parse(l.at), key: "visit", label: host, text: l.data?.title || l.data?.url || l.summary, note: "", url: l.data?.url })
+
 export const projectOf = (cwd: string | null | undefined) => cwd?.split(/[/\\]/).filter(Boolean).at(-1) ?? "未关联目录"
 
 export function saidOf(l: SaidLine): Rec {
@@ -114,7 +117,7 @@ export function saidOf(l: SaidLine): Rec {
   const text = l.text.replace(/<\/?pasted_content[^>]*>\s*/g, "").trim()
   return {
     id: l.ref, at: Date.parse(l.at), key: `p:${project.toLowerCase()}`, label: project, text,
-    talk: `${l.source} ${l.session}`, title: l.title, note: words(l.title, agent(l.source)),
+    talk: `${l.source} ${l.device} ${l.session}`, title: l.title, note: words(l.title, agent(l.source)),
   }
 }
 

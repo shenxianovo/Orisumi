@@ -33,22 +33,23 @@ function Figure({ label, color, children, note, wide = "", onClick }: { label: s
       {note && <span className="block text-[11px] text-muted">{note}</span>}
     </>
   )
-  return onClick ? <button type="button" onClick={onClick} className="mark -m-1.5 p-1.5 text-left">{inside}</button> : <div className={wide}>{inside}</div>
+  return onClick ? <button type="button" onClick={onClick} className={`mark -m-1.5 p-1.5 text-left ${wide}`}>{inside}</button> : <div className={wide}>{inside}</div>
 }
 
 // The hours at a computer. Of some days only the app in front is known.
-const AtDesk = ({ label, ms, of }: { label: string; ms: number; of: Day[] }) => (
-  <Figure label={label} note={ms && guessed(of) ? "按键鼠估算" : undefined}>
+const AtDesk = ({ label, ms, of, onClick }: { label: string; ms: number; of: Day[]; onClick: () => void }) => (
+  <Figure label={label} onClick={ms ? onClick : undefined} note={ms && guessed(of) ? "按键鼠估算" : undefined}>
     {ms ? <Amount ms={ms} /> : <span className="text-[15px] leading-[30px]">无法判断</span>}
   </Figure>
 )
 
-const mean = (list: number[]) => (list.length ? list.reduce((n, v) => n + v, 0) / list.length : 0)
+export const mean = (list: number[]) => (list.length ? list.reduce((n, v) => n + v, 0) / list.length : 0)
 const saidIn = (days: Day[]) => days.reduce((n, d) => n + d.records.filter((r) => isProject(r.key)).length, 0)
 // Without idle detection the hours are worked out from keys and clicks.
-const guessed = (days: Day[]) => days.reduce((n, d) => n + d.estimatedMs, 0) > days.reduce((n, d) => n + d.activeMs, 0) / 2
+export const guessed = (days: Day[]) => days.reduce((n, d) => n + d.estimatedMs, 0) > days.reduce((n, d) => n + d.activeMs, 0) / 2
 
-export function DayFigures({ day, detail, onSaid, onPressed, onLiked }: { day: Day; detail: Detail | undefined; onSaid: () => void; onPressed: (click: boolean) => void; onLiked: () => void }) {
+type Opens = Record<"onDesk" | "onSleep" | "onSaid" | "onPulse" | "onWalked" | "onLiked", () => void>
+export function DayFigures({ day, detail, onDesk, onSleep, onSaid, onPulse, onPressed, onWalked, onLiked }: { day: Day; detail: Detail | undefined; onPressed: (click: boolean) => void } & Opens) {
   const said = saidIn([day])
   const liked = day.records.filter((r) => r.key === "liked").length
   if (isBlank(day, detail)) return detail ? <p className="text-muted">没有记录</p> : null
@@ -57,19 +58,19 @@ export function DayFigures({ day, detail, onSaid, onPressed, onLiked }: { day: D
   const [slow, fast] = [Math.min(...beats), Math.max(...beats)].map(Math.round)
   return (
     <div className={figures}>
-      {(day.activeMs > 0 || day.unsureApps.size > 0) && <AtDesk label="在电脑前" ms={day.activeMs} of={[day]} />}
-      {day.asleepMs > 0 && <Figure label="睡眠" color={tone.rem}><Amount ms={day.asleepMs} /></Figure>}
+      {(day.activeMs > 0 || day.unsureApps.size > 0) && <AtDesk label="在电脑前" ms={day.activeMs} of={[day]} onClick={onDesk} />}
+      {day.asleepMs > 0 && <Figure label="睡眠" color={tone.rem} onClick={detail && onSleep}><Amount ms={day.asleepMs} /></Figure>}
       {said > 0 && <Figure label="说的话" color={you} onClick={onSaid}><Count n={said} unit="句" /></Figure>}
-      {beats.length > 0 && <Figure label="心率" color={tone.heart}><Count n={slow === fast ? slow : `${slow}–${fast}`} /></Figure>}
+      {beats.length > 0 && <Figure label="心率" color={tone.heart} onClick={onPulse}><Count n={slow === fast ? slow : `${slow}–${fast}`} /></Figure>}
       {typed > 0 && <Figure label="键盘" onClick={() => onPressed(false)}><Count n={typed} unit="次" /></Figure>}
       {clicked > 0 && <Figure label="鼠标" onClick={() => onPressed(true)}><Count n={clicked} unit="次" /></Figure>}
-      {walked > 0 && <Figure label="走路"><Count n={walked} unit="步" /></Figure>}
+      {walked > 0 && <Figure label="走路" onClick={onWalked}><Count n={walked} unit="步" /></Figure>}
       {liked > 0 && <Figure label="赞过" onClick={onLiked}><Count n={liked} unit="条" /></Figure>}
     </div>
   )
 }
 
-export function RangeFigures({ days, onSaid }: { days: Day[]; onSaid: () => void }) {
+export function RangeFigures({ days, onSaid, onDays }: { days: Day[]; onSaid: () => void; onDays: (by: "desk" | "sleep" | "span") => void }) {
   const whole = days.filter((d) => d.finished && d.activeMs > 0)
   const unsure = !days.some((d) => d.activeMs > 0) && days.some((d) => d.unsureApps.size > 0)
   const nights = days.filter((d) => d.asleepMs > 0)
@@ -77,31 +78,33 @@ export function RangeFigures({ days, onSaid }: { days: Day[]; onSaid: () => void
   const said = saidIn(days)
   return (
     <div className={figures}>
-      {(whole.length > 0 || unsure) && <AtDesk label="平均每天在电脑前" ms={mean(whole.map((d) => d.activeMs))} of={whole} />}
-      {nights.length > 0 && <Figure label="平均睡眠" color={tone.rem}><Amount ms={mean(nights.map((d) => d.asleepMs))} /></Figure>}
-      {begin !== undefined && finish !== undefined && <Figure label="通常从几点到几点" wide="col-span-2"><Count n={`${atBin(begin)}–${atBin(finish)}`} /></Figure>}
+      {(whole.length > 0 || unsure) && <AtDesk label="平均每天在电脑前" ms={mean(whole.map((d) => d.activeMs))} of={whole} onClick={() => onDays("desk")} />}
+      {nights.length > 0 && <Figure label="平均睡眠" color={tone.rem} onClick={() => onDays("sleep")}><Amount ms={mean(nights.map((d) => d.asleepMs))} /></Figure>}
+      {begin !== undefined && finish !== undefined && <Figure label="通常从几点到几点" wide="col-span-2" onClick={() => onDays("span")}><Count n={`${atBin(begin)}–${atBin(finish)}`} /></Figure>}
       {said > 0 && <Figure label="说的话" color={you} onClick={onSaid}><Count n={said} unit="句" /></Figure>}
     </div>
   )
 }
 
 // Where a browser went: visits say which one they were made with, in a word that is part of its name.
-function Sites({ days, app }: { days: Day[]; app: string }) {
+export function Sites({ days, app, most = 6, chosen, onSite }: { days: Day[]; app: string; most?: number; chosen?: string; onSite: (host: string) => void }) {
   const sums = new Map<string, number>()
   for (const [browser, sites] of days.flatMap((d) => [...d.sites])) if (app.toLowerCase().includes(browser)) for (const [host, n] of sites) add(sums, host, n)
   return sums.size > 0 && (
-    <ul className="pb-1.5 pl-[18px]">
-      {[...sums].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([host, n]) => (
-        <li key={host} className="flex items-baseline gap-2">
-          <span className="min-w-0 grow truncate">{host}</span>
-          <span className="shrink-0">{n.toLocaleString("en")}<span className="ml-1 text-[11px] text-muted">次</span></span>
+    <ul className="pb-1.5 pl-[12px]">
+      {[...sums].sort((a, b) => b[1] - a[1]).slice(0, most).map(([host, n]) => (
+        <li key={host}>
+          <button type="button" aria-pressed={chosen === host} onClick={() => onSite(host)} className={`mark flex w-full items-baseline gap-2 px-1.5 text-left ${chosen && chosen !== host ? "opacity-45" : ""}`}>
+            <span className="min-w-0 grow truncate">{host}</span>
+            <span className="shrink-0">{n.toLocaleString("en")}<span className="ml-1 text-[11px] text-muted">次</span></span>
+          </button>
         </li>
       ))}
     </ul>
   )
 }
 
-export function Apps({ apps, days, colors, most = 8, chosen, onChoose }: { apps: App[]; days: Day[]; colors: Colors; most?: number; chosen?: string; onChoose: (app: string | undefined) => void }) {
+export function Apps({ apps, days, colors, most = 8, chosen, site, onChoose, onSite }: { apps: App[]; days: Day[]; colors: Colors; most?: number; chosen?: string; site?: string; onChoose: (app: string | undefined) => void; onSite: (host: string) => void }) {
   return (
     <ul className={list}>
       {apps.filter((a) => a.ms >= 60_000).slice(0, most).map((a) => {
@@ -114,7 +117,7 @@ export function Apps({ apps, days, colors, most = 8, chosen, onChoose }: { apps:
               <span className="min-w-0 grow truncate">{a.name}</span>
               <Amount ms={a.ms} small />
             </button>
-            {on && <Sites days={days} app={a.name} />}
+            {on && <Sites days={days} app={a.name} chosen={site} onSite={onSite} />}
           </li>
         )
       })}
@@ -142,10 +145,11 @@ export function Doings({ days, chosen, onChoose }: { days: Day[]; chosen?: strin
   ))
 }
 
-export function Title({ big, children, onBack, onNext }: { big: string; children?: ReactNode; onBack?: () => void; onNext?: () => void }) {
+// The large one leads to the days around it: from a day to its month, from there to the year.
+export function Title({ big, children, up, onUp, onBack, onNext }: { big: string; children?: ReactNode; up?: string; onUp?: () => void; onBack?: () => void; onNext?: () => void }) {
   return (
     <div className="enter flex items-end gap-3">
-      <h1 className="wide text-[58px] leading-[0.8] whitespace-nowrap small:text-[42px]">{big}</h1>
+      <h1 className="wide text-[58px] leading-[0.8] whitespace-nowrap small:text-[42px]">{onUp ? <button type="button" title={up} onClick={onUp} className="mark -m-1.5 p-1.5 [font:inherit] tracking-[inherit]">{big}</button> : big}</h1>
       <div className="-mb-1 shrink-0">
         <p className="mb-1 flex h-5 items-center gap-1.5 text-[13px] whitespace-nowrap">{children}</p>
         <nav className="-ml-1.5 flex">

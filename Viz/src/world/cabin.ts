@@ -1,13 +1,14 @@
 // The control room that hangs on the gantry and looks back along the day. In it is what goes on at the moment the gantry has
 // come to: what every computer shows, the hands, the agents at work, the pulse, the phone.
 import {
-  BoxGeometry, CanvasTexture, Color, DoubleSide, Group, LinearFilter, LinearMipmapLinearFilter, Mesh, MeshBasicMaterial, MeshStandardMaterial, type Object3D, PlaneGeometry, PointLight, SRGBColorSpace, Vector3,
+  Box3, BoxGeometry, CanvasTexture, Color, DoubleSide, Group, LinearFilter, LinearMipmapLinearFilter, Mesh, MeshBasicMaterial, MeshStandardMaterial, type Object3D, PlaneGeometry, PointLight, SRGBColorSpace, Vector3,
 } from "three"
 import { clock } from "../data"
 import { bins, type Day } from "../range"
 import { isProject, together } from "../records"
 import type { Models } from "./gantry"
 import { Hands, Played, upTo, type Moment } from "./hands"
+import { board, mouse } from "./keys"
 import { before, type Computer, type Detail, type Front, type Press } from "./model"
 import { day as tone, you, type Colors } from "./paint"
 
@@ -57,6 +58,8 @@ class Screen {
 type Picture = { app: string; title: string; remote?: string; sure: boolean } | undefined
 const keyOf = (p: Picture) => p && `${p.app}\n${p.title}\n${p.remote}\n${p.sure}`
 
+export type Seen = "left" | "right" | "agents" | "phone" | "visor" | "hands"
+
 export class Cabin {
   group = new Group()
   private desk = new Group() // x to the right, z towards whoever sits there
@@ -72,6 +75,7 @@ export class Cabin {
   private stands: Object3D[] = []
   private console!: Object3D
   private phone!: Object3D
+  private playing = false // a video on it: it is dark otherwise, and nothing to lean towards
   private visor!: Object3D
   private narrow = false
 
@@ -124,6 +128,22 @@ export class Cabin {
     this.desk.add(this.sill.mesh)
     this.shape(false)
   }
+
+  // What one can lean towards, each with the way it faces. Seen from the foot of the gantry.
+  get things() {
+    const named: [Seen, Object3D, boolean][] = [["left", this.screens[0].mesh, this.stands[0].visible], ["right", this.screens[1].mesh, this.stands[1].visible], ["agents", this.panel.mesh, this.console.visible], ["agents", this.sill.mesh, this.sill.mesh.visible], ["phone", this.call.mesh, this.phone.visible && this.playing], ["visor", this.visor, this.visor.visible], ["hands", this.hands.group, this.hands.group.visible && !this.narrow]] // which fill a narrow window as it is
+    const foot = this.group.parent!.position
+    return named.filter(([, , there]) => there).map(([name, o]) => {
+      o.updateWorldMatrix(true, true)
+      const keys = name === "hands" // which are drawn at once, and so have to be measured by hand
+      const box = keys ? new Box3(new Vector3(-board.w / 2, 0, -board.d / 2), new Vector3(mouse + 1.6, 0.6, board.d / 2)).applyMatrix4(o.matrixWorld) : o instanceof Mesh ? (o.geometry.computeBoundingBox(), o.geometry.boundingBox!.clone().applyMatrix4(o.matrixWorld)) : new Box3().setFromObject(o)
+      return { name, box: box.translate(foot.clone().negate()), facing: (keys ? new Vector3(0, 1, 0.75) : new Vector3(0, 0, 1)).transformDirection(keys ? this.desk.matrixWorld : o.matrixWorld) }
+    })
+  }
+  // Which of the day's videos the phone shows, if any.
+  watched(ms: number) { return this.detail?.lanes.find((l) => l.key === "bilibili")?.records.findLast((r) => r.phone && r.at <= ms && r.at > ms - 10 * 60_000) }
+  // The computer behind a screen.
+  computer(name: Seen) { return this.detail?.computers[name === "right" ? 1 : 0] }
 
   // In a narrow window everything moves closer together.
   shape(narrow: boolean) {
@@ -253,7 +273,7 @@ export class Cabin {
 
     // ---- the computers ----
     detail.computers.forEach((c, i) => {
-      const now = this.shown[i], next = this.seen(c, m.ms, m.mode === "live" ? 0 : 150_000)
+      const now = this.shown[i], next = this.seen(c, m.ms, m.mode === "live" || m.exact ? 0 : 150_000)
       now.since += dt
       // While the day runs a picture stays long enough to be read.
       if (!!next !== !!now.picture || keyOf(next) !== keyOf(now.picture) && now.since > (m.mode === "run" ? 0.5 : 0)) this.shown[i] = { picture: next, since: 0 }
@@ -301,7 +321,8 @@ export class Cabin {
     })
 
     // ---- the phone ----
-    const watched = detail.lanes.find((l) => l.key === "bilibili")?.records.findLast((r) => r.phone && r.at <= m.ms && r.at > m.ms - 10 * 60_000)
+    const watched = this.watched(m.ms)
+    this.playing = !!watched
     this.call.draw(watched?.id ?? "off", (pen, w, h) => {
       pen.fillStyle = watched ? "#f4f6f7" : black; pen.fillRect(0, 0, w, h)
       if (!watched) return

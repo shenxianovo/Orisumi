@@ -1,6 +1,6 @@
 // The keyboard and the mouse, and what is done with them. On the floor every press of the day lies on its key, in the colour
 // of the app it went into; in the control room they are as large as life and only move.
-import { Box3, Color, Group, Vector3 } from "three"
+import { Box3, Color, Group, Matrix4, Quaternion, Vector3 } from "three"
 import { Blocks, type Place } from "./blocks"
 import type { Models } from "./gantry"
 import { board, button, keys, mouse } from "./keys"
@@ -10,7 +10,8 @@ import { Labels } from "./text"
 
 // A time of the day, and how much around it is told at once, in bins: the day runs past, or goes by at its own pace, or
 // stands still.
-export type Moment = { at: number; ms: number; span: number; mode: "run" | "live" | "still" }
+// `exact` is this very second, and not what was around it.
+export type Moment = { exact?: boolean; at: number; ms: number; span: number; mode: "run" | "live" | "still" }
 
 // How many of a sorted list are not after a time.
 export const upTo = (list: ArrayLike<number>, t: number) => { let [a, b] = [0, list.length]; while (a < b) { const m = (a + b) >> 1; if (list[m] <= t) a = m + 1; else b = m } return a }
@@ -140,6 +141,11 @@ diffuseColor.rgb *= 1.0 - step(abs(vFace.y), 0.5) * (1.0 - smoothstep(0.02, 0.02
     return moving
   }
 
+  // What the keys lie on, with its name: of the keyboard, or of the mouse.
+  bed(click: boolean) {
+    const { position, scale } = this.group, [x, w] = click ? [mouse, 3.1] : [0, board.w + 0.7]
+    return new Box3(new Vector3(x - w / 2, 0, -board.d / 2 - 0.35), new Vector3(x + w / 2, rest[0], board.d / 2 + 1.7)).applyMatrix4(new Matrix4().compose(position, new Quaternion(), scale))
+  }
   // A key with all that lies on it, where it stands now.
   box(i: number) {
     const { x, y, w, d } = keys[i], { position, scale } = this.group

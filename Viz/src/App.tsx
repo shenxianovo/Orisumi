@@ -2,8 +2,10 @@
 import { Link, useNavigate, useSearch } from "@tanstack/react-router"
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { addDays, dayOf, isDate, monthDay, thisDay } from "./data"
-import { turn, useDays, useDetail, useInventory, useYear } from "./days"
+import { turn, useDays, useDetail, useInventory, useVisits, useYear } from "./days"
+import { PulsePanel, RestPanel, WalkPanel } from "./hud/body"
 import { Callout } from "./hud/callout"
+import { AppPanel, DaysPanel, DeskPanel, type By } from "./hud/desk"
 import { useFrame } from "./hud/frame"
 import { IconButton } from "./hud/icons"
 import { Nav, views } from "./hud/nav"
@@ -11,9 +13,10 @@ import { HitPanel, Panel, Pressed, rowsOf, Side } from "./hud/panel"
 import { Records, type Row } from "./hud/records"
 import { Caption, Strip } from "./hud/strip"
 import { Apps, DayFigures, Doings, RangeFigures, Title, Today } from "./hud/summary"
+import { Talk, useTalk } from "./hud/talk"
 import { light } from "./light"
 import { appsOf } from "./range"
-import { isProject, matches } from "./records"
+import { isProject, matches, type Rec } from "./records"
 import { isBlank } from "./world/model"
 import { button } from "./world/keys"
 import { isNight } from "./world/mood"
@@ -29,9 +32,10 @@ export function placeOf({ view, day }: Record<string, unknown>): Place {
 export const placeAt = (ms: number): Place => placeOf({ view: "day", day: dayOf(ms) })
 
 type Open = { kind: "hit"; hit: Hit } | { kind: "said" } | { kind: "liked" } | { kind: "pressed"; click: boolean; key?: number } | { kind: "group"; key: string } // a project, or a site
+  | { kind: "desk"; at?: number } | { kind: "walked" } | { kind: "days"; by: By } | { kind: "app" } | { kind: "site"; host: string } | { kind: "talk"; record: Rec; from?: Open }
 
 // Another lane, or another block, opens anew; another record of the same lane does not.
-const keyOf = (hit: Hit) => (hit.kind === "record" || hit.kind === "lane" ? hit.lane.key : hit.kind === "cell" ? `${hit.cell.deck} ${hit.cell.bin - hit.cell.run}` : hit.kind)
+const keyOf = (hit: Hit) => (hit.kind === "record" || hit.kind === "lane" ? hit.lane.key : hit.kind === "cell" ? `${hit.cell.deck} ${hit.cell.bin - hit.cell.run}` : hit.kind === "rest" ? `rest ${hit.rest.a}` : hit.kind)
 
 // The widths of styles.css, and one too tight for the numbers, a whole map and a list side by side.
 const within = (px: number, side = "width") => {
@@ -76,6 +80,7 @@ export function App() {
 
   const [over, setOver] = useState<Hit>()
   const [open, setOpen] = useState<Open>()
+  const [picked, setPicked] = useState<Rec>() // in a list that is open
   const [app, setApp] = useState<string>()
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState("")
@@ -90,11 +95,16 @@ export function App() {
   })
 
   const q = useDeferredValue(query.trim().toLowerCase())
+  const site = open?.kind === "site" ? open.host : undefined
+  const counted = useMemo(() => (view === "day" ? scope.filter((d) => d.date === date) : scope), [view, scope, date]) // in the numbers on the left
+  const visits = useVisits(counted, app, site)
   const rows = useMemo(() => {
-    if (searching && q) return rowsOf(scope, (r) => matches(r, q))
+    if (searching && q && open?.kind !== "talk") return rowsOf(scope, (r) => matches(r, q))
     if (open?.kind === "group") return rowsOf(scope, (r) => r.key === open.key)
-  }, [searching, q, open, scope])
-  const found = useMemo(() => rows && new Set(rows.map((r) => r.record.id)), [rows])
+    if (open?.kind === "site") return visits.data?.flatMap((record) => { const day = counted.find((d) => record.at >= d.start && record.at < d.end); return day ? [{ day, record }] : [] }) ?? []
+  }, [searching, q, open, scope, counted, visits.data])
+  const talk = useTalk(open?.kind === "talk" ? open.record : undefined)
+  const found = useMemo(() => (rows ? new Set(rows.map((r) => r.record.id)) : open?.kind === "talk" && talk.data ? new Set(talk.data.flatMap((t) => (t.mine ? [t.record.id] : []))) : undefined), [rows, open?.kind, talk.data])
 
   // ---- the world follows the page ----
 
@@ -135,11 +145,11 @@ export function App() {
     }
   }), [world, view, covered, away, small, small && head, size])
   useEffect(() => { world?.show({ view, date, days, apps, colors, detail: detail.data, year: view === "year" ? year.days : undefined }) }, [world, view, date, days, apps, colors, detail.data, view === "year" && year.days])
-  useEffect(() => { world?.emphasize({ app, found }) }, [world, app, found])
+  useEffect(() => { world?.emphasize({ app, found, more: site && !q ? visits.data : undefined }) }, [world, app, found, site, q, visits.data])
   // What is open is opened anew when the day has been read again: it may have grown, or gone.
   useEffect(() => { if (open?.kind === "hit") setOpen(world?.selected && { kind: "hit", hit: world.selected }) }, [detail.data])
   // Another day or view starts with nothing opened.
-  useEffect(() => { if (open?.kind === "hit" || open?.kind === "liked" || open?.kind === "pressed") setOpen(undefined) }, [view, date])
+  useEffect(() => { if (open && ["hit", "liked", "pressed", "desk", "walked", "days", "app"].includes(open.kind)) setOpen(undefined) }, [view, date])
   useEffect(() => {
     document.documentElement.toggleAttribute("data-dark", dark)
     return () => document.documentElement.removeAttribute("data-dark")
@@ -147,17 +157,21 @@ export function App() {
 
   // ---- the page follows the world ----
 
-  const close = () => { setOpen(undefined); setSearching(false); setQuery(""); world?.select(undefined); world?.reset() }
-  const whole = () => { if (world?.seated || world?.at !== undefined) { world.sit(false); world.whole() } else if (open?.kind === "hit") close(); else world?.reset() }
+  const close = () => { setOpen(undefined); setPicked(undefined); setSearching(false); setQuery(""); world?.select(undefined); world?.reset() }
+  const whole = () => { if (world?.seated || world?.at !== undefined) { world.sit(false); world.whole() } else if (open?.kind === "hit" || open?.kind === "app") close(); else world?.reset() }
   const pick = (hit: Hit | undefined) => {
-    if (!hit || hit.kind === "bin" || hit.kind === "rest") { if (open && !rows) close() }
+    if (!hit || hit.kind === "bin") { if (open && !rows) close() }
     else if (hit.kind === "day" && hit.record) choose({ day: scope.find((d) => d.date === hit.date)!, record: hit.record })
     else if (hit.kind === "day") go({ view: view === "year" ? "month" : "day", day: hit.date })
-    else if (hit.kind === "pile") { setApp(hit.pile.app); go({ view: "month" }) }
+    else if (hit.kind === "month") go({ view: "month", day: hit.date })
+    else if (hit.kind === "pile") chooseApp(hit.pile.app)
+    else if (hit.kind === "keys") openPressed(hit.click)
     else if (hit.kind === "room") world?.sit(true)
     else if (hit.kind === "key") openPressed(hit.key >= button, hit.key === pinned ? undefined : hit.key)
-    else { setOpen({ kind: "hit", hit }); world?.look(hit); world?.select(hit) }
+    else if (hit.kind === "record" && q && found?.has(hit.record.id)) choose({ day: day!, record: hit.record })
+    else { openHit(hit); world?.look(hit); world?.select(hit) }
   }
+  const openHit = (hit: Hit) => { setSearching(false); setQuery(""); setPicked(undefined); setOpen({ kind: "hit", hit }) }
   const pinned = open?.kind === "pressed" ? open.key : undefined
   useEffect(() => { world?.pin(pinned) }, [world, pinned])
   const openPressed = (click: boolean, key?: number) => {
@@ -167,8 +181,25 @@ export function App() {
   }
   const choose = ({ day: d, record }: Row) => {
     if (view !== "day" || d.date !== date) go({ view: "day", day: d.date })
-    if (world?.visit(record) && open?.kind === "hit") setOpen({ kind: "hit", hit: world.selected! })
+    const there = world?.visit(record)
+    if (open?.kind === "hit" && !rows) { if (there) setOpen({ kind: "hit", hit: world!.selected! }) }
+    else setPicked(record)
   }
+  // The whole conversation, and back to where it was opened from.
+  const openTalk = (record: Rec) => { setPicked(record); setOpen({ kind: "talk", record, from: open }) }
+  const talking = open?.kind === "talk" && (open.from || q) ? open : undefined // and may be left
+  const leaveTalk = ({ record, from }: Extract<Open, { kind: "talk" }>) => {
+    if (from?.kind === "hit" && !q) setOpen(world?.visit(record) ? { kind: "hit", hit: world.selected! } : undefined)
+    else setOpen(from)
+  }
+  const show = (next: Open) => { setSearching(false); setQuery(""); setPicked(undefined); world?.select(undefined); world?.leave(); setOpen(next) }
+  // Other words find other things: what was chosen among those before is no longer in the list.
+  const ask = (text: string) => {
+    setQuery(text)
+    if (open?.kind === "talk") setOpen(open.from)
+    if (picked) { setPicked(undefined); world?.select(undefined); world?.leave() }
+  }
+  const goTo = (bin: number, to?: number) => { world?.select(undefined); world?.look({ kind: "bin", bin, to }) }
   useEffect(() => { if (world) Object.assign(world, { onHover: setOver, onPick: pick, onDark: setDark }) })
 
   // ---- going through time ----
@@ -184,7 +215,7 @@ export function App() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
-      if (e.key === "Escape") { if (covered || searching) close(); else if (world?.seated) world.sit(false); else if (world?.at !== undefined) world.whole(); else { close(); setApp(undefined) } return }
+      if (e.key === "Escape") { if (talking) { e.preventDefault(); leaveTalk(talking) } /* or the browser empties the search */ else if (covered || searching) close(); else if (world?.gaze) world.gazeAt(undefined); else if (world?.seated) world.sit(false); else if (world?.at !== undefined) world.whole(); else { close(); setApp(undefined) } return }
       if (e.target instanceof HTMLInputElement) return
       if (e.key === "ArrowLeft") move(-1)?.()
       else if (e.key === "ArrowRight") move(1)?.()
@@ -198,13 +229,23 @@ export function App() {
   })
 
   // One thing at a time stands out: an app, or what was said or done in one place.
-  const chooseApp = (name: string | undefined) => { setApp(name); if (open?.kind === "group") close() }
-  const chooseGroup = (key: string | undefined) => { setApp(undefined); if (key) setOpen({ kind: "group", key }); else close() }
+  // Among the piles there is room to say more of it.
+  const chooseApp = (name: string | undefined) => {
+    setApp(name)
+    if (view === "apps" && name) {
+      show({ kind: "app" })
+      const pile = world?.pileOf(name) // those used least have none
+      if (pile) { world!.look(pile); world!.select(pile) }
+    } else if (open?.kind === "group" || open?.kind === "site" || open?.kind === "app") close()
+  }
+  const chooseSite = (host: string) => { if (site === host) close(); else show({ kind: "site", host }) }
+  const chooseGroup = (key: string | undefined) => { setApp(undefined); if (key) show({ kind: "group", key }); else close() }
   const group = !q && open?.kind === "group" ? open.key : undefined
   const said = open?.kind === "said" ? rowsOf(view !== "day" ? scope.toReversed() : day ? [day] : [], (r) => isProject(r.key)) : []
   const liked = open?.kind === "liked" && day ? rowsOf([day], (r) => r.key === "liked") : []
   const relight = () => { if (world) { world.hour = light.hour = dark ? 13 : 22; world.wake() } }
-  const wrong = error ?? failed ?? detail.error ?? year.error
+  const wrong = error ?? failed ?? detail.error ?? year.error ?? visits.error
+  const unread = !site || q || visits.data ? undefined : visits.error ? "—" : "…"
 
   return (
     <div className="fixed inset-0 overflow-hidden select-none">
@@ -213,18 +254,18 @@ export function App() {
 
       <section ref={numbers} className={`pointer-events-none absolute top-0 left-0 w-96 space-y-6 overflow-y-auto pt-8 pb-4 pl-8 [scrollbar-width:none] *:pointer-events-auto *:w-fit *:min-w-64 small:top-11 small:bottom-auto small:max-h-[46%] small:w-full small:space-y-3 small:px-4 small:pt-3 small:pb-4 small:*:w-auto small:[mask-image:linear-gradient(#000_calc(100%-1rem),transparent)] ${view === "day" ? "bottom-24" : "bottom-0"}`}>
         {view === "day" ? (
-          <Title big={monthDay(date)} onBack={move(-1)} onNext={move(1)}><Today date={date} onToday={() => go({ day: undefined })} /></Title>
+          <Title big={monthDay(date)} up="一个月" onUp={() => go({ view: "month" })} onBack={move(-1)} onNext={move(1)}><Today date={date} onToday={() => go({ day: undefined })} /></Title>
         ) : (
-          <Title big={view === "year" ? date.slice(0, 4) : recent ? "30 天" : `${Number(date.slice(5, 7))} 月`} onBack={move(-1)} onNext={move(1)}>
+          <Title big={view === "year" ? date.slice(0, 4) : recent ? "30 天" : `${Number(date.slice(5, 7))} 月`} up="一年" onUp={view === "year" ? undefined : () => go({ view: "year" })} onBack={move(-1)} onNext={move(1)}>
             {view === "year" ? null : recent ? `${monthDay(addDays(today, -29))}–${monthDay(today)}` : date.slice(0, 4)}
           </Title>
         )}
         <div key={view} inert={away} className="numbers entering space-y-6 small:space-y-3">
-          {view === "day" ? day && <DayFigures day={day} detail={detail.data} onSaid={() => setOpen({ kind: "said" })} onPressed={openPressed} onLiked={() => setOpen({ kind: "liked" })} />
-            : !scope.every((d) => isBlank(d)) ? <RangeFigures days={scope} onSaid={() => setOpen({ kind: "said" })} />
+          {view === "day" ? day && <DayFigures day={day} detail={detail.data} onDesk={() => show({ kind: "desk" })} onSleep={() => { const longest = world?.sleeps.sort((x, y) => y.b - y.a - (x.b - x.a))[0]; if (longest) pick(world!.asleep(longest)) }} onSaid={() => show({ kind: "said" })} onPulse={() => pick(world?.peak)} onPressed={openPressed} onWalked={() => show({ kind: "walked" })} onLiked={() => show({ kind: "liked" })} />
+            : !scope.every((d) => isBlank(d)) ? <RangeFigures days={scope} onSaid={() => show({ kind: "said" })} onDays={(by) => show({ kind: "days", by })} />
             : !loading && !year.loading && <p className="text-muted">没有记录</p>}
-          {view === "day" ? day && <Apps apps={appsOf([day])} days={[day]} colors={colors} chosen={app} onChoose={chooseApp} />
-            : <Apps apps={view === "year" ? year.apps : apps} days={scope} colors={colors} most={view === "apps" ? 12 : 8} chosen={app} onChoose={chooseApp} />}
+          {view === "day" ? day && <Apps apps={appsOf([day])} days={[day]} colors={colors} chosen={app} site={site} onChoose={chooseApp} onSite={chooseSite} />
+            : <Apps apps={view === "year" ? year.apps : apps} days={scope} colors={colors} most={view === "apps" ? 12 : 8} chosen={app} site={site} onChoose={chooseApp} onSite={chooseSite} />}
           {(view === "month" || view === "year") && <Doings days={scope} chosen={group} onChoose={chooseGroup} />}
         </div>
       </section>
@@ -233,25 +274,40 @@ export function App() {
         raw={(look) => <Link to="/raw" search={{ view: "fields", where: [], day: view === "day" ? asked : undefined }} className={look}>原始数据</Link>}>
         {moved && <button type="button" onClick={whole} className="mark mr-1 px-2.5 py-1.5 font-semibold small:fixed small:top-15 small:right-2 small:mr-0 small:px-2">看全部</button>}
         {searching ? (
-          <input autoFocus type="search" value={query} placeholder="搜索" aria-label="搜索" onChange={(e) => setQuery(e.target.value)} onBlur={() => { if (!query) setSearching(false) }}
+          <input autoFocus type="search" value={query} placeholder="搜索" aria-label="搜索" onChange={(e) => ask(e.target.value)} onBlur={() => { if (!query) setSearching(false) }}
             className="mr-2 w-60 border-b-2 border-ink bg-transparent px-1 py-1 outline-none placeholder:text-muted narrow:w-36 [&::-webkit-search-cancel-button]:hidden" />
         ) : <IconButton icon="search" label="搜索" onClick={() => setSearching(true)} />}
         <IconButton icon={dark ? "sun" : "moon"} label={dark ? "换成白天" : "换成夜里"} className={`mr-3 p-2 small:mr-1 ${searching ? "narrow:hidden" : ""}`} onClick={relight} />
       </Nav>
 
-      {world && <Side world={world} tied={!rows && open?.kind === "hit"} onSize={setSize}>{rows ? (
-        <Panel key="found" title={group ? rows[0]?.record.label : `“${query.trim()}”`} color={group && you} big={rows.length} unit={group && isProject(group) ? "句" : "条"} dated onClose={close}>
-          <Records key={group} rows={rows.toReversed()} query={q} named={!group} dated onChoose={choose} />
+      {world && <Side world={world} tied={!rows && (open?.kind === "hit" || open?.kind === "app") || !!picked} onSize={setSize}>{rows ? (
+        <Panel key={`found ${site && !q ? site : ""}`} title={q ? `“${query.trim()}”` : site ?? rows[0]?.record.label} color={group && you} big={unread ?? rows.length} unit={site && !q ? "次" : group && isProject(group) ? "句" : "条"} note={site && !q && app} dated onClose={close}>
+          {!unread && <Records key={group} rows={rows.toReversed()} query={q} named={!group && !(site && !q)} dated chosen={picked} onChoose={choose} onTalk={openTalk} />}
         </Panel>
+      ) : open?.kind === "talk" ? (
+        <Talk key={open.record.talk} record={open.record} onBack={talking && (() => leaveTalk(talking))} onClose={close}
+          onChoose={(record) => { setPicked(record); setOpen({ ...open, record }); if (view !== "day" || dayOf(record.at) !== date) go({ view: "day", day: dayOf(record.at) }); world?.visit(record) }} />
+      ) : open?.kind === "days" ? (
+        <DaysPanel key="days" days={scope} by={open.by} onBy={(by) => setOpen({ kind: "days", by })} onDay={(day) => go({ view: "day", day })} onClose={close} />
+      ) : open?.kind === "app" ? (
+        apps.flatMap((a) => (a.name.toLowerCase() === app?.toLowerCase() ? [<AppPanel key={a.name} app={a} days={days} colors={colors} onDay={(day) => go({ view: "day", day })} onMonth={() => go({ view: "month" })} onSite={chooseSite} onClose={close} />] : []))[0]
       ) : open?.kind === "said" ? (
-        <Panel key="said" title="说的话" color={you} big={said.length} unit="句" dated={view !== "day"} onClose={close}><Records key={`${view} ${date}`} rows={said} named dated={view !== "day"} onChoose={choose} /></Panel>
+        <Panel key="said" title="说的话" color={you} big={said.length} unit="句" dated={view !== "day"} onClose={close}><Records key={`${view} ${date}`} rows={said} named dated={view !== "day"} chosen={picked} onChoose={choose} onTalk={openTalk} /></Panel>
       ) : !day ? null : open?.kind === "liked" ? (
-        <Panel key="liked" title="赞过" big={liked.length} unit="条" onClose={close}><Records rows={liked} onChoose={() => {}} /></Panel>
+        <Panel key="liked" title="赞过" big={liked.length} unit="条" onClose={close}><Records rows={liked} chosen={picked} onChoose={({ record }) => setPicked(picked?.id === record.id ? undefined : record)} /></Panel>
+      ) : open?.kind === "desk" ? (
+        <DeskPanel key="desk" world={world} day={day} detail={detail.data} devices={devices} colors={colors} picked={open.at} onPick={(a, b) => { setOpen({ kind: "desk", at: a }); goTo(a, b) }} onClose={close} />
+      ) : open?.kind === "walked" ? (
+        detail.data && <WalkPanel key="walked" world={world} detail={detail.data} onPick={(bin) => { const rest = world.restAt(bin); if (rest) pick(rest); else goTo(bin) }} onClose={close} />
+      ) : open?.kind === "hit" && open.hit.kind === "rest" ? (
+        detail.data && <RestPanel key={keyOf(open.hit)} hit={open.hit} world={world} days={days} day={day} detail={detail.data} onPick={pick} onChoose={choose} onClose={close} />
+      ) : open?.kind === "hit" && open.hit.kind === "pulse" ? (
+        detail.data && <PulsePanel key="pulse" hit={open.hit} world={world} day={day} detail={detail.data} colors={colors} onPick={pick} onClose={close} />
       ) : open?.kind === "pressed" ? (
         detail.data && <Pressed key={String(open.click)} click={open.click} pinned={pinned} detail={detail.data} colors={colors} chosen={app} onTurn={openPressed} onChoose={chooseApp} onClose={close} />
-      ) : open?.kind === "hit" && <HitPanel key={keyOf(open.hit)} hit={open.hit} world={world} day={day} detail={detail.data} colors={colors} onChoose={choose} onClose={close} />}</Side>}
+      ) : open?.kind === "hit" && <HitPanel key={keyOf(open.hit)} hit={open.hit} world={world} day={day} detail={detail.data} colors={colors} onChoose={choose} onTalk={openTalk} onTime={goTo} onWatch={(ms, device) => { close(); world.watch(ms, device) }} onClose={close} />}</Side>}
 
-      {world && view === "day" && !(small && covered) && (!day || !isBlank(day, detail.data)) && <><Caption world={world} detail={detail.data} high={indoors} /><Strip world={world} day={day} detail={detail.data} colors={colors} /></>}
+      {world && view === "day" && !(small && covered) && (!day || !isBlank(day, detail.data)) && <><Caption world={world} detail={detail.data} high={indoors} onOpen={(record) => { world.sit(false); world.whole(); if (world.visit(record)) openHit(world.selected!) }} /><Strip world={world} day={day} detail={detail.data} colors={colors} /></>}
 
       {wrong ? <p className="absolute bottom-28 left-8 max-w-md bg-red-600 px-3 py-2 text-[13px] text-white">{error ? "三维画面打不开" : "读取失败"}：{wrong.message}</p>
         : (loading || year.loading || detail.isFetching && !detail.data) && <p className="absolute top-3 left-8 text-xs text-muted small:top-12 small:right-4 small:left-auto">读取中…</p>}

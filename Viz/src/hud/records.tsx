@@ -3,6 +3,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSPropert
 import { clock, monthDay, weekdayName } from "../data"
 import type { Day } from "../range"
 import type { Rec } from "../records"
+import { Reply } from "./talk"
 
 const page = 200
 
@@ -11,14 +12,15 @@ export type Row = { day: Day; record: Rec }
 // Lines come out of the rail one after the other, those that are far down all at once.
 export const reveal = (i: number, more = "") => (i < 40 ? { className: `reveal ${more}`, style: { "--i": Math.min(i, 14) } as CSSProperties } : { className: more })
 
-export function Records({ rows, query = "", named, dated, chosen, after = 0, onChoose }: {
+export function Records({ rows, query = "", named, dated, chosen, after = 0, onChoose, onTalk }: {
   rows: Row[]; query?: string
   named?: boolean // the rows belong to different projects and sites
   dated?: boolean // and to different days
   after?: number // so many lines have come before these
   chosen?: Rec; onChoose: (row: Row) => void
+  onTalk?: (record: Rec) => void
 }) {
-  const at = chosen ? rows.findIndex(({ record: r }) => r.key === chosen.key && r.at === chosen.at && r.text === chosen.text) : -1
+  const at = chosen ? rows.findIndex(({ record: r }) => r.id === chosen.id) : -1
   const [more, setMore] = useState({ query, n: page })
   const limit = more.query === query ? more.n : page
   const top = useRef<HTMLDivElement>(null)
@@ -36,16 +38,23 @@ export function Records({ rows, query = "", named, dated, chosen, after = 0, onC
     const prior = shown[i - 1]
     const same = !!r.talk && prior?.day === day && prior.record.talk === r.talk && prior.record.note === r.note
     return (
-      <button key={i} type="button" ref={i === at ? here : undefined} aria-current={i === at || undefined} onClick={() => { if (!String(getSelection())) onChoose({ day, record: r }) }}
+      <Fragment key={i}>
+      <button type="button" ref={i === at ? here : undefined} aria-current={i === at || undefined} onClick={() => { if (!String(getSelection())) onChoose({ day, record: r }) }}
         {...come(i, `grid w-full scroll-my-10 cursor-pointer grid-cols-[2.9rem_minmax(0,1fr)] gap-x-2 border-l-3 border-transparent py-1 pr-1 pl-2 text-left select-text hover:bg-well ${i === at ? "small:border-you" : ""} ${same ? "" : "mt-1"}`)}>
         <time className="text-xs leading-[21px] text-muted" title={r.after ? `${clock(r.after)} 之后，${clock(r.at)} 之前` : undefined}>{clock(r.at)}{r.after && "前"}</time>
         <span className="block min-w-0">
           {!same && (named || r.note) && <span className="block truncate text-xs leading-[21px] text-muted">{named && <b className="mr-2 font-semibold text-ink">{r.label}</b>}<Marked text={r.note} query={query} /></span>}
           {r.of && <span className="block truncate border-l-2 border-line pl-2 text-xs leading-[21px] text-muted" title={r.of}>{r.of}</span>}
           <span className={`wrap-anywhere ${i === at ? "whitespace-pre-line" : "line-clamp-2"}`}><Marked text={i === at ? r.text : around(r.text, query)} query={query} /></span>
-          {i === at && r.url && <a href={r.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="mt-0.5 block w-fit text-xs underline underline-offset-2">打开</a>}
         </span>
       </button>
+      {i === at && (r.url || r.talk && onTalk) && (
+        <div className="mb-2 pr-1 pl-[4.05rem]">
+          {r.url && <a href={r.url} target="_blank" rel="noreferrer" className="mark -ml-1.5 block w-fit px-1.5 py-1 text-xs underline underline-offset-2">打开</a>}
+          {r.talk && onTalk && <Reply record={r} onTalk={onTalk} />}
+        </div>
+      )}
+      </Fragment>
     )
   }
   // Every day by itself, so that its date stays beside its own lines and no others.

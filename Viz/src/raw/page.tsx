@@ -66,7 +66,8 @@ export function RawPage() {
   const [text, setText] = useState("")
   const wanted = search.table ? "" : text.trim().toLowerCase()
   const [shared, setShared] = useState(false)
-  const sources = useMemo(() => every.map((s) => ({ ...s, tables: s.tables.filter((t) => (shared || t.shape !== "shared") && (!wanted || t.table.includes(wanted) || ownOf(t).some((f) => f.name.includes(wanted)))) })).filter((s) => s.tables.length), [every, shared, wanted])
+  const [only, setOnly] = useState<string>() // one source
+  const sources = useMemo(() => every.filter((s) => !only || s.name === only).map((s) => ({ ...s, tables: s.tables.filter((t) => (shared || t.shape !== "shared") && (!wanted || t.table.includes(wanted) || ownOf(t).some((f) => f.name.includes(wanted)))) })).filter((s) => s.tables.length), [every, only, shared, wanted])
 
   // Leaving a table, or an object, leads back to what it was opened from.
   const before = useRef<{ all?: RawView; table?: RawView }>({})
@@ -82,7 +83,7 @@ export function RawPage() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
-      if (e.key === "Escape") { if (!search.table && (searching || text)) { setSearching(false); setText("") } else if (search.view === "object") leaveObject(); else if (search.table) leave(); return }
+      if (e.key === "Escape") { if (!search.table && (searching || text)) { setSearching(false); setText("") } else if (!search.table && only) setOnly(undefined); else if (search.view === "object") leaveObject(); else if (search.table) leave(); return }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
       if (e.key === "/" && !search.table) { e.preventDefault(); setSearching(true) }
       else if (views[Number(e.key) - 1]) void navigate({ to: "/", search: { view: views[Number(e.key) - 1][0], day: search.day } })
@@ -118,7 +119,7 @@ export function RawPage() {
         : table ? <TablePage key={table.table} table={table} color={paintOf(colors, sourceOf(table))} search={search} go={go} onLeave={search.view === "object" ? leaveObject : leave} />
         : search.table ? <Frame side={<><Back onClick={leave}>全部表</Back><p>没有 {search.table} 这张表</p></>}>{null}</Frame>
         : (
-          <Frame side={<Figures all={every} sources={sources} colors={colors} view={search.view} day={search.day} shared={shared} onShared={setShared} go={go} />}>
+          <Frame side={<Figures all={every} sources={sources} colors={colors} view={search.view} day={search.day} shared={shared} only={only} onShared={setShared} onOnly={setOnly} go={go} />}>
             {sources.length === 0 ? <p className="text-muted">没有叫这个名字的表或字段</p>
               : search.view === "days" ? <Calendar sources={sources} colors={colors} day={search.day} until={search.until} small={small} onUntil={(until) => go({ until }, true)}
                 onOpen={(name, day) => go({ table: name, view: day ? "rows" : "fields", day: day ?? search.day, where: [] })} />
@@ -150,7 +151,7 @@ const Chip = ({ children, label, onRemove }: { children: ReactNode; label: strin
     <button type="button" aria-label={`去掉 ${label}`} onClick={onRemove} className="shrink-0 px-2 opacity-60 hover:opacity-100">×</button></span>
 )
 
-function Figures({ all, sources, colors, view, day, shared, onShared, go }: { all: Source[]; sources: Source[]; colors: Colors; view: RawView["view"]; day?: string; shared: boolean; onShared: (on: boolean) => void; go: Go }) {
+function Figures({ all, sources, colors, view, day, shared, only, onShared, onOnly, go }: { all: Source[]; sources: Source[]; colors: Colors; view: RawView["view"]; day?: string; shared: boolean; only?: string; onShared: (on: boolean) => void; onOnly: (source: string | undefined) => void; go: Go }) {
   const business = all.flatMap((s) => s.tables).filter((t) => t.shape !== "shared")
   const rows = business.reduce((n, t) => n + rowsOf(t.parts), 0)
   const devices = new Set(business.flatMap((t) => t.parts.filter((p) => p.rows > 0).map((p) => p.device))).size
@@ -166,10 +167,10 @@ function Figures({ all, sources, colors, view, day, shared, onShared, go }: { al
       <Choice label="看法" value={view} options={[{ value: "fields", label: "字段" }, { value: "days", label: "每天" }]} onChange={(v) => go({ view: v, until: undefined })} />
       <ul className="max-w-64 text-[13px] small:max-w-none small:columns-2 small:gap-x-6">
         {all.map((s) => (
-          <li key={s.name} className={`flex break-inside-avoid items-center gap-2 py-0.5 ${sources.some((o) => o.name === s.name) ? "" : "opacity-40"}`}>
+          <li key={s.name} className="break-inside-avoid"><button type="button" aria-pressed={only === s.name} onClick={() => onOnly(only === s.name ? undefined : s.name)} className={`mark -mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 px-1.5 py-0.5 text-left ${sources.some((o) => o.name === s.name) ? "" : "opacity-40"}`}>
             <i className="size-2.5 shrink-0 ring-1 ring-edge" style={{ background: paintOf(colors, s.name) }} /><span className="grow truncate">{s.name}</span>
             <span className="wide text-[15px]">{s.rows >= 1e5 ? Math.round(s.rows / 1e4) : s.rows >= 1e4 ? (s.rows / 1e4).toFixed(1) : s.rows.toLocaleString("en")}</span><span className="w-3.5 text-[11px] text-muted">{s.rows >= 1e4 ? "万" : "行"}</span>
-          </li>
+          </button></li>
         ))}
       </ul>
       {view === "fields" && <Legend />}
