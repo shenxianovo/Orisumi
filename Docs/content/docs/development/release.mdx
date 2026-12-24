@@ -8,7 +8,8 @@ description: 生产和开发实例，开发部署、正式发布与更新，以�
 ```mermaid
 flowchart TD
   W["工作树"] -->|"orisumi-dev deploy"| D["开发实例（常驻，带 DEV 角标）"]
-  D -->|"观察几小时到几天"| C["提交并推送"]
+  D -->|"观察几小时到几天"| T["orisumi-dev check"]
+  T -->|"两端通过"| C["提交并推送"]
   C -->|"orisumi-dev release"| L["本地 bin/release/"]
   L -->|"建 Release，先传包再传清单"| R["GitHub Release"]
   L -->|"orisumi update --from（构建机）"| P["生产实例"]
@@ -60,7 +61,13 @@ orisumi-dev deploy [组件…]
 
 macOS 在本机签名，Windows 在本机编译 NativeAOT。两端可以并行发布同一个版本。在 Mac 上配置好 [Windows 远端](./windows.mdx#开发循环)后，按以下顺序操作。
 
-1. 并行运行 `orisumi-dev check` 和 `orisumi-dev on windows-pc check`，确认两端都通过。
+1. 两端并行验证同一份工作树。每端先[部署开发实例](#开发部署)，部署成功后再跑全套检查。这样 [AOT 检查](./index.mdx#验证)能跳过已部署的组件。
+
+   | 平台 | 部署 | 检查 |
+   | --- | --- | --- |
+   | macOS | `orisumi-dev deploy` | `orisumi-dev check` |
+   | Windows | `orisumi-dev on windows-pc deploy` | `orisumi-dev on windows-pc check` |
+
 2. 把仓库根目录 `CHANGELOG.md` 中 `## [Unreleased]` 下的条目移到新节 `## [6.x.y] - YYYY-MM-DD`，提交并推送到 `main`。
 3. 并行运行 `orisumi-dev release` 和 `orisumi-dev on --env HTTPS_PROXY=http://127.0.0.1:7897 windows-pc release`。默认取 `CHANGELOG.md` 中第一个版本节，也可用 `release <版本>` 指定。先完成打包的一端创建 GitHub Release，说明只取该版本节正文。另一端核对标签后追加自己的文件。
 4. 每端看到 `orisumi update <版本> --from '<绝对路径>'` 后，就可在对应机器的另一个终端运行这条命令。无需等上传结束。最后确认两端的 `release` 都成功退出。

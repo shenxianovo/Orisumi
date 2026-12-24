@@ -11,29 +11,43 @@ var name = Path.GetFileNameWithoutExtension(Environment.ProcessPath);
 var remote = Path.Combine(directory, "remote");
 switch (name, args)
 {
-    case ("publish-fixture", ["msbuild", ..]):
-        // Only the temporary checkout's project files define references and versions in this fixture.
-        var request = new StringBuilder(Environment.CurrentDirectory).Append('\0').AppendJoin('\0', args);
-        foreach (var file in new DirectoryInfo(Environment.CurrentDirectory).EnumerateFiles("*", SearchOption.AllDirectories)
+    case ("publish-fixture", ["msbuild", var projectFile, .., var query])
+        when query is "-getItem:ProjectReference" or "-getProperty:Version":
+        // Release creates a fresh worktree on each invocation. Only project contents and options matter here.
+        var root = Environment.CurrentDirectory;
+        var request = new StringBuilder(Path.GetRelativePath(root, projectFile)).Append('\0').AppendJoin('\0', args[2..]);
+        foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", SearchOption.AllDirectories)
             .Where(file => file.Extension == ".csproj" || file.Name.StartsWith("Directory.Build.", StringComparison.Ordinal))
             .OrderBy(file => file.FullName, StringComparer.Ordinal))
-        {
-            // These files are tiny. Include their contents to catch same-size edits on coarse clocks.
-            request.Append('\0').Append(file.FullName).Append('\0').Append(file.Length).Append('\0')
-                .Append(file.LastWriteTimeUtc.Ticks).Append('\0').Append(File.ReadAllText(file.FullName));
-        }
+            request.Append('\0').Append(Path.GetRelativePath(root, file.FullName)).Append('\0').Append(File.ReadAllText(file.FullName));
         var key = SHA256.HashData(Encoding.UTF8.GetBytes(request.ToString()));
         var cache = Path.Combine(directory, "msbuild-" + Convert.ToHexString(key));
-        if (File.Exists(cache))
+        if (!File.Exists(cache))
         {
-            Console.Write(File.ReadAllText(cache));
-            return 0;
+            var msbuild = await Process.RunAndCaptureTextAsync(File.ReadAllText(Path.Combine(directory, "dotnet-path")), args, default);
+            Console.Error.Write(msbuild.StandardError);
+            if (msbuild.ExitStatus.ExitCode != 0)
+            {
+                Console.Write(msbuild.StandardOutput);
+                return msbuild.ExitStatus.ExitCode;
+            }
+            if (query == "-getProperty:Version")
+                File.WriteAllText(cache, msbuild.StandardOutput);
+            else
+            {
+                using var json = JsonDocument.Parse(msbuild.StandardOutput);
+                var references = json.RootElement.GetProperty("Items").GetProperty("ProjectReference").EnumerateArray();
+                File.WriteAllLines(cache, references.Select(item => Path.GetRelativePath(root, item.GetProperty("FullPath").GetString()!)));
+            }
         }
-        var msbuild = await Process.RunAndCaptureTextAsync(File.ReadAllText(Path.Combine(directory, "dotnet-path")), args, default);
-        Console.Write(msbuild.StandardOutput);
-        Console.Error.Write(msbuild.StandardError);
-        if (msbuild.ExitStatus.ExitCode == 0) File.WriteAllText(cache, msbuild.StandardOutput);
-        return msbuild.ExitStatus.ExitCode;
+        if (query == "-getProperty:Version")
+            Console.Write(File.ReadAllText(cache));
+        else
+        {
+            var references = File.ReadLines(cache).Select(path => new { FullPath = Path.GetFullPath(path, root) });
+            Console.Write(JsonSerializer.Serialize(new { Items = new { ProjectReference = references } }));
+        }
+        return 0;
     case ("publish-fixture", ["publish", var project, "-c", "Release", "-r", var rid, "-p:PublishAot=true",
         var informational, "-p:IncludeSourceRevisionInInformationalVersion=false", "-p:TreatWarningsAsErrors=true", "-warnaserror", "-tl:off", "-o", var target]):
         var component = Path.GetFileNameWithoutExtension(project).Split('.')[^1].ToLowerInvariant();

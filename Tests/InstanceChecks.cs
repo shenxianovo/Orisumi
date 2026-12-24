@@ -185,7 +185,7 @@ async Task AppLogin()
 
 async Task<string> Identity()
 {
-    var source = Directory.CreateDirectory(Under("fixture checkout")).FullName;
+    var source = DirectoryPaths.Resolve(Directory.CreateDirectory(Under("fixture checkout")).FullName);
     const string browser = "Collectors/Browser/Orisumi.Collectors.Browser.csproj";
     const string project = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>""";
     const string props = """
@@ -662,6 +662,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     var unfinished = Path.Combine(source, "Collectors", "Codex", "unfinished.txt");
     File.WriteAllText(unfinished, "someone else is still writing this");
     await Run(null);
+    var cachedQueries = Directory.GetFiles(fixture, "msbuild-*").Length;
     Check(File.Exists(unfinished) && (await Git("worktree", "list", "--porcelain")).Split("worktree ").Length == 2,
         "release builds the pushed commit in a checkout of its own, leaves unfinished work alone and cleans up");
     File.Delete(unfinished);
@@ -800,6 +801,8 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Check(File.ReadAllText(Path.Combine(existing, "notes")) == "original" && File.ReadAllText(otherManifest) == "other platform" &&
         File.Exists(Path.Combine(existing, $"orisumi-6.13.0-{rid}.json")),
         "adding the second platform preserves the original notes and assets");
+    Check(cachedQueries > 0 && Directory.GetFiles(fixture, "msbuild-*").Length == cachedQueries,
+        "fresh worktrees reuse MSBuild references and versions when project inputs are unchanged");
     Console.WriteLine("PASS: local release reuse, offline update, parallel creation and resumable uploads");
 
     int Builds() => File.ReadAllLines(publishLog).Length;

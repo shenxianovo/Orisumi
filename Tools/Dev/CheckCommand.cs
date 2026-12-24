@@ -47,14 +47,16 @@ internal static class CheckCommand
             FileCheck("Valorant"),
             FileCheck("VRChatIncremental"),
             .. OperatingSystem.IsMacOS() ? new[] { FileCheck("Xiaomi") } : [],
+            // Run checks that reference Orisumi.Dev before AOT changes the shared build inputs.
+            // Windows locks the running check command's copies of the shared DLLs.
             FileCheck("Instance"),
             FileCheck("OnCommand"),
+            FileCheck("Loc", dev),
             .. DevPlatform.NativeChecks(),
             new("AOT", [Dotnet(dev, "dev", "aot")]),
             new("SourceLauncher", SourceLauncherSteps),
             new("Browser extension", [("npm", ["--prefix", DevCommand.ExtensionDirectory, "ci"]),
                 ("npm", ["--prefix", DevCommand.ExtensionDirectory, "test"])]),
-            FileCheck("Loc", dev),
         ];
         var available = string.Join(", ", checks.Select(item => item.Name));
         var names = new Argument<string[]>("name")
