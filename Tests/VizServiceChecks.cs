@@ -29,7 +29,7 @@ Check(site.AcceptsHost(new HostString("VIZ.example.test:443")) && !site.AcceptsH
 var now = DateTimeOffset.Parse("2026-12-22T12:00:00Z");
 Check(Read("inventory").Lifetime(now).TotalMinutes == 1, "live inventory");
 Check(Read("nights", "?from=2026-12-22&to=2026-12-22&time-zone=UTC").Lifetime(now).TotalMinutes == 1, "active day");
-foreach (var route in new[] { "nights", "tracks" })
+foreach (var route in new[] { "nights", "tracks", "pulse" })
 {
     Check(Read(route, "?from=2026-12-21&to=2026-12-21&time-zone=UTC").Lifetime(now).TotalMinutes == 1, route + " includes today");
     Check(Read(route, "?from=2026-12-20&to=2026-12-20&time-zone=UTC").Lifetime(now).TotalMinutes == 10, route + " complete");
@@ -197,6 +197,22 @@ try
         measures.GetProperty("presses")[0][4].GetDouble() == 72.5, "mouse playback");
     Check((await Page("inventory", "?time-zone=UTC")).GetProperty("first").GetString() == "2026", "first year");
     Check((await Page("tracks")).GetProperty("rooms").GetArrayLength() == 0, "no unrelated tracks");
+    using (var writer = new SegmentStreamWriter(store.Root, VRChatSchema.Schema, "fixture", clockUtcMs: () => at))
+        writer.Run(r =>
+        {
+            r.WriteState("launch", "instant", "set", at, "replay", new Dictionary<string, object?> { ["started_at"] = at });
+            long Line(int line, string kind) => r.WriteEvent("event", at, new Dictionary<string, object?>
+            {
+                ["launch"] = "instant", ["line"] = line, ["kind"] = kind, ["logged_at"] = at,
+                ["location"] = "wrld_one:1", ["player_name"] = "Guest"
+            });
+            Line(1, "joining");
+            Line(2, "player_joined");
+            return Line(3, "left_room");
+        });
+    var room = (await Page("tracks", "?from=2026-07-31&to=2026-07-31&time-zone=Asia%2FShanghai")).GetProperty("rooms")[0];
+    Check(room.GetProperty("players").GetInt32() == 1 && room.GetProperty("guests").GetArrayLength() == 1 &&
+        room.GetProperty("guests")[0].GetProperty("name").GetString() == "Guest", "room keeps same-second guests");
     async Task<long[]> Watches(string from, string to) =>
         (await Page("tracks", $"?from={from}&to={to}&time-zone=Asia%2FShanghai")).GetProperty("bilibili")
             .EnumerateArray().Select(e => e.GetProperty("at").GetInt64()).ToArray();

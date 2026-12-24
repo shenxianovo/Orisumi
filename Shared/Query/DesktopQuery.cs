@@ -24,15 +24,17 @@ public static class DesktopQuery
     public static IEnumerable<DesktopActivity> Read(Store store, QueryRange range, string? device = null)
     {
         if (range.From >= range.To) yield break;
-        foreach (var facts in FactDevice.Read(store, ["macos", "windows"]))
+        foreach (var facts in FactDevice.Read(store))
         {
             if (device != null && facts.Key != device) continue;
+            var sources = facts.Sources.Where(s => s.Key is "macos" or "windows").ToArray();
+            if (sources.Length == 0) continue;
             var processes = new List<Entity<AppInfo>>();
             var states = new List<Interval<PresenceState>>();
             var foreground = new List<Interval<ForegroundApp>>();
             var audio = new List<Interval<AudioOutput>>();
             var outages = new List<Interval<string>>();
-            foreach (var (source, streams) in facts.Sources)
+            foreach (var (source, streams) in sources)
             foreach (var stream in streams)
             {
                 if (DesktopStream.Open(source, stream, range) is not { } reader) continue;

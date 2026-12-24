@@ -204,13 +204,17 @@ static async Task CheckVRChat(Store store)
     using (var writer = new SegmentStreamWriter(store.Root, schema, "fixture", clockUtcMs: () => observed))
         writer.Run(r =>
         {
-            const string key = "instant";
-            r.WriteState("launch", key, "set", observed, "replay", Fields(("started_at", t + 30000)));
-            long Line(int line, string kind) => r.WriteEvent("event", observed, Fields(("launch", key),
-                ("line", line), ("kind", kind), ("logged_at", t + 30000), ("location", a), ("player_name", "Guest")));
-            Line(1, "joining");
-            Line(2, "player_joined");
-            return Line(3, "left_room");
+            long Visit(string key, long start, long end)
+            {
+                r.WriteState("launch", key, "set", observed, "replay", Fields(("started_at", start)));
+                long Line(int line, string kind, long at) => r.WriteEvent("event", observed, Fields(("launch", key),
+                    ("line", line), ("kind", kind), ("logged_at", at), ("location", a), ("player_name", "Guest")));
+                Line(1, "joining", start);
+                Line(2, "player_joined", end);
+                return Line(3, "left_room", end);
+            }
+            Visit("instant", t + 30000, t + 30000);
+            return Visit("last-second", t + 40000, t + 50000);
         });
     var instant = VRChatQuery.Rooms(store, new(day.Zone, t + 30000, t + 30001)).Single();
     Check(instant.Start == instant.End && instant.Value.Players.Single().End == instant.Start &&
@@ -218,6 +222,16 @@ static async Task CheckVRChat(Store store)
     var transitions = await Lines(store, "events", "--from", day.Format(t + 30000), "--to", day.Format(t + 30001));
     Check(transitions.Select(e => Text(e, "kind")).Order().SequenceEqual(["launch", "player", "room"]) &&
         transitions.All(e => At(e, "at") == At(e, "end")), "same-second launch, room and player survive in events");
+    var dateView = JsonSerializer.Deserialize<JsonElement>(await Query(store, "day", "--date", "2026-06-15", "--time-zone", day.Zone.Id));
+    var visits = Rows(Rows(dateView, "devices").Single().GetProperty("vrchat"), "rooms");
+    foreach (var start in new[] { t + 30000, t + 40000 })
+    {
+        var visit = visits.Single(r => At(r, "start") == start);
+        Check(Rows(visit, "players") is [var player] && Text(player, "player_name") == "Guest" &&
+            player.GetProperty("together_ms").GetInt64() == 0, "day keeps the player who joined in the last second");
+    }
+    var instantTotals = (await Lines(store, "overview", "--from", day.Format(t + 30000), "--to", day.Format(t + 30001))).Single();
+    Equal(1, instantTotals.GetProperty("vrchat").GetProperty("players").GetInt32(), "overview counts same-second guests");
 }
 
 static Dictionary<string, object?> Fields(params (string Name, object? Value)[] fields) => fields.ToDictionary(p => p.Name, p => p.Value);

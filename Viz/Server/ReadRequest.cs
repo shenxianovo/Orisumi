@@ -78,7 +78,7 @@ internal sealed class ReadRequest
 
     internal TimeSpan Lifetime(DateTimeOffset now)
     {
-        var end = view != null ? view.Start(view.Last.AddDays(name is "tracks" or "nights" ? 2 : 1))
+        var end = view != null ? view.Start(view.Last.AddDays(name is "tracks" or "nights" or "pulse" ? 2 : 1))
             : Get("to") is { } to ? QueryRange.Bounds(null, to, zone).To : null;
         return TimeSpan.FromMinutes(end <= now.ToUnixTimeMilliseconds() ? 10 : 1);
     }

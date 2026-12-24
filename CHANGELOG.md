@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 - 可以用 C# 和 LINQ 直接查询各来源的对象、事件和时间段，按自己的条件关联前台、音频和在席状态，或给睡眠记录分组。[示例](Docs/content/docs/query/linq.mdx)
+- 桌面查询也会采用浏览器等其他来源记录的最新设备名。
+- 你离开 VRChat 房间的那一秒加入的玩家，`day` 和 `overview` 也会计入同场人数，这次相处时长记为零。
 - 移除 `orisumi macos timeline`。用 `orisumi events` 查前台和系统活动，`orisumi capture coverage` 查采集覆盖与通道中断，`orisumi raw` 查原始记录。
 
 ## [6.11.1] - 2026-12-24

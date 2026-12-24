@@ -35,7 +35,9 @@ description: 怎么从观测库读出时间段、按设备合并，以及读时�
 
 同一条 B 站观看记录在 05:50 和 06:10 各上报了一次进度。查询库保留两个时刻。[命令行](./events.mdx#x-和-b站)按当地自然日汇总，只列 06:10。[可视化](./viz.mdx)从早上 6 点分日，两个时刻分别落在相邻两天。
 
-`Shared/Query` 按来源还原[对象、事件和区间](./linq.mdx)。`Host/Cli/Day` 负责 `day` 和指定区间的 `overview`，`Host/Cli/Events` 负责连续时间线。无参 `overview` 直接读取全库目录。
+`Shared/Query` 按来源还原[对象、事件和区间](./linq.mdx)。Viz 和 LINQ 使用公开接口。CLI 还会调用查询库内部的读取方法，按需选取字段。例如按日的 `overview` 统计浏览器访问次数时，跳过窗口标题和标签页回放。
+
+`Host/Cli/Day` 负责 `day` 和指定区间的 `overview`，`Host/Cli/Events` 负责连续时间线。无参 `overview` 直接读取全库目录。
 
 `Shared/Query/SourceTables.cs` 登记派生结果覆盖的表，供 `raw` 的 `has_reader` 和命令行共用。其余表走 `GenericReader.cs`，按段内 `_fields` 中每个 `unit = utc_ms` 的字段和 `at` 统计落在区间的行数，跳过 `carry`。这些统计列在 `rows` 里。
 

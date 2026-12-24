@@ -112,17 +112,14 @@ internal static class Tracks
     private static IEnumerable<object> Rooms(Store store, QueryRange range)
     {
         var rooms = VRChatQuery.Rooms(store, range).OrderBy(r => r.Start).ThenBy(r => r.Value.Device, StringComparer.Ordinal)
-            .ThenBy(r => r.Stamp!.Ref.ToString(), StringComparer.Ordinal).ToArray();
-        var guests = rooms.SelectMany(r => r.Value.Players.Where(p => !string.IsNullOrEmpty(p.Value.Name))
-                .Select(p => (r.Value.Device, r.Value.Instance, Player: p)))
-            .OrderBy(p => p.Player.Start).ThenBy(p => p.Player.Stamp!.Ref.ToString(), StringComparer.Ordinal)
-            .ToLookup(p => (p.Device, p.Instance), p => p.Player);
+            .ThenBy(r => r.Stamp!.Ref.ToString(), StringComparer.Ordinal);
         foreach (var (at, end, room, stamp) in rooms)
             yield return new
             {
                 id = $"room {stamp!.Ref} {range.Format(at)}", at, end, text = room.WorldName ?? room.WorldId ?? "",
                 players = room.Players.DistinctBy(p => p.Value.Id ?? p.Value.Name).Count(),
-                guests = guests[(room.Device, room.Instance)].Where(p => p.Start < end && p.End > at)
+                guests = room.Players.Where(p => !string.IsNullOrEmpty(p.Value.Name))
+                    .OrderBy(p => p.Start).ThenBy(p => p.Stamp!.Ref.ToString(), StringComparer.Ordinal)
                     .Select(p => new { p.Value.Name, a = p.Start, b = p.End })
             };
     }

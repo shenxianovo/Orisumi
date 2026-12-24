@@ -1,6 +1,7 @@
 #:project ../Shared/Query/Orisumi.Query.csproj
 #:property PublishAot=false
 
+using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Core;
@@ -114,6 +115,18 @@ try
     Check(states.Single(s => s.Value.Field == "output_active" && s.Value.Value is 1L).Value.Entity == first.Value.Session,
         "the raw field and semantic interval address the same entity");
     Check(!DesktopQuery.Read(store, range, "another-device").Any(), "device filter");
+    string browser;
+    using (var writer = new SegmentStreamWriter(store.Root, BrowserSchema.Schema, "fixture", clockUtcMs: () => now))
+        browser = writer.CurrentPath;
+    using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = browser, Pooling = false }.ToString()))
+    {
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """UPDATE _runs SET host_json='{"host_name":"renamed","observed_at_utc_ms":2000000000000}'""";
+        cmd.ExecuteNonQuery();
+    }
+    Check(ActivityQuery.Read(store, range).Single().DeviceName == "renamed" &&
+        DesktopQuery.Read(store, range).Single().DeviceName == "renamed", "the browser observed the latest desktop name");
 }
 finally { temp.Delete(true); }
 

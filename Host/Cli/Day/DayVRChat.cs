@@ -5,14 +5,14 @@ namespace Orisumi.Cli;
 
 internal sealed record VRChatSpan(long Start, long End, FactRef Ref, FactRef? EndRef, bool EndEstimated)
 {
-    internal IEnumerable<(VRChatDay Day, VRChatSpan Span)> Split(DeviceDays days)
+    internal IEnumerable<(DayDevice Device, VRChatSpan Span)> Split(DeviceDays days)
     {
         var start = Start;
         do
         {
             var device = days.At(start);
             var end = Math.Min(End, device.Day.To);
-            yield return (device.VRChat, this with { Start = start, End = end });
+            yield return (device, this with { Start = start, End = end });
             start = end;
         } while (start < End);
     }
@@ -42,8 +42,8 @@ internal static class DayVRChat
                 if (days.NeedsIdleFacts && launch is { Mode: "vr", ModeRef: not null })
                     days.Accompany(AccompanyingFact.InVR(game));
                 var span = new VRChatSpan(start, end, stamp!.Ref, launch.EndRef, launch.EndEstimated);
-                foreach (var (day, part) in span.Split(days))
-                    day.Launches.Add(new(part, launch.Estimated, launch.Mode, launch.UserName, launch.Build));
+                foreach (var (device, part) in span.Split(days))
+                    device.VRChat.Launches.Add(new(part, launch.Estimated, launch.Mode, launch.UserName, launch.Build));
             }
             foreach (var (at, point, _) in log.Points)
             {
@@ -58,19 +58,23 @@ internal static class DayVRChat
     {
         var (start, end, room, stamp) = visit;
         var span = new VRChatSpan(start, end, stamp!.Ref, room.EndRef, room.EndEstimated);
-        foreach (var (day, part) in span.Split(days))
+        foreach (var (device, part) in span.Split(days))
         {
             var players = new Dictionary<string, VRChatPlayer>();
             foreach (var (joined, left, player, observation) in room.Players)
             {
-                if (VRChatQuery.Clip(joined, left, part.Start, part.End) is not { } together) continue;
-                var duration = together.End - together.Start;
+                // The log can record a join immediately before leaving in the same second.
+                long duration;
+                if (joined == end && device.Day.Contains(joined)) duration = 0;
+                else if (VRChatQuery.Clip(joined, left, part.Start, part.End) is { } together)
+                    duration = together.End - together.Start;
+                else continue;
                 var key = player.Id ?? player.Name!;
                 if (players.TryGetValue(key, out var prior))
                     players[key] = prior with { TogetherMs = prior.TogetherMs + duration };
                 else players.Add(key, new(player.Id, player.Name, duration, observation!.Ref));
             }
-            day.Rooms.Add(new(part, room.WorldId, room.WorldName, room.Instance,
+            device.VRChat.Rooms.Add(new(part, room.WorldId, room.WorldName, room.Instance,
                 players.Values.OrderByDescending(p => p.TogetherMs).ToArray()));
         }
     }
