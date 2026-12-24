@@ -17,7 +17,7 @@ function precompress(): Plugin {
     async writeBundle({ dir }, bundle) {
       if (!dir) return
       await Promise.all(Object.keys(bundle).map(async (name) => {
-        if (!/^assets\/.+\.(js|css|glb)$/.test(name)) return
+        if (!/^assets\/.+\.(js|css|glb|wav)$/.test(name)) return
         const path = join(dir, name)
         await writeFile(path + ".br", await compress(await readFile(path)))
       }))

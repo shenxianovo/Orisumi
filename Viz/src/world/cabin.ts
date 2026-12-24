@@ -5,11 +5,12 @@ import {
 } from "three"
 import { clock } from "../data"
 import { bins, type Day } from "../range"
+import { strike } from "../sound"
 import { trackOf } from "../tracks"
 import { isProject } from "../tracks/projects"
 import type { Models } from "./gantry"
 import { Hands, Played, upTo, type Moment } from "./hands"
-import { board, mouse } from "./keys"
+import { board, keys, mouse } from "./keys"
 import { before, type Computer, type Detail, type Front, type Press } from "./model"
 import { day as tone, you, type Colors } from "./paint"
 
@@ -83,6 +84,7 @@ export class Cabin {
   private detail?: Detail
   private played = new Played([])
   private times: number[] = [] // of all presses
+  private nextTap = { keyboard: 0, mouse: 0 }
   private clicks: { at: number[]; list: Press[] }[] = [] // on each screen
   private shown: { picture: Picture; since: number }[] = []
   private bright = 0
@@ -197,6 +199,22 @@ export class Cabin {
   wait({ at, ms }: Pick<Moment, "at" | "ms">) {
     const next = this.times[upTo(this.times, at)] ?? Infinity
     return Math.min(1 - ((ms / 1000) % 1), (next - at) * 300)
+  }
+
+  // At speed, minutes of typing pass in a fraction of a second. Sample each device separately.
+  hear(from: number, to: number, live: boolean) {
+    if (!this.detail) return
+    const now = performance.now(), end = upTo(this.times, to)
+    for (let i = upTo(this.times, from); i < end; i++) {
+      const press: Press = this.detail.presses[i]
+      if (!live) {
+        const device = press.click ? "mouse" : "keyboard"
+        if (now < this.nextTap[device]) continue
+        this.nextTap[device] = now + (press.click ? 280 : 105) + Math.random() * 110
+      }
+      const cap = press.key === undefined ? undefined : keys[press.key]
+      strike(press.click, cap?.x ?? 0, (cap?.w ?? 1) > 1.5)
+    }
   }
 
   // What was in front of a computer at a moment, or longest around it.

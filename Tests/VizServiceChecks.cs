@@ -27,6 +27,7 @@ Check(Queries.Lifetime(["events", "--to=2026-12-21T00:00:00Z"], now).TotalMinute
 
 var request = new DefaultHttpContext().Request;
 Check(Assets.HasHash("/assets/App-DcAIio-m.js") && Assets.HasHash("/assets/world-C9sIbd-I.glb")
+    && Assets.HasHash("/assets/block-pick-1Wn0f_nA.wav")
     && Assets.HasHash("/assets/archivo-latin-wdth-normal-DY7AcnAa.woff2"), "Vite hashed files");
 Check(!Assets.HasHash("/index.html") && !Assets.HasHash("/assets/App.js")
     && !Assets.HasHash("/api/data-12345678.js"), "no immutable cache outside hashed assets");

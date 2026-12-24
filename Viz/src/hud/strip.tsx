@@ -2,6 +2,7 @@
 import { useMemo, useRef, useState, type PointerEvent } from "react"
 import { clock } from "../data"
 import { bins, runs, type Day } from "../range"
+import { sound } from "../sound"
 import { isProject } from "../tracks/projects"
 import type { Rec } from "../tracks/track"
 import type { Detail } from "../world/model"
@@ -63,13 +64,13 @@ export function Strip({ world, day, detail, colors }: { world: World; day: Day |
 
   return (
     <div className="absolute inset-x-8 bottom-6 flex items-start gap-5 small:inset-x-4 small:bottom-3 small:gap-3">
-      <IconButton icon={playing ? "pause" : "play"} label={playing ? "暂停" : "回放这一天"} className="mt-1 grid size-9 shrink-0 place-items-center bg-ink text-ground" onClick={() => (world.playing ? world.pause() : world.play())} />
+      <IconButton icon={playing ? "pause" : "play"} label={playing ? "暂停" : "回放这一天"} className="mt-1 grid size-9 shrink-0 place-items-center bg-ink text-ground" onClick={() => world.togglePlayback()} />
       <div className="-ml-4 mt-1 flex h-9 shrink-0 gap-1 small:-ml-2">
         <Switch on={seated} onClick={() => world.sit()}>控制室</Switch>
-        {real !== undefined && <Switch on={real} onClick={() => world.live()}>原速</Switch>}
+        {real !== undefined && <Switch on={real} onClick={() => { sound("tick"); world.live() }}>原速</Switch>}
       </div>
       <div ref={rail} className="relative grow cursor-pointer touch-none pb-5" onPointerLeave={() => point(undefined)}
-        onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); reach(binOf(e)) }}
+        onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); sound("tick"); reach(binOf(e)) }}
         onPointerMove={(e) => { point(binOf(e)); if (e.buttons) reach(binOf(e)) }}>
         <svg viewBox={`0 0 ${bins * 5} ${tall}`} preserveAspectRatio="none" className="block h-11 w-full">
           <path d={`M0 ${tall / 2}H${now}`} className="stroke-ink" strokeWidth={1} vectorEffect="non-scaling-stroke" />

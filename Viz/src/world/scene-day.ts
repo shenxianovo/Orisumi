@@ -4,6 +4,7 @@ import {
   BackSide, BoxGeometry, CatmullRomCurve3, Color, Group, Matrix4, Mesh, MeshStandardMaterial, TubeGeometry, Vector3, type InstancedMesh, type IUniform,
 } from "three"
 import { bins, runs, type Day } from "../range"
+import { lay, type TrackSound } from "../sound"
 import { timed, trackOf } from "../tracks"
 import type { Block, Rec } from "../tracks/track"
 import { Blocks, type Place } from "./blocks"
@@ -40,6 +41,7 @@ const clipped = (material: MeshStandardMaterial, clock: IUniform) => {
 // Blocks collected with their colors before they are handed over at once.
 class Pile {
   places: Place[] = []
+  joints = new Map<number, "join" | "wheels">()
   tints: string[] = []
   records: (Rec | undefined)[] = []
   put(place: Place, tint: string, record?: Rec) { this.places.push(place); this.tints.push(tint); this.records.push(record) }
@@ -47,6 +49,8 @@ class Pile {
   strip(x0: number, x1: number, y: number, z: number, h: number, d: number, tint: string) {
     for (let a = x0; a < x1 - 0.01;) {
       const b = Math.min(x1, Math.floor(a / 12 + 1) * 12)
+      const at = Math.max(0, Math.round(a))
+      if (a === x0 || !this.joints.has(at)) this.joints.set(at, a === x0 ? "join" : "wheels")
       this.put({ x: (a + b) / 2, y, z, w: b - a, h, d, left: a > x0, right: b < x1, when: a }, tint)
       a = b
     }
@@ -74,6 +78,8 @@ export class DayParts {
   start = 0 // and the ruler, on a full hour
   private tokens: { meshes: Group; list: Token[] }[] = []
   private pile = new Pile()
+  private assembly: (TrackSound | undefined)[] = []
+  private nextPiece = 0
   private extra = new Group()
   private made: { dispose(): void }[] = []
   private lines: MeshStandardMaterial[] = [] // of the pulse
@@ -90,6 +96,7 @@ export class DayParts {
   }
 
   clear() {
+    this.assembly = []
     for (const b of this.blocks) b.arrange([])
     for (const m of this.made) m.dispose()
     this.extra.clear()
@@ -101,6 +108,7 @@ export class DayParts {
 
   build(day: Day | undefined, cells: Cell[], detail: Detail | undefined, now: number, home: number) {
     this.clear()
+    for (const c of cells) this.assembly[c.bin] = c.left ? "tile" : "fit"
     if (day && detail) {
       const size = (day.end - day.start) / bins
       const bin = (ms: number) => (ms - day.start) / size
@@ -117,6 +125,10 @@ export class DayParts {
       }
       this.keys(detail, cells)
       this.rows(detail, day, bin, slabs, crates, tokens, now, home)
+      // One sound per five minutes (~90 ms outside). A new piece stands out over a run of blocks.
+      for (const { when } of crates.places) if (when !== undefined) this.assembly[Math.floor(when)] ??= "tile"
+      for (const { record } of this.spots) if (record) this.assembly[Math.floor(bin(record.at))] = "piece"
+      for (const [i, joint] of slabs.joints) this.assembly[i] = joint
       this.pulse(detail, now)
       this.slabs.arrange(slabs.places)
       this.slabs.paint((i) => new Color(slabs.tints[i]), undefined, true)
@@ -136,6 +148,19 @@ export class DayParts {
       const clock = ((h / 12 + 6) % 24 + 24) % 24
       const major = clock % 3 === 0
       this.labels.push({ text: String(clock).padStart(2, "0"), x: h + 0.45, y: 0, z: this.front + (major ? 3.1 : 1.7), size: major ? 3.4 : 1.15, on: "floor", color: major ? tone.ink : tone.soft, face: "wide", alpha: h > home ? 0.35 : 1 })
+    }
+  }
+
+  // Leave room for the joint to click shut. A row of identical pieces has a lighter sound after the first.
+  hear(from: number, to: number) {
+    const now = performance.now()
+    for (let i = Math.ceil(from); i < to; i++) {
+      const cue = this.assembly[i]
+      if (!cue) continue
+      const rail = cue === "join" || cue === "wheels"
+      if (!rail && now < this.nextPiece) continue
+      this.nextPiece = now + (rail ? 240 : 120)
+      lay(!rail && cue === this.assembly[i - 1] ? "tile" : cue)
     }
   }
 

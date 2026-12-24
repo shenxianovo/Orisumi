@@ -3,6 +3,7 @@ import { Box3, Color, MathUtils, Mesh, Vector3, type Material, type Vector4 } fr
 import { addDays, clock as clockOf, dayOf, hours, monthDay, startOfDay, thisDay, weekdayName } from "../data"
 import { isNight } from "../light"
 import { bins, type App, type Day } from "../range"
+import { roll, sound } from "../sound"
 import { timed } from "../tracks"
 import { visits } from "../tracks/browser"
 import type { Rec } from "../tracks/track"
@@ -211,6 +212,7 @@ export class World {
     this.day = next.days[this.index]
     if (old) this.model = cellsOf(next.days)
     if (turned) {
+      sound(flipped ? "flip" : `view-${next.view}`)
       if (next.view !== "day") { this.seated = false; this.gaze = undefined }
       if (flipped) this.keep(); else { this.whole(); this.letGo(); this.topic = undefined; this.sought = this.again = false }
       this.hover(undefined); this.words = -0.5
@@ -462,19 +464,27 @@ export class World {
   // Goes through the day as it went by, or fast again.
   live(on = !this.real) { this.real = on; if (!this.playing) this.play(); this.wake() }
 
-  play() {
+  // Only the play button and space bar make the sound of the switch.
+  togglePlayback() {
+    if (this.playing) { this.playing = false; this.wake(); sound("pause") }
+    else if (this.day) { sound("play"); this.play() }
+  }
+
+  private play(delay = 0.04) {
     if (this.scene.view !== "day" || !this.day) return
     // From the control room there is nothing to see before somebody used a device.
     this.again = false
     this.halted = undefined
-    if (this.at === undefined || this.at >= this.now) this.at = Math.max(this.begin, this.seated ? this.day.states.findIndex((s) => s && s !== "sleep") : 0)
+    if (this.at === undefined || this.at >= this.now) {
+      this.at = Math.max(this.begin, this.seated ? this.day.states.findIndex((s) => s && s !== "sleep") : 0)
+      roll(delay)
+    }
     this.sweeps = []
     this.playing = true
     this.awaited = undefined
     if (this.aim?.kind === "key") this.look(this.aim); else if (this.aim || this.aimed) this.letGo()
     this.wake()
   }
-  pause() { this.playing = false; this.wake() }
   seek(bin: number) { this.awaited = this.halted = undefined; this.again = false; this.sweeps = []; this.at = Math.min(this.now, Math.max(this.begin, bin)); this.moment(); this.wake() }
   // What a computer showed at a moment, seen from the desk before it.
   watch(ms: number, device: string) {
@@ -602,12 +612,14 @@ export class World {
   // Towards a thing in the room, or back again.
   gazeAt(seen: Seen | undefined) {
     this.gaze = seen === this.gaze ? undefined : seen
+    sound(this.gaze ? "pick" : "release")
     this.head = { turn: 0, tilt: 0 }
     this.hover(undefined)
     this.travel(this.seat(), 24)
   }
   sit(on = !this.seated) {
     if (on === this.seated || this.scene.view !== "day") return
+    sound(on ? "enter" : "exit")
     this.seated = on
     this.real = false
     this.gaze = undefined
@@ -615,7 +627,7 @@ export class World {
     this.hover(undefined)
     this.letGo()
     // Nothing more happens at the end of a day that is over, so it begins anew.
-    if (on && this.at === undefined && this.day?.finished) this.play()
+    if (on && this.at === undefined && this.day?.finished) this.play(0.42) // when the seat clicks into place
     if (on || !this.playing) this.travel(this.shot(), on ? 15 : 10)
     this.wake()
   }
@@ -1033,6 +1045,16 @@ export class World {
 
   // ---- drawing ----
 
+  // Seeking and opening another day never replay skipped presses.
+  private advance(by: number) {
+    const from = this.at!, now = this.now, to = Math.min(from + by, now)
+    this.at = from + by
+    if (this.seated) this.cabin.hear(from, to, this.real)
+    else this.parts.hear(from, to)
+    if (this.at < now) this.moment()
+    else this.whole()
+  }
+
   private step(dt: number) {
     let busy = this.cells.step(dt, 1.15)
     busy = this.plates.step(dt, 1.15) || busy
@@ -1043,13 +1065,9 @@ export class World {
     this.labels.opacity.value = Math.max(0, this.words)
     if (this.land.mesh.visible) busy = this.land.step(dt) || busy
     if (this.playing && this.at !== undefined && !this.living) {
-      this.at += dt * this.pace()
-      if (this.at >= this.now) this.whole()
-      else {
-        this.moment()
-        // A spring trails what it follows by twice the speed over its frequency, so it is sent that far ahead.
-        if (!this.free && !this.seated) this.travel(this.beside(this.at, (this.pace() * 2) / 3), 9)
-      }
+      this.advance(dt * this.pace())
+      // A spring trails what it follows by twice the speed over its frequency, so it is sent that far ahead.
+      if (this.at !== undefined && !this.free && !this.seated) this.travel(this.beside(this.at, (this.pace() * 2) / 3), 9)
       busy = true
     }
     for (const s of this.sweeps) {
@@ -1147,7 +1165,7 @@ export class World {
     const tick = (t: number) => {
       const past = Math.max(0, (t - this.last) / 1000), dt = Math.min(0.05, past)
       this.last = t
-      if (this.living) { this.at! += Math.min(1, past) / 300; if (this.at! < this.now) this.moment(); else this.whole() }
+      if (this.living) this.advance(Math.min(1, past) / 300)
       if (this.calm && this.restless && (!this.playing || this.living)) this.settle()
       this.restless = false
       const busy = this.step(dt)

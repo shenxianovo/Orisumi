@@ -17,6 +17,7 @@ import { useTalk } from "./hud/talk"
 import { isNight, light } from "./light"
 import { placeOf, type Place } from "./place"
 import { appsOf } from "./range"
+import { sound, useSound } from "./sound"
 import { matches, type Rec } from "./tracks/track"
 import { button } from "./world/keys"
 import { isBlank } from "./world/model"
@@ -28,6 +29,7 @@ export function App() {
   const go = useCallback((to: Partial<Place>) => void navigate({ to: "/", search: (now: Record<string, unknown>) => placeOf({ ...now, ...to }) }), [navigate])
   const date = asked ?? thisDay()
   const { canvas, world, error } = useWorld()
+  const [audible, toggleSound] = useSound()
 
   const { devices, first } = useInventory()
   const { days, day, detail, apps, colors, names, recent, read, loading, error: failed } = useDays(date, view === "day")
@@ -86,7 +88,10 @@ export function App() {
 
   // ---- the page follows the world ----
 
-  const close = () => { setOpen(undefined); setPicked(undefined); setSearching(false); setQuery(""); world?.select(undefined); world?.reset() }
+  // Going to another day or view, and leaving the control room, are heard from the world.
+  const cue = (day: string, name: "pick" | "release" = "pick") => { if (view === "day" && day === date && !world?.seated) sound(name) }
+  const clear = () => { setOpen(undefined); setPicked(undefined); setSearching(false); setQuery(""); world?.select(undefined); world?.reset() }
+  const close = () => { sound("release"); clear() }
   const whole = () => { if (world?.seated || world?.at !== undefined) { world.sit(false); world.whole() } else if (open?.kind === "hit" || open?.kind === "app") close(); else world?.reset() }
   const pick = (hit: Hit | undefined) => {
     if (!hit || hit.kind === "bin") { if (open && !rows) close() }
@@ -98,39 +103,48 @@ export function App() {
     else if (hit.kind === "room") world?.sit(true)
     else if (hit.kind === "key") openPressed(hit.key >= button, hit.key === pinned ? undefined : hit.key)
     else if (hit.kind === "record" && q && found?.has(hit.record.id)) choose({ day: day!, record: hit.record })
-    else { openHit(hit); world?.look(hit); world?.select(hit) }
+    else { cue(date); openHit(hit); world?.look(hit); world?.select(hit) }
   }
   const openHit = (hit: Hit) => { setSearching(false); setQuery(""); setPicked(undefined); setOpen({ kind: "hit", date, hit }) }
   const pinned = open?.kind === "pressed" ? open.key : undefined
   useEffect(() => { world?.pin(pinned) }, [world, pinned])
   const openPressed = (click: boolean, key?: number) => {
+    if (open?.kind !== "pressed" || open.click !== click || open.key !== key) sound("key")
     setSearching(false); setQuery("")
     setOpen({ kind: "pressed", click, key })
     if (open?.kind !== "pressed") { world?.select(undefined); world?.look({ kind: "key", key: 0 }) }
   }
   const choose = ({ day: d, record }: Row) => {
+    cue(d.date)
     if (view !== "day" || d.date !== date) go({ view: "day", day: d.date })
     const there = world?.visit(record)
     if (open?.kind === "hit" && !rows) { if (there) setOpen({ kind: "hit", date, hit: world!.selected! }) }
     else setPicked(record)
   }
   // The whole conversation, and back to where it was opened from.
-  const openTalk = (record: Rec) => { setPicked(record); setOpen({ kind: "talk", record, from: open }) }
+  const openTalk = (record: Rec) => { sound("pick"); setPicked(record); setOpen({ kind: "talk", record, from: open }) }
   const talking = open?.kind === "talk" && (open.from || q) ? open : undefined // and may be left
   const leaveTalk = ({ record, from }: Extract<Open, { kind: "talk" }>) => {
-    if (from?.kind !== "hit" || q) return setOpen(from)
+    if (from?.kind !== "hit" || q) { sound("release"); return setOpen(from) }
+    cue(dayOf(record.at), "release")
     const away = view !== "day" || dayOf(record.at) !== date // the lane is on the day of the sentence
     if (away) go({ view: "day", day: dayOf(record.at) })
     setOpen(world?.visit(record) ? { kind: "hit", date, hit: world.selected! } : away ? { kind: "hit", date: "" } : undefined)
   }
-  const show = (next: Open) => { setSearching(false); setQuery(""); setPicked(undefined); world?.select(undefined); world?.leave(); setOpen(next) }
+  const show = (next: Open) => {
+    const changed = next.kind === "days" ? open?.kind !== "days" || open.by !== next.by
+      : next.kind === "group" || next.kind === "site" || open?.kind !== next.kind
+    if (changed && next.kind !== "app") sound("pick")
+    setSearching(false); setQuery(""); setPicked(undefined); world?.select(undefined); world?.leave(); setOpen(next)
+  }
+  const search = () => { if (!searching) sound("pick"); setSearching(true) }
   // Other words find other things: what was chosen among those before is no longer in the list.
   const ask = (text: string) => {
     setQuery(text)
     if (open?.kind === "talk") setOpen(open.from)
     if (picked) { setPicked(undefined); world?.select(undefined); world?.leave() }
   }
-  const goTo = (bin: number, to?: number) => { world?.select(undefined); world?.look({ kind: "bin", bin, to }) }
+  const goTo = (bin: number, to?: number) => { cue(date); world?.select(undefined); world?.look({ kind: "bin", bin, to }) }
   useEffect(() => { if (world) Object.assign(world, { onPick: pick, onDark: setDark }) })
 
   // ---- going through time ----
@@ -151,13 +165,13 @@ export function App() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
-      if (e.key === "Escape") { if (talking) { e.preventDefault(); leaveTalk(talking) } /* or the browser empties the search */ else if (covered || searching) close(); else if (world?.gaze) world.gazeAt(undefined); else if (world?.seated) world.sit(false); else if (world?.at !== undefined) world.whole(); else { close(); setApp(undefined) } return }
+      if (e.key === "Escape") { if (talking) { e.preventDefault(); leaveTalk(talking) } /* or the browser empties the search */ else if (covered || searching) close(); else if (world?.gaze) world.gazeAt(undefined); else if (world?.seated) world.sit(false); else if (world?.at !== undefined) world.whole(); else if (app) { close(); setApp(undefined) } else clear(); return }
       if (e.target instanceof HTMLInputElement) return
       if (e.key === "ArrowLeft") move(-1)?.()
       else if (e.key === "ArrowRight") move(1)?.()
       else if (e.key.toLowerCase() === "c") world?.sit()
-      else if (e.key === "/") { e.preventDefault(); setSearching(true) }
-      else if (e.key === " " && view === "day" && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); if (world?.playing) world.pause(); else world?.play() }
+      else if (e.key === "/") { e.preventDefault(); search() }
+      else if (e.key === " " && view === "day" && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); world?.togglePlayback() }
       else if (views[Number(e.key) - 1]) go({ view: views[Number(e.key) - 1][0] })
     }
     addEventListener("keydown", key)
@@ -167,26 +181,33 @@ export function App() {
   // One thing at a time stands out: an app, or what was said or done in one place.
   // Among the piles there is room to say more of it.
   const chooseApp = (name: string | undefined) => {
+    if (name !== app || name && view === "apps" && open?.kind !== "app") sound(name ? "pick" : "release")
     setApp(name)
     if (view === "apps" && name) {
       show({ kind: "app" })
       const pile = world?.pileOf(name) // those used least have none
       if (pile) { world!.look(pile); world!.select(pile) }
-    } else if (open?.kind === "group" || open?.kind === "site" || open?.kind === "app") close()
+    } else if (open?.kind === "group" || open?.kind === "site" || open?.kind === "app") clear()
   }
   const chooseSite = (host: string) => { if (site === host) close(); else show({ kind: "site", host }) }
   const chooseGroup = (key: string | undefined, name: string) => { setApp(undefined); if (key) show({ kind: "group", key, name }); else close() }
   const group = !q && open?.kind === "group" ? open.key : undefined
-  const relight = () => { if (world) { world.hour = light.hour = dark ? 13 : 22; world.wake() } }
+  const relight = () => {
+    if (!world) return
+    const hour = dark ? 13 : 22
+    if (world.at === undefined && world.hour !== hour) sound(dark ? "day" : "night")
+    world.hour = light.hour = hour
+    world.wake()
+  }
   const wrong = error ?? failed ?? detail.error ?? year.error ?? visits.error
   // Until the days it is of have been read, or it has been looked for in them, what is open stays as it was.
   const unread = rows ? loading : open?.kind === "talk" ? false : view !== "day" ? loading
     : !day || open?.kind === "hit" && open.date !== date || (open?.kind === "walked" || open?.kind === "pressed") && !detail.data
 
   const to: Ways = {
-    open: setOpen, close, pick, press: openPressed, choose, mark: setPicked, talk: openTalk, back: talking && (() => leaveTalk(talking)),
-    turn: (record) => { setPicked(record); setOpen({ kind: "talk", record, from: open?.kind === "talk" ? open.from : undefined }); if (view !== "day" || dayOf(record.at) !== date) go({ view: "day", day: dayOf(record.at) }); world?.visit(record) },
-    time: goTo, watch: (ms, device) => { close(); world?.watch(ms, device) },
+    open: setOpen, close, pick, press: openPressed, choose, mark: (record) => { sound(record ? "pick" : "release"); setPicked(record) }, talk: openTalk, back: talking && (() => leaveTalk(talking)),
+    turn: (record) => { cue(dayOf(record.at)); setPicked(record); setOpen({ kind: "talk", record, from: open?.kind === "talk" ? open.from : undefined }); if (view !== "day" || dayOf(record.at) !== date) go({ view: "day", day: dayOf(record.at) }); world?.visit(record) },
+    time: goTo, watch: (ms, device) => { clear(); world?.watch(ms, device) },
     app: chooseApp, site: chooseSite, day: (day) => go({ view: "day", day }), month: () => go({ view: "month" }),
   }
 
@@ -221,8 +242,9 @@ export function App() {
         {searching ? (
           <input autoFocus type="search" value={query} placeholder="搜索" aria-label="搜索" onChange={(e) => ask(e.target.value)} onBlur={() => { if (!query) setSearching(false) }}
             className="mr-2 w-60 border-b-2 border-ink bg-transparent px-1 py-1 outline-none placeholder:text-muted narrow:w-36 [&::-webkit-search-cancel-button]:hidden" />
-        ) : <IconButton icon="search" label="搜索" onClick={() => setSearching(true)} />}
-        <IconButton icon={dark ? "sun" : "moon"} label={dark ? "换成白天" : "换成夜里"} className={`mr-3 p-2 small:mr-1 ${searching ? "narrow:hidden" : ""}`} onClick={relight} />
+        ) : <IconButton icon="search" label="搜索" className="p-2 small:p-1.5" onClick={search} />}
+        <IconButton icon={audible ? "sound" : "mute"} label={audible ? "关闭音效" : "开启音效"} className={`p-2 small:p-1.5 ${searching ? "narrow:hidden" : ""}`} onClick={toggleSound} />
+        <IconButton icon={dark ? "sun" : "moon"} label={dark ? "换成白天" : "换成夜里"} className={`mr-3 p-2 small:mr-0 small:p-1.5 ${searching ? "narrow:hidden" : ""}`} onClick={relight} />
       </Nav>
 
       {world && shown && (
@@ -233,7 +255,7 @@ export function App() {
         </Side>
       )}
 
-      {world && view === "day" && !(small && covered) && (!day || !isBlank(day, detail.data)) && <><Caption world={world} detail={detail.data} high={indoors} onOpen={(record) => { world.sit(false); world.whole(); if (world.visit(record)) openHit(world.selected!) }} /><Strip world={world} day={day} detail={detail.data} colors={colors} /></>}
+      {world && view === "day" && !(small && covered) && (!day || !isBlank(day, detail.data)) && <><Caption world={world} detail={detail.data} high={indoors} onOpen={(record) => { cue(date); world.sit(false); world.whole(); if (world.visit(record)) openHit(world.selected!) }} /><Strip world={world} day={day} detail={detail.data} colors={colors} /></>}
 
       {wrong ? <p className="absolute bottom-28 left-8 max-w-md bg-red-600 px-3 py-2 text-[13px] text-white">{error ? "三维画面打不开" : "读取失败"}：{wrong.message}</p>
         : (loading || year.loading || detail.isFetching && !detail.data) && <p className="absolute top-3 left-8 text-xs text-muted small:top-12 small:right-4 small:left-auto">读取中…</p>}

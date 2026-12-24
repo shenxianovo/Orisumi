@@ -9,7 +9,7 @@ internal static class Assets
 {
     // Only Vite's content-addressed assets survive a deployment. HTML and API responses stay no-store.
     internal static bool HasHash(string? path) =>
-        path is not null && Regex.IsMatch(path, @"^/assets/[\w.-]+-[\w-]{8}\.(js|css|glb|woff2)\z");
+        path is not null && Regex.IsMatch(path, @"^/assets/[\w.-]+-[\w-]{8}\.(js|css|glb|woff2|wav)\z");
 
     internal static bool AcceptsBrotli(HttpRequest request) =>
         request.GetTypedHeaders().AcceptEncoding?.Any(e => e.Value.Equals("br", StringComparison.OrdinalIgnoreCase)
