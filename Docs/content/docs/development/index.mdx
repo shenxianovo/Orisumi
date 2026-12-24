@@ -22,7 +22,18 @@ dotnet run --project Tools/Dev -- dev setup
 
 ## 命令
 
-宿主在 `Host/`：跨平台的 CLI 在 `Host/Cli`，只属于一个平台的程序在 `Host/Platforms/<平台>/`（macOS GUI `MacOS/App`；Windows 托管进程 `Windows/Supervisor`、托盘 `Windows/App`、窗口 `Windows/Window`，以及托盘和窗口共用的 `Windows/AppCore`）；采集器在 `Collectors/<来源>`，开发工具在 `Tools/Dev`。共享项目职责、构建目标和 Windows 命令范围见[平台](./release.mdx#平台)。省略 `--store` 时用程序所在的[实例](./release.mdx#实例)。
+| 目录 | 职责 |
+| --- | --- |
+| `Host/Cli` | 桌面命令行 |
+| `Host/Platforms/Android` | Android 应用 |
+| `Host/Platforms/MacOS` | 菜单栏应用 |
+| `Host/Platforms/Windows` | 托管进程、托盘和窗口 |
+| `Collectors/<来源>` | 采集器 |
+| `Shared/Query` | CLI 和 Viz 共用的查询库 |
+| `Viz/src`、`Viz/Server` | 可视化页面和 HTTP 服务 |
+| `Tools/Dev` | 开发工具 |
+
+共享项目职责、构建目标和 Windows 命令范围见[平台](./release.mdx#平台)。省略 `--store` 时用程序所在的[实例](./release.mdx#实例)。
 
 `orisumi` 作用于生产，`orisumi-dev` 作用于开发实例；`orisumi <来源> …` 转给采集器 `orisumi-<来源>`，参数、标准输入输出、退出码和 SIGTERM 原样传递。命令和选项见 `--help`，各命令的语义在对应页面：[采集启停与状态](./release.mdx#安装与启停)、[覆盖](../capture/recovery.mdx)、[一天](../query/day.mdx)、[规则](../query/index.mdx#规则)、[导出](../overview/storage.mdx#导出)、[同步](../overview/devices.mdx#同步)、[部署、发布与更新](./release.mdx)、[行数统计](#行数统计)。
 

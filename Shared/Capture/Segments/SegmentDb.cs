@@ -5,8 +5,12 @@ namespace Orisumi.Capture.Segments;
 
 internal static class SegmentDb
 {
+    internal static readonly AsyncLocal<CancellationToken> ReadCancellation = new();
+
     internal static SqliteConnection Open(string path, bool writable = false, bool immutable = false)
     {
+        var token = writable ? default : ReadCancellation.Value;
+        token.ThrowIfCancellationRequested();
         var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = new Uri(Path.GetFullPath(path)).AbsoluteUri + (immutable ? "?immutable=1" : ""),
@@ -15,7 +19,14 @@ internal static class SegmentDb
             Pooling = false,
             DefaultTimeout = 3
         }.ToString());
-        try { db.Open(); return db; }
+        try
+        {
+            db.Open();
+            if (token.CanBeCanceled)
+                SQLitePCL.raw.sqlite3_progress_handler(db.Handle, 10_000,
+                    static state => ((CancellationToken)state!).IsCancellationRequested ? 1 : 0, token);
+            return db;
+        }
         catch { db.Dispose(); throw; }
     }
 

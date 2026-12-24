@@ -39,7 +39,7 @@ flowchart TD
 
 根目录的 `Directory.Build.props` 按目标运行时标识（RID）选择桌面端源文件。例如 `dotnet build Host/Cli -r win-x64` 编入各项目的 `Platforms/Windows/`，而 `-r osx-arm64` 编入 `Platforms/MacOS/`。省略 `-r` 时取本机 SDK 的 RID。CA1416 按目标平台检查 API，用错平台会构建失败。只属于一个平台的整个程序也按这条规则放：`Host/Platforms/<平台>/`。
 
-主机标识和存储路径在 `Shared/Core`，打开文件的身份在 `Shared/Capture`。安装、启停和部署通过 `Shared/Desktop` 的 `ICollectorJobs` 查询和修改托管状态。macOS 实现读写 plist、调用 launchd，Windows 实现见 [Windows 托管](#windows-托管)。
+主机标识和存储路径在 `Shared/Core`，分段读写和文件身份在 `Shared/Capture`。查询层的分工见[派生与规则](../query/index.mdx)。安装、启停和部署通过 `Shared/Desktop` 的 `ICollectorJobs` 查询和修改托管状态。macOS 实现读写 plist、调用 launchd，Windows 实现见 [Windows 托管](#windows-托管)。
 
 `Shared/Core/Platforms.cs` 决定编译和安装范围。`macos`、`xiaomi` 只装在 macOS，`windows`、`valorant`、`vrchat` 只装在 Windows，其余两边都装。`Store.CollectorEnabled` 再按本机实例决定启用范围。[小米运动健康](../capture/sources/xiaomi.mdx)需先登录，没配置也能运行登录命令。查询其他设备的库不受这两条规则限制。
 
@@ -47,7 +47,7 @@ flowchart TD
 
 桌面组件是宿主（`Orisumi.app`，含 CLI 和 GUI）和 `Collectors/` 下的每个目录。组件的标识是它输入文件（组件目录、递归引用的项目、各级 `Directory.Build.*`）的 git tree 哈希，包括未提交的文件：同样的内容提交后标识不变，所以开发实例里验证的就是之后发布的那份。组件没变就不重装，版本可以停在更早的发布。程序版本是 `dev+<标识>` 或 `<发布版本>+<标识>`。
 
-`Host/Viz` 和 `Viz` 不属于桌面组件，也不影响宿主标识。Mac 的 `check Viz` 检查前端类型并正式构建服务和页面，开发时用 `orisumi-dev dev viz`。
+`Viz/` 下的页面和后端独立发布。`Shared/Query` 同时供 CLI 和站点使用，改动它会改变桌面宿主标识。Mac 的 `check Viz` 检查前端类型并正式构建服务和页面，开发时用 `orisumi-dev dev viz`。
 
 ## 开发部署
 

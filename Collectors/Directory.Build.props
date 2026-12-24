@@ -6,9 +6,7 @@
     <AssemblyName>orisumi-$(MSBuildProjectName.Replace('Orisumi.Collectors.', '').ToLowerInvariant())</AssemblyName>
     <IsAotCompatible>true</IsAotCompatible>
     <PublishAot Condition="'$(_IsPublishing)' == 'true'">true</PublishAot>
-    <TargetFramework>$(OrisumiFramework)</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
+    <Version>0.1.0</Version>
   </PropertyGroup>
 
   <!-- Skip dsymutil: the SDK native archives reference unavailable Swift module files. -->

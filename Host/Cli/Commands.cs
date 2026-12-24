@@ -1,6 +1,8 @@
 using System.CommandLine;
 using System.Reflection;
+using System.Text;
 using Orisumi.Core;
+using Orisumi.Query;
 
 namespace Orisumi.Cli;
 
@@ -34,12 +36,13 @@ internal static partial class Commands
 
         root.Add(Capture.CaptureCommand.Create(store, desktop, output, baseDirectory));
         root.Add(CheckCommand.Create(output));
-        root.Add(Day.DayCommand.Create(store, output));
-        root.Add(OverviewCommand.Create(store, output));
-        root.Add(EventsCommand.Create(store, output));
-        root.Add(SaidCommand.Create(store, output));
-        root.Add(ShowCommand.Create(store, output));
-        root.Add(RawCommand.Create(store, output));
+        var json = new JsonOutput(bytes => output.WriteLine(Encoding.UTF8.GetString(bytes)));
+        root.Add(DayCommand.Create(store, json));
+        root.Add(OverviewCommand.Create(store, json));
+        root.Add(EventsCommand.Create(store, json));
+        root.Add(SaidCommand.Create(store, json));
+        root.Add(ShowCommand.Create(store, json));
+        root.Add(RawCommand.Create(store, json));
 
         root.Add(RulesCommand.Create(store, output));
 

@@ -9,6 +9,7 @@ using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Cli;
 using Orisumi.Core;
+using Orisumi.Query;
 
 static void Check(bool ok, string name) { if (!ok) throw new Exception(name); }
 static Dictionary<string, object?> Fields(params (string Key, object? Value)[] fields) => fields.ToDictionary(p => p.Key, p => p.Value);
@@ -133,7 +134,7 @@ try
                 ("visited_at", start + at), ("is_local", 1), ("transition", "link")));
     });
 
-    var events = SourceReaders.Events(store, range, ["x", "bilibili"], [], null).OrderBy(e => e.At).ToArray();
+    var events = EventQuery.Read(store, range, ["x", "bilibili"], [], null).OrderBy(e => e.At).ToArray();
     EventEntry[] Kind(string source, string kind) => events.Where(e => e.Source == source && e.Kind == kind).ToArray();
     var posts = Kind("x", "post").ToDictionary(e => e.Data["type"]!.ToString());
     Check(posts.Count == 4 && posts["post"].Ref == postRef && posts["post"].Summary == "A & B https://example.org/" &&
@@ -149,8 +150,8 @@ try
         Kind("x", "bookmark")[0].Data["after"]!.ToString() == range.Format(start + 5), "list prefix, transitions, action and re-like");
     Check(Kind("x", "bookmark").Skip(1).Select(e => (e.Data["id"]!.ToString(), e.At - start, e.Data["after"]!.ToString())).Order()
         .SequenceEqual(new[] { ("91", 50L), ("92", 50), ("93", 52) }.Select(e => (e.Item1, e.Item2, range.Format(start - 40)))), "overlapping refreshes");
-    Check(!SourceReaders.Events(store, range with { From = start - 100, To = start + 2 }, ["x"], ["like"], null).Any(), "initial list and older pages");
-    Check(SourceReaders.Events(store, range, ["x"], ["post"], "OTHER").Count() == 3, "match nested data");
+    Check(!EventQuery.Read(store, range with { From = start - 100, To = start + 2 }, ["x"], ["like"], null).Any(), "initial list and older pages");
+    Check(EventQuery.Read(store, range, ["x"], ["post"], "OTHER").Count() == 3, "match nested data");
     var watch = Kind("bilibili", "watch");
     Check(watch.Length == 2 && watch[0].At == start + 2 && watch[0].Ref == watchRef && watch[0].Data["progress_ms"]!.ToString() == "123" &&
         watch[1].At == start + day && watch[1].Data["progress_ms"] == null && watch[1].Data["finished"]!.GetValue<bool>() &&
@@ -169,8 +170,8 @@ try
     Check(Kind("bilibili", "comment").Single().Data["to"]!["text"]!.ToString() == "parent" &&
         Kind("bilibili", "received").Single().Data["type"]!.ToString() == "mention", "comment and mention");
     Check(events.All(e => !e.Kind.Contains('_') && e.Kind is not ("action" or "sync" or "media" or "tweet" or "user")) &&
-        SourceReaders.Events(store, range, ["x"], ["action", "tweet"], null).Single().Kind == "action", "opt-in generic tables");
-    Check(SourceReaders.Events(store, range, ["browser"], [], null).Single().At == start + 40, "browser-only excludes site syncs");
+        EventQuery.Read(store, range, ["x"], ["action", "tweet"], null).Single().Kind == "action", "opt-in generic tables");
+    Check(EventQuery.Read(store, range, ["browser"], [], null).Single().At == start + 40, "browser-only excludes site syncs");
 
     using var output = new StringWriter();
     Check(await Commands.Create(null, output).Parse(["--store", store.Root, "overview", "--from", "2026-07-02", "--to", "2026-07-03",

@@ -186,6 +186,7 @@ public static class SegmentFolder
             using (var r = cmd.ExecuteReader())
                 while (r.Read())
                 {
+                    SegmentDb.ReadCancellation.Value.ThrowIfCancellationRequested();
                     var seq = r.GetInt64(0);
                     var run = r.GetInt64(1);
                     var key = (Run: run, Key: r.GetString(2));

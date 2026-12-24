@@ -1,17 +1,16 @@
 using System.CommandLine;
-using Orisumi.Capture.Segments;
-using Orisumi.Capture.Storage;
 using Orisumi.Core;
+using Orisumi.Query;
 
 namespace Orisumi.Cli;
 
 internal static class SaidCommand
 {
-    internal static Command Create(Option<string?> store, TextWriter output)
+    internal static Command Create(Option<string?> store, JsonOutput output)
     {
-        var from = QueryRange.FromOption();
-        var to = QueryRange.ToOption();
-        var zone = QueryRange.ZoneOption();
+        var from = RangeOptions.FromOption();
+        var to = RangeOptions.ToOption();
+        var zone = RangeOptions.ZoneOption();
         var sources = new Option<string[]>("--source") { Description = "只读指定来源，可重复。" };
         sources.AcceptOnlyFromAmong("claude", "codex", "antigravity");
         var session = new Option<string?>("--session") { Description = "只读指定会话，子会话 ID 按根会话处理。" };
@@ -27,79 +26,18 @@ internal static class SaidCommand
             var count = result.GetValue(context);
             if (count < 0 || value == null && result.GetResult(context) is { Implicit: false })
                 throw new ArgumentException("--context 需要 --around，且条数不能为负。");
-            var anchor = value == null ? null : FactRef.Parse(value);
             var range = QueryRange.Parse(result.GetValue(from), result.GetValue(to), result.GetValue(zone), defaultToToday: value == null);
             var location = new Store(result.GetValue(store) ?? Instance.DefaultRoot());
-            var lines = Read(location, range, result.GetValue(sources) ?? [], result.GetValue(session),
-                result.GetValue(replies), result.GetValue(agents), anchor)
-                .OrderBy(line => line.Message.At).ThenBy(line => line.Device, StringComparer.Ordinal)
-                .ThenBy(line => line.Message.Ref.ToString(), StringComparer.Ordinal);
-            IEnumerable<SaidMessages.Line> selected = lines;
-            if (value != null)
+            var entries = SaidQuery.Read(location, range, result.GetValue(sources) ?? [], result.GetValue(session),
+                result.GetValue(replies), result.GetValue(agents), value, count);
+            if (entries == null)
             {
-                var rows = anchor == null ? [] : lines.ToArray();
-                var index = Array.FindIndex(rows, line => line.Message.Anchor);
-                if (index < 0)
-                {
-                    Console.Error.WriteLine($"在查询范围内找不到对应的消息：{value}");
-                    return 1;
-                }
-                selected = rows[Math.Max(0, index - count)..(int)Math.Min(rows.Length, (long)index + count + 1)];
+                Console.Error.WriteLine($"在查询范围内找不到对应的消息：{value}");
+                return 1;
             }
-            foreach (var line in selected.Where(line => line.Visible || line.Message.Anchor))
-                JsonLine.Write(output, json =>
-                {
-                    var message = line.Message;
-                    json.WriteString("at", range.Format(message.At));
-                    json.WriteString("device", line.Device);
-                    json.WriteString("device_name", line.DeviceName);
-                    json.WriteString("source", message.Ref.Source);
-                    json.WriteString("session", line.Root);
-                    json.WriteString("title", line.Info.Title);
-                    json.WriteString("cwd", line.Info.Cwd);
-                    json.WriteString("role", message.Reply ? "assistant" : "user");
-                    json.WriteString("via", line.Via);
-                    json.WriteString("text", message.Text);
-                    json.WriteString("ref", message.Ref.ToString());
-                });
+            foreach (var entry in entries) entry.Write(output, range);
             return 0;
         });
         return command;
-    }
-
-    private static IEnumerable<SaidMessages.Line> Read(Store store, QueryRange range, string[] sources, string? session, bool replies, bool agents, FactRef? anchor)
-    {
-        foreach (var device in FactDevice.Read(store))
-        foreach (var (source, streams) in device.Sources)
-        {
-            if (source is not ("claude" or "codex" or "antigravity") || sources.Length > 0 && !sources.Contains(source)) continue;
-            string? anchorSession = null;
-            if (anchor != null)
-            {
-                if (source != anchor.Source || streams.FirstOrDefault(s => s.Id == anchor.Stream)?.SegmentFor(anchor.Seq) is not { } path) continue;
-                using var db = SegmentRows.Open(path);
-                using var cmd = db.CreateCommand();
-                var sql = source switch
-                {
-                    "claude" => "SELECT session FROM event WHERE seq=$p0",
-                    "codex" => "SELECT thread FROM item WHERE seq=$p0",
-                    _ => "SELECT coalesce(conversation,substr(key,1,instr(key,'/')-1)) FROM step WHERE seq=$p0"
-                };
-                anchorSession = cmd.Scalar(sql, anchor.Seq) as string;
-                if (anchorSession == null) continue;
-            }
-            var metadata = new AgentMetadata();
-            metadata.Read(source, [.. streams.Select(s => s.Paths)]);
-            var filter = session == null ? null : metadata.Root(session);
-            if (anchorSession != null)
-            {
-                var root = metadata.Root(anchorSession);
-                if (filter != null && filter != root) continue;
-                filter = root;
-            }
-            var family = filter == null ? null : metadata.Family(filter);
-            foreach (var line in SaidMessages.Lines(device, source, streams, metadata, range, replies, agents, anchor, family))
-                yield return line;
-        }
     }
 }

@@ -6,8 +6,6 @@
     <OrisumiVersionMissing Condition="'$(ApplicationVersion)' == ''">true</OrisumiVersionMissing>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
     <DefaultItemExcludes>$(DefaultItemExcludes);App/**</DefaultItemExcludes>
   </PropertyGroup>
   <!-- The two packages install side by side. PhoneApplication picks the instance by package name. -->

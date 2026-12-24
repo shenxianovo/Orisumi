@@ -54,7 +54,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 - `tab: null` 是前台标签未知，比如扩展当时没连上。
 - `ref` 指向这一段开始时生效的应用、窗口或标签里最后写入的那一行；采集器刚启动、还没有任何值时为 `null`。
 
-前台是远控客户端（名单见 `Host/Cli/Day/DayPresence.cs` 的 `RemoteDesktop.IsClient`）且有其他设备同时 `active` 时，`remote` 给出与这段重叠最久的设备的 `device` 和 `device_name`。这是按时间推定的目标。WSL 使用的 `msrdc.exe` 不算远控。
+前台是远控客户端（名单见 `Shared/Query/Day/DayPresence.cs` 的 `RemoteDesktop.IsClient`）且有其他设备同时 `active` 时，`remote` 给出与这段重叠最久的设备的 `device` 和 `device_name`。这是按时间推定的目标。WSL 使用的 `msrdc.exe` 不算远控。
 
 双方同时活跃的部分在客户端计入 `summary.remote_ms`，从 `summary.active_ms` 扣除，多台重叠只扣一次。两台互相远控时，重叠部分只扣设备键按字典序排在前面的那台。前台段、应用和标题的统计不变。
 
@@ -71,7 +71,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 - 比的是经过[标题规则](./index.mdx#标题)的窗口标题，最多去掉前面一节（目录）和后面两节（进程、应用名），先试最长的。
 - 会话改名后，旧窗口标题仍按当时的标题对上。
 - 几个会话标题相同，或者目录名正好也是一个会话的标题时不猜，不带 `agent`。子会话不参与。会话还没有标题（窗口只写着 `Claude Code`）时也没有。
-- 认哪些应用见 `Host/Cli/Day/AgentWindows.cs`。
+- 认哪些应用见 `Shared/Query/Day/AgentWindows.cs`。
 
 ### 手机
 

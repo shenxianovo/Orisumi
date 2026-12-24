@@ -240,7 +240,7 @@ function About() {
   return (
     <p className="max-w-60 text-[11px] wrap-anywhere text-muted">
       Viz {viz} {commit && <a href={`https://github.com/shenxianovo/Orisumi/tree/${commit}`} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">{commit.slice(0, 8)}</a>}
-      <br />CLI {about.data.version.replace(/(\+\w{8})\w+/, "$1")}<br />{about.data.store ?? "默认目录"}
+      <br />Query {about.data.version.replace(/(\+\w{8})\w+/, "$1")}<br />{about.data.store ?? "默认目录"}
     </p>
   )
 }

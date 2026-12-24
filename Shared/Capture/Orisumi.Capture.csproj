@@ -1,18 +1,17 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>$(OrisumiFramework)</TargetFramework>
     <IsAotCompatible>true</IsAotCompatible>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
   </PropertyGroup>
 
   <ItemGroup>
     <Compile Condition="'$(OrisumiPlatform)' == 'Android'" Remove="Hosting/CaptureLifetime.cs;Hosting/CollectorCommand.cs;Storage/FileIdentity.cs;Storage/JsonlReader.cs;Segments/SourceFileState.cs" />
-    <InternalsVisibleTo Include="orisumi" />
-    <InternalsVisibleTo Include="orisumi-dev" />
-    <InternalsVisibleTo Include="SchemaChecks" />
     <ProjectReference Include="../Core/Orisumi.Core.csproj" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.14" />
     <PackageReference Include="System.CommandLine" Version="3.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Orisumi.Query;orisumi;orisumi-dev" />
+    <InternalsVisibleTo Include="SchemaChecks;CaptureDriftChecks;DayChecks;SaidChecks;XiaomiChecks" />
   </ItemGroup>
 </Project>

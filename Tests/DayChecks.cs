@@ -10,9 +10,12 @@ using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Cli;
-using Orisumi.Cli.Day;
 using Orisumi.Core;
+using Orisumi.Query;
+using Orisumi.Query.Day;
 
+Check(Intervals.Union([(7, 10), (1, 3), (3, 5), (2, 4), (8, 9)]).SequenceEqual([(1L, 5L), (7L, 10L)]),
+    "union merges overlap and adjacency, keeping gaps");
 var day = DayRange.Create("2026-11-01", "America/New_York");
 Equal(25 * 3_600_000L, day.To - day.From, "fall-back date is 25 hours");
 Equal("2026-11-01T00:00:00-04:00", day.Format(day.From), "offset before fall-back");
@@ -182,6 +185,26 @@ try
         });
         now += 200;
         winPath = windows.CurrentPath;
+    }
+    // Cancel after opening the connection. A long SQL statement must stop before it yields its first row.
+    using (var stop = new CancellationTokenSource())
+    {
+        try
+        {
+            QueryExecution.Run(stop.Token, () =>
+            {
+                using var db = SegmentDb.Open(winPath);
+                using var command = db.CreateCommand();
+                command.CommandText = """
+                    WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<100000)
+                    SELECT sum(n) FROM seq
+                    """;
+                stop.Cancel();
+                command.ExecuteScalar();
+            });
+            throw new Exception("cancelled SQL completed");
+        }
+        catch (OperationCanceledException error) when (error.InnerException is SqliteException { SqliteErrorCode: 9 }) { }
     }
     using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = winPath, Pooling = false }.ToString()))
     {
@@ -1299,7 +1322,7 @@ static Store PhoneChecks(string root, DayRange day)
     Equal(1, SourceReaders.Events(usual, day, ["android"], ["touch_press"], null).Count(), "one phone touch");
     using (var output = new StringWriter())
     {
-        DayJson.Write(output, day, [phone]);
+        DayJson.Write(new(bytes => output.Write(System.Text.Encoding.UTF8.GetString(bytes))), day, [phone]);
         using var json = JsonDocument.Parse(output.ToString());
         Equal((long)(19 * minute), json.RootElement.GetProperty("devices")[0].GetProperty("summary").GetProperty("active_ms").GetInt64(), "day output of a phone");
     }

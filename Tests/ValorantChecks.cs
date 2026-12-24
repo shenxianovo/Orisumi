@@ -1,5 +1,5 @@
 #:project ../Collectors/Valorant/Orisumi.Collectors.Valorant.csproj
-#:project ../Host/Cli/Orisumi.Cli.csproj
+#:project ../Shared/Query/Orisumi.Query.csproj
 #:property AssemblyName=ValorantChecks
 #:property PublishAot=false
 
@@ -8,10 +8,10 @@ using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
-using Orisumi.Cli;
-using Orisumi.Cli.Day;
 using Orisumi.Collectors.Valorant;
 using Orisumi.Core;
+using Orisumi.Query;
+using Orisumi.Query.Day;
 
 const string match = "00000000-0000-0000-0000-000000000001";
 const string party = "00000000-0000-0000-0000-000000000002";

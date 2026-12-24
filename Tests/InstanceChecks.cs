@@ -245,7 +245,7 @@ async Task<string> Identity()
     Check(await HostId(Platforms.CurrentRid) != hostBefore && await Id() == initial, "desktop installation changes the host identity alone");
     var macHost = await HostId("osx-arm64");
     var windowsHost = await HostId("win-x64");
-    Write("Host/Viz/Program.cs", "independent service");
+    Write("Viz/Server/Program.cs", "independent service");
     Write("Viz/src/main.tsx", "frontend");
     Check(await HostId("osx-arm64") == macHost && await HostId("win-x64") == windowsHost,
         "Viz service and frontend are independent of both desktop hosts");
@@ -827,7 +827,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     await Targets("Host/Platforms/Android/App/New.kt", ReleasePlan.Android);
     await Targets("Collectors/Sync/Peer.cs", "win-x64", "osx-arm64", ReleasePlan.Android);
     await Targets("Host/Cli/New.cs", "win-x64", "osx-arm64");
-    await Targets("Host/Viz/Page.cs");
+    await Targets("Viz/Server/Page.cs");
     await Targets("Shared/Core/Tests/New.cs");
     Console.WriteLine("PASS: local release reuse, offline update, parallel creation and resumable uploads");
 

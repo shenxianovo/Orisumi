@@ -1,4 +1,4 @@
-// Dates and hours mean the same on both sides: the CLI is asked in the page's own time zone.
+// Dates and hours mean the same on both sides: the server is asked in the page's own time zone.
 export const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 export async function read(url: string, signal?: AbortSignal): Promise<string> {

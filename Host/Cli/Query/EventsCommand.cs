@@ -1,15 +1,16 @@
 using System.CommandLine;
 using Orisumi.Core;
+using Orisumi.Query;
 
 namespace Orisumi.Cli;
 
 internal static class EventsCommand
 {
-    internal static Command Create(Option<string?> store, TextWriter output)
+    internal static Command Create(Option<string?> store, JsonOutput output)
     {
-        var from = QueryRange.FromOption();
-        var to = QueryRange.ToOption();
-        var zone = QueryRange.ZoneOption();
+        var from = RangeOptions.FromOption();
+        var to = RangeOptions.ToOption();
+        var zone = RangeOptions.ZoneOption();
         var sources = new Option<string[]>("--source") { Arity = ArgumentArity.OneOrMore, Description = "只读指定来源，可重复。" };
         var kinds = new Option<string[]>("--kind") { Arity = ArgumentArity.OneOrMore, Description = "只列指定类型，可重复。按键和点击需明确指定。" };
         var match = new Option<string?>("--match") { Description = "在摘要、明细字符串、消息全文和工具调用参数中查找子串，忽略大小写。" };
@@ -19,10 +20,8 @@ internal static class EventsCommand
         {
             var range = QueryRange.Parse(result.GetValue(from), result.GetValue(to), result.GetValue(zone));
             var location = new Store(result.GetValue(store) ?? Instance.DefaultRoot());
-            var entries = SourceReaders.Events(location, range, result.GetValue(sources) ?? [],
-                result.GetValue(kinds) ?? [], result.GetValue(match));
-            foreach (var entry in entries.OrderBy(e => e.At).ThenBy(e => e.Device, StringComparer.Ordinal)
-                .ThenBy(e => e.Source, StringComparer.Ordinal).ThenBy(e => e.Ref, StringComparer.Ordinal))
+            foreach (var entry in EventQuery.Read(location, range, result.GetValue(sources) ?? [],
+                result.GetValue(kinds) ?? [], result.GetValue(match)))
                 entry.Write(output, range);
         });
         return command;

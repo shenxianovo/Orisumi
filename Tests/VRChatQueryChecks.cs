@@ -8,8 +8,8 @@ using System.Text.Json;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Cli;
-using Orisumi.Cli.Day;
 using Orisumi.Core;
+using Orisumi.Query.Day;
 
 var temp = Directory.CreateTempSubdirectory("orisumi-vrchat-query-");
 try

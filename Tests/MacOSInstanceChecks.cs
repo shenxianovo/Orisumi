@@ -42,14 +42,14 @@ async Task Viz()
     var restarts = new List<string>();
     Task Restart(CancellationToken token) { restarts.Add(Live()); return Task.CompletedTask; }
 
-    Stage("Orisumi.Viz", "commands.json");
+    Stage("Orisumi.Viz", "Orisumi.Query.dll");
     await ExpectAsync<IOException>(() => site.Replace(Restart, _ => Task.CompletedTask, default), "index.html");
     Check(Live() == "old" && restarts.Count == 0, "an incomplete build never goes live");
     Stage("wwwroot/index.html");
     await ExpectAsync<IOException>(() => site.Replace(Restart, _ => throw new IOException("login failed"), default), "login failed");
     Check(Live() == "old" && restarts.SequenceEqual(["new", "old"]), "a failed check brings the old site back and starts it");
     Directory.Delete(site.Staged, recursive: true);
-    Stage("Orisumi.Viz", "commands.json", "wwwroot/index.html");
+    Stage("Orisumi.Viz", "Orisumi.Query.dll", "wwwroot/index.html");
     using (var log = File.AppendText(Path.Combine(root, "viz.log")))
     {
         await site.Replace(Restart, _ => Task.CompletedTask, default);
@@ -58,11 +58,8 @@ async Task Viz()
     Check(!Directory.Exists(site.Staged), "the old site goes once the new one has passed");
     Check(Live() == "new" && File.ReadAllText(Path.Combine(root, "viz.log")) == "before after", "the log goes on across the exchange");
 
-    const string help = "Usage:\n  orisumi raw values <table> [options]\n\nOptions:\n  --from <from>  start\n";
-    Check(!PublishCommand.Missing(help, "raw values", ["table", "from"]).Any() &&
-        PublishCommand.Missing(help, "raw values", ["ref", "until"]).SequenceEqual(["raw values ref", "raw values until"]) &&
-        PublishCommand.Missing(help, "raw rows", ["table"]).SequenceEqual(["raw rows"]),
-        "the released CLI lacks a command or an option that the site asks for");
+    Check(PublishCommand.VizInputs.Contains("Shared/Query") && !PublishCommand.VizInputs.Contains("Host/Cli"),
+        "publish the site's own query library independently of the desktop");
 
     var probe = new Probe();
     using var client = new HttpClient(probe) { BaseAddress = new Uri("http://127.0.0.1/") };

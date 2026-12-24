@@ -67,7 +67,7 @@ public sealed partial class Instance
     }
 
     // An instance, or observations without one, such as an export.
-    internal static bool IsStore(string root)
+    public static bool IsStore(string root)
     {
         var store = new Store(root);
         return File.Exists(Path.Combine(root, FileName)) || Directory.Exists(store.FactsRoot) ||

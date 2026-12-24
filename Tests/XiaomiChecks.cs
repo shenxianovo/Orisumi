@@ -1,17 +1,17 @@
 #:project ../Collectors/Xiaomi/Orisumi.Collectors.Xiaomi.csproj
-#:project ../Host/Cli/Orisumi.Cli.csproj
+#:project ../Shared/Query/Orisumi.Query.csproj
 #:property AssemblyName=XiaomiChecks
 #:property PublishAot=false
 
 using System.Net;
-using System.Text.Json;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
-using Orisumi.Cli;
-using Orisumi.Cli.Day;
 using Orisumi.Collectors.Xiaomi;
 using Orisumi.Core;
+using Orisumi.Query;
+using Orisumi.Query.Day;
 
 static void Check(bool ok, string name)
 {

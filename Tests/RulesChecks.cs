@@ -10,6 +10,7 @@ using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Cli;
 using Orisumi.Core;
+using Orisumi.Query;
 
 var temp = Directory.CreateTempSubdirectory("orisumi-rules-");
 var stdin = Console.In;
@@ -142,18 +143,18 @@ try
         var future = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60_000;
         streamB.Run(r => r.WriteState("statement", "future", "set", future, "cli", new Dictionary<string, object?> { ["kind"] = "note", ["body_json"] = "\"F\"" }));
     }
-    var activeConflict = RulesCommand.Active(conflictStore);
+    var activeConflict = Rules.Active(conflictStore);
     Check(activeConflict["k"].BodyJson == "\"A\"", "intra-stream rollback keeps highest (at, seq, stream_id) winner");
     File.Delete(conflictStore.SegmentPointerFile("statements", "statements"));
     output.GetStringBuilder().Clear();
     Check(await cli.Parse(["--store", conflictStore.Root, "rules", "delete", "future"]).InvokeAsync(
         new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0 &&
-        !RulesCommand.Active(conflictStore).ContainsKey("future"), "local delete supersedes future-timestamped peer rule");
+        !Rules.Active(conflictStore).ContainsKey("future"), "local delete supersedes future-timestamped peer rule");
     // Re-creating that key must outrank the future-timestamped delete, or it is saved but never listed.
     File.WriteAllText(file, "\"G\"");
     Check(await cli.Parse(["--store", conflictStore.Root, "rules", "edit", "--kind", "note", "--key", "future", "--file", file]).InvokeAsync(
         new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0 &&
-        RulesCommand.Active(conflictStore).GetValueOrDefault("future")?.BodyJson == "\"G\"", "re-created key outranks its future delete");
+        Rules.Active(conflictStore).GetValueOrDefault("future")?.BodyJson == "\"G\"", "re-created key outranks its future delete");
 
     Console.WriteLine("PASS: statements CLI, day integration, device merging and naming, validation, no-op edits, rollback conflict, editor parsing and cross-stream deletes");
 

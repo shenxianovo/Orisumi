@@ -29,7 +29,7 @@ internal sealed class VizSite(string root, SystemLocations locations, string con
     // Puts what is in Staged live. If it does not start or answer as it should, the old site is back before this throws.
     internal async Task Replace(Func<CancellationToken, Task> restart, Func<CancellationToken, Task> check, CancellationToken token)
     {
-        foreach (var file in new[] { "Orisumi.Viz", "commands.json", "wwwroot/index.html" })
+        foreach (var file in new[] { "Orisumi.Viz", "Orisumi.Query.dll", "wwwroot/index.html" })
             if (!File.Exists(Path.Combine(Staged, file))) throw new IOException($"站点构建缺少 {file}。");
         File.SetUnixFileMode(Staged, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         // launchd keeps writing here across the exchange and a possible return.

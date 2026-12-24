@@ -1,26 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>$(OrisumiFramework)</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-  </PropertyGroup>
   <ItemGroup>
     <Compile Condition="'$(OrisumiPlatform)' == 'Android'" Remove="RunProcess.cs;ProgramDescription.cs;ChromeExtension.cs" />
     <PackageReference Include="System.CommandLine" Version="3.0.0" />
-    <InternalsVisibleTo Include="orisumi" />
-    <InternalsVisibleTo Include="orisumi-supervisor" />
-    <InternalsVisibleTo Include="orisumi-macos" />
-    <InternalsVisibleTo Include="orisumi-browser" />
-    <InternalsVisibleTo Include="orisumi-dev" />
-    <InternalsVisibleTo Include="WindowsSupervisorChecks" />
-    <InternalsVisibleTo Include="Orisumi.Capture" />
-    <InternalsVisibleTo Include="Orisumi.Desktop" />
-    <InternalsVisibleTo Include="InstanceChecks" />
-    <InternalsVisibleTo Include="CaptureStartupChecks" />
-    <InternalsVisibleTo Include="CaptureCoverageChecks" />
-    <InternalsVisibleTo Include="CaptureStatusChecks" />
-    <InternalsVisibleTo Include="ExportChecks" />
-    <InternalsVisibleTo Include="SchemaChecks" />
-    <InternalsVisibleTo Include="BrowserIntegrationChecks" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Orisumi.Capture;Orisumi.Desktop" />
+    <InternalsVisibleTo Include="orisumi;orisumi-supervisor;orisumi-dev;orisumi-macos;orisumi-browser" />
+    <InternalsVisibleTo Include="InstanceChecks;ExportChecks;SchemaChecks;BrowserIntegrationChecks;WindowsSupervisorChecks" />
+    <InternalsVisibleTo Include="CaptureStartupChecks;CaptureCoverageChecks;CaptureStatusChecks" />
   </ItemGroup>
 </Project>

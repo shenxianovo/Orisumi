@@ -1,9 +1,14 @@
 <Project>
+  <PropertyGroup Condition="'$(MSBuildProjectExtension)' == '.csproj'">
+    <TargetFramework>net11.0</TargetFramework>
+    <TargetFramework Condition="'$(OrisumiPlatform)' == 'Android'">net11.0-android</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
   <PropertyGroup>
     <WarningsAsErrors>$(WarningsAsErrors);CA1416</WarningsAsErrors>
     <RuntimeIdentifiers Condition="'$(OrisumiPlatform)' != 'Android'">osx-arm64;win-x64</RuntimeIdentifiers>
-    <OrisumiFramework>net11.0</OrisumiFramework>
-    <OrisumiFramework Condition="'$(OrisumiPlatform)' == 'Android'">net11.0-android</OrisumiFramework>
     <SupportedOSPlatformVersion Condition="'$(OrisumiPlatform)' == 'Android'">29</SupportedOSPlatformVersion>
     <BaseIntermediateOutputPath Condition="'$(OrisumiPlatform)' == 'Android'">obj/android/</BaseIntermediateOutputPath>
     <DefaultItemExcludes>$(DefaultItemExcludes);obj/**;bin/**</DefaultItemExcludes>

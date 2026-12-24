@@ -1,41 +1,28 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net11.0</TargetFramework>
     <AssemblyName>orisumi</AssemblyName>
     <Version>0.1.0</Version>
     <IsAotCompatible>true</IsAotCompatible>
     <PublishAot Condition="'$(_IsPublishing)' == 'true'">true</PublishAot>
     <StripSymbols Condition="'$(PublishAot)' == 'true'">false</StripSymbols>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="../../Shared/Capture/Orisumi.Capture.csproj" />
+    <ProjectReference Include="../../Shared/Query/Orisumi.Query.csproj" />
     <ProjectReference Include="../../Shared/Desktop/Orisumi.Desktop.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.14" />
     <PackageReference Include="Spectre.Console" Version="0.57.2" />
-    <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />
     <PackageReference Include="System.CommandLine" Version="3.0.0" />
-    <InternalsVisibleTo Include="SourceLauncherChecks" />
-    <InternalsVisibleTo Include="InstanceChecks" />
-    <InternalsVisibleTo Include="CaptureStartupChecks" />
-    <InternalsVisibleTo Include="CaptureStatusChecks" />
-    <InternalsVisibleTo Include="CaptureCoverageChecks" />
-    <InternalsVisibleTo Include="CaptureDriftChecks" />
-    <InternalsVisibleTo Include="ExportChecks" />
-    <InternalsVisibleTo Include="DayChecks" />
-    <InternalsVisibleTo Include="SiteQueryChecks" />
-    <InternalsVisibleTo Include="VRChatQueryChecks" />
-    <InternalsVisibleTo Include="ValorantChecks" />
-    <InternalsVisibleTo Include="XiaomiChecks" />
-    <InternalsVisibleTo Include="SaidChecks" />
-    <InternalsVisibleTo Include="RawChecks" />
-    <InternalsVisibleTo Include="RulesChecks" />
-    <InternalsVisibleTo Include="SchemaChecks" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SourceLauncherChecks;InstanceChecks;ExportChecks;SchemaChecks" />
+    <InternalsVisibleTo Include="CaptureStartupChecks;CaptureStatusChecks;CaptureCoverageChecks;CaptureDriftChecks" />
+    <InternalsVisibleTo Include="DayChecks;SiteQueryChecks;VRChatQueryChecks;SaidChecks;RawChecks;RulesChecks" />
   </ItemGroup>
 </Project>

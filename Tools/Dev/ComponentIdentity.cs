@@ -8,7 +8,6 @@ internal static class ComponentIdentity
     internal static string[] DesktopPaths(string rid, IEnumerable<string> inputs) =>
     [
         .. inputs.Select(input => ":(top,literal)" + input),
-        ":(top,exclude,literal)Host/Viz",
         ":(top,exclude,glob)**/Tests/**",
         ":(top,exclude,glob)**/test/**",
         ":(top,exclude,glob)**/Platforms/Android/**",

@@ -46,7 +46,7 @@ export const readTables = async () => lines<Table>(await read("/api/raw/tables")
 export const readValues = async (table: string, filter: Filter, signal?: AbortSignal, field?: string, limit?: number) =>
   lines<Values>(await read(`/api/raw/values?${query({ table, field, ...ranged(filter), limit: limit?.toString() })}`, signal))
 
-// The column the CLI's --from and --to cut by.
+// The column the from and to parameters cut by.
 export const timeOf = (table: Table) =>
   ({ _coverage: "start_at", _runs: "started_at", _progress: "" })[table.table.split(".")[1]] ?? "at"
 

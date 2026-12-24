@@ -13,7 +13,6 @@
     <Build Project="false" />
   </Project>
   <Project Path="Host/Cli/Orisumi.Cli.csproj" />
-  <Project Path="Host/Viz/Orisumi.Viz.csproj" />
   <Project Path="Host/Platforms/Windows/App/Orisumi.App.Windows.csproj">
     <Build Project="false" />
   </Project>
@@ -27,7 +26,9 @@
     <Build Project="false" />
   </Project>
   <Project Path="Shared/Capture/Orisumi.Capture.csproj" />
-  <Project Path="Shared/Desktop/Orisumi.Desktop.csproj" />
   <Project Path="Shared/Core/Orisumi.Core.csproj" />
+  <Project Path="Shared/Desktop/Orisumi.Desktop.csproj" />
+  <Project Path="Shared/Query/Orisumi.Query.csproj" />
   <Project Path="Tools/Dev/Orisumi.Dev.csproj" />
+  <Project Path="Viz/Server/Orisumi.Viz.csproj" />
 </Solution>

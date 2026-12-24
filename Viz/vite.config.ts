@@ -5,7 +5,6 @@ import { brotliCompress } from "node:zlib"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { defineConfig, type Plugin } from "vite"
-import { orisumiApi } from "./server/api"
 
 // Compress the exact bytes Vite wrote, once per build. The original stays available for other clients.
 function precompress(): Plugin {
@@ -26,6 +25,10 @@ function precompress(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), orisumiApi(), precompress()],
-  server: { host: "127.0.0.1", allowedHosts: ["127.0.0.1", "localhost"] },
+  plugins: [react(), tailwindcss(), precompress()],
+  server: {
+    host: "127.0.0.1",
+    allowedHosts: ["127.0.0.1", "localhost"],
+    proxy: process.env.ORISUMI_VIZ_API ? { "/api/": { target: process.env.ORISUMI_VIZ_API, changeOrigin: false } } : undefined,
+  },
 })
