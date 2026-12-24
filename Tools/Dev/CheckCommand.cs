@@ -18,8 +18,8 @@ internal static class CheckCommand
         var dev = typeof(CheckCommand).Assembly.Location;
         Check[] checks =
         [
-            new("Build", (checkout, _, _) => Task.FromResult<Step[]>([.. DevPlatform.BuildTargets(checkout)
-                .Select(project => Dotnet("build", project, "-warnaserror"))])),
+            new("Build", (checkout, temporary, _) => Task.FromResult<Step[]>([.. DevPlatform.BuildTargets(checkout)
+                .Select(project => Dotnet(["build", project, "-warnaserror", .. project == Repository.DevProject ? DevArtifacts(temporary) : []]))])),
             .. !OperatingSystem.IsWindows() ? new[] { new Check("Windows compile", WindowsCompile) } : [],
             FileCheck("Platform"),
             FileCheck("WindowsPath"),
@@ -47,12 +47,10 @@ internal static class CheckCommand
             FileCheck("Valorant"),
             FileCheck("VRChatIncremental"),
             .. OperatingSystem.IsMacOS() ? new[] { FileCheck("Xiaomi") } : [],
-            // Run checks that reference Orisumi.Dev before AOT changes the shared build inputs.
-            // Windows locks the running check command's copies of the shared DLLs.
-            FileCheck("Instance"),
+            FileCheck("Instance", referencesDev: true),
             DevPlatform.AlongsideInstance,
-            FileCheck("OnCommand"),
-            FileCheck("Loc", dev),
+            FileCheck("OnCommand", referencesDev: true),
+            FileCheck("Loc", referencesDev: true, arguments: [dev]),
             .. DevPlatform.NativeChecks(),
             new("AOT", [Dotnet(dev, "dev", "aot")]),
             new("SourceLauncher", SourceLauncherSteps),
@@ -104,7 +102,7 @@ internal static class CheckCommand
             ["msbuild", Repository.CliProject, "-nologo", "-p:Configuration=Debug", "-getProperty:TargetPath"])).Trim();
         return [Dotnet("pack", Repository.DevProject, "-c", "Release", "-o", packages),
             Dotnet("tool", "install", "Orisumi.Dev", "--tool-path", tools, "--source", packages),
-            RunFile("SourceLauncher", launcher, Path.GetDirectoryName(host)!)];
+            RunFile("SourceLauncher", [launcher, Path.GetDirectoryName(host)!])];
     }
 
     private static async Task<int> Run(string checkout, Check[] checks, TextWriter output, CancellationToken token)
@@ -112,7 +110,6 @@ internal static class CheckCommand
         var total = Stopwatch.StartNew();
         var temporary = Directory.CreateTempSubdirectory("orisumi-check-");
         var failed = new List<string>();
-        var hasInstance = checks.Any(check => check.Name == "Instance");
         try
         {
             foreach (var group in checks.GroupBy(check => check == DevPlatform.AlongsideInstance ? "Instance" : check.Name))
@@ -141,9 +138,6 @@ internal static class CheckCommand
                 foreach (var (executable, arguments) in await check.Steps(checkout, temporary.FullName, token))
                 {
                     var command = Development.Command(executable, arguments);
-                    // Both file-based checks build the same project references on Windows.
-                    if (OperatingSystem.IsWindows() && hasInstance && check == DevPlatform.AlongsideInstance)
-                        command.Arguments = [.. command.Arguments, "--artifacts-path", Path.Combine(temporary.FullName, "supervisor")];
                     if (await RunProcess.Run(command.Executable, command.Arguments, capture, token, directory: checkout, errors: capture) == 0)
                         continue;
                     token.ThrowIfCancellationRequested();
@@ -161,12 +155,15 @@ internal static class CheckCommand
 
     private static Step Dotnet(params string[] arguments) => (RunProcess.Dotnet, arguments);
 
-    internal static Check FileCheck(string name, params string[] arguments) => FileCheck(name, false, arguments);
+    internal static Check FileCheck(string name, bool requiresBuild = false, bool referencesDev = false, string[]? arguments = null) =>
+        new(name, (_, temporary, _) => Task.FromResult<Step[]>([RunFile(name, arguments, referencesDev ? DevArtifacts(temporary) : [])]), requiresBuild);
 
-    internal static Check FileCheck(string name, bool requiresBuild, params string[] arguments) =>
-        new(name, [RunFile(name, arguments)], requiresBuild);
+    // After an AOT restore, rebuilding Orisumi.Dev overwrites DLLs held by check and release --verify on Windows.
+    // Share a separate build tree between Build and the checks that reference the tool.
+    private static string[] DevArtifacts(string temporary) => OperatingSystem.IsWindows()
+        ? ["--artifacts-path", Path.Combine(temporary, "dev")] : [];
 
-    private static Step RunFile(string name, params string[] arguments) =>
-        Dotnet(arguments.Length == 0 ? ["run", "--file", $"Tests/{name}Checks.cs"]
-            : ["run", "--file", $"Tests/{name}Checks.cs", "--", .. arguments]);
+    private static Step RunFile(string name, string[]? arguments = null, string[]? options = null) =>
+        Dotnet(arguments is { Length: > 0 } ? ["run", "--file", $"Tests/{name}Checks.cs", .. options ?? [], "--", .. arguments]
+            : ["run", "--file", $"Tests/{name}Checks.cs", .. options ?? []]);
 }

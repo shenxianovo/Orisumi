@@ -4,7 +4,7 @@
 
 - `orisumi-dev release --plan` 预览本轮要发的平台。macOS、Windows 和 Android 只打包有改动的平台，签名 APK 也可从 GitHub Release 下载。
 - `orisumi-dev check` 中的 `Instance` 与 Windows 托管进程检查或 macOS 应用测试并行运行，缩短全套检查时间。
-- 修复 Windows 全套 `orisumi-dev check` 中 `Loc` 因 DLL 被占用而失败的问题，缩短两端 `Instance` 的检查时间。
+- 修复 Windows 上 `orisumi-dev release --verify` 和 `check` 重建开发工具时因 DLL 被占用而失败的问题，缩短两端 `Instance` 的检查时间。
 - Windows 安装包不再包含调试符号，下载体积缩小约一半。
 - Android 应用记录每次点击的时间、位置和按住时长，应用被系统停掉也不丢。需要 [Shizuku](Docs/content/docs/capture/sources/android.mdx#点击)，没在记录时应用里会提示。用 `orisumi events --source android --kind touch_press` 查看，`overview` 里有每天的次数。
 - Android 应用换成 Material 3 界面：颜色跟随壁纸，支持深色，列表显示应用图标，下拉刷新。
