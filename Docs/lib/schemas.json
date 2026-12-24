@@ -148,6 +148,105 @@
             "together": "",
             "emptyMeaning": "",
             "notNull": false
+          },
+          {
+            "name": "screen_width",
+            "sqlType": "INTEGER",
+            "description": "屏幕竖直时的宽度",
+            "unit": "px",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "screen_height",
+            "sqlType": "INTEGER",
+            "description": "屏幕竖直时的高度",
+            "unit": "px",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "touch_press",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "一根手指从按下到抬起，以观测到的按下时间为起点",
+        "limitations": "滑动只有起点和终点。没有看到抬起时，时长和抬起位置为 NULL",
+        "fields": [
+          {
+            "name": "finger",
+            "sqlType": "INTEGER",
+            "description": "同时按着的手指各有编号，从 0 开始，抬起后编号会再用",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "x",
+            "sqlType": "REAL",
+            "description": "按下时的横坐标，按当时的屏幕方向，原点在左上角",
+            "unit": "px",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "y",
+            "sqlType": "REAL",
+            "description": "按下时的纵坐标",
+            "unit": "px",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "held_ms",
+            "sqlType": "INTEGER",
+            "description": "观测到的持续时间",
+            "unit": "ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "up_x",
+            "sqlType": "REAL",
+            "description": "抬起时的横坐标，沿用按下时的屏幕方向",
+            "unit": "px",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "up_y",
+            "sqlType": "REAL",
+            "description": "抬起时的纵坐标",
+            "unit": "px",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "rotation",
+            "sqlType": "INTEGER",
+            "description": "按下时画面相对竖屏转了几个 90 度，取 0 到 3，同 Surface.ROTATION",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
           }
         ]
       },

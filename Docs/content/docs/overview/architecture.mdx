@@ -16,6 +16,7 @@ flowchart LR
     OS["macOS 系统 API"]
     WS["Windows 系统 API"]
     AS["Android 使用情况日志"]
+    AT["Android 触摸屏"]
     SG["VALORANT 国服和国际服日志"]
     VL["VRChat 输出日志"]
     XM["小米运动健康云"]
@@ -29,6 +30,7 @@ flowchart LR
     SW["Swift 观测助手"]
     FG["orisumi-macos foreground"]
     WF["orisumi-windows foreground"]
+    TR["TouchReader（经 Shizuku）"]
     AC["Android 采集任务"]
     VA["orisumi-valorant capture"]
     VR["orisumi-vrchat capture"]
@@ -45,6 +47,7 @@ flowchart LR
   OS --> SW -- JSONL --> FG
   WS --> WF
   AS --> AC
+  AT --> TR -- 待取的行 --> AC
   SG --> VA
   VL --> VR
   XM --> XMC
@@ -61,7 +64,7 @@ flowchart LR
 | `orisumi-browser capture` | 一条扩展连接，每个 Chrome 配置一条 | 通知加定时快照；历史回放 |
 | `orisumi-macos foreground` 与 Swift 助手 | 进程生命期 | 通知加读现值 |
 | `orisumi-windows foreground` | 进程生命期 | 通知加读现值 |
-| [Android 应用](../capture/sources/android.mdx) | 从开始采集到暂停、撤权、重启或升级，跨越多次后台任务 | Kotlin 读取系统日志，同进程调用 C# 采集器写段 |
+| [Android 应用](../capture/sources/android.mdx) | 从开始采集到暂停、撤权、重启或升级，跨越多次后台任务 | Kotlin 读取系统日志，从 Shizuku 启动的 [TouchReader](../capture/sources/android.mdx#点击) 取走点击，同进程调用 C# 采集器写段 |
 | `orisumi-valorant capture` | 进程生命期，仅 Windows | 轮询回放 [VALORANT](../capture/sources/valorant.mdx) 当前日志和备份 |
 | `orisumi-vrchat capture` | 进程生命期，仅 Windows | 轮询回放 VRChat 输出日志 |
 | `orisumi-xiaomi capture` | 进程生命期，仅 macOS | 定时从小米运动健康云补读，见[小米运动健康](../capture/sources/xiaomi.mdx) |

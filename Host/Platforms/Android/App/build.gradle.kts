@@ -31,10 +31,13 @@ android {
     }
 }
 
-// The versions the Xamarin.* packages in Orisumi.App.Android.csproj carry. Only those end up in the APK.
+// The versions the packages in Orisumi.App.Android.csproj carry. Only those end up in the APK.
 dependencies {
     implementation("com.google.android.material:material:1.14.0")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.2.0")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:aidl:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

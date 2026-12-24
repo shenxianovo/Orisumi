@@ -23,7 +23,7 @@ JSON Lines，一行一个「当地日期 × 设备」；这天没有任何数据
 | 块 | 内容 |
 | --- | --- |
 | `desktop` | `observed_ms`、`active_ms`、`active_estimated_ms`、`remote_ms`、`unknown_ms`、`idle_ms`、`idle_while`、前 5 个应用；`key_presses` / `mouse_presses` 是按键、点击行数；`app_switches` 是前台应用变了几次 |
-| `phone` | 手机的 `observed_ms`、`active_ms`、`unknown_ms`、`idle_ms`、`app_switches` 和前 5 个应用，口径见[手机](./day.mdx#手机) |
+| `phone` | 手机的 `observed_ms`、`active_ms`、`unknown_ms`、`idle_ms`、点击次数 `touches`、`app_switches` 和前 5 个应用，口径见[手机](./day.mdx#手机) |
 | `browser` | 访问、下载条数；`added_at` / `last_used_at` 落在这天的书签数 |
 | `agents` | 各来源会话数和提示数。`prompts` 按同一范围内[默认 `said`](./said.mdx#哪些算人说的) 的输入逐日、逐设备计数 |
 | `vrchat` | `launches`、`game_ms`（启动时长）、`rooms`、`room_ms`、`worlds`（不同世界数）、`players`（不同的同场玩家数） |

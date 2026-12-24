@@ -164,6 +164,14 @@ abstract class Orisumi : Application() {
         }
     }
 
+    // Only the capture worker talks to the reader.
+    private val touch by lazy { Touch(this) }
+
+    private var closing = false
+
+    /** Called while [capture] runs, unless it has nothing to record. */
+    fun fetchTouches(after: Long): String? = if (closing) touch.stop(after) else touch.fetch(after)
+
     fun queryUsage(begin: Long, end: Long): String {
         val rows = usage(begin, end)
         if (!hasAccess()) throw SecurityException("Usage access revoked")
@@ -174,10 +182,16 @@ abstract class Orisumi : Application() {
         if (!getSystemService(UserManager::class.java)!!.isUserUnlocked) return null
         val action = when (pause) { true -> "pause"; false -> "resume"; null -> "read" }
         val allowed = !denied && hasAccess()
+        closing = !allowed || pause == true
         val result = capture(cutoff, allowed, action)
         // A revocation during query invalidates the entire batch.
         val revoked = allowed && !hasAccess()
-        if (revoked) capture(System.currentTimeMillis(), false, "read")
+        if (revoked) {
+            closing = true
+            capture(System.currentTimeMillis(), false, "read")
+        }
+        // Capture asks for nothing when it was paused before, but an earlier stop may have failed.
+        if (closing || result == "paused") touch.stop(0)
         val scheduled = schedule(allowed && !revoked && pause != true && result != "paused")
         return when {
             result == "error" -> "本次读取失败，已保存的记录仍可查看。"
@@ -219,7 +233,7 @@ abstract class Orisumi : Application() {
         }
         val gaps = data.getJSONArray("interruptions")
         val shown = labels.keys.mapNotNull { pkg -> icons.getOrPut(pkg) { appIcon(pkg) }?.let { pkg to it } }.toMap()
-        return Timeline(day, entries, shown, hasAccess(), data.getBoolean("paused"),
+        return Timeline(day, entries, shown, hasAccess(), data.getBoolean("paused"), touch.problem,
             if (data.isNull("lastRead")) null else data.getLong("lastRead"),
             List(gaps.length()) { i ->
                 val gap = gaps.getJSONObject(i)

@@ -45,7 +45,7 @@ try
 {
     var expectedKinds = new Dictionary<string, int>(StringComparer.Ordinal)
     {
-        ["android"] = 4,
+        ["android"] = 5,
         ["antigravity"] = 3,
         ["bilibili"] = 14,
         ["browser"] = 8,

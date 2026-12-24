@@ -41,6 +41,7 @@ class TimelineView(
     private val onDay: (LocalDate) -> Unit,
     private val onRefresh: () -> Unit,
     private val onAccess: () -> Unit,
+    private val onTouch: () -> Unit,
     private val onPauseChanged: (Boolean) -> Unit,
     private val onSync: () -> Unit,
 ) {
@@ -68,7 +69,7 @@ class TimelineView(
     private val pull: SwipeRefreshLayout = root.findViewById(R.id.pull)
     private val list: RecyclerView = root.findViewById(R.id.list)
     private val places = LinearLayoutManager(host)
-    private val notices = Notices(onAccess) { onPauseChanged(false) }
+    private val notices = Notices(onAccess, onTouch) { onPauseChanged(false) }
     private val rows = EventRows()
 
     init {
@@ -157,7 +158,7 @@ class TimelineView(
 
     // What is shown
 
-    private val Timeline.needsCare get() = !hasAccess || paused || problem != null
+    private val Timeline.needsCare get() = !hasAccess || paused || problem != null || touchProblem != null
 
     private fun warn(needed: Boolean) = toolbar.setSubtitleTextColor(
         MaterialColors.getColor(toolbar, if (needed) A.attr.colorError else M.attr.colorOnSurfaceVariant))
@@ -172,6 +173,7 @@ class TimelineView(
             !state.hasAccess -> return "未授权，没有在采集"
             state.paused -> return "采集已暂停"
             state.problem != null -> "采集需要留意"
+            state.touchProblem != null -> "点击没有在记录"
             state.lastRead == null -> "已开启，等待新事件"
             else -> "采集正常"
         }
@@ -186,6 +188,7 @@ class TimelineView(
             noAccess = !state.hasAccess,
             paused = state.paused,
             problem = state.problem,
+            touch = state.touchProblem.takeIf { state.hasAccess && !state.paused },
             gaps = state.interruptions.joinToString("\n") {
                 fun at(ms: Long) = ms.atPhoneZone().let { time ->
                     time.format(if (time.toLocalDate() == state.day) MINUTE else DAY_AND_MINUTE)
@@ -241,7 +244,7 @@ class TimelineView(
         if (shown?.paused == true) return onPauseChanged(false)
         MaterialAlertDialogBuilder(host)
             .setTitle("暂停采集？")
-            .setMessage("暂停期间的屏幕和应用事件不会记录，恢复后也不补采。已有记录不受影响。")
+            .setMessage("暂停期间的点击、屏幕和应用事件不会记录，恢复后也不补采。已有记录不受影响。")
             .setPositiveButton("暂停") { _, _ -> onPauseChanged(true) }
             .setNegativeButton("取消", null)
             .show()
@@ -279,9 +282,23 @@ class TimelineView(
     }
 }
 
+private val TouchProblem.advice get() = when (this) {
+    TouchProblem.NOT_INSTALLED -> "读触摸屏要借助 Shizuku。装好并启动它，再回到这里。"
+    TouchProblem.NOT_RUNNING -> "Shizuku 没在运行，手机重启后要重新启动它。在它的应用里用无线调试启动，或者接上电脑启动。"
+    TouchProblem.NOT_ALLOWED -> "授权后会记录全屏点击的坐标和按住时长，包括锁屏和输入法。应用退出后仍会记录。可在右上角菜单暂停采集。"
+    TouchProblem.NOT_STARTED -> "Shizuku 没能启动读触摸屏的程序。下拉刷新会再试一次。"
+}
+
+private val TouchProblem.action get() = when (this) {
+    TouchProblem.NOT_RUNNING -> "打开 Shizuku"
+    TouchProblem.NOT_ALLOWED -> "去授权"
+    TouchProblem.NOT_INSTALLED, TouchProblem.NOT_STARTED -> null
+}
+
 /** The one item above the events: what is wrong, what is missing, or that there is nothing. */
-private class Notices(private val onAccess: () -> Unit, private val onResume: () -> Unit) : RecyclerView.Adapter<Notices.Holder>() {
+private class Notices(private val onAccess: () -> Unit, private val onTouch: () -> Unit, private val onResume: () -> Unit) : RecyclerView.Adapter<Notices.Holder>() {
     data class State(val noAccess: Boolean = false, val paused: Boolean = false, val problem: String? = null,
+                     val touch: TouchProblem? = null,
                      val gaps: String = "", val empty: String = "")
 
     class Holder(view: View) : RecyclerView.ViewHolder(view)
@@ -299,6 +316,7 @@ private class Notices(private val onAccess: () -> Unit, private val onResume: ()
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val view = LayoutInflater.from(parent.context).inflate(R.layout.notices, parent, false)
         view.findViewById<View>(R.id.grant).setOnClickListener { onAccess() }
+        view.findViewById<View>(R.id.allow_touch).setOnClickListener { onTouch() }
         view.findViewById<View>(R.id.resume).setOnClickListener { onResume() }
         return Holder(view)
     }
@@ -311,6 +329,8 @@ private class Notices(private val onAccess: () -> Unit, private val onResume: ()
         set(R.id.no_access, state.noAccess)
         set(R.id.paused, state.paused)
         set(R.id.problem, state.problem != null, R.id.problem_text, state.problem)
+        set(R.id.no_touch, state.touch != null, R.id.no_touch_text, state.touch?.advice)
+        set(R.id.allow_touch, state.touch?.action != null, R.id.allow_touch, state.touch?.action)
         set(R.id.gaps, state.gaps.isNotEmpty(), R.id.gaps_text, state.gaps)
         set(R.id.empty, state.empty.isNotEmpty(), R.id.empty, state.empty)
     }

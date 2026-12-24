@@ -10,5 +10,5 @@ data class Interruption(val from: Long, val end: Long, val reason: String)
 
 /** [icons] has the apps of [events] that are installed and visible to this one, by package name. */
 data class Timeline(val day: LocalDate, val events: List<Entry>, val icons: Map<String, Bitmap>, val hasAccess: Boolean,
-                    val paused: Boolean, val lastRead: Long?, val interruptions: List<Interruption>,
+                    val paused: Boolean, val touchProblem: TouchProblem?, val lastRead: Long?, val interruptions: List<Interruption>,
                     val problem: String?)

@@ -31,6 +31,9 @@ public static class AndroidCollector
     public static UsageBatch Decode(string json) =>
         JsonSerializer.Deserialize(json, UsageJson.Default.UsageBatch) ?? throw new InvalidDataException("Missing usage events");
 
+    public static TouchLine[] DecodeTouches(string json) =>
+        JsonSerializer.Deserialize(json, TouchJson.Default.TouchLineArray) ?? throw new InvalidDataException("Missing touches");
+
     public static (bool Paused, long? LastRead) Status(SqliteConnection db)
     {
         var state = Read(db);
@@ -53,7 +56,9 @@ public static class AndroidCollector
     // reads from the moment capture is on until it is paused, loses access or the clock is set back.
     private static SegmentStreamWriter Open(Store store) => new(store.Root, AndroidSchema.Schema, Collector.Version, resumable: true);
 
-    public static bool Capture(Store store, long end, bool allowed, bool? pause, DeviceClock clock, Func<long, long, UsageBatch> query)
+    // touches returns the lines after an ID and forgets the ones before, or null when no reader is running.
+    public static bool Capture(Store store, long end, bool allowed, bool? pause, DeviceClock clock, Func<long, long, UsageBatch> query,
+        Func<long, TouchLine[]?> touches)
     {
         if (IsIdle(store, allowed, pause) is { } idle) return idle;
         var writer = Open(store);
@@ -74,9 +79,10 @@ public static class AndroidCollector
             {
                 if (continuing && end > state.Through) state = Replay(writer, state, end, clock, query);
                 else if (active && !continuing) state = Enable(writer, state, end, clock);
+                if (state.EnabledFrom is long since) TouchCapture.Read(writer, since, active ? long.MaxValue : end, touches);
             }
-            // A failed final read must not turn a pause into a later historical import.
-            catch when (pause == true)
+            // A failed final read must not turn a pause or a revocation into a later historical import.
+            catch when (!active)
             {
                 Disable(writer, state, end, allowed, paused);
                 throw;
@@ -133,6 +139,7 @@ public static class AndroidCollector
         writer.Run(round =>
         {
             round.WriteChannel(end, Scope, 0, "replay", paused ? "paused" : "permission_denied");
+            TouchCapture.Interrupt(round);
             Save(round, state with { Paused = paused, Allowed = allowed, EnabledFrom = null, ClockOffset = null, Recent = [] });
             return true;
         }, confirm: false);

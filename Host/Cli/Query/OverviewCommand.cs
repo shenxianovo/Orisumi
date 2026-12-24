@@ -116,6 +116,7 @@ internal static class OverviewCommand
             json.WriteNumber("active_ms", summary.Active);
             json.WriteNumber("unknown_ms", summary.Unknown);
             json.WriteNumber("idle_ms", summary.Presence.Where(s => s.State == "idle").Sum(s => s.End - s.Start));
+            json.WriteNumber("touches", device.Rows.GetValueOrDefault("android")?.GetValueOrDefault("touch_press.at") ?? 0);
             Apps(json, summary.Attention);
             json.WriteEndObject();
         }

@@ -28,7 +28,7 @@
                 android:textAppearance="?attr/textAppearanceTitleMedium" android:textColor="?attr/colorOnSecondaryContainer" android:text="采集已暂停" />
             <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:textAppearance="?attr/textAppearanceBodyMedium" android:textColor="?attr/colorOnSecondaryContainer" android:text="暂停期间的屏幕和应用事件不会记录，恢复后也不补采。" />
+                android:textAppearance="?attr/textAppearanceBodyMedium" android:textColor="?attr/colorOnSecondaryContainer" android:text="暂停期间的点击、屏幕和应用事件不会记录，恢复后也不补采。" />
             <Button android:id="@+id/resume" android:layout_width="wrap_content" android:layout_height="wrap_content"
                 android:layout_marginTop="12dp" android:text="恢复采集" />
         </LinearLayout>
@@ -42,6 +42,22 @@
             android:orientation="vertical" android:padding="16dp">
             <TextView android:id="@+id/problem_text" android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:textAppearance="?attr/textAppearanceBodyMedium" android:textColor="?attr/colorOnErrorContainer" />
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+
+    <com.google.android.material.card.MaterialCardView android:id="@+id/no_touch" style="@style/Widget.Material3.CardView.Filled"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginHorizontal="16dp" android:layout_marginTop="8dp"
+        app:cardBackgroundColor="?attr/colorSecondaryContainer">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:padding="16dp">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textAppearance="?attr/textAppearanceTitleMedium" android:textColor="?attr/colorOnSecondaryContainer" android:text="点击没有在记录" />
+            <TextView android:id="@+id/no_touch_text" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textAppearance="?attr/textAppearanceBodyMedium" android:textColor="?attr/colorOnSecondaryContainer" />
+            <Button android:id="@+id/allow_touch" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginTop="12dp" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 

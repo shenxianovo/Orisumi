@@ -12,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.snackbar.Snackbar
 import java.time.LocalDate
+import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
     private lateinit var timeline: TimelineView
@@ -27,8 +28,9 @@ class MainActivity : AppCompatActivity() {
         timeline = TimelineView(this, { day ->
             selected = day.takeUnless { it == LocalDate.now() }
             refresh()
-        }, { refresh() }, ::access, { refresh(it) }, ::openSync)
+        }, { refresh() }, ::access, ::allowTouch, { refresh(it) }, ::openSync)
         setContentView(timeline.root)
+        Shizuku.addRequestPermissionResultListener(touchAnswered)
     }
 
     override fun onResume() {
@@ -54,7 +56,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         sync?.dismiss()
+        Shizuku.removeRequestPermissionResultListener(touchAnswered)
         super.onDestroy()
+    }
+
+    private val touchAnswered = Shizuku.OnRequestPermissionResultListener { _, _ -> refresh() }
+
+    /** Shizuku asks once. After a refusal, or while it is not running, only its own app can change that. */
+    private fun allowTouch() {
+        if (Shizuku.pingBinder() && !Shizuku.shouldShowRequestPermissionRationale()) Shizuku.requestPermission(2)
+        else Touch.manager(this)?.let(::startActivity)
     }
 
     private fun openSync() = (sync ?: SyncSheet(this).also { sync = it }).open()

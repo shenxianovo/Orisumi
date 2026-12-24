@@ -57,7 +57,9 @@ try
     var store = new Store(temp.FullName);
     var from = day.From;
     var now = from - 86_400_000;
-    PhoneChecks(temp.FullName, day);
+    var phoneStore = PhoneChecks(temp.FullName, day);
+    var phoneDay = (await Lines(phoneStore, "overview", "--from", "2026-11-01", "--to", "2026-11-01", "--time-zone", "America/New_York")).Single();
+    Equal(1, phoneDay.GetProperty("phone").GetProperty("touches").GetInt32(), "overview counts phone touches");
     SegmentStreamWriter Writer(StreamSchema schema) => new(store.Root, schema, "fixture", clockUtcMs: () => now);
 
     using (var statements = Writer(StatementsSchema.Schema))
@@ -1228,7 +1230,7 @@ static Dictionary<string, object?> Fields(params (string Name, object? Value)[] 
 static JsonElement[] Rows(JsonElement row, string field) => row.GetProperty(field).EnumerateArray().ToArray();
 static string? Text(JsonElement row, string field) => row.GetProperty(field).GetString();
 static long At(JsonElement row, string field) => DateTimeOffset.Parse(Text(row, field)!, CultureInfo.InvariantCulture).ToUnixTimeMilliseconds();
-static void PhoneChecks(string root, DayRange day)
+static Store PhoneChecks(string root, DayRange day)
 {
     var from = day.From;
     const long minute = 60_000;
@@ -1253,6 +1255,7 @@ static void PhoneChecks(string root, DayRange day)
                 foreach (var (at, type, app, activity) in events)
                     r.WriteEvent("usage", clock, Fields(("occurred_at", from + (long)(at * minute)), ("type", type),
                         ("package_name", app), ("activity", activity), ("occurrence", 1)), eventAtUtcMs: from + (long)(at * minute));
+                if (name == "usual") r.WriteEvent("touch_press", from + 22 * minute, Fields(("finger", 0), ("rotation", 0)));
                 return 0L;
             }, observedThrough: clock);
             // Access was lost a while after the last read.
@@ -1293,6 +1296,7 @@ static void PhoneChecks(string root, DayRange day)
         entries.First(e => e is { Kind: "attention", Data: var d } && (string?)d["app_id"] == "video") is { Ref: not null, Data: var video } &&
         (string?)video["app"] == "视频" && (long)video["active_ms"]! == (long)(14.99 * minute), "events give the same spans with a reference");
     Equal(15, SourceReaders.Events(usual, day, ["android"], ["usage"], null).Count(), "raw rows are listed when asked for");
+    Equal(1, SourceReaders.Events(usual, day, ["android"], ["touch_press"], null).Count(), "one phone touch");
     using (var output = new StringWriter())
     {
         DayJson.Write(output, day, [phone]);
@@ -1372,6 +1376,7 @@ static void PhoneChecks(string root, DayRange day)
     var both = SourceReaders.Read(desk, day).ToArray();
     Check(both.Length == 2 && both.Single(d => d.HasDesktop).Summary is { Remote: 0, Active: 30 * minute } alone && alone.Attention.All(a => a.Remote == null) &&
         SourceReaders.Events(desk, day, [], ["attention"], null).All(e => e.Data["remote"] == null), "a phone in use is not what a remote window shows");
+    return usual;
 }
 
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }

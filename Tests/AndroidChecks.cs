@@ -30,7 +30,7 @@ try
     bool Read(long offset, bool? pause = null, bool allowed = true) =>
         AndroidCollector.Capture(store, midnight + offset, allowed, pause,
             new(midnight + offset, (midnight + offset - boot) * 1_000_000, zone),
-            (from, end) => Batch(history.Where(e => e.Time >= from && e.Time < end)));
+            (from, end) => Batch(history.Where(e => e.Time >= from && e.Time < end)), _ => null);
     UsageTimeline Day() => UsageTimeline.Read(store, midnight, midnight + 86_400_000);
     Read(-2);
     Read(2);
@@ -74,7 +74,7 @@ try
     Check(Day().Interruptions.Length == 2, "small clock correction");
     Read(1);
     Check(Day().Interruptions[0].Reason == "系统时间回拨", "clock reset");
-    try { AndroidCollector.Capture(store, midnight + 40, true, true, new(midnight + 40, 0, zone), (_, _) => throw new IOException()); }
+    try { AndroidCollector.Capture(store, midnight + 40, true, true, new(midnight + 40, 0, zone), (_, _) => throw new IOException(), _ => null); }
     catch (IOException) { }
     Check(Day().Paused, "failed final read cannot undo pause");
     Check(store.LatestSegments("facts", "android", store.ReadSegmentStreamId("facts", "android")!)
@@ -85,7 +85,7 @@ try
     var broken = false;
     void Job(int minutes, bool allowed = true, bool? pause = null) => AndroidCollector.Capture(quiet, midnight + minutes * 60_000L, allowed, pause,
         new(midnight + minutes * 60_000L, (midnight + minutes * 60_000L - boot) * 1_000_000, zone),
-        (from, end) => broken ? throw new IOException() : Batch(history.Where(e => e.Time >= from && e.Time < end)));
+        (from, end) => broken ? throw new IOException() : Batch(history.Where(e => e.Time >= from && e.Time < end)), _ => null);
     void Update(int run)
     {
         using var older = DatabaseSnapshot.Open(quiet.LatestSegments("facts", "android", quiet.ReadSegmentStreamId("facts", "android")!)[^1].Path, SqliteOpenMode.ReadWrite);
@@ -151,7 +151,112 @@ try
         && Rows("SELECT name,available FROM channel WHERE run=4").SequenceEqual(["usage|1"]) && Rows("SELECT time_zone FROM system WHERE run=4").SequenceEqual(["Asia/Shanghai"])
         && Rows("SELECT event_kind FROM clock WHERE run=4").SequenceEqual(["snapshot"]), "a run whose first reads failed starts with the first one that works");
     Check(SegmentChecker.Check(quiet.LatestSegments("facts", "android", quiet.ReadSegmentStreamId("facts", "android")!)[^1].Path).Valid, "contract after resumed runs");
-    Console.WriteLine("PASS: Android replay, authorization, rollback, restart, clock changes, timeline and v6 contract");
+
+    // The touch reader keeps its lines until they are stored, and outlives the app. Times are minutes, IDs count up.
+    var pressed = Instance.Create(Path.Combine(temp.FullName, "touch"), "dev").Store;
+    var (spool, id, watching, reachable, batch) = (new List<TouchLine>(), 0L, false, true, 2000);
+    const long minuteMs = 60_000;
+    void Line(string kind, double minute, int? finger = null, double? x = null, int? width = null) => spool.Add(new(++id, kind,
+        midnight + (long)(minute * minuteMs), finger, finger == null ? null : 1, x, x, x == null ? null : 80, x + 1, x + 1, width, width * 2, null));
+    void Start(double minute) { watching = true; Line("start", minute); }
+    void End(double minute) { Line("stop", minute); watching = false; }
+    void Touches(double minute, bool? pause = null, string? fail = null, bool allowed = true) => AndroidCollector.Capture(pressed, midnight + (long)(minute * minuteMs), allowed, pause,
+        new(midnight + (long)(minute * minuteMs), (midnight + (long)(minute * minuteMs) - boot) * 1_000_000, zone), (_, _) => Batch([]), after =>
+        {
+            if (!reachable) return null;
+            spool.RemoveAll(l => l.Id <= after);
+            if (fail != null) SqlAt(pressed, $"CREATE TRIGGER IF NOT EXISTS fail BEFORE INSERT ON touch_press BEGIN SELECT RAISE(ABORT,'{fail}'); END");
+            var lines = spool.Take(batch).ToList();
+            if (watching && spool.Count <= batch) lines.Add(new(0, "alive", midnight + (long)(minute * minuteMs), null, null, null, null, null, null, null, null, null, null));
+            return [.. lines];
+        });
+    string[] Stored(string sql)
+    {
+        using var db = DatabaseSnapshot.Open(pressed.LatestSegments("facts", "android", pressed.ReadSegmentStreamId("facts", "android")!)[^1].Path, SqliteOpenMode.ReadOnly);
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = sql;
+        using var rows = cmd.ExecuteReader();
+        var result = new List<string>();
+        while (rows.Read()) result.Add(string.Join('|', Enumerable.Range(0, rows.FieldCount).Select(i => rows.IsDBNull(i) ? "" : rows.GetValue(i).ToString())));
+        return [.. result];
+    }
+    string[] Channel() => Stored($"SELECT available,(at-{midnight})/{minuteMs},coalesce(reason,'') FROM channel WHERE name='touch' ORDER BY seq");
+    string[] Presses() => Stored($"SELECT (at-{midnight})/{minuteMs},finger,x FROM touch_press ORDER BY seq");
+
+    Touches(0);
+    Check(Channel().Length == 0, "no channel before a reader has run");
+    Start(1);
+    Line("screen", 1, width: 1220);
+    Line("press", 2, 0, 10);
+    Line("press", 2, 1, 20);
+    Touches(15);
+    Check(Presses().SequenceEqual(["2|0|10", "2|1|20"]) && Channel().SequenceEqual(["1|1|"])
+        && Stored("SELECT held_ms,up_x,rotation FROM touch_press WHERE finger=0").SequenceEqual(["80|11|1"])
+        && Stored("SELECT screen_width,screen_height FROM system WHERE screen_width IS NOT NULL").SequenceEqual(["1220|2440"]), "two fingers at once, and the screen");
+    Line("press", 16, 0, 30);
+    try { Touches(20, fail: "abort"); throw new Exception("expected failure"); }
+    catch (SqliteException e) when (e.SqliteErrorCode == 19) { }
+    SqlAt(pressed, "DROP TRIGGER fail");
+    Touches(21);
+    Touches(22);
+    Check(Presses().SequenceEqual(["2|0|10", "2|1|20", "16|0|30"]) && spool.Count == 0, "a failed write loses and repeats nothing");
+    batch = 2;
+    foreach (var x in (int[])[1, 2, 3, 4, 5]) Line("press", 23, 0, x);
+    Touches(30);
+    Check(Presses().Length == 8, "more lines than one answer holds");
+    reachable = false;
+    Touches(45);
+    Check(Channel().SequenceEqual(["1|1|", "0|30|reader_lost"]), "an unreachable reader is only sure of its last answer");
+    reachable = true;
+    Line("press", 44, 0, 6);
+    Touches(60);
+    Check(Channel().SequenceEqual(["1|1|", "0|30|reader_lost", "1|30|"]) && Presses().Length == 9, "it was watching all along");
+    // The phone restarts at some time after the last touch.
+    Line("press", 62, 0, 7);
+    Start(70);
+    Touches(75);
+    Check(Channel()[3..].SequenceEqual(["0|62|reader_lost", "1|70|"]), "a new reader leaves a gap since the last sign of the old one");
+    Line("press", 79, 0, 7.5);
+    // The worker handles the pause after the user has already confirmed it.
+    spool[^1] = spool[^1] with { Held = minuteMs + 1 };
+    Line("press", 80, 0, 8);
+    Line("press", 81, 0, 9);
+    End(82);
+    Touches(80, pause: true);
+    Check(Channel()[^1] == "0|80|stopped" && Presses()[^1] == "79|0|7.5", "a pause stores what came before it");
+    Check(Stored("SELECT held_ms,up_x,up_y FROM touch_press WHERE x=7.5").SequenceEqual(["||"]), "no lift after a pause");
+    // Not reached by the pause, a reader goes on writing.
+    watching = true;
+    Line("press", 85, 0, 8);
+    Touches(90, pause: false);
+    Line("press", 91, 0, 9);
+    Touches(95);
+    Check(Presses()[^1] == "91|0|9" && Presses().Length == 12 && Channel()[^1] == "1|90|", "nothing of a pause is stored");
+    SqlAt(pressed, "UPDATE _runs SET collector_version='older'");
+    Touches(100);
+    Check(Stored("SELECT count(DISTINCT run) FROM channel WHERE name='touch' AND available=1").SequenceEqual(["3"]) && Channel()[^1] == "1|95|", "the reader outlives an update");
+    Touches(50);
+    Line("press", 52, 0, 10);
+    Touches(55);
+    Check(Channel()[^1] == "1|50|" && Presses()[^1] == "52|0|10", "the clock set back");
+    Line("press", 56, 0, 11);
+    try { Touches(57, fail: "abort", allowed: false); throw new Exception("expected failure"); }
+    catch (SqliteException e) when (e.SqliteErrorCode == 19) { }
+    SqlAt(pressed, "DROP TRIGGER fail");
+    Check(Stored("SELECT reason FROM channel WHERE name<>'touch' ORDER BY seq DESC LIMIT 1").SequenceEqual(["permission_denied"]), "a revocation whose last write failed");
+    Line("screen", 60, width: 640);
+    Touches(100);
+    Check(Channel()[^1] == "1|100|" && !Stored("SELECT screen_width FROM system").Contains("640"),
+        "a failed final read does not extend the new touch channel across revoked access");
+    Check(SegmentChecker.Check(pressed.LatestSegments("facts", "android", pressed.ReadSegmentStreamId("facts", "android")!)[^1].Path).Valid, "contract with touches");
+    Console.WriteLine("PASS: Android replay, authorization, rollback, restart, clock changes, touches, timeline and v6 contract");
+
+    void SqlAt(Store target, string text)
+    {
+        using var db = DatabaseSnapshot.Open(target.LatestSegments("facts", "android", target.ReadSegmentStreamId("facts", "android")!)[^1].Path, SqliteOpenMode.ReadWrite);
+        using var cmd = db.CreateCommand();
+        cmd.Execute(text);
+    }
 
     void Sql(string text)
     {

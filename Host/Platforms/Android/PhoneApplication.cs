@@ -20,7 +20,8 @@ public sealed partial class PhoneApplication(IntPtr handle, JniHandleOwnership o
         {
             bool? pause = action switch { "pause" => true, "resume" => false, _ => null };
             var paused = AndroidCollector.Capture(instance.Value.Store, end, allowed, pause, Clock(),
-                (from, until) => AndroidCollector.Decode(QueryUsage(from, until)!));
+                (from, until) => AndroidCollector.Decode(QueryUsage(from, until)!),
+                after => FetchTouches(after) is { } lines ? AndroidCollector.DecodeTouches(lines) : null);
             return paused ? "paused" : "active";
         }
         catch (Exception e)

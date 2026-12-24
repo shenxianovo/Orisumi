@@ -1,6 +1,6 @@
 ---
 title: Android
-description: 在手机本地记录和查看屏幕、锁屏、应用界面事件，与其他设备交换分段。
+description: 在手机本地记录屏幕、锁屏、应用界面事件和每次点击，与其他设备交换分段。
 ---
 
 ## 开始记录
@@ -14,9 +14,36 @@ description: 在手机本地记录和查看屏幕、锁屏、应用界面事件�
 
 从首次检测到授权开始。回到应用或刷新时立即读取，另向系统申请每 15 分钟执行一次持久任务。系统可能推迟执行，[使用情况日志只保留几天](https://developer.android.com/reference/android/app/usage/UsageStatsManager)。临时停记用右上角菜单里的「暂停采集」，恢复后从当下重新开始。权限和补读边界见[覆盖与恢复](../recovery.mdx#恢复边界)。
 
+## 点击
+
+每根手指从按下到抬起记一行 `touch_press`，字段和电脑的 `mouse_press` 对应。例如在 B站竖屏向上滑，记按下的时间和坐标、300 毫秒后抬起的坐标，中间的轨迹不记。坐标是当时画面的像素，横屏时按横屏算；`system.screen_width` 和 `screen_height` 是屏幕竖直时的大小。锁屏密码和输入法上的点击同样有坐标。
+
+普通应用读不到触摸屏，要借助 [Shizuku](https://shizuku.rikka.app/) 的 adb 权限：
+
+1. 安装并启动 Shizuku。接着电脑时可以运行：
+
+   ```sh
+   adb shell 'p=$(pm path moe.shizuku.privileged.api) && $(dirname ${p#package:})/lib/*/libshizuku.so'
+   ```
+
+2. 打开 Orisumi，在「点击没有在记录」里点「去授权」并允许。
+3. 手机重启后要重新启动 Shizuku。它也能自己启动，条件是用无线调试配对过，并且开机时连着受信任的 Wi-Fi。没启动时 Orisumi 会提示。
+
+Shizuku 以 shell 用户启动 `TouchReader`，它直接读内核的多点触控事件，把每次按压追加到 `/data/local/tmp/<包名>.touch`。Orisumi 定时读取系统日志时一起取走，入库后它才删掉。应用被系统停掉或 Shizuku 停止运行，读取程序仍可记录。取回记录需要重新启动 Shizuku。
+
+读取程序在启动、按下和抬起时检查 Shizuku 授权、使用情况权限和应用的启用标记。缺少任一项就退出。点「暂停」时应用会通知它停止并删除标记。确认暂停后才按下的点击不入库。先按下、暂停后才抬起的，只保留按下信息。如果读取程序停止时手指还没抬起，这次按压会丢失。
+
+```mermaid
+flowchart LR
+  P["触摸屏"] --> R["TouchReader（shell 用户）"] --> F[("待取的行")]
+  F -- "按 ID 取走，入库后确认" --> A["Orisumi"] --> DB[("touch_press")]
+```
+
+点击过后无法补读。读取程序没在运行的时段，`touch` 通道不可用：从最后一次确认它还在的时刻，到新的读取程序启动为止。这段没有点击不代表没碰手机。
+
 ## 怎么看出哪段时间采到了
 
-系统日志一直在记，应用只是定时来读。`_runs` 的一行从开始采集算起，每次读成功就把 `confirmed_until_at` 推进到读到的时刻，这段时间没有事件，说明屏幕和前台应用都没变过。暂停和撤权结束这次运行，恢复时用 `_coverage` 的 `interrupted` 记下空档。超过一天没读时记 `retention_uncertain`，这段可能不全。
+下面说的是屏幕和应用事件，点击看 `touch` 通道。系统日志一直在记，应用只是定时来读。`_runs` 的一行从开始采集算起，每次读成功就把 `confirmed_until_at` 推进到读到的时刻，这段时间没有事件，说明屏幕和前台应用都没变过。暂停和撤权结束这次运行，恢复时用 `_coverage` 的 `interrupted` 记下空档。超过一天没读时记 `retention_uncertain`，这段可能不全。
 
 ## 时区、时钟和应用名
 
@@ -33,7 +60,7 @@ description: 在手机本地记录和查看屏幕、锁屏、应用界面事件�
 3. 点「保存并同步」，之后系统约每 30 分钟安排一次，一台电脑离线不影响发给另一台。没连上的那几轮不丢数据，下次连上时补发。
 4. 同步时面板显示进度、要发的记录条数、已发送的流量和速度，结束后留下这一轮电脑收到的条数、流量、平均速度和用时。平均速度按开始发送到电脑全部存好的时间算。条数是对方还没有的行数，不含同步自己的日志。电脑版本较旧、不报自己有到第几条时，条数显示为「—」。
 
-电脑上用 [`orisumi day`](../../query/day.mdx#手机) 看使用时段和各应用时长，用 `orisumi events --source android --kind usage` 看逐条事件，用 `orisumi raw rows android.usage` 查原始行。关闭同步会停止后续连接，已发出的副本仍保留。
+电脑上用 [`orisumi day`](../../query/day.mdx#手机) 看使用时段和各应用时长，用 `orisumi events --source android --kind usage` 看逐条事件，用 `--kind touch_press` 看点击，用 `orisumi raw rows android.usage` 查原始行。关闭同步会停止后续连接，已发出的副本仍保留。
 
 卸载或清除应用数据会删除手机实例。覆盖安装须沿用[同一签名](../../development/release.mdx#android-签名)。
 

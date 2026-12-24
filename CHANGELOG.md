@@ -6,6 +6,7 @@
 - `orisumi-dev check` 中的 `Instance` 与 Windows 托管进程检查或 macOS 应用测试并行运行，缩短全套检查时间。
 - 修复 Windows 全套 `orisumi-dev check` 中 `Loc` 因 DLL 被占用而失败的问题，缩短两端 `Instance` 的检查时间。
 - Windows 安装包不再包含调试符号，下载体积缩小约一半。
+- Android 应用记录每次点击的时间、位置和按住时长，应用被系统停掉也不丢。需要 [Shizuku](Docs/content/docs/capture/sources/android.mdx#点击)，没在记录时应用里会提示。用 `orisumi events --source android --kind touch_press` 查看，`overview` 里有每天的次数。
 - Android 应用换成 Material 3 界面：颜色跟随壁纸，支持深色，列表显示应用图标，下拉刷新。
 - Android 同步时显示进度、新记录条数、流量和速度，可以中途停止。没发出去时写明是连不上、对方忙还是中途断开。显示条数需要电脑也更新到这个版本。
 - 修复 Android 应用升级或手机重启后，第一次读取系统记录失败会让之后整段时间在 `day` 里显示为没有记录的问题。
