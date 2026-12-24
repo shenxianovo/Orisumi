@@ -1,6 +1,5 @@
 using Orisumi.Capture.Segments;
 using Orisumi.Core;
-using Orisumi.Query.Day;
 
 namespace Orisumi.Query;
 
@@ -11,7 +10,7 @@ public static class Rules
     // Rules the queries read. Each is checked before it is saved, since a broken one stops every query.
     private static readonly Dictionary<string, (string Kind, string Empty, Action<string> Check)> Known = new(StringComparer.Ordinal)
     {
-        ["rule/titles"] = ("title_rules", "{\n  \"rules\": []\n}\n", json => DayTitles.Parse(json)),
+        ["rule/titles"] = ("title_rules", "{\n  \"rules\": []\n}\n", json => TitleRules.Parse(json)),
         ["rule/devices"] = ("device_rules", "{\n  \"devices\": []\n}\n", json => DeviceRules.Parse(json))
     };
 

@@ -27,9 +27,20 @@ foreach (var org in new[] { "built-in", "quq-zone" })
 Check(!Site.Allowed(User("other")) && !Site.Allowed(User("quq-zone", "")) && !Site.Allowed(new ClaimsPrincipal()), "closed by default");
 Check(site.AcceptsHost(new HostString("VIZ.example.test:443")) && !site.AcceptsHost(new HostString("other.example.test")), "public host");
 var now = DateTimeOffset.Parse("2026-12-22T12:00:00Z");
-Check(Read("overview").Lifetime(now).TotalMinutes == 1, "live overview");
-Check(Read("events", "?to=2026-12-23T00:00:00Z").Lifetime(now).TotalMinutes == 1, "active day");
-Check(Read("events", "?to=2026-12-21T00:00:00Z").Lifetime(now).TotalMinutes == 10, "historical data");
+Check(Read("inventory").Lifetime(now).TotalMinutes == 1, "live inventory");
+Check(Read("nights", "?from=2026-12-22&to=2026-12-22&time-zone=UTC").Lifetime(now).TotalMinutes == 1, "active day");
+foreach (var route in new[] { "nights", "tracks" })
+{
+    Check(Read(route, "?from=2026-12-21&to=2026-12-21&time-zone=UTC").Lifetime(now).TotalMinutes == 1, route + " includes today");
+    Check(Read(route, "?from=2026-12-20&to=2026-12-20&time-zone=UTC").Lifetime(now).TotalMinutes == 10, route + " complete");
+}
+Check(Read("messages", "?from=2026-12-21&to=2026-12-21&time-zone=UTC").Lifetime(now).TotalMinutes == 10, "historical data");
+var raw = Read("raw/rows", "?table=codex.item&to=2026-12-21&time-zone=Pacific%2FHonolulu");
+Check(raw.Lifetime(DateTimeOffset.Parse("2026-12-22T09:00Z")).TotalMinutes == 1 &&
+    raw.Lifetime(DateTimeOffset.Parse("2026-12-22T11:00Z")).TotalMinutes == 10, "raw upper day in page time zone");
+var spring = new ViewRange("2026-03-07", "2026-03-07", QueryRange.ResolveZone("America/New_York"), now.ToUnixTimeMilliseconds());
+Check(spring.Range.To - spring.Range.From == 23 * 3_600_000 && spring.DayAt(spring.Range.To - 1) == spring.First &&
+    spring.DayAt(spring.Range.To) == spring.First.AddDays(1), "06:00 day boundary across DST");
 
 var request = new DefaultHttpContext().Request;
 Check(Assets.HasHash("/assets/App-DcAIio-m.js") && Assets.HasHash("/assets/world-C9sIbd-I.glb")
@@ -60,14 +71,73 @@ try
     var store = new Store(temp.FullName);
     var at = DateTimeOffset.Parse("2026-07-31T12:00:00Z").ToUnixTimeMilliseconds();
     using (var writer = new SegmentStreamWriter(store.Root, CodexSchema.Schema, "fixture", clockUtcMs: () => at))
-        writer.Run(r => r.WriteEvent("item", at, new Dictionary<string, object?>
-            { ["thread"] = "t", ["kind"] = "@file", ["recorded_at"] = at }));
+        writer.Run(r =>
+        {
+            long Message(string type, long time, string text) => r.WriteEvent("item", at, new Dictionary<string, object?>
+            {
+                ["thread"] = "@file", ["kind"] = "item_completed", ["item_id"] = type, ["item_type"] = type,
+                ["recorded_at"] = time, ["completed_at"] = time, ["content"] = text
+            });
+            Message("UserMessage", at - 1, "question");
+            return Message("AgentMessage", at, "answer");
+        });
 
+    var codexPath = temp.EnumerateFiles("*.sqlite", SearchOption.AllDirectories).Single().FullName;
+    var six = DateTimeOffset.Parse("2026-08-01T06:00:00+08:00").ToUnixTimeMilliseconds();
+    var before = six - 600_000;
+    var after = six + 600_000;
+    using (var writer = new SegmentStreamWriter(store.Root, BilibiliSchema.Schema, "fixture", clockUtcMs: () => after))
+        writer.Run(r =>
+        {
+            long Watch(long viewed, long progress, string account = "1") => r.WriteState("history_item", $"{account}/archive:7", "set", viewed, null,
+                new Dictionary<string, object?> { ["account"] = account, ["business"] = "archive", ["media_key"] = "av:7",
+                    ["viewed_at"] = viewed, ["progress_ms"] = progress });
+            Watch(at, 1000);
+            Watch(before, 2000);
+            Watch(after, 3000);
+            return Watch(after, 1000, "2");
+        });
+    using (var writer = new SegmentStreamWriter(store.Root, BrowserSchema.Schema, "fixture", clockUtcMs: () => at))
+        foreach (var browser in new[] { "chrome", "" })
+            writer.Run(r => r.WriteEvent("visit", at, new Dictionary<string, object?>
+            {
+                ["browser"] = browser, ["profile_id"] = "p", ["visit_id"] = "v", ["url"] = "https://www.example.org/path",
+                ["visited_at"] = at, ["is_local"] = 1, ["transition"] = "link"
+            }));
+    using (var writer = new SegmentStreamWriter(store.Root, XiaomiSchema.Schema, "fixture", clockUtcMs: () => at))
+    {
+        void Sample(string metric, long time, string content) => writer.Run(r => r.WriteEvent("sample", at,
+            new Dictionary<string, object?> { ["account"] = "a", ["metric"] = metric, ["sampled_at"] = time, ["content"] = content }));
+        Sample("heart_rate", at, """{"bpm":60}""");
+        Sample("heart_rate", at + 1000, """{"bpm":81}""");
+        Sample("steps", at, """{"steps":17}""");
+        var second = at / 1000;
+        Sample("sleep", at, $$"""{"bedtime":{{second-3600}},"wake_up_time":{{second}}}""");
+        Sample("sleep", at + 14_400_000, $$"""{"bedtime":{{second+10800}},"wake_up_time":{{second+14400}}}""");
+    }
+    var clock = at;
+    using (var writer = new SegmentStreamWriter(store.Root, DesktopSchema.For(HostIdentity.Read().Platform), "fixture", clockUtcMs: () => clock))
+    {
+        writer.Run(r =>
+        {
+            r.WriteState("process", "p", "set", at, null, new Dictionary<string, object?> { ["app_name"] = "Edit", ["app_id"] = "editor" });
+            r.WriteState("focus", "", "set", at, null, new Dictionary<string, object?> { ["process"] = "p" });
+            r.WriteState("system", "", "set", at, null, new Dictionary<string, object?> { ["afk_state"] = "active" });
+            return r.WriteEvent("mouse_press", at, new Dictionary<string, object?> { ["button"] = 0, ["y"] = 72.5 });
+        });
+        clock += 60_000;
+    }
     var queries = new Queries(store, default);
-    async Task<IResult> Get(string name, string query)
+    async Task<IResult> Get(string name, string query, string? body = null)
     {
         var req = new DefaultHttpContext().Request;
-        req.Method = "GET";
+        req.Method = body == null ? "GET" : "POST";
+        if (body != null)
+        {
+            req.ContentType = "application/json";
+            req.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
+            req.ContentLength = req.Body.Length;
+        }
         req.QueryString = new QueryString(query);
         return await queries.Handle(name, req);
     }
@@ -75,16 +145,66 @@ try
         Check(await Get(name, query) is IStatusCodeHttpResult result && result.StatusCode == status, name + query);
 
     await Expect("rules", "?key=test", 404);
-    await Expect("events", "?store=other", 400);
-    await Expect("events", "?match=%00", 400);
+    foreach (var retired in new[] { "events", "said", "overview" }) await Expect(retired, "", 404);
+    await Expect("inventory", "?store=other", 400);
+    await Expect("inventory", "?time-zone=Invalid%2FZone", 400);
+    await Expect("conversation", "?ref=codex/00000000000000000000000000000000/1&time-zone=Invalid%2FZone", 400);
+    await Expect("raw/rows", "?table=codex.item&limit=abc", 400);
+    await Expect("raw/values", "?table=codex.item&from=invalid", 400);
+    await Expect("messages", "?from=%00", 400);
     await Expect("show", "?ref=%40file", 400);
     await Expect("raw/rows", "?table=agent.event&table=other.event", 400);
     await Expect("raw/rows", "?table=--help", 400);
     await Expect("raw/rows", "?table=codex.item&limit=1&limit=2", 400);
-    await Expect("said", "?context=1", 502);
-    await Expect("events", "?from=invalid", 502);
+    await Expect("pulse", "?from=2026-07-31&to=2026-08-01", 400);
+    await Expect("tracks", "?from=invalid", 400);
+    await Expect("pulse", "?from=2011-12-30&to=2011-12-30&time-zone=Pacific%2FApia", 400);
+    await Expect("activity", "", 404);
+    const string day = "?from=2026-07-31&to=2026-07-31&time-zone=UTC";
+    async Task<JsonElement> Page(string name, string args = day, string? body = null)
+    {
+        var response = await Get(name, args, body);
+        if (response is not FileContentHttpResult file || !file.ContentType!.StartsWith("application/json"))
+            throw new Exception($"{name}: {JsonSerializer.Serialize(((IValueHttpResult)response).Value)}");
+        return JsonElement.Parse(file.FileContents.Span);
+    }
+    var messages = await Page("messages");
+    Check(messages.GetArrayLength() == 1 && messages[0].GetProperty("text").GetString() == "question", "only prompts on the track");
+    var talk = await Page("conversation", "?ref=" + Uri.EscapeDataString(messages[0].GetProperty("id").GetString()!));
+    Check(talk.GetArrayLength() == 2 && JsonElement.DeepEquals(talk[0], messages[0]) && !talk[1].GetProperty("mine").GetBoolean()
+        && talk[1].GetProperty("text").GetString() == "answer", "the same prompt opens a conversation with replies");
+    var sites = await Page("sites");
+    var visits = await Page("visits", day + "&browser=Google%20Chrome&host=example.org");
+    Check(sites.GetProperty("2026-07-31").GetProperty("chrome").GetProperty("example.org").GetInt32() == 1 &&
+        visits.GetArrayLength() == 1 && visits[0].GetProperty("url").GetString() == "https://www.example.org/path", "site drill-down");
+    var pulse = await Page("pulse");
+    var heart = pulse.GetProperty("heart");
+    Check(heart.GetArrayLength() == 396 && heart[180].GetDouble() == 70.5 && heart[179].ValueKind == JsonValueKind.Null &&
+        pulse.GetProperty("steps")[360].GetInt64() == 17, "pulse uses the grid from 06:00 plus 108 preceding bins");
+    var nights = await Page("nights");
+    Check(nights.GetArrayLength() == 2 && nights[0].GetProperty("asleepMs").GetInt64() == 3_600_000, "strict three hour gap and short report");
+    var summary = await Page("activity", day, "{}");
+    Check(JsonElement.DeepEquals(summary, await Page("activity", day, """{"editor":""}""")), "empty alias keeps name");
+    Check(await Get("activity", day, new string(' ', 1024 * 1024) + "{}") is IStatusCodeHttpResult { StatusCode: 413 },
+        "oversized aliases");
+    var renamed = await Page("activity", day, """{"editor":"写作"}""");
+    Check(!summary.TryGetProperty("activity", out _) && summary.GetProperty("days")[0].GetProperty("apps").GetProperty("Edit").GetInt64() == 60_000
+        && renamed.GetProperty("days")[0].GetProperty("apps").GetProperty("写作").GetInt64() == 60_000, "summary and cache key include app aliases");
+    var detail = await Page("activity", day + "&detail=1", "{}");
+    Check(JsonElement.DeepEquals(detail.GetProperty("activity"), await Page("windows")), "live and historical window projection");
+    var measures = await Page("measures");
+    Check(measures.GetProperty("controls")[0].GetProperty("button").GetInt32() == 0 &&
+        measures.GetProperty("presses")[0][4].GetDouble() == 72.5, "mouse playback");
+    Check((await Page("inventory", "?time-zone=UTC")).GetProperty("first").GetString() == "2026", "first year");
+    Check((await Page("tracks")).GetProperty("rooms").GetArrayLength() == 0, "no unrelated tracks");
+    async Task<long[]> Watches(string from, string to) =>
+        (await Page("tracks", $"?from={from}&to={to}&time-zone=Asia%2FShanghai")).GetProperty("bilibili")
+            .EnumerateArray().Select(e => e.GetProperty("at").GetInt64()).ToArray();
+    Check((await Watches("2026-07-31", "2026-07-31")).SequenceEqual([before]), "05:50 replaces the previous evening's progress");
+    Check((await Watches("2026-08-01", "2026-08-01")).SequenceEqual([after, after]), "same media and time on two accounts at 06:10");
+    Check((await Watches("2026-07-31", "2026-08-01")).SequenceEqual([before, after, after]), "one last watch per history key and 06:00 day");
     await Expect("show", "?ref=codex/00000000000000000000000000000000/1", 502);
-    var rowsQuery = await Get("raw/rows", "?table=codex.item&where=thread%3Dt&where=kind%3D%40file");
+    var rowsQuery = await Get("raw/rows", "?table=codex.item&where=thread%3D%40file&where=kind%3Ditem_completed");
     Check(rowsQuery is FileContentHttpResult result && Encoding.UTF8.GetString(result.FileContents.Span).Contains("@file"),
         "repeated filters and literal values");
     var values = await Get("raw/values", "?table=codex.item&field=kind&field=thread&time-zone=Asia%2FTokyo");
@@ -93,8 +213,7 @@ try
         "selected fields");
 
     // A worker fails after discovery when a segment is missing its column declarations.
-    var path = temp.EnumerateFiles("*.sqlite", SearchOption.AllDirectories).Single().FullName;
-    using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()))
+    using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = codexPath, Pooling = false }.ToString()))
     {
         db.Open();
         using var command = db.CreateCommand();
@@ -108,7 +227,7 @@ try
     var stopped = new Queries(store, cancelled.Token);
     var stoppedRequest = new DefaultHttpContext().Request;
     stoppedRequest.Method = "GET";
-    Check(await stopped.Handle("overview", stoppedRequest) is IStatusCodeHttpResult { StatusCode: 504 }, "service stopped");
+    Check(await stopped.Handle("inventory", stoppedRequest) is IStatusCodeHttpResult { StatusCode: 504 }, "service stopped");
 }
 finally
 {
@@ -117,32 +236,7 @@ finally
     temp.Delete(true);
 }
 
-using var text = new StringWriter();
-var output = new JsonOutput(bytes => text.WriteLine(Encoding.UTF8.GetString(bytes)));
-var range = new QueryRange(TimeZoneInfo.Utc, 0, 100);
-void Emit(string kind, string data, string source = "windows") =>
-    Timeline.Write(output, new EventEntry(1, 2, "one", null, source, kind, "summary", null, null,
-        System.Text.Json.Nodes.JsonNode.Parse(data)!.AsObject()), range);
-Emit("attention", """{"app":"浏览器","app_id":"id","remote":{"device":"two"},"title":"title","tab":{"url":"url"}}""");
-Emit("presence", """{"state":"active","estimated":true}""");
-Emit("mouse_press", """{"button":0,"x":null,"y":72,"held_ms":310}""", "macos");
-Emit("key_press", """{"code":3,"scan_code":7,"is_extended":1}""");
-Emit("tool", """{"session":"s","parameters":"unused"}""", "codex");
-Emit("visit", """{"url":"https://example.test","browser":"edge","title":"x"}""");
-var rows = text.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
-    .Select(line => JsonElement.Parse(line)).ToArray();
-var window = rows[0].GetProperty("data");
-Check(rows.Length == 6 && window.GetProperty("app").GetString() == "浏览器" &&
-    rows[0].GetProperty("source").GetString() == "windows" && window.GetProperty("remote").GetProperty("device").GetString() == "two" &&
-    !window.TryGetProperty("title", out _) && !window.TryGetProperty("tab", out _), "window projection");
-Check(rows[1].GetProperty("data").GetProperty("estimated").GetBoolean(), "keep presence");
-Check(rows[2].GetProperty("data").GetProperty("held_ms").GetInt32() == 310 &&
-    rows[2].GetProperty("data").GetProperty("x").ValueKind == JsonValueKind.Null &&
-    rows[3].GetProperty("data").GetProperty("is_extended").GetInt32() == 1, "control room inputs");
-Check(rows[4].GetProperty("source").GetString() == "codex" &&
-    rows[4].GetProperty("data").GetProperty("session").GetString() == "s" &&
-    rows[5].GetProperty("data").GetProperty("browser").GetString() == "edge", "projects and visits");
-Console.WriteLine("PASS: Viz organizations, origins, read-only queries, assets and timeline");
+Console.WriteLine("PASS: Viz authentication, assets, views and raw data");
 
 static ClaimsPrincipal User(string owner, string sub = "user") =>
     new(new ClaimsIdentity([new Claim("owner", owner), new Claim("sub", sub)], "test"));
@@ -151,7 +245,7 @@ static ReadRequest Read(string name, string query = "")
 {
     var request = new DefaultHttpContext().Request;
     request.QueryString = new QueryString(query);
-    return new(name, request.Query, false);
+    return new(name, request.Query);
 }
 
 static void Check(bool condition, string name)

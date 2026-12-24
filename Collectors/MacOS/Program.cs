@@ -30,15 +30,4 @@ foreground.SetAction(result =>
         result.GetValue(microphone), result.GetValue(audioOutput), result.GetValue(camera));
 });
 root.Add(foreground);
-
-var from = TimestampOption.Create("--from", "查询起点（含），必须带 Z 或 UTC 偏移。");
-var to = TimestampOption.Create("--to", "查询终点（不含），必须带 Z 或 UTC 偏移。");
-var timeline = new Command("timeline", "查询指定时间段的活动时间线。") { from, to };
-timeline.SetAction(result =>
-{
-    if (result.GetValue(from) >= result.GetValue(to))
-        throw new ArgumentException("--from 必须早于 --to。");
-    return ActivityTimeline.Write(result.GetValue(store) ?? Instance.DefaultRoot(), result.GetValue(from), result.GetValue(to), Console.Out);
-});
-root.Add(timeline);
 return await CollectorCommand.Run(root, args);

@@ -2,7 +2,6 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Segments;
 using Orisumi.Core;
-using Orisumi.Query.Day;
 
 namespace Orisumi.Query;
 
@@ -13,7 +12,7 @@ public static class FactQuery
         var streams = FactDevice.Read(location).SelectMany(device => device.Sources.SelectMany(source =>
             source.Value.Select(stream => (source.Key, Stream: stream, Device: device.Name ?? device.Key))))
             .ToDictionary(s => (s.Key, s.Stream.Id));
-        var local = DayRange.Create(null, null);
+        var local = QueryRange.ResolveZone(null);
         var found = true;
         foreach (var value in refs)
         {
@@ -29,7 +28,7 @@ public static class FactQuery
         return found;
     }
 
-    private static bool Write(JsonOutput output, string value, FactRef address, string device, string path, DayRange local)
+    private static bool Write(JsonOutput output, string value, FactRef address, string device, string path, TimeZoneInfo local)
     {
         using var db = SegmentDb.Open(path);
         using var cmd = db.CreateCommand();
@@ -66,7 +65,7 @@ public static class FactQuery
                         case byte[] blob: json.WriteBase64StringValue(blob); break;
                         default: throw new InvalidDataException($"未知的 SQLite 列类型：{name}");
                     }
-                    if (times.Contains(name)) json.WriteString(name + "_local", local.Format(r.GetInt64(i)));
+                    if (times.Contains(name)) json.WriteString(name + "_local", QueryRange.Format(r.GetInt64(i), local));
                 }
                 json.WriteEndObject();
                 if (raw != null)

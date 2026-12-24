@@ -1,19 +1,3 @@
-// What a track is: one source of things a person did, from the lines it is read from to how they stand on the day.
-// Everything the page has to know about a source is in its own file here. The rest of the page asks its track.
-
-// A line of `orisumi events`. What else `data` holds is up to its source and kind.
-export type EventLine<D = object> = {
-  ref: string // the row it was read from
-  at: string
-  end?: string
-  device: string
-  device_name?: string
-  source: string
-  kind: string
-  summary: string
-  data?: D & { after?: string; url?: string | null }
-}
-
 // Anything the person said, posted, watched or played, in one shape: a moment, the thing it belongs to, and its words.
 export type Rec<M = unknown> = {
   id: string // stays the same when the day is read again
@@ -47,9 +31,6 @@ export type Track<M = unknown> = {
   name: string
   paint?: string // that source has the same one wherever it is shown
   unit: string // what one of them is counted as
-  // The kinds it is made from, by source.
-  reads?: Record<string, string[]>
-  records?: (lines: EventLine<never>[]) => Rec<M>[]
   // What is told of one that goes on past six, in each of the two days. Without this it belongs to the day it began on.
   part?: (r: Rec<M>) => Rec<M>
   shape: Shape<M> // of one on its lane
@@ -62,14 +43,5 @@ export type Track<M = unknown> = {
 export const track = <M,>(t: Track<M>) => t as unknown as Track
 
 export const words = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join("　")
-
-export const recordOf = <M,>({ key, name }: Pick<Track, "key" | "name">, l: EventLine, text: string, note = "", more: Partial<Rec<M>> = {}): Rec<M> => ({
-  id: `${l.kind} ${l.ref} ${l.at}`, at: Date.parse(l.at), key, label: name, text, note, after: l.data?.after ? Date.parse(l.data.after) : undefined, url: l.data?.url, ...more,
-})
-
-// The other one of a post, a reply or a video.
-export type Who = { handle?: string | null; name?: string | null; text?: string | null; author?: string | null } | string | null
-export const nameOf = (who: Who | undefined) => (typeof who === "string" ? who : who?.name ?? (who?.handle ? `@${who.handle}` : "")) ?? ""
-export const textOf = (post: Who | undefined) => (typeof post === "string" ? post : post?.text) ?? undefined
 
 export const matches = (r: Rec, q: string) => `${r.text}\n${r.note}\n${r.label}`.toLowerCase().includes(q)

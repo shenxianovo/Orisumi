@@ -32,6 +32,7 @@ internal static class CheckCommand
             new("DocsContent", [RunFile("DocsContent"), Dotnet(dev, "dev", "docs", "schema", "--check")]),
             FileCheck("CaptureCoverage"),
             FileCheck("CaptureDrift"),
+            FileCheck("Query"),
             FileCheck("Day"),
             FileCheck("SiteQuery"),
             FileCheck("VRChatQuery"),

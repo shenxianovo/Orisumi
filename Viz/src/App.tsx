@@ -32,8 +32,8 @@ export function App() {
   const [audible, toggleSound] = useSound()
 
   const { devices, first } = useInventory()
-  const { days, day, detail, apps, colors, names, recent, read, loading, error: failed } = useDays(date, view === "day")
-  const year = useYear(date.slice(0, 4), view === "year" && read, days, names)
+  const { days, day, detail, apps, colors, known, recent, loading, error: failed } = useDays(date, view === "day")
+  const year = useYear(date.slice(0, 4), view === "year", days, known)
   const scope = useMemo(() => (view === "year" ? year.days.flatMap((d) => d.day ?? []) : days), [view, year.days, days])
 
   const [open, setOpen] = useState<Open>()

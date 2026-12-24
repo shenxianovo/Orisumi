@@ -47,6 +47,9 @@ try
     void Sync(SegmentRound r, string url) => r.WriteEvent("sync", start + 30, Fields(("sync_id", "s"), ("trigger", "alarm"),
         ("browser_session", "b"), ("started_at", start), ("ended_at", start + 30), ("urls_json", $"""["{url}"]"""), ("result", "empty")));
     const string xUrl = "https://x.com/me/likes", biliUrl = "https://www.bilibili.com/history";
+    var beforeSix = start + 350 * 60_000;
+    var afterSix = start + 370 * 60_000;
+    var observed = afterSix + 600_000;
     string postRef = "", watchRef = "", tripleRef = "";
     Write(XSchema.Schema, (r, stream) =>
     {
@@ -98,10 +101,6 @@ try
         Likes(2, 0, """["av:2","av:1","av:4"]""");
         var triple = r.WriteEvent("action", start + 4, Fields(("action", "triple"), ("account", "1"), ("media_key", "av:7"), ("coins", 2)));
         tripleRef = $"bilibili/{stream}/{triple}";
-        Set(r, 20, "history_item", key, ("account", "1"), ("business", "archive"), ("media_key", "av:7"), ("page", 2),
-            ("viewed_at", start + 1), ("progress_ms", 123), ("device_type", 5), ("finished", 0));
-        var seq = Set(r, 21, "history_item", key, ("viewed_at", start + 2));
-        watchRef = $"bilibili/{stream}/{seq}";
         Set(r, 24, "engagement", "1/av:7", ("account", "1"), ("media_key", "av:7"), ("coined_at", start + 3), ("coins", 2));
         Set(r, 25, "folder", "1/8", ("account", "1"), ("folder_id", "8"), ("name", "Music"));
         Set(r, 26, "folder_item", "1/8/av:7", ("account", "1"), ("folder_id", "8"), ("media_key", "av:7"), ("favorited_at", start + 3), ("present", 1));
@@ -116,11 +115,17 @@ try
         r.WriteEvent("action", start + 33, Fields(("action", "favorite"), ("account", "1"), ("media_key", "av:50")));
         Set(r, 34, "folder_item", "1/8/av:50", ("account", "1"), ("folder_id", "8"), ("media_key", "av:50"), ("favorited_at", start - 90 * day), ("present", 1));
         Sync(r, biliUrl);
+        r.WriteState("history_item", key, "set", beforeSix, null, Fields(("account", "1"), ("business", "archive"),
+            ("media_key", "av:7"), ("page", 2), ("viewed_at", beforeSix), ("progress_ms", 100), ("device_type", 5), ("finished", 0)));
+        var seq = r.WriteState("history_item", key, "set", observed, null, Fields(("viewed_at", afterSix)));
+        watchRef = $"bilibili/{stream}/{seq}";
+        r.WriteState("history_item", key, "set", observed + 1, null, Fields(("progress_ms", 123)));
         r.WriteState("history_item", key, "set", start + day + 10, null, Fields(("viewed_at", start + day), ("finished", 1)), ["progress_ms"]);
     });
     Write(BilibiliSchema.Schema, (r, _) =>
     {
-        Set(r, 40, "history_item", "1/archive:7", ("account", "1"), ("business", "archive"), ("media_key", "av:7"), ("viewed_at", start + 2));
+        r.WriteState("history_item", "1/archive:7", "set", observed + 2, null, Fields(("account", "1"), ("business", "archive"),
+            ("media_key", "av:7"), ("viewed_at", afterSix)));
         Set(r, 41, "media", "av:7", ("media_key", "av:7"), ("bvid", "BV7"), ("title", "Title"), ("author_id", "2"), ("duration_ms", 300));
         Set(r, 42, "user", "2", ("mid", "2"), ("name", "Up"));
         Set(r, 43, "engagement", "1/av:7", ("account", "1"), ("media_key", "av:7"), ("coined_at", start + 3));
@@ -152,8 +157,17 @@ try
         .SequenceEqual(new[] { ("91", 50L), ("92", 50), ("93", 52) }.Select(e => (e.Item1, e.Item2, range.Format(start - 40)))), "overlapping refreshes");
     Check(!EventQuery.Read(store, range with { From = start - 100, To = start + 2 }, ["x"], ["like"], null).Any(), "initial list and older pages");
     Check(EventQuery.Read(store, range, ["x"], ["post"], "OTHER").Count() == 3, "match nested data");
+    var progress = BilibiliQuery.Read(store, range).Where(e => e.Value.Watch != null).OrderBy(e => e.At).ToArray();
+    Check(progress.Select(e => e.At).SequenceEqual([beforeSix, afterSix, start + day]) &&
+        progress.All(e => e.Value.Watch!.Key == "1/archive:7") && progress[0].Value.Watch!.ProgressMs == 100 &&
+        progress[1].Value.Watch!.ProgressMs == 123 && progress[1].Stamp!.Ref.ToString() == watchRef &&
+        progress[1].Stamp!.At == observed, "distinct viewed times, same-time revisions and earliest device");
+    var clipped = range with { From = beforeSix, To = afterSix };
+    Check(BilibiliQuery.Read(store, clipped).Single().At == beforeSix &&
+        !EventQuery.Read(store, clipped, ["bilibili"], ["watch"], null).Any(), "only CLI selects the daily last watch before clipping");
     var watch = Kind("bilibili", "watch");
-    Check(watch.Length == 2 && watch[0].At == start + 2 && watch[0].Ref == watchRef && watch[0].Data["progress_ms"]!.ToString() == "123" &&
+    Check(watch.Length == 2 && watch[0].At == afterSix && watch[0].Ref == watchRef && watch[0].ObservedAt == observed &&
+        watch[0].Data["progress_ms"]!.ToString() == "123" &&
         watch[1].At == start + day && watch[1].Data["progress_ms"] == null && watch[1].Data["finished"]!.GetValue<bool>() &&
         watch.All(e => e.Data["client"]!.ToString() == "phone" && e.Data["author"]!.ToString() == "Up" &&
             e.Summary == "Title" && e.Data["url"]!.ToString().EndsWith("/video/BV7")), "daily watch, earliest device, sparse revisions and unknown");

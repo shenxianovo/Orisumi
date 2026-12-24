@@ -1,5 +1,5 @@
 #:project ../Collectors/Valorant/Orisumi.Collectors.Valorant.csproj
-#:project ../Shared/Query/Orisumi.Query.csproj
+#:project ../Host/Cli/Orisumi.Cli.csproj
 #:property AssemblyName=ValorantChecks
 #:property PublishAot=false
 
@@ -11,7 +11,7 @@ using Orisumi.Capture.Storage;
 using Orisumi.Collectors.Valorant;
 using Orisumi.Core;
 using Orisumi.Query;
-using Orisumi.Query.Day;
+using Orisumi.Cli;
 
 const string match = "00000000-0000-0000-0000-000000000001";
 const string party = "00000000-0000-0000-0000-000000000002";
@@ -48,7 +48,7 @@ try
     }
     var time = DateTimeOffset.Parse("2026-12-21T07:40:44.957Z").ToUnixTimeMilliseconds();
     var range = new QueryRange(TimeZoneInfo.Utc, time - 3600000, time + 86400000);
-    EventEntry[] Events(params string[] kinds) => SourceReaders.Events(store, range, ["valorant"], kinds, null).ToArray();
+    EventEntry[] Events(params string[] kinds) => EventQuery.Read(store, range, ["valorant"], kinds, null).ToArray();
     string segment;
     object? Scalar(string sql)
     {
@@ -177,7 +177,7 @@ try
     var results = Events("match_ended");
     Check(results.Length == 4 && results.Single(e => e.Data["result"]?.ToString() == "win").Ref == original.Ref,
         "a new stream replaying surviving files preserves the earliest ref");
-    var day = SourceReaders.Read(store, DayRange.Create("2026-12-21", "Asia/Shanghai")).Single();
+    var day = DayQuery.Read(store, DayRange.Create("2026-12-21", "Asia/Shanghai")).Single();
     Check(day.Rows["valorant"]["match_ended"] == 4, "day counts the two editions by log time, once across streams");
     Console.WriteLine("PASS: VALORANT editions, actions, match context, rollover, recovery and queries");
 }

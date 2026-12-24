@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- 可以用 C# 和 LINQ 直接查询各来源的对象、事件和时间段，按自己的条件关联前台、音频和在席状态，或给睡眠记录分组。[示例](Docs/content/docs/query/linq.mdx)
+- 移除 `orisumi macos timeline`。用 `orisumi events` 查前台和系统活动，`orisumi capture coverage` 查采集覆盖与通道中断，`orisumi raw` 查原始记录。
+
 ## [6.11.1] - 2026-12-24
 
 - `orisumi events` 里 Codex 和 Antigravity 子 Agent 的工具调用，`data.session` 改为派出它的会话，能和 `said`、会话标题对上。

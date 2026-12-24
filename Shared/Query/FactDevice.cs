@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
@@ -30,9 +31,21 @@ internal sealed class FactDevice(string key, string? name, FactStream first, str
             if (!device.Sources.TryGetValue(source, out var streams)) device.Sources.Add(source, streams = []);
             streams.Add(stream);
             foreach (var r in SegmentRows.Read(stream.Paths, "SELECT started_at,host_json FROM _runs WHERE host_json IS NOT NULL"))
-                if (SegmentFolder.ObservedHostName(r.Text(1), r.GetInt64(0)) is { } observation && observation.At > device.nameAt)
+                if (ObservedHostName(r.Text(1), r.GetInt64(0)) is { } observation && observation.At > device.nameAt)
                     (device.nameAt, device.Name) = observation;
         }
         return devices.Values;
+    }
+
+    private static (long At, string Name)? ObservedHostName(string? json, long startedAt)
+    {
+        if (json == null) return null;
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        if (!(root.TryGetProperty("hostName", out var name) || root.TryGetProperty("host_name", out name)) ||
+            name.GetString() is not { Length: > 0 } text) return null;
+        var at = root.TryGetProperty("observed_at_utc_ms", out var timestamp) && timestamp.ValueKind == JsonValueKind.Number
+            ? timestamp.GetInt64() : startedAt;
+        return (at, text);
     }
 }

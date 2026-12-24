@@ -2,18 +2,25 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.Primitives;
 using Orisumi.Core;
 using Orisumi.Query;
-using Orisumi.Query.Day;
 
 namespace Orisumi.Viz;
 
 internal sealed class ReadRequest
 {
+    private static readonly string[] Period = ["from", "to", "time-zone"];
     private static readonly Dictionary<string, string[]> Routes = new(StringComparer.Ordinal)
     {
-        ["overview"] = ["from", "to", "time-zone"],
-        ["day"] = ["date", "time-zone"],
-        ["events"] = ["from", "to", "time-zone", "source", "kind", "match"],
-        ["said"] = ["from", "to", "time-zone", "replies", "around", "context"],
+        ["inventory"] = ["time-zone"],
+        ["activity"] = [.. Period, "detail"],
+        ["windows"] = Period,
+        ["nights"] = Period,
+        ["pulse"] = Period,
+        ["measures"] = Period,
+        ["messages"] = Period,
+        ["conversation"] = ["ref", "time-zone"],
+        ["tracks"] = Period,
+        ["sites"] = Period,
+        ["visits"] = [.. Period, "host", "browser"],
         ["show"] = ["ref"],
         ["raw/tables"] = [],
         ["raw/values"] = ["table", "field", "device", "where", "from", "to", "time-zone", "limit"],
@@ -21,30 +28,47 @@ internal sealed class ReadRequest
         ["raw/state"] = ["table", "device", "key", "from", "to", "time-zone"],
     };
 
-    // A shared read may outlive the first HTTP request. Copy its inputs before queueing work.
-    private readonly Dictionary<string, StringValues> parameters = new(StringComparer.Ordinal);
-    private readonly string name;
-    private readonly bool timeline;
-
     internal static bool Supports(string name) => Routes.ContainsKey(name);
 
-    internal ReadRequest(string name, IQueryCollection query, bool timeline)
+    // Queued reads must not depend on the lifetime of the original HTTP request.
+    private readonly Dictionary<string, StringValues> parameters = new(StringComparer.Ordinal);
+    private readonly string name;
+    private readonly ViewRange? view;
+    private readonly QueryRange? rawRange;
+    private readonly TimeZoneInfo zone;
+    private readonly int limit;
+    internal IReadOnlyDictionary<string, string>? Names { private get; set; }
+    internal bool Raw => name == "show" || name.StartsWith("raw/", StringComparison.Ordinal);
+
+    internal ReadRequest(string name, IQueryCollection query)
     {
         this.name = name;
-        this.timeline = timeline;
         var allowed = Routes[name];
         foreach (var (key, values) in query)
         {
             if (!allowed.Contains(key)) throw new ArgumentException("不支持的参数 " + key);
-            if (values.Count != 1 && key is not ("where" or "field" or "kind" or "source"))
+            if (values.Count != 1 && key is not ("where" or "field"))
                 throw new ArgumentException(key + " 不能重复");
             if (values.Any(v => v?.Contains('\0') == true)) throw new ArgumentException("参数包含空字符");
             parameters.Add(key, values);
         }
-        if (allowed.Contains("ref") && !Regex.IsMatch(Get("ref") ?? "", @"^[a-z0-9_][a-z0-9_-]*/[0-9a-f]{32}/\d+\z"))
+        if (allowed.Contains("ref") && FactRef.Parse(Get("ref") ?? "") == null)
             throw new ArgumentException("ref 的写法不对");
         if (allowed.Contains("table") && !Regex.IsMatch(Get("table") ?? "", @"^[a-z0-9][a-z0-9_-]*\.\w+\z"))
             throw new ArgumentException("table 的写法不对");
+        if (Raw && allowed.Contains("from"))
+        {
+            rawRange = QueryRange.Parse(Get("from"), Get("to"), Get("time-zone"), name == "raw/state");
+            limit = Number("limit", name == "raw/values" ? 20 : 100);
+        }
+        zone = rawRange?.Zone ?? QueryRange.ResolveZone(Get("time-zone"));
+        if (Raw || !allowed.Contains("from")) return;
+        view = new(Get("from"), Get("to"), zone, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        if (Get("detail") is not (null or "0" or "1")) throw new ArgumentException("detail 需要 0 或 1。");
+        if (view.First != view.Last && (name is "windows" or "pulse" or "measures" || Get("detail") == "1"))
+            throw new ArgumentException("详情只能读取一天。");
+        if (name == "visits" && (string.IsNullOrEmpty(Get("host")) || string.IsNullOrEmpty(Get("browser"))))
+            throw new ArgumentException("需要 host 和 browser。");
     }
 
     private string? Get(string key) => parameters.TryGetValue(key, out var values) ? values.ToString() : null;
@@ -52,56 +76,47 @@ internal sealed class ReadRequest
     private int Number(string key, int fallback) => Get(key) is not { } value ? fallback :
         int.TryParse(value, out var n) ? n : throw new ArgumentException(key + " 需要整数。");
 
-    internal TimeSpan Lifetime(DateTimeOffset now) =>
-        DateTimeOffset.TryParse(Get("to"), out var end) && end < now ? TimeSpan.FromMinutes(10) : TimeSpan.FromMinutes(1);
-
-    internal void Write(Store store, JsonOutput output)
+    internal TimeSpan Lifetime(DateTimeOffset now)
     {
-        var first = Get("from");
-        var last = Get("to");
-        var zone = Get("time-zone");
-        QueryRange Range(bool today = true) => QueryRange.Parse(first, last, zone, today);
+        var end = view != null ? view.Start(view.Last.AddDays(name is "tracks" or "nights" ? 2 : 1))
+            : Get("to") is { } to ? QueryRange.Bounds(null, to, zone).To : null;
+        return TimeSpan.FromMinutes(end <= now.ToUnixTimeMilliseconds() ? 10 : 1);
+    }
 
+    internal object Project(Store store) => name switch
+    {
+        "inventory" => Inventory.Read(store, zone),
+        "activity" => Activity.Read(store, view!, Names!, Get("detail") == "1"),
+        "windows" => Activity.Windows(store, view!),
+        "nights" => Health.Nights(store, view!),
+        "pulse" => Health.Pulse(store, view!),
+        "measures" => Measures.Read(store, view!),
+        "messages" => Measures.Messages(store, view!),
+        "conversation" => Measures.Conversation(store, Get("ref")!, zone),
+        "tracks" => Tracks.Read(store, view!),
+        "sites" => Tracks.Sites(store, view!),
+        "visits" => Tracks.Visits(store, view!, Get("browser")!, Get("host")!),
+        _ => throw new InvalidOperationException(name)
+    };
+
+    internal void WriteRaw(Store store, JsonOutput output)
+    {
         switch (name)
         {
-            case "overview":
-                OverviewQuery.Write(output, store, Range(), inventory: first == null && last == null);
-                break;
-            case "day":
-                DayJson.Write(output, store, DayRange.Create(Get("date"), zone));
-                break;
-            case "events":
-                var range = Range();
-                foreach (var entry in EventQuery.Read(store, range, All("source"), All("kind"), Get("match")))
-                {
-                    if (timeline) Timeline.Write(output, entry, range);
-                    else entry.Write(output, range);
-                }
-                break;
-            case "said":
-                var around = Get("around");
-                var context = Number("context", 10);
-                if (context < 0 || around == null && parameters.ContainsKey("context"))
-                    throw new ArgumentException("--context 需要 --around，且条数不能为负。");
-                var messageRange = Range(around == null);
-                var entries = SaidQuery.Read(store, messageRange, [], null, parameters.ContainsKey("replies"), false, around, context)
-                    ?? throw new InvalidDataException($"在查询范围内找不到对应的消息：{around}");
-                foreach (var entry in entries) entry.Write(output, messageRange);
-                break;
             case "show":
-                if (!FactQuery.Write(output, store, [Get("ref")!])) throw new InvalidDataException("");
+                if (!FactQuery.Write(output, store, [Get("ref")!])) throw new InvalidDataException("没有这条记录。");
                 break;
             case "raw/tables":
                 RawQuery.Tables(output, store);
                 break;
             case "raw/values":
-                RawQuery.Values(output, store, Get("table")!, Range(false), Get("device"), All("where"), All("field"), Number("limit", 20));
+                RawQuery.Values(output, store, Get("table")!, rawRange!, Get("device"), All("where"), All("field"), limit);
                 break;
             case "raw/rows":
-                RawQuery.Rows(output, store, Get("table")!, Range(false), Get("device"), All("where"), Number("limit", 100), Get("after"));
+                RawQuery.Rows(output, store, Get("table")!, rawRange!, Get("device"), All("where"), limit, Get("after"));
                 break;
             case "raw/state":
-                RawQuery.State(output, store, Get("table")!, Range(), Get("device"), Get("key"));
+                RawQuery.State(output, store, Get("table")!, rawRange!, Get("device"), Get("key"));
                 break;
             default:
                 throw new InvalidOperationException(name);

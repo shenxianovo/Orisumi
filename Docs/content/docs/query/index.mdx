@@ -7,7 +7,7 @@ description: 怎么从观测库读出时间段、按设备合并，以及读时�
 
 例如，两段睡眠之间隔了 20 分钟。区间并集会保留这个空档。要把两段归到同一晚，由使用这些区间的页面或分析程序决定允许间隔多久。
 
-`Shared/Capture/Segments` 负责读分段和还原稀疏状态。`Shared/Query` 读取规则、解释各来源的记录，提供查询和区间运算。`Host/Cli` 和 `Viz/Server` 直接调用它，各自处理命令行和 HTTP 参数。
+`Shared/Capture/Segments` 负责读分段和还原稀疏状态。`Shared/Query` 读取规则、解释各来源的记录，提供查询和区间运算。`Host/Cli` 和 `Viz/Server` 直接调用它，各自处理命令行和 HTTP 参数。临时分析也可以[用 C# 和 LINQ 直接读查询库](./linq.mdx)。
 
 ## 只读，不改观测库
 
@@ -29,11 +29,15 @@ description: 怎么从观测库读出时间段、按设备合并，以及读时�
 2. 运行结束：`_runs.stopped_at`，没有就用 `confirmed_until_at`（崩溃或还在跑的运行只确认到那里）；
 3. 依赖通道的事实，到同一次运行里该通道 `available = 0`，恢复后等新的初值。
 
-再截到查询范围。不在任何运行里的时间是未观测，不沿用上一个值。跨段折叠由 `Shared/Capture/Segments/SegmentFolder.cs` 与 `Shared/Query/Day/DayTimeline.cs` 统一实现。
+再截到查询范围。不在任何运行里的时间是未观测，不沿用上一个值。`Shared/Capture/Segments/SegmentFolder.cs` 负责跨段还原，`Shared/Query/Intervals.cs` 负责区间的叠加、对齐与求交。
 
 ## 来源读取器
 
-每个来源由一个读取器读成时间段、会话和条目，注册在 `Shared/Query/SourceReaders.cs`，同时登记它读哪些表；`day`、`overview` 和 `events` 只经注册表读，加一个读取器不用改命令。没有读取器的来源，以及读取器没登记的表（如摄像头、token 用量），走通用读取（`GenericReader.cs`）：按段内 `_fields` 里 `unit = utc_ms` 的每个字段和 `at`，统计落在区间里的行数（不计 `carry`），`events` 里每行列一条。新来源、新表接进来就能在 `rows` 里看到，写了读取器才有时段和会话。
+同一条 B 站观看记录在 05:50 和 06:10 各上报了一次进度。查询库保留两个时刻。[命令行](./events.mdx#x-和-b站)按当地自然日汇总，只列 06:10。[可视化](./viz.mdx)从早上 6 点分日，两个时刻分别落在相邻两天。
+
+`Shared/Query` 按来源还原[对象、事件和区间](./linq.mdx)。`Host/Cli/Day` 负责 `day` 和指定区间的 `overview`，`Host/Cli/Events` 负责连续时间线。无参 `overview` 直接读取全库目录。
+
+`Shared/Query/SourceTables.cs` 登记派生结果覆盖的表，供 `raw` 的 `has_reader` 和命令行共用。其余表走 `GenericReader.cs`，按段内 `_fields` 中每个 `unit = utc_ms` 的字段和 `at` 统计落在区间的行数，跳过 `carry`。这些统计列在 `rows` 里。
 
 - **行数不是次数**：通用读取不认对象，采集器重建流后重放的行会再计一次。
 - **有读取器的来源，剩下的表默认不进 `events`**：作为[伴随事实](./day.mdx#presence)输入的 `audio_session`、`turn` 保留通用读取。Codex、Claude 的 `usage`、`turn` 每天上千行，会把时间线撑大一倍；用 `--kind <表名>` 点名才列。

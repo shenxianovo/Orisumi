@@ -1,9 +1,9 @@
 // A conversation: what was said to an agent and what it answered, from the first word to the last.
 import { useQuery } from "@tanstack/react-query"
 import { useLayoutEffect, useRef, useState } from "react"
-import { lines, read, zone } from "../api"
+import { get } from "../api"
 import { agent, clock, dayOf, monthDay } from "../data"
-import { saidOf, type SaidLine } from "../tracks/agents"
+import { messageOf, type Message } from "../tracks/agents"
 import type { Rec } from "../tracks/track"
 import { you } from "../world/paint"
 import { Panel } from "./panel"
@@ -14,8 +14,8 @@ export type Turn = { mine: boolean; record: Rec; by: string }
 // All of it at once: the longest takes about a third of a second. A sentence that is not in it yet was said since.
 export const useTalk = (record: Rec | undefined) => useQuery<Turn[]>({
   queryKey: ["talk", record?.talk], enabled: !!record?.talk, staleTime: ({ state }) => state.data?.some((t) => t.record.id === record!.id) ? 60_000 : 0,
-  queryFn: async ({ signal }) => lines<SaidLine>(await read(`/api/said?${new URLSearchParams({ around: record!.id, context: "2000", replies: "", "time-zone": zone })}`, signal))
-    .map((l): Turn => ({ mine: l.role === "user", record: saidOf(l), by: agent(l.source) })),
+  queryFn: async ({ signal }) => (await get<Message[]>("conversation", { ref: record!.id }, signal))
+    .map((m): Turn => ({ mine: m.mine, record: messageOf(m), by: agent(m.key) })),
 })
 
 // Headings, links, emphasis, code marks and the lines of a table are for a page that sets them.

@@ -10,7 +10,7 @@ internal sealed class AgentMetadata
     internal sealed class Session
     {
         internal string? Parent, Title, Cwd, Branch, ThreadSource;
-        internal long CwdAt = long.MaxValue, BranchAt = long.MinValue;
+        internal long CwdAt = long.MaxValue;
         // Every title it ever had: a window showed the one of its time.
         internal HashSet<string> Titles { get; } = new(StringComparer.Ordinal);
     }
@@ -53,12 +53,6 @@ internal sealed class AgentMetadata
 
     internal HashSet<string> Family(string root) =>
         sessions.Keys.Where(id => Root(id) == root).Append(root).ToHashSet(StringComparer.Ordinal);
-
-    internal void ObserveBranch(string id, long at, string? branch)
-    {
-        var session = Get(id);
-        if (branch != null && at >= session.BranchAt) (session.Branch, session.BranchAt) = (branch, at);
-    }
 
     // An Agent may change directory mid-session, so only the first one says what the session is about.
     private void ReadClaudeFolders(IEnumerable<string[]> groups)

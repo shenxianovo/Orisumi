@@ -7,8 +7,8 @@ internal static class CaptureCommand
 {
     internal static Command Create(Option<string?> store, DesktopServices? desktop, TextWriter output, string? baseDirectory)
     {
-        var from = TimestampOption.Create("--from", "查询起点（含），必须带 Z 或 UTC 偏移。");
-        var to = TimestampOption.Create("--to", "查询终点（不含），必须带 Z 或 UTC 偏移。");
+        var from = TimestampOption("--from", "查询起点（含），必须带 Z 或 UTC 偏移。");
+        var to = TimestampOption("--to", "查询终点（不含），必须带 Z 或 UTC 偏移。");
         var thisHost = new Option<bool>("--this-host") { Description = "只读本机来源库。" };
         var coverage = new Command("coverage", "查询各来源的观测、失败与中断证据。") { from, to, thisHost };
         coverage.SetAction(async (result, token) =>
@@ -32,6 +32,20 @@ internal static class CaptureCommand
         capture.Add(drift);
         return capture;
     }
+
+    private static Option<DateTimeOffset> TimestampOption(string name, string description) => new(name)
+    {
+        Description = description,
+        Required = true,
+        CustomParser = result =>
+        {
+            var value = result.Tokens.Single().Value;
+            if (Timestamp.TryParse(value, out var timestamp))
+                return timestamp;
+            result.AddError($"{name} 必须是带 Z 或 UTC 偏移的 ISO 8601 时间。");
+            return default;
+        },
+    };
 
     private static void AddManagement(Command capture, Option<string?> store, DesktopServices desktop, TextWriter output, string? baseDirectory)
     {

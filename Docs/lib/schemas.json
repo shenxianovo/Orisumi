@@ -8,9 +8,7 @@
     "key": "对象标识",
     "op": "操作类型，set 写入变化，gone 表示对象消失，carry 继承上段基线",
     "unknown": "本次读不到的字段列表",
-    "cleared": "来源明确清空的非文本字段列表",
-    "attr": "属性名",
-    "value": "属性值，NULL 表示读不到"
+    "cleared": "来源明确清空的非文本字段列表"
   },
   "shared": {
     "_readme": "分段的读取约定",
@@ -46,7 +44,7 @@
     "_segment.seq_max": "段内最大写入序号",
     "_kinds.name": "业务表名",
     "_kinds.version": "业务表版本",
-    "_kinds.shape": "表的形态，state 为状态，event 为事件，attr 为属性",
+    "_kinds.shape": "表的形态，state 为状态，event 为事件",
     "_kinds.carry": "跨段时是否继承状态（0/1）",
     "_kinds.mode": "取数方式",
     "_kinds.key_meaning": "对象键的含义或组成",

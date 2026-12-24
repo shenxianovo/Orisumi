@@ -4,14 +4,14 @@ using Orisumi.Capture.Segments;
 
 namespace Orisumi.Query;
 
-internal sealed record SourceInventory(string Source, int Streams, int Segments, string[] Missing,
+public sealed record SourceInventory(string Source, int Streams, int Segments, string[] Missing,
     IEnumerable<KindInventory> Kinds);
 
-internal sealed class KindInventory(string kind)
+public sealed class KindInventory(string kind)
 {
-    internal string Kind => kind;
-    internal long Rows;
-    internal Dictionary<string, (long Min, long Max)> Times { get; } = [];
+    public string Kind => kind;
+    public long Rows { get; internal set; }
+    public Dictionary<string, (long Min, long Max)> Times { get; } = [];
 }
 
 internal static class GenericReader
@@ -39,22 +39,6 @@ internal static class GenericReader
         {
             var from = $"FROM {SegmentDb.Identifier(kind)} WHERE " + (shape == "event" ? "1" : "op != 'carry'");
             yield return new(kind, [.. names, "at"], from);
-        }
-    }
-
-    internal static void Read(string source, IReadOnlyList<FactStream> streams, DeviceDays days,
-        Func<string, bool>? include = null)
-    {
-        if (days.Events is { } events)
-        {
-            ReadEvents(source, streams, days.Range, events, include == null ? null : kind => include(kind) && events.Names(kind));
-            return;
-        }
-        foreach (var (axis, at, _) in Entries(source, streams, days.Range, include))
-        {
-            var counts = days.At(at).Rows;
-            if (!counts.TryGetValue(source, out var byField)) counts.Add(source, byField = []);
-            byField[axis] = byField.GetValueOrDefault(axis) + 1;
         }
     }
 
@@ -86,8 +70,10 @@ internal static class GenericReader
         }
     }
 
-    internal static void ReadEvents(string source, IReadOnlyList<FactStream> streams, QueryRange range,
-        EventSink events, Func<string, bool>? include = null)
+    internal sealed record Row(string Kind, string Summary, JsonObject Data);
+
+    internal static IEnumerable<Event<Row>> Events(string source, IReadOnlyList<FactStream> streams, QueryRange range,
+        Func<string, bool> include)
     {
         foreach (var stream in streams)
         foreach (var path in stream.Paths)
@@ -98,7 +84,7 @@ internal static class GenericReader
             cmd.Parameters.AddWithValue("$to", range.To);
             foreach (var table in Tables(db))
             {
-                if (!events.Wants(table.Kind) || include?.Invoke(table.Kind) == false) continue;
+                if (!include(table.Kind)) continue;
                 var names = SegmentDb.Columns(db, table.Kind)
                     .Where(p => p.Key is not ("seq" or "at" or "op" or "unknown") &&
                         !p.Value.Type.Equals("BLOB", StringComparison.OrdinalIgnoreCase))
@@ -129,8 +115,8 @@ internal static class GenericReader
                             _ => throw new InvalidDataException($"未知的 SQLite 列类型：{names[i]}")
                         };
                     }
-                    events.Add(source, table.Kind, at, string.Join(" · ", summary),
-                        new(rows.GetInt64(1), new(source, stream.Id, rows.GetInt64(0))), data);
+                    yield return new(at, new(table.Kind, string.Join(" · ", summary), data),
+                        new(rows.GetInt64(1), new(source, stream.Id, rows.GetInt64(0))));
                 }
             }
         }

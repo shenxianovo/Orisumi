@@ -18,7 +18,7 @@ internal static class OverviewCommand
             var first = result.GetValue(from);
             var last = result.GetValue(to);
             var range = QueryRange.Parse(first, last, result.GetValue(zone));
-            OverviewQuery.Write(output, location, range, inventory: first == null && last == null);
+            OverviewJson.Write(output, location, range, inventory: first == null && last == null);
         });
         return command;
     }

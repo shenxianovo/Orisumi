@@ -14,7 +14,7 @@ public record QueryRange(TimeZoneInfo Zone, long From, long To)
         return new(zone, from ?? long.MinValue, to.HasValue ? Math.Min(to.Value, now.ToUnixTimeMilliseconds()) : long.MaxValue);
     }
 
-    internal static (long? From, long? To) Bounds(string? first, string? last, TimeZoneInfo zone, DateOnly? today = null, string? field = null)
+    public static (long? From, long? To) Bounds(string? first, string? last, TimeZoneInfo zone, DateOnly? today = null, string? field = null)
     {
         var (from, firstDay) = Bound(first, false);
         var (to, lastDay) = Bound(last, true);
@@ -45,16 +45,10 @@ public record QueryRange(TimeZoneInfo Zone, long From, long To)
 
     internal bool Contains(long at) => From <= at && at < To;
 
-    internal Day.DayRange DayAt(long at)
-    {
-        var date = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(at), Zone).DateTime);
-        return new(date, Zone, Math.Max(From, Midnight(date, Zone)), Math.Min(To, Midnight(date.AddDays(1), Zone)));
-    }
-
     protected static bool TryDate(string value, out DateOnly date) =>
         DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
 
-    protected static TimeZoneInfo ResolveZone(string? zoneId)
+    public static TimeZoneInfo ResolveZone(string? zoneId)
     {
         TimeZoneInfo zone;
         try { zone = zoneId is null ? TimeZoneInfo.Local : TimeZoneInfo.FindSystemTimeZoneById(zoneId); }
@@ -70,8 +64,10 @@ public record QueryRange(TimeZoneInfo Zone, long From, long To)
         return zone;
     }
 
-    public string Format(long milliseconds) =>
-        TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(milliseconds), Zone)
+    public string Format(long milliseconds) => Format(milliseconds, Zone);
+
+    internal static string Format(long milliseconds, TimeZoneInfo zone) =>
+        TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(milliseconds), zone)
             .ToString("yyyy-MM-dd'T'HH:mm:ss.FFFzzz", CultureInfo.InvariantCulture);
 
     protected static long Midnight(DateOnly date, TimeZoneInfo zone)

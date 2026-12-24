@@ -7,8 +7,6 @@ internal readonly record struct FieldProvenance(long Run, long At, long Seq);
 // An explicitly cleared field is present in Values with a null value. An unmentioned field has no entry.
 public sealed record SegmentState(long Run, long At, IReadOnlyDictionary<string, object?> Values, IReadOnlySet<string> Unknown)
 {
-    public long? FieldAt(string field) => Provenance.TryGetValue(field, out var origin) ? origin.At : null;
-
     internal IReadOnlyDictionary<string, FieldProvenance> Provenance { get; init; } =
         new Dictionary<string, FieldProvenance>();
 }
@@ -70,32 +68,11 @@ internal static class StatePatch
         return new(state.Run, state.At, known, missing) { Provenance = provenance };
     }
 
-    internal static void InvalidateChannel(Dictionary<string, Dictionary<string, SegmentState>> live,
-        IReadOnlyDictionary<string, KindSpec> kinds, long run, string channel)
-    {
-        if (string.IsNullOrEmpty(channel)) return;
-        foreach (var (name, states) in live)
-        {
-            if (!kinds.TryGetValue(name, out var spec) || spec.Shape != KindShape.State) continue;
-            var affected = spec.Fields.Where(f => f.Channel == channel).Select(f => f.Name).ToArray();
-            if (affected.Length == 0) continue;
-            foreach (var key in states.Keys.ToArray())
-            {
-                var state = states[key];
-                var drop = affected.Where(f => state.Provenance.TryGetValue(f, out var p) && p.Run == run).ToArray();
-                if (drop.Length > 0) states[key] = RemoveFields(state, drop);
-            }
-        }
-    }
-
-    internal static void Replay(SqliteConnection db, KindSpec kind, Dictionary<string, SegmentState> states,
-        long afterSeq = 0, string? keyFilter = null)
+    internal static void Replay(SqliteConnection db, KindSpec kind, Dictionary<string, SegmentState> states, long afterSeq = 0)
     {
         using var cmd = db.CreateCommand();
-        cmd.CommandText = $"SELECT * FROM {SegmentDb.Identifier(kind.Name)} WHERE seq > $seq" +
-            (keyFilter == null ? "" : " AND key=$key") + " ORDER BY seq";
+        cmd.CommandText = $"SELECT * FROM {SegmentDb.Identifier(kind.Name)} WHERE seq > $seq ORDER BY seq";
         cmd.Parameters.AddWithValue("$seq", afterSeq);
-        if (keyFilter != null) cmd.Parameters.AddWithValue("$key", keyFilter);
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
@@ -104,20 +81,10 @@ internal static class StatePatch
             if (op == "gone") { states.Remove(key); continue; }
             states.TryGetValue(key, out var previous);
             var values = new Dictionary<string, object?>();
-            string[] unknown, cleared = [];
-            if (kind.Shape == KindShape.Attr)
-            {
-                var attr = (string)r["attr"];
-                unknown = r["value"] == DBNull.Value ? [attr] : [];
-                if (unknown.Length == 0) values[attr] = r["value"];
-            }
-            else
-            {
-                unknown = SegmentDb.Names(r["unknown"] as string);
-                if (kind.HasCleared) cleared = SegmentDb.Names(r["cleared"] as string);
-                foreach (var f in kind.Fields)
-                    if (r[f.Name] is var value && value != DBNull.Value) values.Add(f.Name, value);
-            }
+            var unknown = SegmentDb.Names(r["unknown"] as string);
+            var cleared = kind.HasCleared ? SegmentDb.Names(r["cleared"] as string) : [];
+            foreach (var f in kind.Fields)
+                if (r[f.Name] is var value && value != DBNull.Value) values.Add(f.Name, value);
             states[key] = Apply(previous, (long)r["run"], (long)r["at"], (long)r["seq"], values, unknown, cleared);
         }
     }

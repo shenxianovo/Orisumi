@@ -77,21 +77,15 @@ public sealed class SegmentRound
     private SegmentState? Previous(string kind, string key) => changes.TryGetValue((kind, key), out var state)
         ? state : baseline[kind].GetValueOrDefault(key);
 
-    private void RequireBaseline(string kind)
-    {
-        if (!kinds.TryGetValue(kind, out var spec) || spec.Shape is not (KindShape.State or KindShape.Attr))
-            throw new ArgumentException($"Unknown state or attr kind: {kind}");
-    }
-
     public SegmentState? GetState(string kind, string key)
     {
-        RequireBaseline(kind);
+        Kind(kind, KindShape.State);
         return Previous(kind, key) is { } state ? StatePatch.Clone(state) : null;
     }
 
     public IReadOnlyDictionary<string, SegmentState> GetStates(string kind, Func<string, bool>? keyInScope = null)
     {
-        RequireBaseline(kind);
+        Kind(kind, KindShape.State);
         var states = new Dictionary<string, SegmentState>();
         foreach (var (key, state) in baseline[kind])
             if (keyInScope == null || keyInScope(key)) states[key] = StatePatch.Clone(state);
@@ -159,16 +153,6 @@ public sealed class SegmentRound
         if (!spec.MinimalEnvelope) row.Add(via);
         row.AddRange(spec.Fields.Select(f => values.GetValueOrDefault(f.Name)));
         cmd.InsertRow(SegmentDb.Identifier(kind), row.ToArray());
-        return seq;
-    }
-
-    public long WriteAttr(string kind, string key, string op, long atUtcMs, string? via, string attr, string? value = null, long? obsSeq = null)
-    {
-        Kind(kind, KindShape.Attr);
-        var seq = Row(atUtcMs, null);
-        cmd.InsertRow(SegmentDb.Identifier(kind), seq, obsSeq ?? seq, RunId, atUtcMs, via, key, op, attr, value);
-        changes[(kind, key)] = op == "gone" ? null : StatePatch.Apply(Previous(kind, key), RunId, atUtcMs, seq,
-            new Dictionary<string, object?> { [attr] = value }, value == null ? [attr] : [], []);
         return seq;
     }
 

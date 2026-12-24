@@ -1,0 +1,84 @@
+---
+title: 用 LINQ 查询
+description: 直接引用 Orisumi.Query，按进程关联前台与音频，按自选间隔归组睡眠。
+---
+
+要找「电脑处于 idle、前台进程同时在出声」的时段，可以按设备读出前台、音频和在席状态，求交后再按进程身份筛选。一个进程可以同时有多路音频，重叠时间只计一次。这个条件只能定位到进程，无法确认浏览器哪个标签页在出声，或人是否在看。
+
+把下面的代码存到仓库根目录的 `Explore.cs`，运行 `dotnet run --file Explore.cs -- 2026-12-23`。它读本机正式实例，按本机时区取当天。脚本放在别处时把项目路径改成绝对路径。
+
+```csharp
+#:project ./Shared/Query/Orisumi.Query.csproj
+#:property PublishAot=false
+using Orisumi.Core;
+using Orisumi.Query;
+
+var store = new Store(Instance.ProductionRoot());
+var range = QueryRange.Parse(args[0], args[0], null);
+foreach (var pc in DesktopQuery.Read(store, range))
+{
+    var audio = pc.Audio.Where(s => s.Value.Active == true);
+    var playing = pc.Foreground
+        .OverlapJoin(audio, (front, sound) => (Front: front.Value.Process, Sound: sound.Value.Process))
+        .Where(s => s.Value.Front != null && s.Value.Front == s.Value.Sound);
+    var idle = pc.Presence.Where(s => s.Value.Name == "idle");
+    var matches = idle.OverlapJoin(playing, (_, pair) => pair.Value.Front);
+    Console.WriteLine($"{pc.Device} {matches.CoveredMilliseconds()} ms");
+}
+```
+
+## 对象、时间和证据
+
+| 形态 | 例子 | 怎么关联 |
+| --- | --- | --- |
+| `Entity<T>` | 前台、音频引用的进程档案 | 比较 `Id`。本地状态键由来源、流、运行、表和对象键共同限定 |
+| `Event<T>` | 一次心率采样 | `At` 是采样时刻，校正后的版本仍指向这个时刻 |
+| `Interval<T>` | 某进程处于前台、一次音频输出或一段睡眠 | `[Start, End)` 左闭右开，时间用 Unix 毫秒 |
+
+同一进程可以有许多段前台记录。显示名、PID 和证据行的地址都不能替代对象键。`Stamp.At` 是原始观测时间，`EffectiveAt` 是生效时间。分段缺失时，两者可能不同。`Stamp?.Ref` 可交给 `orisumi show` 回查，合成结果可能没有单条证据。两条区间相交时，`OverlapJoin` 的选择器可将双方的证据一起保留。
+
+- **桌面**　`DesktopQuery.Read` 按设备返回 macOS 和 Windows 数据，区间裁到查询范围。`States` 保留可能重叠的系统状态，`Presence` 按[在席优先级](./day.mdx#presence)处理。`Foreground` 记录焦点，睡眠时也可能保留。`Status` 为 `None` 表示没有前台进程，`Unknown` 表示读不到。`Processes` 是前台和音频引用的进程资料，允许用稍后补到的信息识别归属。`Audio` 保留远控客户端和归属未知的会话。`Active == false` 表示观测到停止输出，通道中断见 `Outages`，没有记录时不能断言静音。
+- **小米**　`XiaomiQuery.HeartRate` 和 `XiaomiQuery.Sleep` 取同一测量的最新修订，保留账号与传感器标识。睡眠返回与范围相交的完整报告和分期，跨日查询可能看到同一段。分设备分析时要区分拉取数据的电脑和测量设备。
+- **原始状态**　`RawQuery.ReadState` 对事实库中的状态表返回逐字段区间，区分已知值、未知和明确清空，保留原值及引用。还原规则见 [raw](./raw.mdx)。
+
+对两组各自有序且内部不重叠的区间，用 `Intervals.Align` 按双方端点切分，任一侧有值就保留。区间会重叠时，`Intervals.Overlay` 在每个时刻取优先级最高的一段，默认取开始最晚的一段。要保留所有重叠组合，用 `OverlapJoin`。
+
+## 其他读取入口
+
+| 入口 | 返回内容 |
+| --- | --- |
+| `ActivityQuery.Read` | 桌面和 Android 的在席、窗口和标签页区间。传 `includeTabs: false` 可跳过标签页。`resolveRemote: true` 关联被远控设备，时间如何扣减由调用方决定 |
+| `InputQuery.Read` | 键盘、鼠标事件，保留平台键码和已知的按住时长、坐标 |
+| `XiaomiQuery.Steps` | 逐次步数记录 |
+| `AgentQuery.Read`、`SaidQuery.Read` | 会话活动、工具调用、回合、发言和上下文。`Turns` 返回与范围相交的完整回合 |
+| `BrowserQuery` | 访问、下载、书签事件 |
+| `XQuery.Read`、`BilibiliQuery.Read` | 合并不同设备观测后的站点活动。`Watch.Key` 标识观看条目，`At` 区分同一条目的多次进度 |
+| `VRChatQuery.Read`、`ValorantQuery.Read` | VRChat 的启动、房间、玩家停留与日志事件，VALORANT 的对局事件 |
+| `InventoryQuery.Read` | 各设备的来源、表和时间字段范围 |
+
+## 怎样判断数据形态
+
+同一行可以回答不同的问题。比如书签是对象，添加和打开书签各是一次事件。下表按问题举例。查询明细也可以使用[时间线](./events.mdx)和[原始表](./raw.mdx)。
+
+| 来源 | 可识别的对象 | 关于它的事实 |
+| --- | --- | --- |
+| macOS、Windows、Android | 进程、音频会话、应用 | 按键和触摸是事件，前台和出声是区间 |
+| 浏览器 | 标签、书签、下载 | 访问是事件，聚焦是区间。下载 ID 可能复用 |
+| Claude、Codex、Antigravity | 会话、回合 | 消息是事件，回合可有起止。会话首末消息之间可能长时间没有活动 |
+| 小米 | 账号、测量设备 | 心率是点，睡眠是段。汇总值的日期不代表活动发生在零点 |
+| X、哔哩哔哩 | 帖子、视频、收藏关系 | 补读发现的点赞可能只有时间上下界，这个范围表达不确定性，不能用来算时长 |
+| VRChat、VALORANT | 世界、对局 | 加入、离开是事件，有连续证据才能还原停留时间 |
+| 同步、声明 | 同步会话、规则 | 一条同步事件可给出完整起止时间，规则可按键查询最后一次声明 |
+
+元数据、读取游标和统计结果保留各自的结构。跨账号、流或设备关联对象时，按来源的身份规则匹配。
+
+## 睡眠归组
+
+同一账号、同一传感器的两段睡眠，间隔不超过三小时就放在一组。下面的代码接在前例后，保留每段原有的起止时刻。分组不会把空档补成睡眠。计算睡着时长还要单独处理清醒分期。
+
+```csharp
+var sleeps = XiaomiQuery.Sleep(store, range);
+foreach (var sensor in sleeps.GroupBy(s => (s.Value.Source.Account, s.Value.Source.Sid)))
+foreach (var group in sensor.GroupByGap(TimeSpan.FromHours(3)))
+    Console.WriteLine($"{range.Format(group[0].Start)}  {group.Count} 段");
+```

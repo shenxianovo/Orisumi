@@ -1,0 +1,29 @@
+namespace Orisumi.Query;
+
+internal static class SourceTables
+{
+    // Tables covered by derived facts. Supplemental inputs (e.g. audio_session and turn)
+    // retain their own counts and can still be requested explicitly.
+    private static readonly string[] Desktop = ["system", "window", "focus", "process", "key_press", "mouse_press"];
+
+    private static readonly Dictionary<string, string[]> Tables = new(StringComparer.Ordinal)
+    {
+        ["macos"] = Desktop,
+        ["windows"] = Desktop,
+        ["android"] = ["app", "system"],
+        ["browser"] = ["visit", "page", "download", "bookmark", "tab", "window", "browser"],
+        ["claude"] = ["event", "session"],
+        ["codex"] = ["item", "thread"],
+        ["antigravity"] = ["step", "conversation"],
+        ["vrchat"] = ["launch", "event"],
+        ["valorant"] = ["event"],
+        ["xiaomi"] = ["sample"],
+        ["x"] = ["tweet", "user", "engagement", "inbox_message", "folder_item"],
+        ["bilibili"] = ["media", "part", "user", "history_item", "engagement", "folder_item", "comment", "inbox_message"]
+    };
+
+    internal static bool Interprets(string source, string table) =>
+        Tables.TryGetValue(source, out var tables) && tables.Contains(table);
+
+    internal static string[]? For(string source) => Tables.GetValueOrDefault(source);
+}

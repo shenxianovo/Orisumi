@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
@@ -6,18 +5,14 @@ using Orisumi.Core;
 namespace Orisumi.Capture.Segments;
 
 public sealed record RunInterval(long Start, long? End);
-public sealed record StreamChannel(long Seq, long Run, long At, string Name, int? Available, string? Mode, string? Reason);
 public sealed record StreamCoverage(long Seq, long Run, string Scope, string Mode, long Start, long? End, string Evidence, string? Detail);
-public sealed record StreamContext(string? DeviceKey, string? HostName, IReadOnlyDictionary<long, RunInterval> Runs,
+public sealed record StreamContext(IReadOnlyDictionary<long, RunInterval> Runs,
     IReadOnlyList<StreamChannel> Channels, IReadOnlyList<StreamCoverage> Coverage);
 // At is where the value takes effect. A baseline read after a missing segment takes effect later than its row was observed.
 public sealed record FoldedSpan<T>(long Run, string Key, long Start, long End, T Value, bool IsCleared, long Seq, long At, long ObservedAt);
 
 public static class SegmentFolder
 {
-    public static IReadOnlyList<string> SelectSegments(string streamDirectory, long fromUtcMs, long toUtcMs) =>
-        SelectSegments(Store.ListSegments(streamDirectory).GroupBy(s => s.File.SegmentNo).Select(g => g.Last().Path).ToArray(), fromUtcMs, toUtcMs);
-
     public static IReadOnlyList<string> SelectSegments(IReadOnlyList<string> latestPaths, long fromUtcMs, long toUtcMs)
     {
         var paths = new List<string>();
@@ -61,8 +56,6 @@ public static class SegmentFolder
         var runs = new Dictionary<long, RunInterval>();
         var channels = new List<StreamChannel>();
         var coverage = new List<StreamCoverage>();
-        string? device = null, hostName = null;
-        long hostAt = long.MinValue;
         // Only the last availability/mode rows of a (run, channel) can be copied at rollover. Preserve real transitions
         // sharing a timestamp, including two opposing availability changes within the same millisecond.
         var latestAvail = new Dictionary<(long, string), StreamChannel>();
@@ -79,47 +72,34 @@ public static class SegmentFolder
             using var db = SegmentDb.Open(path);
             using var cmd = db.CreateCommand();
             cmd.Execute("BEGIN");
-            cmd.CommandText = "SELECT platform,hardware_uuid,machine_guid,stream_id FROM _segment";
+            cmd.CommandText = "SELECT run,started_at,coalesce(stopped_at,confirmed_until_at) FROM _runs";
             using (var r = cmd.ExecuteReader())
-                if (r.Read()) device = new DatabaseHost(r.Text(0), r.Text(1), r.Text(2)).DeviceKey(r.GetString(3));
-            cmd.CommandText = "SELECT run,started_at,coalesce(stopped_at,confirmed_until_at),host_json FROM _runs ORDER BY run";
-            using (var r = cmd.ExecuteReader())
-                while (r.Read())
-                {
-                    var run = r.GetInt64(0);
-                    runs[run] = new(r.GetInt64(1), r.Number(2));
-                    if (ObservedHostName(r.Text(3), r.GetInt64(1)) is { } observation && observation.At >= hostAt)
-                        (hostAt, hostName) = observation;
-                }
+                while (r.Read()) runs[r.GetInt64(0)] = new(r.GetInt64(1), r.Number(2));
             var seenAvail = new HashSet<(long, string)>();
             var seenMode = new HashSet<(long, string)>();
-            cmd.CommandText = "SELECT seq,run,at,name,available,mode,reason FROM channel ORDER BY seq";
-            using (var r = cmd.ExecuteReader())
-                while (r.Read())
+            foreach (var row in StreamChannel.Read(db))
+            {
+                var key = (row.Run, row.Name);
+                var hasAvail = row.Available.HasValue;
+                var hasMode = row.Mode != null;
+                var duplicate = (hasAvail, hasMode) switch
                 {
-                    var row = new StreamChannel(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), r.GetString(3),
-                        (int?)r.Number(4), r.Text(5), r.Text(6));
-                    var key = (row.Run, row.Name);
-                    var hasAvail = row.Available.HasValue;
-                    var hasMode = row.Mode != null;
-                    var duplicate = (hasAvail, hasMode) switch
-                    {
-                        (true, true) => !seenAvail.Contains(key) && !seenMode.Contains(key) &&
-                            latestAvail.TryGetValue(key, out var pa) && latestMode.TryGetValue(key, out var pm) &&
-                            pa with { Seq = row.Seq } == row && pm with { Seq = row.Seq } == row,
-                        // Carry may split an earlier combined (available, mode) row when mode changed separately later.
-                        (true, false) => !seenAvail.Contains(key) &&
-                            latestAvail.TryGetValue(key, out var pa) &&
-                            pa.At == row.At && pa.Available == row.Available && pa.Reason == row.Reason,
-                        (false, true) => !seenMode.Contains(key) &&
-                            latestMode.TryGetValue(key, out var pm) &&
-                            pm.At == row.At && pm.Mode == row.Mode && (row.Reason == null || row.Reason == pm.Reason),
-                        _ => false
-                    };
-                    if (hasAvail) { seenAvail.Add(key); latestAvail[key] = row; }
-                    if (hasMode) { seenMode.Add(key); latestMode[key] = row; }
-                    if (!duplicate) channels.Add(row);
-                }
+                    (true, true) => !seenAvail.Contains(key) && !seenMode.Contains(key) &&
+                        latestAvail.TryGetValue(key, out var pa) && latestMode.TryGetValue(key, out var pm) &&
+                        pa with { Seq = row.Seq } == row && pm with { Seq = row.Seq } == row,
+                    // Carry may split an earlier combined (available, mode) row when mode changed separately later.
+                    (true, false) => !seenAvail.Contains(key) &&
+                        latestAvail.TryGetValue(key, out var pa) &&
+                        pa.At == row.At && pa.Available == row.Available && pa.Reason == row.Reason,
+                    (false, true) => !seenMode.Contains(key) &&
+                        latestMode.TryGetValue(key, out var pm) &&
+                        pm.At == row.At && pm.Mode == row.Mode && (row.Reason == null || row.Reason == pm.Reason),
+                    _ => false
+                };
+                if (hasAvail) { seenAvail.Add(key); latestAvail[key] = row; }
+                if (hasMode) { seenMode.Add(key); latestMode[key] = row; }
+                if (!duplicate) channels.Add(row);
+            }
             cmd.CommandText = "SELECT seq,run,scope,mode,start_at,end_at,evidence,detail FROM _coverage WHERE start_at<$to AND (end_at IS NULL OR end_at>=$from) ORDER BY seq";
             cmd.Parameters.AddWithValue("$to", toUtcMs);
             cmd.Parameters.AddWithValue("$from", fromUtcMs);
@@ -128,19 +108,7 @@ public static class SegmentFolder
                 coverage.Add(new(rows.GetInt64(0), rows.GetInt64(1), rows.GetString(2), rows.GetString(3), rows.GetInt64(4),
                     rows.Number(5), rows.GetString(6), rows.Text(7)));
         }
-        return new(device, hostName, runs, channels.OrderBy(c => c.Seq).ToArray(), coverage);
-    }
-
-    internal static (long At, string Name)? ObservedHostName(string? json, long startedAt)
-    {
-        if (json == null) return null;
-        using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
-        if (!(root.TryGetProperty("hostName", out var name) || root.TryGetProperty("host_name", out name)) ||
-            name.GetString() is not { Length: > 0 } text) return null;
-        var at = root.TryGetProperty("observed_at_utc_ms", out var timestamp) && timestamp.ValueKind == JsonValueKind.Number
-            ? timestamp.GetInt64() : startedAt;
-        return (at, text);
+        return new(runs, channels.OrderBy(c => c.Seq).ToArray(), coverage);
     }
 
     private readonly record struct FieldChange<T>(long Seq, long At, T Value, bool IsCleared, bool IsGone, string Channel, long MaxEnd, long ObservedAt);
@@ -148,7 +116,7 @@ public static class SegmentFolder
 
     public static IReadOnlyList<FoldedSpan<T>> FoldField<T>(IReadOnlyList<string> segmentPaths, StreamContext context,
         string kind, string field, long fromUtcMs, long toUtcMs, Func<SqliteDataReader, int, T> readValue, T unknownValue,
-        string? keyFilter = null, bool respectChannel = true)
+        string? keyFilter = null)
     {
         var table = SegmentDb.Identifier(kind);
         var column = SegmentDb.Identifier(field);
@@ -250,7 +218,7 @@ public static class SegmentFolder
                     if (start < end) raw.Add(new(start, end, row.Seq, default!, false, true));
                     continue;
                 }
-                if (respectChannel && !string.IsNullOrEmpty(row.Channel)) usedChannels.Add(row.Channel);
+                if (!string.IsNullOrEmpty(row.Channel)) usedChannels.Add(row.Channel);
                 var limit = ChannelEnd(run, row.Channel, row.Seq);
                 if (limit == null) continue;
                 var spanEnd = Math.Min(Math.Min(Math.Min(nextAt, Math.Min(limit.Value, row.MaxEnd)), interval.End.Value), toUtcMs);
@@ -328,7 +296,7 @@ public static class SegmentFolder
 
         long? ChannelEnd(long run, string channel, long seq)
         {
-            if (!respectChannel || string.IsNullOrEmpty(channel)) return long.MaxValue;
+            if (string.IsNullOrEmpty(channel)) return long.MaxValue;
             if (!channelEvents.TryGetValue((run, channel), out var events)) return long.MaxValue;
             int lo = 0, hi = events.Length;
             while (lo < hi)
@@ -344,11 +312,11 @@ public static class SegmentFolder
         }
     }
 
-    public static IReadOnlyDictionary<string, SegmentState> FoldLatest(IReadOnlyList<string> segmentPaths, string kind, string? keyFilter = null)
+    public static IReadOnlyDictionary<string, SegmentState> FoldLatest(IReadOnlyList<string> segmentPaths, string kind)
     {
         var states = new Dictionary<string, SegmentState>();
-        var channels = new Dictionary<(long Run, string Name), List<SegmentStreamWriter.ChannelRecord>>();
-        var fieldChannels = new Dictionary<string, string>(StringComparer.Ordinal);
+        var channels = new ChannelHistory();
+        var fields = new Dictionary<string, FieldSpec>(StringComparer.Ordinal);
         foreach (var (path, _) in Ordered(segmentPaths))
         {
             using var db = SegmentDb.Open(path);
@@ -357,38 +325,12 @@ public static class SegmentFolder
             using var r = cmd.ExecuteReader();
             if (!r.Read()) throw new InvalidDataException($"Missing _segment: {path}");
             var schema = SegmentSchema.Read(db, r.GetString(0), r.GetString(1));
-            foreach (var (key, list) in SegmentStreamWriter.LoadChannels(db))
-            {
-                if (!channels.TryGetValue(key, out var all)) channels[key] = all = [];
-                all.AddRange(list);
-            }
-            var spec = schema.Kinds.FirstOrDefault(k => k.Name == kind);
-            if (spec != null && spec.Shape != KindShape.Event)
-            {
-                StatePatch.Replay(db, spec, states, keyFilter: keyFilter);
-                if (spec.Shape == KindShape.State)
-                {
-                    foreach (var f in spec.Fields) fieldChannels[f.Name] = f.Channel;
-                    ApplyOutages(states, channels, fieldChannels);
-                }
-            }
+            channels.Append(db);
+            if (schema.Kinds.FirstOrDefault(k => k.Name == kind) is not { Shape: KindShape.State } spec) continue;
+            StatePatch.Replay(db, spec, states);
+            foreach (var field in spec.Fields) fields[field.Name] = field;
+            channels.Apply(states, fields.Values);
         }
         return states;
-
-        static void ApplyOutages(Dictionary<string, SegmentState> states,
-            Dictionary<(long Run, string Name), List<SegmentStreamWriter.ChannelRecord>> channels,
-            Dictionary<string, string> fieldChannels)
-        {
-            if (channels.Count == 0) return;
-            foreach (var key in states.Keys.ToArray())
-            {
-                var state = states[key];
-                var drop = state.Provenance
-                    .Where(p => fieldChannels.TryGetValue(p.Key, out var ch) &&
-                        SegmentStreamWriter.IsFieldInvalidated(channels, p.Value.Run, ch, p.Value.Seq))
-                    .Select(p => p.Key).ToArray();
-                if (drop.Length > 0) states[key] = StatePatch.RemoveFields(state, drop);
-            }
-        }
     }
 }

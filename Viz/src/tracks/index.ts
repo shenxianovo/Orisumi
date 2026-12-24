@@ -1,11 +1,12 @@
-// All tracks, in the order their lanes lie in. A new source is a file beside this one and a place in this list.
+// All tracks, in the order their lanes lie in.
+import { get } from "../api"
 import { agents } from "./agents"
 import { bilibili } from "./bilibili"
 import { browser, visits } from "./browser"
 import { liked } from "./liked"
-import type { EventLine, Rec, Track } from "./track"
-import { valorant } from "./valorant"
-import { vrchat } from "./vrchat"
+import type { Rec, Track } from "./track"
+import { matchOf, valorant, type Game } from "./valorant"
+import { roomOf, vrchat, type Room } from "./vrchat"
 import { x } from "./x"
 
 export const tracks: Track[] = [...agents, x, bilibili, vrchat, valorant, browser, liked]
@@ -15,17 +16,29 @@ export const trackOf = (key: string): Track => known.get(key)!
 export const trackPaints = new Map(tracks.flatMap(({ key, paint }) => (paint ? [[key, paint]] : [])))
 export const timed = (r: Rec) => !trackOf(r.key).untimed
 
-const reads = tracks.flatMap((t) => Object.entries(t.reads ?? {}))
-export const asked = { sources: [...new Set(reads.map(([source]) => source))], kinds: [...new Set(reads.flatMap(([, kinds]) => kinds))] }
+type Point = Pick<Rec, "id" | "at" | "text" | "note" | "url" | "of" | "after" | "phone">
+type Lanes = { x: Point[]; bilibili: Point[]; rooms: Room[]; matches: Game[]; browser: Point[]; liked: Point[] }
 
-// Hands every line to the tracks that read it. Sources may have kinds of the same name.
-export function gather() {
-  const lists = new Map(tracks.map((t) => [t, [] as EventLine<never>[]]))
-  return {
-    take(l: EventLine) { for (const [t, list] of lists) if (t.reads?.[l.source]?.includes(l.kind)) list.push(l as EventLine<never>) },
-    records: () => [...lists].flatMap(([t, list]) => t.records?.(list) ?? []),
-  }
+export async function readTracks(from: string, to: string, signal?: AbortSignal): Promise<Rec[]> {
+  const lanes = await get<Lanes>("tracks", { from, to }, signal)
+  const on = ({ key, name }: Track, points: Point[]) => points.map((p) => ({ ...p, key, label: name }))
+  return [
+    ...on(x, lanes.x), ...on(bilibili, lanes.bilibili), ...lanes.rooms.map(roomOf), ...lanes.matches.map(matchOf),
+    ...on(browser, lanes.browser), ...on(liked, lanes.liked),
+  ]
 }
+
+type Sites = Record<string, Record<string, Record<string, number>>>
+
+export async function readSites(from: string, to: string, signal?: AbortSignal): Promise<Map<string, Map<string, Map<string, number>>>> {
+  const sites = await get<Sites>("sites", { from, to }, signal)
+  return new Map(Object.entries(sites).map(([date, day]) => [date,
+    new Map(Object.entries(day).map(([browser, counts]) => [browser, new Map(Object.entries(counts))])),
+  ]))
+}
+
+export const readVisits = (from: string, to: string, browser: string, host: string, signal?: AbortSignal) =>
+  get<Rec[]>("visits", { from, to, browser, host }, signal)
 
 // What a day that lasts from `start` to `end` has of one.
 export function within(r: Rec, start: number, end: number): Rec | undefined {

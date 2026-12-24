@@ -21,8 +21,7 @@ try
     var focus = new KindSpec("focus", KindShape.State, 1, true, "notify", "object ID", "focus changes", "", fields, HasCleared: true);
     var eventKind = new KindSpec("visit", KindShape.Event, 1, false, "log", "", "visits", "",
         [new("url", "TEXT", "URL", NotNull: true)], MinimalEnvelope: true);
-    var attr = new KindSpec("metadata", KindShape.Attr, 1, true, "notify", "object ID", "open fields", "", []);
-    var schema = new StreamSchema("facts", "browser", [focus, eventKind, attr]);
+    var schema = new StreamSchema("facts", "browser", [focus, eventKind]);
     {
         var phone = new Store(Path.Combine(temp.FullName, "resumable"));
         SegmentStreamWriter Resume(long at, string version = "1") => new(phone.Root, schema, version, clockUtcMs: () => at, resumable: true);
@@ -70,8 +69,6 @@ try
             r.WriteState("focus", "front", "set", start + 5, "notify", V(("window", "back")));
             r.WriteChannel(start + 6, "apps", 1);
             r.WriteState("focus", "finished", "set", start, "notify", V(("window", "closed")));
-            r.WriteAttr("metadata", "obj", "set", start + 7, null, "name", "example");
-            r.WriteAttr("metadata", "obj", "set", start + 8, null, "color");
             string[] scopes = ["cursor", "cursor:1", "cursor:2", "cursora", "test\uFFFF", "test\uFFFF/a", "test🗂/a", "test\U0010FFFF/a"];
             foreach (var scope in scopes) r.SetProgress(scope, "17");
             foreach (var prefix in new[] { "", "cursor:", "test\uFFFF", "test🗂", "test\U0010FFFF", "missing:" })
@@ -81,7 +78,6 @@ try
         }, observedThrough: start + 10);
 
         var ctx = SegmentFolder.LoadStreamContext([old], start, start + 10);
-        Check(ctx.HostName != null && ctx.DeviceKey != null, "host context");
         var window = Spans([old], "window", start, start + 10);
         Check(window.Select(s => (s.Start - start, s.End - start, s.Value)).SequenceEqual([
             (0L,1L,"A"), (1L,2L,""), (2L,5L,"?"), (5L,10L,"back")]), "empty, unknown and omitted fields");
@@ -118,8 +114,6 @@ try
             (long)Sql(hot, "SELECT at FROM focus WHERE op='carry' AND key='front' AND cleared='bytes,total'")! == start + 4 &&
             (long)Sql(hot, "SELECT at FROM focus WHERE op='carry' AND key='front' AND window='back'")! == start + 5 &&
             (long)Sql(hot, "SELECT count(*) FROM focus WHERE key='finished'")! == 0, "peer, filtered carries and per-field timestamps");
-        var carried = SegmentFolder.FoldLatest([hot], "metadata")["obj"];
-        Check(carried.Unknown.SetEquals(["color"]) && Equals(carried.Values["name"], "example"), "open attributes carried");
         Check((long)Sql(hot, "SELECT count(*) FROM _runs WHERE stopped_at IS NULL")! == 2 &&
             (long)Sql(hot, "SELECT count(DISTINCT name) FROM channel")! == 2 &&
             (long)Sql(hot, "SELECT available FROM channel WHERE name='apps' AND available IS NOT NULL")! == 1 &&
@@ -234,8 +228,8 @@ try
     }
 
     var revisedFocus = focus with { Fields = [.. fields, new("workspace", "TEXT", "workspace name")] };
-    var revised = new StreamSchema("facts", "browser", [attr, revisedFocus, eventKind]);
-    Check(revised.SchemaHash != schema.SchemaHash && new StreamSchema("facts", "browser", [attr, focus, eventKind]).SchemaHash == schema.SchemaHash,
+    var revised = new StreamSchema("facts", "browser", [revisedFocus, eventKind]);
+    Check(revised.SchemaHash != schema.SchemaHash && new StreamSchema("facts", "browser", [eventKind, focus]).SchemaHash == schema.SchemaHash,
         "schema hash changes with fields and ignores kind declaration order");
     now++;
     using (var next = new SegmentStreamWriter(store.Root, revised, "upgrade", clockUtcMs: () => now))
@@ -284,12 +278,13 @@ try
         snap.Stop(new IOException("stop"));
         Check((string?)Sql(path, "SELECT stop_reason FROM _runs") == "failed", "failed run");
     }
-    var range = SegmentFolder.SelectSegments(Path.GetDirectoryName(old)!, start - 101, start - 99);
+    string[] LatestPaths() => store.LatestSegments(schema.Category, schema.Source, store.FactStreams(schema.Source).Single()).Select(s => s.Path).ToArray();
+    var range = SegmentFolder.SelectSegments(LatestPaths(), start - 101, start - 99);
     Check(range.SequenceEqual([old]), "event time pruning");
     var revision = old.Replace(".r1.", ".r2.");
     File.Copy(old, revision); Store.SetReadOnly(revision, false);
     Sql(revision, "UPDATE _segment SET revision=2", true);
-    Check(SegmentFolder.SelectSegments(Path.GetDirectoryName(old)!, start - 101, start - 99).SequenceEqual([revision]), "highest revision");
+    Check(SegmentFolder.SelectSegments(LatestPaths(), start - 101, start - 99).SequenceEqual([revision]), "highest revision");
     File.WriteAllText(pointer, "{}");
     Throws<InvalidDataException>(() => { using var corrupt = Writer(); });
 

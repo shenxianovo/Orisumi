@@ -146,14 +146,8 @@ public static class SegmentChecker
                 domain.Scalar("SELECT 1 FROM _kinds WHERE carry NOT IN (0,1) LIMIT 1") != null)
                 errors.Add("Invalid _kinds.carry value");
         }
-        foreach (var kind in schema.Kinds.Where(k => !mismatches.Contains(k.Name) && k.Shape == KindShape.Attr))
-        {
-            using var attrCmd = db.CreateCommand();
-            if (attrCmd.Scalar($"SELECT 1 FROM {SegmentDb.Identifier(kind.Name)} WHERE op NOT IN ('set','gone','carry') LIMIT 1") != null)
-                errors.Add($"{kind.Name}: invalid op");
-        }
         foreach (var kind in schema.Kinds.Where(k => !mismatches.Contains(k.Name) &&
-            (k.Shape == KindShape.State || k.Shape == KindShape.Event && k.Groups.Any())))
+            (k.Shape == KindShape.State || k.Groups.Any())))
         {
             var fieldsByName = kind.Fields.ToDictionary(f => f.Name);
             using var cmd = db.CreateCommand();

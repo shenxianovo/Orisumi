@@ -25,8 +25,6 @@ internal static class SegmentDescriptions
         ["op"] = "操作类型，set 写入变化，gone 表示对象消失，carry 继承上段基线",
         ["unknown"] = "本次读不到的字段列表",
         ["cleared"] = "来源明确清空的非文本字段列表",
-        ["attr"] = "属性名",
-        ["value"] = "属性值，NULL 表示读不到"
     };
 
     internal static readonly IReadOnlyDictionary<string, string> SharedFields = new Dictionary<string, string>
@@ -54,7 +52,7 @@ internal static class SegmentDescriptions
         ["_segment.seq_max"] = "段内最大写入序号",
         ["_kinds.name"] = "业务表名",
         ["_kinds.version"] = "业务表版本",
-        ["_kinds.shape"] = "表的形态，state 为状态，event 为事件，attr 为属性",
+        ["_kinds.shape"] = "表的形态，state 为状态，event 为事件",
         ["_kinds.carry"] = "跨段时是否继承状态（0/1）",
         ["_kinds.mode"] = "取数方式",
         ["_kinds.key_meaning"] = "对象键的含义或组成",
@@ -99,7 +97,7 @@ internal static class SegmentDescriptions
         封存段是独立且不可变的 SQLite 文件，热段可能有已提交的内容仍在 WAL 中。
         (stream_id, seq) 唯一定位一行业务、通道或覆盖记录。时钟回拨或补录历史事件时，seq 仍按写入顺序递增。
 
-        事件表每次发生记一行。状态表按文本键写入变化，属性表每行更新一个属性。
+        事件表每次发生记一行。状态表按文本键写入变化。
         继承的基线保留原运行 ID 和观测时间。_fields 按声明顺序列出字段，非空 together 相同的字段一起观测。
         状态列为 NULL 且未列入 unknown 或 cleared 时沿用上次值。空文本 '' 是已知值。
         两个列表用逗号分隔字段名，无字段时为 NULL。列出的业务字段为 NULL。

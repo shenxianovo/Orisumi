@@ -12,7 +12,6 @@ using Orisumi.Capture.Segments;
 using Orisumi.Cli;
 using Orisumi.Core;
 using Orisumi.Query;
-using Orisumi.Query.Day;
 
 Check(Intervals.Union([(7, 10), (1, 3), (3, 5), (2, 4), (8, 9)]).SequenceEqual([(1L, 5L), (7L, 10L)]),
     "union merges overlap and adjacency, keeping gaps");
@@ -42,7 +41,7 @@ if (!OperatingSystem.IsWindows())
     var skipped = QueryRange.Parse("2011-12-30", "2011-12-30", "Pacific/Apia");
     Check(skipped.From == skipped.To, "a skipped date is an empty range, not an error");
 }
-var terminal = new DayApp("Terminal", "com.apple.Terminal");
+var terminal = new AppInfo("Terminal", "com.apple.Terminal");
 var titleTotals = DayDevice.TitleTotals([
     new(0, 40_000, new(terminal, "a", null), 40_000),
     new(40_000, 41_000, new(terminal, null, null), 0),
@@ -879,11 +878,11 @@ try
                 Visit("4", other, home, start + 2);
                 return Visit("5", profile, likes, end + 1);
             });
-        var daily = SourceReaders.Read(target, day).Single().Visits;
+        var daily = DayQuery.Read(target, day).Single().Visits;
         var filtered = await Lines(target, ["events", .. dates, "--source", "browser", "--kind", "visit"]);
-        var counted = SourceReaders.Read(target, day).Single();
-        Check(counted.BookmarksAdded.Count == 2 && counted.BookmarksUsed.Count == 2, "a bookmark ID alone does not name a bookmark");
-        Check(daily.Select(v => (v.Profile, v.Url)).ToHashSet().SetEquals([(other, bookmarks), (profile, home), (profile, likes)])
+        var counted = DayQuery.Read(target, day).Single();
+        Check(counted.BookmarksAdded == 2 && counted.BookmarksUsed == 2, "a bookmark ID alone does not name a bookmark");
+        Check(daily.Select(v => (v.Value.Profile, v.Value.Url)).ToHashSet().SetEquals([(other, bookmarks), (profile, home), (profile, likes)])
             && daily.Count == 3, "exclude only matching local profile, URL and inclusive sync interval");
         Check(filtered.All(e => Text(e, "kind") == "visit") &&
             filtered.Select(e => At(e, "at")).SequenceEqual([start + 1, start + 2, end + 1]),
@@ -898,16 +897,16 @@ try
         // Only the middle 40 ms are reciprocal. The last 30 ms are a one-way connection from B.
         DaySummary Desktop(string key, params (int Start, int End, string Id)[] apps) =>
             new(new FactDevice(key, null, new("fixture", [], new(platform, key), []), platform),
-                [new(0, 100, new("active", key == "A"))], apps.Select(a => new DayAttentionSpan(a.Start, a.End,
+                [new(0, 100, new("active", key == "A"))], apps.Select(a => new AttentionSpan(a.Start, a.End,
                     new(new(null, a.Id), null, null), a.End - a.Start)).ToList(), []);
         var a = Desktop("A", (0, 70, "com.apple.ScreenSharing"));
         Check(RemoteDesktop.IsClient("com.apple.screensharing"), "bundle IDs ignore case");
         var b = Desktop("B", (30, 100, "rfbdesk.exe"));
-        RemoteDesktop.Resolve([b, a]);
+        RemoteDesktop.Resolve([b, a], deduct: true);
         Check(a.Remote == 70 && b.Remote == 30 && a.Active + b.Active == 100, "MutualRemoteCountsOnce");
         Check(a.Estimated == a.Active && b.Estimated == 0, "estimated activity leaves out the remote part too");
         var wsl = Desktop("W", (0, 50, "msrdc.exe"), (50, 100, "mstsc.exe"));
-        RemoteDesktop.Resolve([wsl, Desktop("M")]);
+        RemoteDesktop.Resolve([wsl, Desktop("M")], deduct: true);
         Check(wsl.Remote == 50 && wsl.Attention[0].Remote == null && wsl.Attention[1].Remote != null, "WslIsLocal");
 
         var target = new Store(Path.Combine(temp.FullName, "presence-boundaries"));
@@ -1295,7 +1294,7 @@ static Store PhoneChecks(string root, DayRange day)
         }
         return store;
     }
-    DayDevice Read(Store store) => SourceReaders.Read(store, day).Single();
+    DayDevice Read(Store store) => DayQuery.Read(store, day).Single();
     string Minutes(long at) => ((at - from) / (double)minute).ToString("0.##", CultureInfo.InvariantCulture);
     string Presence(Store store) => string.Join(' ', Read(store).Summary.Presence.Select(p => $"{p.State}:{Minutes(p.Start)}-{Minutes(p.End)}"));
     string Attention(Store store) => string.Join(' ', Read(store).Summary.Attention
@@ -1312,14 +1311,14 @@ static Store PhoneChecks(string root, DayRange day)
         Presence(usual), "a phone that is off, locked, in use and not observed are four things");
     Equal("?:20-21/0 home:21-25.01/4.01 视频:25.01-40/14.99 视频:60-61/0", Attention(usual), "an app stays in front while its own screens change");
     var phone = Read(usual);
-    Check(phone is { HasPhone: true, HasDesktop: false } && phone.Desktop.TimeZones.SequenceEqual(["Asia/Tokyo"]) && phone.Rows["android"]["usage.occurred_at"] == 15,
+    Check(phone is { HasPhone: true, HasDesktop: false } && phone.TimeZones.SequenceEqual(["Asia/Tokyo"]) && phone.Rows["android"]["usage.occurred_at"] == 15,
         "a phone is no desktop, and its raw rows are still counted");
-    var entries = SourceReaders.Events(usual, day, ["android"], [], null).ToArray();
+    var entries = EventQuery.Read(usual, day, ["android"], [], null).ToArray();
     Check(entries.All(e => e.Kind is "presence" or "attention" && e.Device == "android:123456789abcdef0") &&
         entries.First(e => e is { Kind: "attention", Data: var d } && (string?)d["app_id"] == "video") is { Ref: not null, Data: var video } &&
         (string?)video["app"] == "视频" && (long)video["active_ms"]! == (long)(14.99 * minute), "events give the same spans with a reference");
-    Equal(15, SourceReaders.Events(usual, day, ["android"], ["usage"], null).Count(), "raw rows are listed when asked for");
-    Equal(1, SourceReaders.Events(usual, day, ["android"], ["touch_press"], null).Count(), "one phone touch");
+    Equal(15, EventQuery.Read(usual, day, ["android"], ["usage"], null).Count(), "raw rows are listed when asked for");
+    Equal(1, EventQuery.Read(usual, day, ["android"], ["touch_press"], null).Count(), "one phone touch");
     using (var output = new StringWriter())
     {
         DayJson.Write(new(bytes => output.Write(System.Text.Encoding.UTF8.GetString(bytes))), day, [phone]);
@@ -1396,9 +1395,9 @@ static Store PhoneChecks(string root, DayRange day)
         Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
         if (!File.Exists(copy)) File.Copy(file, copy);
     }
-    var both = SourceReaders.Read(desk, day).ToArray();
+    var both = DayQuery.Read(desk, day).ToArray();
     Check(both.Length == 2 && both.Single(d => d.HasDesktop).Summary is { Remote: 0, Active: 30 * minute } alone && alone.Attention.All(a => a.Remote == null) &&
-        SourceReaders.Events(desk, day, [], ["attention"], null).All(e => e.Data["remote"] == null), "a phone in use is not what a remote window shows");
+        EventQuery.Read(desk, day, [], ["attention"], null).All(e => e.Data["remote"] == null), "a phone in use is not what a remote window shows");
     return usual;
 }
 

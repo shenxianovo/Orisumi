@@ -31,7 +31,7 @@ interface Schemas {
   sources: Record<string, Kind[]>;
 }
 
-const shapes: Record<string, string> = { state: '状态表', event: '事件表', attr: '属性表' };
+const shapes: Record<string, string> = { state: '状态表', event: '事件表' };
 
 /**
  * Replaces `<SchemaTables of="…" />` with Markdown generated from `lib/schemas.json`, so the table of contents,

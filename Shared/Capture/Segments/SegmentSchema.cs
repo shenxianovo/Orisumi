@@ -7,7 +7,7 @@ using Orisumi.Core;
 
 namespace Orisumi.Capture.Segments;
 
-public enum KindShape { State, Event, Attr }
+public enum KindShape { State, Event }
 
 public sealed record FieldSpec(string Name, string SqlType, string Description, string Unit = "", string Channel = "",
     string Together = "", string EmptyMeaning = "", bool NotNull = false)
@@ -47,12 +47,6 @@ public sealed record KindSpec(string Name, KindShape Shape, int Version, bool Ca
         {
             yield return "key TEXT NOT NULL";
             yield return "op TEXT NOT NULL CHECK(op IN ('set','gone','carry'))";
-            if (Shape == KindShape.Attr)
-            {
-                yield return "attr TEXT NOT NULL";
-                yield return "value TEXT";
-                yield break;
-            }
             yield return "unknown TEXT";
             if (HasCleared) yield return "cleared TEXT";
         }
@@ -143,6 +137,7 @@ public sealed record StreamSchema(string Category, string Source, IReadOnlyList<
 internal static class SegmentSchema
 {
     internal static IEnumerable<string> Tables => SegmentDescriptions.Tables.Keys;
+    // SharedDdl participates in every v6 schema hash, including the reserved 'attr' literal.
     internal const string SharedDdl = """
         CREATE TABLE _readme (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), text TEXT NOT NULL);
         CREATE TABLE _segment (
@@ -205,7 +200,6 @@ internal static class SegmentSchema
             {
                 "state" => KindShape.State,
                 "event" => KindShape.Event,
-                "attr" => KindShape.Attr,
                 var invalid => throw new InvalidDataException($"Invalid shape: {invalid}")
             };
             using var fields = db.CreateCommand();

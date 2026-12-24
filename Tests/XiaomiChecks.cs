@@ -1,5 +1,5 @@
 #:project ../Collectors/Xiaomi/Orisumi.Collectors.Xiaomi.csproj
-#:project ../Shared/Query/Orisumi.Query.csproj
+#:project ../Host/Cli/Orisumi.Cli.csproj
 #:property AssemblyName=XiaomiChecks
 #:property PublishAot=false
 
@@ -11,7 +11,7 @@ using Orisumi.Capture.Segments;
 using Orisumi.Collectors.Xiaomi;
 using Orisumi.Core;
 using Orisumi.Query;
-using Orisumi.Query.Day;
+using Orisumi.Cli;
 
 static void Check(bool ok, string name)
 {
@@ -92,11 +92,16 @@ try
     Check(diagnostics.Any(d => d.Evidence == "schema_broken") && diagnostics.Any(d => d.Evidence == "read_failed") &&
         diagnostics.Any(d => d.Evidence == "unknown_field") && diagnostics.All(d => !d.Detail.Contains("private-value")), "drift without values");
     var range = new QueryRange(TimeZoneInfo.Utc, start * 1000, (start + 600) * 1000);
-    var events = SourceReaders.Events(store, range, ["xiaomi"], ["heart_rate"], null).ToArray();
+    var events = EventQuery.Read(store, range, ["xiaomi"], ["heart_rate"], null).ToArray();
     Check(events.Length == 3 && events.All(e => e.Ref != null) &&
         events.Count(e => e.At == 1797523440000) == 2 &&
         events.Any(e => e.Data["value"]!["bpm"]!.GetValue<int>() == 87) && events.All(e => !e.Summary.Contains("88")),
         "events use source time, latest revision per SID and ref");
+    var rates = XiaomiQuery.HeartRate(store, range).ToArray();
+    Check(rates.GroupBy(s => s.Value.Source).Count() == 2, "a revision time does not change sensor identity");
+    Check(rates.Length == events.Length && rates.Where(s => s.At == 1797523440000).Select(s => s.Value.Bpm)
+        .Order().SequenceEqual([87L, 91L]) && rates.All(s => events.Any(e => e.Ref == s.Stamp!.Ref.ToString())),
+        "heart rate uses the same revision and keeps independent sensors and refs");
     // A 09:15 sample arrives after the 10:27 poll. Asking Xiaomi from 08:27 skips the entire 08:00 block.
     var block = start + 8 * 3600;
     var late = block + 75 * 60;
@@ -166,7 +171,7 @@ try
         await XiaomiCollector.Pull(writer, account, "sleep", midnight, midnight + 6000,
             (_, _, _, _) => Task.FromResult(new Batch([night])), default);
     EventEntry[] Sleep(long first, long last) =>
-        SourceReaders.Events(store, new(TimeZoneInfo.Utc, first * 1000, last * 1000), ["xiaomi"], ["sleep"], null).ToArray();
+        EventQuery.Read(store, new(TimeZoneInfo.Utc, first * 1000, last * 1000), ["xiaomi"], ["sleep"], null).ToArray();
     var evening = Sleep(midnight - 86400, midnight).Single();
     var morning = Sleep(midnight, midnight + 86400).Single();
     Check((evening.At, evening.End) == ((midnight - 3600) * 1000, midnight * 1000) &&
@@ -174,6 +179,10 @@ try
     Check(new[] { evening, morning }.All(e => e.Data["stages"]!.AsArray().Select(s => s!["stage"]!.GetValue<string>()).SequenceEqual(["light", "deep"])),
         "both days carry every named stage");
     Check(Sleep(midnight - 86400, midnight - 3600).Length == 0 && Sleep(midnight + 5400, midnight + 86400).Length == 0, "no night outside its span");
+    var episode = XiaomiQuery.Sleep(store, new(TimeZoneInfo.Utc, midnight * 1000, (midnight + 60) * 1000)).Single();
+    Check(episode.Start == (midnight - 3600) * 1000 && episode.End == (midnight + 5400) * 1000 &&
+        episode.Stamp!.Ref.ToString() == evening.Ref && episode.Value.Stages.Select(s => s.Value).SequenceEqual(["light", "deep"]),
+        "the typed episode retains the full source boundaries and stages across midnight");
     // Xiaomi reports a night again while it goes on: bedtime stays, waking and the filing time move. The first report is
     // before midnight, a second sleep after getting up is a night of its own.
     var third = midnight + 2 * 86400;
@@ -196,7 +205,12 @@ try
         "a night reported again while it goes on is one night, a second sleep another");
     Check(Sleep(third - 86400, third).Single() is { } before && (before.At, before.End) == ((third - 7200) * 1000, third * 1000) &&
         !before.Data["value"]!["is_uncomplete"]!.GetValue<bool>(), "the range before midnight reads the last report");
-    long Nights(long first) => SourceReaders.Read(store,
+    var separate = XiaomiQuery.Sleep(store, new(TimeZoneInfo.Utc, (third - 86400) * 1000, (third + 86400) * 1000)).ToArray();
+    Check(separate.Length == 2 && separate[0].End == (third + 10800) * 1000 &&
+        separate.GroupByGap(TimeSpan.FromHours(1)).Count() == 2 &&
+        separate.GroupByGap(TimeSpan.FromHours(3)).Single().CoveredMilliseconds() == 8 * 3_600_000L,
+        "the consumer can group corrected episodes without counting the two-hour gap");
+    long Nights(long first) => DayQuery.Read(store,
             new DayRange(DateOnly.FromDateTime(DateTime.UnixEpoch.AddSeconds(first)), TimeZoneInfo.Utc, first * 1000, (first + 86400) * 1000))
         .Single().Rows.GetValueOrDefault("xiaomi")?.GetValueOrDefault("sleep") ?? 0;
     Check((Nights(third - 86400), Nights(third)) == (0, 2), "day counts a night once, on the day of waking");

@@ -104,7 +104,7 @@ public static class RawQuery
         json.WriteString("table", name);
         foreach (var (key, value) in new[] { "shape", "mode", "key_meaning", "description", "limitations" }.Zip(newest[0].Declaration.Skip(1)))
             json.WriteString(key, value);
-        json.WriteBoolean("has_reader", SourceReaders.Interprets(table.Source, table.Name));
+        json.WriteBoolean("has_reader", SourceTables.Interprets(table.Source, table.Name));
         json.WriteStartArray("fields");
         foreach (var field in newest.SelectMany(p => p.Fields).DistinctBy(f => f.Name))
         {
@@ -449,7 +449,11 @@ public static class RawQuery
 
     private static readonly object Unknown = new();
 
-    public static void State(JsonOutput output, Store store, string table, QueryRange range, string? device, string? key)
+    public enum FieldStatus { Known, Unknown, Cleared }
+    public sealed record FieldState(string Device, EntityKey Entity, string Field, FieldStatus Status, object? Value);
+
+    public static IEnumerable<Interval<FieldState>> ReadState(Store store, string table, QueryRange range,
+        string? device = null, string? key = null)
     {
         var (source, segments) = RawTable.Find(store, table, device);
         if (!segments.Any(s =>
@@ -458,7 +462,6 @@ public static class RawQuery
             using var cmd = db.CreateCommand();
             return cmd.Scalar("SELECT 1 FROM _kinds WHERE name=$p0 AND shape='state'", source.Name) != null;
         })) throw new ArgumentException($"只有状态表能折叠：{source.Source}.{source.Name}");
-        var only = key;
         foreach (var group in segments.GroupBy(s => s.Stream))
         {
             var paths = group.Key.RunSegments(range.From, range.To);
@@ -471,27 +474,41 @@ public static class RawQuery
             }
             var context = SegmentFolder.LoadStreamContext(paths, range.From, range.To);
             var spans = Gather(fields, field => SegmentFolder.FoldField<object>(paths, context, source.Name, field,
-                range.From, range.To, (row, i) => row.GetValue(i), Unknown, only).Select(span => (Field: field, Span: span)));
+                range.From, range.To, (row, i) => row.GetValue(i), Unknown, key).Select(span => (Field: field, Span: span)));
             foreach (var (field, span) in spans.OrderBy(s => s.Span.Key, StringComparer.Ordinal).ThenBy(s => s.Span.Start)
                 .ThenBy(s => fields.IndexOf(s.Field)))
-                output.WriteObject(json =>
-                {
-                    json.WriteString("device", group.First().Device.Key);
-                    json.WriteString("ref", new FactRef(source.Source, group.Key.Id, span.Seq).ToString());
-                    json.WriteNumber("run", span.Run);
-                    json.WriteString("key", span.Key);
-                    json.WriteString("field", field);
-                    json.WriteNumber("from", span.Start);
-                    json.WriteNumber("to", span.End);
-                    json.WriteNumber("at", span.ObservedAt);
-                    if (span.IsCleared) json.WriteString("state", "cleared");
-                    else if (ReferenceEquals(span.Value, Unknown)) json.WriteString("state", "unknown");
-                    else
-                    {
-                        json.WritePropertyName("value");
-                        if (WriteValue(json, span.Value) is { } length) json.WriteNumber("length", length);
-                    }
-                });
+            {
+                var status = span.IsCleared ? FieldStatus.Cleared :
+                    ReferenceEquals(span.Value, Unknown) ? FieldStatus.Unknown : FieldStatus.Known;
+                var id = new EntityKey(source.Source, group.Key.Id, span.Run, source.Name, span.Key);
+                yield return new(span.Start, span.End,
+                    new(group.First().Device.Key, id, field, status, status == FieldStatus.Known ? span.Value : null),
+                    new(span.ObservedAt, new(source.Source, group.Key.Id, span.Seq)) { EffectiveAt = span.At });
+            }
         }
+    }
+
+    public static void State(JsonOutput output, Store store, string table, QueryRange range, string? device, string? key)
+    {
+        foreach (var span in ReadState(store, table, range, device, key))
+            output.WriteObject(json =>
+            {
+                var field = span.Value;
+                json.WriteString("device", field.Device);
+                json.WriteString("ref", span.Stamp!.Ref.ToString());
+                json.WriteNumber("run", field.Entity.Run);
+                json.WriteString("key", field.Entity.Key);
+                json.WriteString("field", field.Field);
+                json.WriteNumber("from", span.Start);
+                json.WriteNumber("to", span.End);
+                json.WriteNumber("at", span.Stamp.At);
+                if (field.Status == FieldStatus.Cleared) json.WriteString("state", "cleared");
+                else if (field.Status == FieldStatus.Unknown) json.WriteString("state", "unknown");
+                else
+                {
+                    json.WritePropertyName("value");
+                    if (WriteValue(json, field.Value!) is { } length) json.WriteNumber("length", length);
+                }
+            });
     }
 }

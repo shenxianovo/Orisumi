@@ -12,14 +12,9 @@ export const thisDay = () => dayOf(Date.now())
 
 export type Device = { key: string; name: string; short: string }
 
-// `overview` without a range: per device, source and table, the earliest and latest value of each time field.
 export type Inventory = {
-  devices: {
-    device: string
-    device_name: string | null
-    this_host: boolean
-    sources: { source: string; kinds: { kind: string; times: { field: string; min: string; max: string }[] }[] }[]
-  }[]
+  first: string | null
+  devices: { key: string; name: string | null; phone: boolean; first: string | null; last: string | null }[]
 }
 
 // Host names repeat each other (shenxianovo-mac-mini.local next to SHENXIANOVO): drop ".local" and a shared prefix.
@@ -34,9 +29,8 @@ function shortNames(names: string[]) {
 // Two machines can share a host name; the months each was observed tell a person which is which.
 // Short enough for the narrow labels: the year appears only when it is not this one.
 function months(device: Inventory["devices"][number]) {
-  const at = device.sources.flatMap((s) => s.kinds.flatMap((k) => k.times.filter((t) => t.field === "at")))
-  const [first, last] = [at.map((t) => t.min).sort()[0], at.map((t) => t.max).sort().at(-1)]
-  if (!first || !last) return device.device.slice(-4)
+  const { first, last } = device
+  if (!first || !last) return device.key.slice(-4)
   const year = today().slice(0, 4)
   const [a, b] = [first, last].map((t) => ({ y: t.slice(0, 4), m: Number(t.slice(5, 7)) }))
   if (a.y !== b.y) return `${a.y.slice(2)}年${a.m}月–${b.y.slice(2)}年${b.m}月`
@@ -46,25 +40,12 @@ function months(device: Inventory["devices"][number]) {
 
 export function devicesOf(inventory: Inventory): Map<string, Device> {
   // A phone does not say what it is called.
-  const names = inventory.devices.map((d) => d.device_name ?? (d.sources.some((s) => s.source === "android") ? "手机" : d.device))
+  const names = inventory.devices.map((d) => d.name ?? (d.phone ? "手机" : d.key))
   const short = shortNames(names)
-  return new Map(inventory.devices.map((d, i) => [d.device, {
-    key: d.device, name: names[i],
+  return new Map(inventory.devices.map((d, i) => [d.key, {
+    key: d.key, name: names[i],
     short: short.filter((n) => n === short[i]).length > 1 ? `${short[i]} ${months(d)}` : short[i],
   }]))
-}
-
-// Posts and videos carry other people's dates; on the sites only these tables hold the person's own.
-const own: Record<string, string[]> = { x: [], sync: [], bilibili: ["history_item", "engagement", "folder_item"] }
-
-export const firstYear = (inventory: Inventory) => inventory.devices.flatMap((d) => d.sources.flatMap((s) => s.kinds
-  .filter((k) => own[s.source]?.includes(k.kind) ?? true).flatMap((k) => k.times.map((t) => t.min.slice(0, 4))))).filter((y) => y >= "2000").sort()[0]
-
-// Names differ between systems only by ".exe" and case. Games built with Unreal Engine carry their build in the file name.
-export const appName = (app: string | null | undefined, id: string | null | undefined) => (app ?? id ?? "?").replace(/\.exe$/i, "").replace(/-Win64-Shipping$/i, "")
-
-export const hostOf = (url: string) => {
-  try { const { protocol, hostname } = new URL(url); return protocol.startsWith("http") ? hostname.replace(/^www\./, "") : undefined } catch { return undefined }
 }
 
 const agents: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" }

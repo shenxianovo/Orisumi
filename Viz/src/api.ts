@@ -14,28 +14,13 @@ const exact = (_: string, value: unknown, context?: { source?: string }) =>
 
 export const lines = <T>(text: string) => text.split("\n").filter(Boolean).map((l) => JSON.parse(l, exact) as T)
 
-export type EventStream = NonNullable<Response["body"]>
-
-export async function eventStream(url: string, signal?: AbortSignal, view?: "timeline"): Promise<EventStream> {
-  const res = await fetch(url, { signal, headers: view && { "X-Orisumi-View": view } })
-  if (!res.ok) throw new Error((await res.json()).error)
-  return res.body!
-}
-
-export async function each<T>(url: string, take: (line: T) => void, signal?: AbortSignal, view?: "timeline") {
-  return consume(await eventStream(url, signal, view), take)
-}
-
-// Hand over JSON Lines as they arrive so a whole month never has to fit in one string.
-export async function consume<T>(body: EventStream, take: (line: T) => void) {
-  const reader = body.pipeThrough(new TextDecoderStream()).getReader()
-  let rest = ""
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    const parts = (rest + value).split("\n")
-    rest = parts.pop()!
-    for (const part of parts) if (part) take(JSON.parse(part))
-  }
-  if (rest) take(JSON.parse(rest))
+// Main views receive only the fields they render. Large app name maps travel in the request body.
+export async function get<T>(name: string, params: Record<string, string>, signal?: AbortSignal, body?: unknown): Promise<T> {
+  const query = new URLSearchParams({ ...params, "time-zone": zone })
+  const res = await fetch(`/api/${name}?${query}`, body === undefined ? { signal } : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error)
+  return data as T
 }

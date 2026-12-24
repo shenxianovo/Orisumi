@@ -36,7 +36,7 @@ description: 存储目录的位置与结构，以及每个来源写哪个流。
 
 每个分段是一个 SQLite 文件，每类对象或事件一张表。状态表只写变了的列，事件表发生一次记一行，读法见[采集原则](../capture/index.mdx#原则)。各来源的表和字段在它的来源页，声明的在[查询](../query/index.mdx#声明的表和字段)。
 
-事件表只用 `seq`、`run`、`at` 和 `via`，有的表没有 `via`。`attr`、`value` 留给属性表，现在还没有来源用到。
+事件表只用 `seq`、`run`、`at` 和 `via`，有的表没有 `via`。
 
 <SchemaTables of="columns" />
 

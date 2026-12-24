@@ -9,6 +9,7 @@ using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Cli;
 using Orisumi.Core;
+using Orisumi.Query;
 
 var temp = Directory.CreateTempSubdirectory("orisumi-raw-");
 try
@@ -187,6 +188,10 @@ try
     File.Delete(gap);
     var span = (await Lines("raw", "state", "windows.process", "--key", "p", "--from", "2026-09-01")).Where(s => Text(s, "field") == "app_name").ToArray();
     Check(span.Length > 0 && span[0].GetProperty("from").GetInt64() > span[0].GetProperty("at").GetInt64(), "the baseline takes effect after the gap");
+    var baseline = RawQuery.ReadState(store, "windows.process", new(TimeZoneInfo.Utc, 0, now), key: "p")
+        .Last(s => s.Value.Field == "app_name");
+    Check(baseline.Stamp!.At < baseline.Stamp.EffectiveAt && baseline.Stamp.EffectiveAt == baseline.Start,
+        "a missing segment separates the observation and baseline times");
     foreach (var s in span)
         Check(s.GetProperty("at").GetInt64() == (await Lines("show", Text(s, "ref")!)).Single().GetProperty("row").GetProperty("at").GetInt64(),
             "at is the time on the row that ref opens");

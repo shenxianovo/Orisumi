@@ -442,7 +442,7 @@ public sealed class SegmentStreamWriter : IDisposable
             UpdateSequenceBounds(cmd);
             (priorSeq, priorRun) = HighWater(SegmentFileName.Parse(Path.GetFileName(CurrentPath))!.Value.SegmentNo);
             cachedSeq = priorSeq;
-            live = schema.Kinds.Where(k => k.Shape != KindShape.Event).ToDictionary(k => k.Name, _ => new Dictionary<string, SegmentState>());
+            live = schema.Kinds.Where(k => k.Shape == KindShape.State).ToDictionary(k => k.Name, _ => new Dictionary<string, SegmentState>());
             unavailableChannels = [];
             cachedPath = CurrentPath;
         }
@@ -459,8 +459,16 @@ public sealed class SegmentStreamWriter : IDisposable
             headerMax = UpdateSequenceBounds(cmd).Max;
         var max = Math.Max(priorSeq, headerMax ?? 0);
         if (!switched && max == cachedSeq) return;
-        foreach (var (name, states) in live) StatePatch.Replay(db, kinds[name], states, cachedSeq);
-        unavailableChannels = ApplyChannelInvalidations(db, live, kinds);
+        var channels = new ChannelHistory();
+        channels.Append(db);
+        foreach (var (name, states) in live)
+        {
+            var spec = kinds[name];
+            StatePatch.Replay(db, spec, states, cachedSeq);
+            channels.Apply(states, spec.Fields);
+        }
+        unavailableChannels = channels.Groups.Where(g => g.Value.LastOrDefault(c => c.Available.HasValue)?.Available == 0)
+            .Select(g => g.Key).ToHashSet();
         cachedSeq = Math.Max(cachedSeq, max);
     }
 
@@ -505,63 +513,6 @@ public sealed class SegmentStreamWriter : IDisposable
         return bounds;
     }
 
-    internal sealed record ChannelRecord(long Seq, long Run, long At, string Name, int? Available, string? Mode, string? Reason);
-
-    internal static Dictionary<(long Run, string Name), List<ChannelRecord>> LoadChannels(SqliteConnection db)
-    {
-        var map = new Dictionary<(long Run, string Name), List<ChannelRecord>>();
-        using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT seq,run,at,name,available,mode,reason FROM channel ORDER BY seq";
-        using var r = cmd.ExecuteReader();
-        while (r.Read())
-        {
-            var rec = new ChannelRecord(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), r.GetString(3),
-                (int?)r.Number(4), r.Text(5), r.Text(6));
-            var key = (rec.Run, rec.Name);
-            if (!map.TryGetValue(key, out var list)) map[key] = list = [];
-            list.Add(rec);
-        }
-        return map;
-    }
-
-    internal static bool IsFieldInvalidated(Dictionary<(long Run, string Name), List<ChannelRecord>> channels,
-        long run, string channel, long fieldSeq)
-    {
-        if (string.IsNullOrEmpty(channel) || !channels.TryGetValue((run, channel), out var list)) return false;
-        int? lastBefore = null;
-        foreach (var rec in list)
-        {
-            if (!rec.Available.HasValue) continue;
-            if (rec.Seq <= fieldSeq) lastBefore = rec.Available.Value;
-            else if (rec.Available.Value == 0) return true;
-        }
-        return lastBefore == 0;
-    }
-
-    private static HashSet<(long Run, string Channel)> ApplyChannelInvalidations(SqliteConnection db,
-        Dictionary<string, Dictionary<string, SegmentState>> statesByKind, IReadOnlyDictionary<string, KindSpec> kinds)
-    {
-        var channels = LoadChannels(db);
-        var unavailable = new HashSet<(long Run, string Channel)>();
-        foreach (var ((run, channelName), list) in channels)
-            if (list.LastOrDefault(c => c.Available.HasValue) is { Available: 0 }) unavailable.Add((run, channelName));
-        if (channels.Count == 0) return unavailable;
-        foreach (var (name, states) in statesByKind)
-        {
-            if (!kinds.TryGetValue(name, out var spec) || spec.Shape != KindShape.State) continue;
-            var dependent = spec.Fields.Where(f => !string.IsNullOrEmpty(f.Channel)).ToArray();
-            if (dependent.Length == 0) continue;
-            foreach (var key in states.Keys.ToArray())
-            {
-                var state = states[key];
-                var drop = dependent.Where(f => state.Provenance.TryGetValue(f.Name, out var p) &&
-                    IsFieldInvalidated(channels, p.Run, f.Channel, p.Seq)).Select(f => f.Name).ToArray();
-                if (drop.Length > 0) states[key] = StatePatch.RemoveFields(state, drop);
-            }
-        }
-        return unavailable;
-    }
-
     private string CreateSegment(SegmentFileName file, long now, string? predecessor, long lastSeq)
     {
         var path = PathFor(file);
@@ -596,7 +547,8 @@ public sealed class SegmentStreamWriter : IDisposable
         cmd.Execute("INSERT INTO _progress SELECT * FROM old._progress");
         cmd.Execute("INSERT INTO _runs SELECT * FROM old._runs WHERE stopped_at IS NULL");
         using var db = SegmentDb.Open(predecessor, immutable: true);
-        var channels = LoadChannels(db);
+        var channels = new ChannelHistory();
+        channels.Append(db);
         var predecessorMax = lastSeq;
         var referencedRuns = new HashSet<long>();
         using (var active = db.CreateCommand())
@@ -606,7 +558,6 @@ public sealed class SegmentStreamWriter : IDisposable
             while (rows.Read()) referencedRuns.Add(rows.GetInt64(0));
         }
 
-        var attrCarries = new List<(string Kind, string Key, long Run, long At, string Attr, string? Value)>();
         var stateCarries = new List<(string Kind, string Key, long Run, long At, Dictionary<string, object?> Values, List<string> Unknown, List<string> Cleared)>();
         var oldKinds = SegmentSchema.Read(db, schema.Category, schema.Source).Kinds;
         foreach (var old in oldKinds.Where(k => k.Carry))
@@ -627,16 +578,6 @@ public sealed class SegmentStreamWriter : IDisposable
             foreach (var (key, state) in states)
             {
                 if (!shouldCarry(kind.Name, key, state.Values)) continue;
-                if (kind.Shape == KindShape.Attr)
-                {
-                    foreach (var (attr, prov) in state.Provenance.OrderBy(p => p.Value.Run).ThenBy(p => p.Value.Seq))
-                    {
-                        referencedRuns.Add(prov.Run);
-                        attrCarries.Add((kind.Name, key, prov.Run, prov.At, attr, state.Values.GetValueOrDefault(attr) as string));
-                    }
-                    continue;
-                }
-
                 // Group surviving fields by originating (Run, At) so carry preserves both run attribution and observation timestamps.
                 var surviving = new List<(string Name, FieldProvenance Prov)>();
                 foreach (var (name, prov) in state.Provenance)
@@ -644,8 +585,7 @@ public sealed class SegmentStreamWriter : IDisposable
                     if (!fieldsByName.TryGetValue(name, out var spec)) continue;
                     // Check invalidation under both the old schema's channel and the new schema's channel.
                     var oldChannel = oldFieldsByName.TryGetValue(name, out var oldSpec) ? oldSpec.Channel : "";
-                    if (IsFieldInvalidated(channels, prov.Run, oldChannel, prov.Seq) ||
-                        IsFieldInvalidated(channels, prov.Run, spec.Channel, prov.Seq)) continue;
+                    if (channels.Invalidates(prov, oldChannel) || channels.Invalidates(prov, spec.Channel)) continue;
                     if (state.Values.TryGetValue(name, out var val) && val == null && (!kind.HasCleared || spec.IsText)) continue;
                     surviving.Add((name, prov));
                 }
@@ -691,10 +631,10 @@ public sealed class SegmentStreamWriter : IDisposable
         foreach (var run in referencedRuns.Order())
             cmd.Execute("INSERT OR IGNORE INTO _runs SELECT * FROM old._runs WHERE run=$p0", run);
 
-        var baseline = schema.Kinds.Where(k => k.Shape != KindShape.Event).ToDictionary(k => k.Name, _ => new Dictionary<string, SegmentState>());
+        var baseline = schema.Kinds.Where(k => k.Shape == KindShape.State).ToDictionary(k => k.Name, _ => new Dictionary<string, SegmentState>());
         // Carry the latest available and latest mode rows independently per (run, channel) in original seq order.
-        var channelCarries = new List<ChannelRecord>();
-        foreach (var ((run, _), list) in channels)
+        var channelCarries = new List<StreamChannel>();
+        foreach (var ((run, _), list) in channels.Groups)
         {
             if (!referencedRuns.Contains(run)) continue;
             var lastAvail = list.LastOrDefault(c => c.Available.HasValue);
@@ -717,12 +657,6 @@ public sealed class SegmentStreamWriter : IDisposable
         {
             var round = new SegmentRound(cmd, kinds, c.Run, lastSeq, schema.Source, collectorVersion, clock, baseline);
             lastSeq = round.WriteChannel(c.At, c.Name, c.Available, c.Mode, c.Reason);
-            round.SaveBounds();
-        }
-        foreach (var item in attrCarries)
-        {
-            var round = new SegmentRound(cmd, kinds, item.Run, lastSeq, schema.Source, collectorVersion, clock, baseline);
-            lastSeq = round.WriteAttr(item.Kind, item.Key, "carry", item.At, null, item.Attr, item.Value);
             round.SaveBounds();
         }
         foreach (var item in stateCarries)

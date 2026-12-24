@@ -9,7 +9,7 @@ using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Cli;
 using Orisumi.Core;
-using Orisumi.Query.Day;
+using Orisumi.Query;
 
 var temp = Directory.CreateTempSubdirectory("orisumi-vrchat-query-");
 try
@@ -40,7 +40,7 @@ static async Task<JsonElement[]> Lines(Store target, params string[] args) =>
 static async Task CheckVRChat(Store store)
 {
     const string a = "wrld_one:1", b = "wrld_two:2", c = "wrld_two:3";
-    var day = DayRange.Create("2026-06-15", "Asia/Shanghai");
+    var day = QueryRange.Parse("2026-06-15", "2026-06-15", "Asia/Shanghai");
     var t = day.From;
     var observed = t + 600_000;
     var schema = VRChatSchema.Schema;
@@ -110,6 +110,20 @@ static async Task CheckVRChat(Store store)
     observed += 5000;
     Write(true);
 
+    var log = VRChatQuery.Read(store, new(day.Zone, t, t + 1000)).Single();
+    Check(log.Launch is { Start: var launchStart, Value.Key: "game" } && launchStart == t &&
+        log.Launch.Value.StartedAt == t - 5000 && log.Launch.Stamp?.Ref.ToString() == refs["start"] &&
+        log.Rooms.Single().Value.Device == log.Device && log.Points.Single().Stamp?.Ref.ToString() == refs["notice"],
+        "one log connects the clipped game, room and original notification");
+    var room = VRChatQuery.Rooms(store, new(day.Zone, t, t + 1000)).Single();
+    var guest = room.Value.Players.Single();
+    Check(room.Start == t && room.End == t + 1000 && room.Value is { Launch: "game", WorldName: "First", Instance: a } &&
+        room.Value.EnteredAt == t - 3000 && room.Stamp?.At == t + 600_000 && room.Stamp.Ref.ToString() == refs["a"] &&
+        room.Value.EndRef?.ToString() == refs["left"], "clipped query room retains original entry and endpoint evidence");
+    Check(guest.Start == t && guest.End == t + 1000 && guest.Value.Id == "other" &&
+        guest.Stamp?.Ref.ToString() == refs["friend"] && guest.Value.EndRef?.ToString() == refs["leave"],
+        "clipped query player retains departure after left_room");
+
     string[] dates = ["--from", "2026-06-14", "--to", "2026-06-15", "--time-zone", day.Zone.Id];
     var all = await Lines(store, ["events", .. dates]);
     JsonElement Data(JsonElement entry) => entry.GetProperty("data");
@@ -141,8 +155,8 @@ static async Task CheckVRChat(Store store)
     foreach (var entry in legacy.Take(3))
         Check(At(entry, "end") == t + 16000 && Text(Data(entry), "end_ref") == refs["last"] &&
             (Text(entry, "kind") == "player" || Data(entry).GetProperty("end_estimated").GetBoolean()), "estimated end from final line");
-    var future = await Lines(store, ["events", .. dates, "--kind", "future_kind"]);
-    Check(future.Length == 1 && Text(future[0], "ref") == refs["last"], "a kind the reader does not know is listed when named");
+    var future = await Lines(store, "events", "--from", day.Format(t + 16000), "--to", day.Format(t + 16001), "--kind", "future_kind");
+    Check(future.Length == 1 && Text(future[0], "ref") == refs["last"], "final point survives when the launch ends at the lower bound");
     var empty = all.Single(e => Text(Data(e), "launch") == "empty");
     Check(At(empty, "at") == At(empty, "end") && Data(empty).GetProperty("end_estimated").GetBoolean(), "empty log");
     Check(Data(empty).GetProperty("estimated").GetBoolean() && !Data(launch).TryGetProperty("estimated", out _), "a launch inferred by an import");
@@ -186,6 +200,24 @@ static async Task CheckVRChat(Store store)
             totals.GetProperty("worlds").GetInt32() == (first ? 1 : 2) && totals.GetProperty("players").GetInt32() == (first ? 1 : 3),
             "overview clipped durations, unique worlds and players");
     }
+
+    using (var writer = new SegmentStreamWriter(store.Root, schema, "fixture", clockUtcMs: () => observed))
+        writer.Run(r =>
+        {
+            const string key = "instant";
+            r.WriteState("launch", key, "set", observed, "replay", Fields(("started_at", t + 30000)));
+            long Line(int line, string kind) => r.WriteEvent("event", observed, Fields(("launch", key),
+                ("line", line), ("kind", kind), ("logged_at", t + 30000), ("location", a), ("player_name", "Guest")));
+            Line(1, "joining");
+            Line(2, "player_joined");
+            return Line(3, "left_room");
+        });
+    var instant = VRChatQuery.Rooms(store, new(day.Zone, t + 30000, t + 30001)).Single();
+    Check(instant.Start == instant.End && instant.Value.Players.Single().End == instant.Start &&
+        !VRChatQuery.Rooms(store, new(day.Zone, t + 29999, t + 30000)).Any(), "instant transitions use half-open query bounds");
+    var transitions = await Lines(store, "events", "--from", day.Format(t + 30000), "--to", day.Format(t + 30001));
+    Check(transitions.Select(e => Text(e, "kind")).Order().SequenceEqual(["launch", "player", "room"]) &&
+        transitions.All(e => At(e, "at") == At(e, "end")), "same-second launch, room and player survive in events");
 }
 
 static Dictionary<string, object?> Fields(params (string Name, object? Value)[] fields) => fields.ToDictionary(p => p.Name, p => p.Value);

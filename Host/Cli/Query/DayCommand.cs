@@ -1,7 +1,6 @@
 using System.CommandLine;
 using Orisumi.Core;
 using Orisumi.Query;
-using Orisumi.Query.Day;
 
 namespace Orisumi.Cli;
 

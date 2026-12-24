@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Caching.Memory;
 using Orisumi.Core;
@@ -10,7 +11,8 @@ namespace Orisumi.Viz;
 internal sealed class Queries(Store store, CancellationToken stopping, bool development = false)
 {
     internal static readonly string Version = typeof(Queries).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
-    private static readonly string QueryVersion = typeof(EventQuery).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+    private static readonly string QueryVersion = typeof(QueryRange).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+    private const int MaxNamesBytes = 1024 * 1024;
     private const int MaxBytes = 512 * 1024 * 1024;
     private readonly MemoryCache cache = new(new MemoryCacheOptions { SizeLimit = MaxBytes });
     private readonly SemaphoreSlim workers = new(4);
@@ -28,20 +30,35 @@ internal sealed class Queries(Store store, CancellationToken stopping, bool deve
             }
             return Results.Json(new { });
         }
-        if (!HttpMethods.IsGet(request.Method) || (name != "about" && !ReadRequest.Supports(name)))
+        var activity = name == "activity";
+        if (!(activity ? HttpMethods.IsPost(request.Method) : HttpMethods.IsGet(request.Method)) ||
+            (name != "about" && !ReadRequest.Supports(name)))
             return Error(404, "没有这个读取命令");
         if (name == "about")
             return Results.Json(new { version = QueryVersion, viz = development ? "dev" : Version, store = development ? store.Root : null });
 
         try
         {
-            var timeline = name == "events" && request.Headers["X-Orisumi-View"] == "timeline";
-            var read = new ReadRequest(name, request.Query, timeline);
-            var key = (timeline ? "timeline/" : "") + name + request.QueryString.Value;
+            var read = new ReadRequest(name, request.Query);
+            var key = name + QueryString.Create(request.Query.OrderBy(p => p.Key, StringComparer.Ordinal));
+            if (activity)
+            {
+                if (!request.HasJsonContentType()) return Error(400, "需要 JSON 应用名称表。");
+                if (request.ContentLength > MaxNamesBytes) return Error(413, "应用名称表超过 1 MiB。");
+                if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
+                    limit.MaxRequestBodySize = MaxNamesBytes;
+                var names = await request.ReadFromJsonAsync<Dictionary<string, string>>(request.HttpContext.RequestAborted);
+                if (names == null || names.Any(p => p.Value == null || p.Key.Contains('\0') || p.Value.Contains('\0')))
+                    return Error(400, "应用名称表格式错误。");
+                read.Names = names;
+                key += "\n" + JsonSerializer.Serialize(new SortedDictionary<string, string>(names, StringComparer.Ordinal));
+            }
             var bytes = await Read(key, read).WaitAsync(request.HttpContext.RequestAborted);
-            var type = name == "overview" && !request.Query.ContainsKey("from") ? "application/json" : "application/x-ndjson";
+            var type = read.Raw ? "application/x-ndjson" : "application/json";
             return Results.Bytes(bytes.AsMemory(), type + "; charset=utf-8");
         }
+        catch (BadHttpRequestException e) { return Error(e.StatusCode, "无法读取应用名称表。"); }
+        catch (JsonException) { return Error(400, "应用名称表格式错误。"); }
         catch (ArgumentException e) { return Error(400, e.Message); }
         catch (InvalidDataException e) { return Error(502, e.Message); }
         catch (OperationCanceledException) { return Error(504, "读取中止或超时"); }
@@ -84,27 +101,41 @@ internal sealed class Queries(Store store, CancellationToken stopping, bool deve
         }
     }
 
+    // Enforce the response budget before growing the buffer, including JSON written in chunks.
+    private sealed class ResultBuffer(CancellationToken token) : MemoryStream
+    {
+        private void Check(int count)
+        {
+            token.ThrowIfCancellationRequested();
+            if (Length + count > MaxBytes) throw new InvalidDataException("结果超过 512 MiB，请缩短查询范围。");
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) { Check(count); base.Write(buffer, offset, count); }
+        public override void Write(ReadOnlySpan<byte> buffer) { Check(buffer.Length); base.Write(buffer); }
+        public override void WriteByte(byte value) { Check(1); base.WriteByte(value); }
+    }
+
     private ArraySegment<byte> Run(ReadRequest read)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         timeout.CancelAfter(TimeSpan.FromMinutes(2));
-        using var bytes = new MemoryStream();
+        using var bytes = new ResultBuffer(timeout.Token);
         try
         {
             if (development && !Instance.IsStore(store.Root))
                 throw new InvalidDataException($"不是 Orisumi 存储（没有 instance.json 或 v6 数据目录）：{store.Root}");
-            var output = new JsonOutput(row =>
+            QueryExecution.Run(timeout.Token, () =>
             {
-                timeout.Token.ThrowIfCancellationRequested();
-                if (bytes.Length + row.Length + 1 > MaxBytes)
-                    throw new InvalidDataException("结果超过 512 MiB，请缩短查询范围。");
-                bytes.Write(row);
-                bytes.WriteByte((byte)'\n');
+                if (!read.Raw) JsonSerializer.Serialize(bytes, read.Project(store), JsonSerializerOptions.Web);
+                else read.WriteRaw(store, new JsonOutput(row =>
+                {
+                    bytes.Write(row);
+                    bytes.WriteByte((byte)'\n');
+                }));
             });
-            QueryExecution.Run(timeout.Token, () => read.Write(store, output));
             return new ArraySegment<byte>(bytes.GetBuffer(), 0, (int)bytes.Length);
         }
-        catch (Exception e) when (e is ArgumentException or IOException or JsonException or SqliteException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or JsonException or SqliteException or UnauthorizedAccessException)
         {
             throw new InvalidDataException("orisumi: " + e.Message, e);
         }

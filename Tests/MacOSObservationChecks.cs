@@ -118,37 +118,6 @@ try
               AND NOT EXISTS (SELECT 1 FROM process p WHERE p.run=r.run)
             """) == 1, "a failed batch rolls back its facts and leaves error evidence");
 
-    using var timeline = new StringWriter();
-    await ActivityTimeline.Write(factsStore, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(1), timeline);
-    Check(timeline.ToString().Contains("focused_window") && timeline.ToString().Contains("capture_run"), "timeline reads resident run IDs");
-
-    var rolloverStore = Path.Combine(temp.FullName, "timeline-rollover");
-    var boundary = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
-    var clock = boundary.AddMilliseconds(-1).ToUnixTimeMilliseconds();
-    using (var writer = new SegmentStreamWriter(rolloverStore, DesktopSchema.For("macos"), "fixture", clockUtcMs: () => clock))
-    {
-        writer.Run(r =>
-        {
-            r.WriteState("process", "editor", "set", clock, "process", new Dictionary<string, object?> { ["pid"] = 789, ["app_name"] = "Editor" });
-            return r.WriteState("focus", "", "set", clock, "activated", new Dictionary<string, object?> { ["process"] = "editor" });
-        });
-        var first = writer.CurrentPath;
-        clock++;
-        writer.Run(r => r.WriteState("window", "focused", "set", clock, "snapshot",
-            new Dictionary<string, object?> { ["process"] = "editor", ["title"] = "December" }));
-        Check(writer.CurrentPath != first, "the activity interval spans two physical segments");
-        clock++;
-        writer.Run(r => r.WriteState("window", "focused", "set", clock, "title_changed",
-            new Dictionary<string, object?> { ["title"] = "Outside" }));
-    }
-    using var monthTimeline = new StringWriter();
-    await ActivityTimeline.Write(rolloverStore, boundary.AddMilliseconds(-1), boundary.AddMilliseconds(1), monthTimeline);
-    var monthRows = monthTimeline.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-    Check(monthRows.Length == 3 && monthRows[0].Contains("capture_run  started") &&
-        monthRows[1].Contains("foreground_app  activated  Editor, pid=789") &&
-        monthRows[2].Contains("focused_window  snapshot  pid=789, December"),
-        "timeline reads both segments, resolves the carried owner, and excludes the upper bound");
-
     var channels = await Compile("macos_channels");
     var channelsStore = Path.Combine(temp.FullName, "channels-store");
     Check(await run(channels, channelsStore, null, true, null, true, false, false, true) == 0, "channel contract");
@@ -175,12 +144,6 @@ try
         Check(ValuesOn(db, "SELECT via || ':' || coalesce(display_asleep,'?') FROM system WHERE display_asleep IS NOT NULL OR unknown='display_asleep' ORDER BY seq")
             == "snapshot:0,transition:1,transition:0,snapshot:?", "display sleep initial values and transitions");
     }
-    using var channelsTimeline = new StringWriter();
-    await ActivityTimeline.Write(channelsStore, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(1), channelsTimeline);
-    Check(channelsTimeline.ToString().Contains("  focused_window  read_failed  [")
-        && channelsTimeline.ToString().Contains("  focused_window  snapshot  pid=900002, Draft  ["),
-        "the timeline represents the unknown focus and the recovered snapshot");
-
     // Compile the real entry point with denied permissions without changing TCC.
     var permissions = Path.Combine(temp.FullName, "Permissions.swift");
     File.WriteAllText(permissions, "func AXIsProcessTrusted() -> Bool { false }\nfunc CGPreflightListenEventAccess() -> Bool { false }\n");

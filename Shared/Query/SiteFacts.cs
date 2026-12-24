@@ -1,43 +1,37 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
-using Orisumi.Query.Day;
+using Orisumi.Core;
 
 namespace Orisumi.Query;
 
-internal sealed record SiteRow(DeviceDays Device, FactStamp Stamp, string Key, Dictionary<string, object?> Fields)
+internal sealed record SiteRow(string Device, FactStamp Stamp, string Key, Dictionary<string, object?> Fields)
 {
     internal long At => Stamp.At;
     internal string? Text(string name) => Fields.GetValueOrDefault(name) as string;
     internal long? Number(string name) => Fields.GetValueOrDefault(name) as long?;
-
-    internal void Add(string kind, long at, string summary, JsonObject data)
-    {
-        if (!Device.Range.Contains(at)) return;
-        var source = Stamp.Ref.Source;
-        if (Device.Events is { } sink)
-        {
-            if (sink.Wants(kind)) sink.Add(source, kind, at, summary, Stamp, data);
-            return;
-        }
-        var rows = Device.At(at).Rows;
-        if (!rows.TryGetValue(source, out var counts)) rows[source] = counts = [];
-        counts[kind] = counts.GetValueOrDefault(kind) + 1;
-    }
 }
 
-internal sealed class SiteFacts(string source, DeviceDays[] devices)
+internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, QueryRange range, Func<string, bool>? wants = null)
 {
     private readonly StreamSchema schema = DeclaredSchemas.For("facts", source)!;
-    internal QueryRange Range => devices[0].Range;
-    internal bool Wants(string kind) => devices[0].Events?.Wants(kind) != false;
+    internal QueryRange Range => range;
+    internal bool Wants(string kind) => wants?.Invoke(kind) != false;
+
+    internal static IEnumerable<Event<T>> Read<T>(Store store, QueryRange range, string source,
+        Func<SiteFacts, IEnumerable<Event<T>>> read)
+    {
+        if (range.From >= range.To) yield break;
+        var devices = FactDevice.Read(store, [source]).ToArray();
+        if (devices.Length == 0) yield break;
+        foreach (var item in read(new(source, devices, range))) yield return item;
+    }
 
     internal HashSet<string> Accounts()
     {
         var sql = string.Join(" UNION ", schema.Kinds.Where(k => k.Fields.Any(f => f.Name == "account"))
             .Select(k => $"SELECT account FROM {k.Name} WHERE account IS NOT NULL"));
-        return SegmentRows.Read(devices.SelectMany(d => d.Facts.Sources[source]).SelectMany(s => s.Paths), sql)
+        return SegmentRows.Read(devices.SelectMany(d => d.Sources[source]).SelectMany(s => s.Paths), sql)
             .Select(r => r.GetString(0)).ToHashSet();
     }
 
@@ -49,7 +43,7 @@ internal sealed class SiteFacts(string source, DeviceDays[] devices)
         var sql = $"SELECT seq,at,{columns},{string.Join(',', fields)} FROM {table}" +
             (state ? " WHERE op='set'" : "") + " ORDER BY seq";
         foreach (var device in devices)
-        foreach (var stream in device.Facts.Sources[source])
+        foreach (var stream in device.Sources[source])
         foreach (var r in SegmentRows.Read(stream.Paths, sql))
         {
             var stamp = new FactStamp(r.GetInt64(1), new(source, stream.Id, r.GetInt64(0)));
@@ -58,7 +52,7 @@ internal sealed class SiteFacts(string source, DeviceDays[] devices)
                 if (!r.IsDBNull(i + 5)) patch[fields[i]] = r.GetValue(i + 5);
             foreach (var name in SegmentDb.Names(r.Text(3))) patch[name] = null;
             foreach (var name in SegmentDb.Names(r.Text(4))) patch[name] = null;
-            yield return new(device, stamp, r.Text(2) ?? "", patch);
+            yield return new(device.Key, stamp, r.Text(2) ?? "", patch);
         }
     }
 
@@ -117,7 +111,7 @@ internal sealed class SiteFacts(string source, DeviceDays[] devices)
             }
             var after = signal.Action ? null : old?.Present == false ? old.Row.At : signal.After;
             last[key] = signal with { After = after };
-            if ((signal.Action || after != null) && Range.Contains(signal.Row.At))
+            if ((signal.Action || after != null) && Range.Contains(signal.Row.At) && Wants(signal.Kind))
                 yield return new(signal.Row, signal.Account, signal.Kind, signal.Id, after);
         }
     }

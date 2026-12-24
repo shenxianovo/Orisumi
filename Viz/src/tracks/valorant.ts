@@ -1,8 +1,7 @@
 // Matches, put together from what the client wrote down in the course of each.
 import { duration } from "../data"
-import { track, words, type EventLine, type Rec } from "./track"
+import { track, words, type Rec } from "./track"
 
-type Line = EventLine<{ match_id?: string | null; round?: number; map?: string | null; mode?: string | null; agent?: string | null; result?: "win" | "loss" | "draw" | null }>
 export type Match = { result?: string; rounds: { n: number; end: number }[] } // counted from one
 
 // The names of the Chinese client. The log has those the maps, modes and agents were made under.
@@ -15,30 +14,24 @@ const called = (list: Map<string, string>, name: string | null | undefined) => l
 const results: Record<string, string> = { win: "胜", loss: "负", draw: "平" }
 const tints: Record<string, string> = { win: "#8fe3c4", loss: "#f0a79c" }
 
-function matchOf(id: string, lines: Line[]): Rec<Match>[] {
-  const of = (kind: string) => lines.filter((l) => l.kind === kind)
-  const [first] = of("game_entered"), [ended] = of("match_ended")
-  if (!first) return [] // called off while the agents were being picked
-  // One that was left and joined again is still the same.
-  const at = Date.parse(first.at), end = Date.parse((ended ?? lines.at(-1)!).at)
-  const played = of("round_ended").map((l) => ({ n: l.data!.round! + 1, end: Date.parse(l.at) }))
-  // The last round mostly ends with the match and is not told by itself. A few seconds after one are none: a team gave up.
-  const rounds = played.length && ended ? [...played.filter((r) => r.end < end - 30_000), { n: played.at(-1)!.n + Number(played.at(-1)!.end < end - 30_000), end }] : played
-  const told = (what: "map" | "mode" | "agent") => lines.findLast((l) => l.data?.[what])?.data?.[what]
-  const map = called(maps, told("map")), mode = called(modes, told("mode")?.replace(/_?GameMode.*$/, "")), won = ended?.data?.result ?? undefined
-  const result = results[won ?? ""]
-  return [{
-    id: `match ${id}`, at, end, key: "valorant", label: "VALORANT",
-    text: words(map, called(agents, told("agent"))), note: words(result, mode !== map && mode, duration(end - at)),
-    more: { result: won, rounds: rounds.length > 1 ? rounds : [] },
-  }]
+export type Game = {
+  id: string; at: number; end: number; map: string | null; mode: string | null; agent: string | null
+  result: string | null; rounds: Match["rounds"]
+}
+
+export function matchOf(game: Game): Rec<Match> {
+  const { id, at, end, rounds } = game, result = game.result ?? undefined
+  const map = called(maps, game.map), mode = called(modes, game.mode?.replace(/_?GameMode.*$/, ""))
+  return {
+    id, at, end, key: valorant.key, label: valorant.name,
+    text: words(map, called(agents, game.agent)), note: words(results[result ?? ""], mode !== map && mode, duration(end - at)),
+    more: { result, rounds },
+  }
 }
 
 export const valorant = track<Match>({
   key: "valorant", name: "VALORANT", paint: "#8f2431", unit: "局",
   shape: { block: (r) => ({ tint: tints[r.more!.result ?? ""] ?? "#cfd4d9", names: [r.text, r.text.split("　").at(-1)!, results[r.more!.result ?? ""] ?? ""], cuts: r.more!.rounds.slice(0, -1).map((c) => c.end) }) },
-  reads: { valorant: ["game_entered", "map_loaded", "agent", "round_ended", "match_ended", "game_left"] },
-  records: (lines: Line[]) => [...Map.groupBy(lines.filter((l) => l.data?.match_id), (l) => l.data!.match_id!)].flatMap(([id, list]) => matchOf(id, list)),
   tally: (records) => words(...Object.entries(results).map(([key, name]) => { const n = records.filter((r) => r.more!.result === key).length; return n > 0 && `${n} ${name}` })),
   app: { name: /^valorant$/i, says: (r, ms) => { const round = r.more!.rounds.find((c) => c.end > ms); return words(r.text, round && `第 ${round.n} 回合`) } },
 })

@@ -10,7 +10,7 @@ export type Part = {
   device: string; device_name: string | null; stream: string; segment: string; month: string
   rows: number; first?: number; last?: number; ops: Record<string, number>; fields: Record<string, Counts>
 }
-export type Shape = "state" | "event" | "attr" | "shared"
+export type Shape = "state" | "event" | "shared"
 export type Table = {
   table: string; shape: Shape; mode: string; key_meaning: string; description: string; limitations: string
   fields: Field[]; parts: Part[]
@@ -127,7 +127,6 @@ export const describe = (field: Field) => field.description
 export const shapes: Record<Shape, { label: string; hint: string }> = {
   state: { label: "状态", hint: "首行记初值，后续仅记变更字段" },
   event: { label: "事件", hint: "每次发生记一行" },
-  attr: { label: "属性", hint: "每行记对象的一项属性" },
   shared: { label: "内置", hint: "各分段内置，记录采集运行本身" },
 }
 

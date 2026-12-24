@@ -68,13 +68,6 @@ public sealed partial class Store(string root)
     }
 
     public IEnumerable<string> StatementStreams() => Subdirectories(StatementsRoot).Where(IsStreamId);
-    public IEnumerable<string> ReadingPipelines() => Subdirectories(ReadingsRoot).Where(Instance.IsName);
-
-    public IEnumerable<string> ReadingStreams(string pipeline)
-    {
-        ValidateSegmentSource("readings", pipeline);
-        return Subdirectories(Path.Combine(ReadingsRoot, pipeline)).Where(IsStreamId);
-    }
 
     public IEnumerable<(string Category, string Source, string StreamId)> AllSegmentStreams(Action<string>? checkDirectory = null)
     {

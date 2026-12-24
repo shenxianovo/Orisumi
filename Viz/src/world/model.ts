@@ -1,11 +1,12 @@
 // What the world is built from: one cell per five minutes on a device, and what else a single day holds.
-import { each } from "../api"
+import { readWindows, type Activity } from "../activity"
+import { get } from "../api"
 import { addDays, startOfDay } from "../data"
-import { add, appKey, bins, eventsUrl, isPhone, nightOf, readActivity, type Activity, type Day, type Night, type Sleep } from "../range"
+import { add, bins, type Day, type Night } from "../range"
 import { tracks } from "../tracks"
-import { agents, folderOf, isAgent, sessionOf } from "../tracks/agents"
-import type { EventLine, Rec } from "../tracks/track"
-import { keyOf, type Code } from "./keys"
+import { isAgent } from "../tracks/agents"
+import type { Rec } from "../tracks/track"
+import { keyOf } from "./keys"
 
 export type Cell = {
   day: number; bin: number; deck: number
@@ -101,71 +102,56 @@ export const before = 108 // a night may begin nine hours before the day does
 export const isBlank = (day: Day, detail?: Detail) =>
   !day.records.length && !day.states.some(Boolean) && !day.asleepMs && !detail?.lanes.length && !detail?.heart.slice(before).some(Boolean)
 
-type Input = EventLine & { data: Code & { x?: number | null; y?: number | null; held_ms?: number | null; value?: { steps?: number } } }
+type Measures = {
+  controls: { device: string; source: string; code: number | null; scan: number | null; extended: boolean | null; button: number | null }[]
+  presses: [ms: number, control: number, held: number | null, x?: number | null, y?: number | null][]
+  calls: Record<string, [minute: number, count: number][]>
+  about: Record<string, Pick<Session, "title" | "folder">>
+}
 
 // Beyond the records of the range: every press, every tool call, and the pulse of one day.
 export async function readMeasures(date: string, live: boolean, signal: AbortSignal) {
   const start = startOfDay(date)
   const size = (startOfDay(addDays(date, 1)) - start) / bins
-  const minute = size / 5
-  const steps = new Float32Array(bins * 5)
-  const beats = Array.from({ length: bins + before }, () => [] as number[])
-  const calls = new Map<string, Session["calls"]>() // of each session
-  const about = new Map<string, Pick<Session, "title" | "folder">>()
-  const sleeps: Night[] = []
-  const pressed: Press[] = []
-  const early = new Date(start - before * size).toISOString()
-  const url = (kinds: string[], { sources, from }: { sources?: string[]; from?: string } = {}) => {
-    const plain = eventsUrl(date, date, kinds, sources)
-    return from ? plain.replace(/from=[^&]*/, `from=${encodeURIComponent(from)}`) : plain
-  }
-  const at = (l: EventLine, unit: number) => Math.floor((Date.parse(l.at) - start) / unit)
-  const [activity] = await Promise.all([
-    live ? undefined : readActivity(date, signal),
-    each<Input>(url(["key_press", "mouse_press", "steps"]), ({ at, device, source, kind, data: d }) => {
-      const ms = Date.parse(at)
-      if (kind === "steps") {
-        const v = d?.value?.steps, m = Math.floor((ms - start) / minute)
-        if (v && m >= 0 && m < steps.length) steps[m] += v
-        return
-      }
-      pressed.push({ at: (ms - start) / size, ms, device, click: kind === "mouse_press", key: keyOf(source, d), app: "", held: d.held_ms ?? 0, x: d.x ?? undefined, y: d.y ?? undefined })
-    }, signal, "timeline"),
-    each<EventLine<{ id: string; title?: string | null; cwd?: string | null; session: string }>>(url(["session", "tool"], { sources: agents.map((a) => a.key) }), ({ source, kind, at: time, data }) => {
-      if (kind === "session") return void about.set(sessionOf(source, data!.id), { title: data!.title ?? "", folder: folderOf(data!.cwd) })
-      const m = Math.floor((Date.parse(time) - start) / minute), id = sessionOf(source, data!.session)
-      if (m < 0 || m >= steps.length) return
-      if (!calls.has(id)) calls.set(id, new Map())
-      add(calls.get(id)!, m, 1)
-    }, signal, "timeline"),
-    each<EventLine<{ value?: { bpm?: number } }> & Sleep>(url(["heart_rate", "sleep"], { from: early }), (l) => {
-      if (l.kind === "sleep") sleeps.push(nightOf(l))
-      else if (l.data?.value?.bpm) beats[at(l, size) + before]?.push(l.data.value.bpm)
-    }, signal),
+  const span = { from: date, to: date }
+  const [activity, data, pulse] = await Promise.all([
+    live ? undefined : readWindows(date, signal),
+    get<Measures>("measures", span, signal),
+    get<{ heart: (number | null)[]; steps: number[]; night: Night }>("pulse", span, signal),
   ])
-  return { activity, steps, calls, about, sleeps, pressed, beats }
+  const controls = data.controls.map(({ device, source, code, scan, extended, button }) => ({
+    device, click: button != null,
+    key: keyOf(source, { code: code ?? undefined, scan_code: scan, is_extended: extended ? 1 : 0, button: button ?? undefined }),
+  }))
+  const pressed: Press[] = data.presses.map(([ms, index, held, x, y]) => ({
+    ...controls[index], at: (ms - start) / size, ms, app: "", held: held ?? 0, x: x ?? undefined, y: y ?? undefined,
+  }))
+  const calls = new Map(Object.entries(data.calls).map(([id, counts]) => [id, new Map(counts)]))
+  return {
+    activity, pressed, calls, about: data.about, steps: new Float32Array(pulse.steps),
+    night: pulse.night, heart: pulse.heart.map((bpm) => bpm ?? undefined),
+  }
 }
 
 export function detailOf(day: Day, days: Day[], names: Map<string, string>, measures: Awaited<ReturnType<typeof readMeasures>>, activity: Activity): Detail {
-  const { steps, sleeps, pressed, beats } = measures
+  const { steps, night, pressed, heart } = measures
   const keys = new Float32Array(bins * 5), clicks = new Float32Array(bins * 5)
   const fronts: Front[] = []
   const called = new Map<string, string>()
   const present = new Map<string, Pick<Computer, "phone" | "active" | "unknown" | "seen">>()
   for (const l of activity.presence) {
-    const state = l.data?.state
-    if (!l.end || state === "unobserved") continue
-    if (!present.has(l.device)) present.set(l.device, { phone: isPhone(l), active: [], unknown: [], seen: [] })
-    const own = present.get(l.device)!, span: Span = [Date.parse(l.at), Date.parse(l.end)], last = own.seen.at(-1)
+    const { state } = l
+    if (state === "unobserved") continue
+    if (!present.has(l.device)) present.set(l.device, { phone: l.phone, active: [], unknown: [], seen: [] })
+    const own = present.get(l.device)!, span: Span = [l.a, l.b], last = own.seen.at(-1)
     if (state === "active" || state === "unknown") own[state].push(span)
     if (last?.[1] === span[0]) last[1] = span[1]
     else own.seen.push([...span])
   }
   for (const l of activity.attention) {
-    if (!l.end) continue
-    called.set(l.device, l.device_name ?? l.device)
-    const app = names.get(appKey(l)) ?? ""
-    fronts.push({ a: Date.parse(l.at), b: Date.parse(l.end), device: l.device, phone: isPhone(l), app, title: titleOf(app, l.data?.title ?? ""), remote: l.data?.remote?.device })
+    called.set(l.device, l.name)
+    const app = names.get(l.app) ?? ""
+    fronts.push({ a: l.a, b: l.b, device: l.device, phone: l.phone, app, title: titleOf(app, l.title), remote: l.remote })
   }
   const byDevice = Map.groupBy(fronts, (f) => f.device)
   const presses = once(pressed.map((p) => ({ ...p })), byDevice).filter((p) => p.at >= 0 && p.at < bins)
@@ -187,18 +173,14 @@ export function detailOf(day: Day, days: Day[], names: Map<string, string>, meas
   })
   const computers = all.filter((c) => !c.phone).sort((a, b) => long(b.active) - long(a.active) || long(b.unknown) - long(a.unknown)).slice(0, 2)
     .sort((a, b) => b.device.localeCompare(a.device)) // always the same one on the left
-  return {
-    date: day.date, keys, clicks, presses, steps, computers, all, fronts, night: sleeps.flat().filter((s) => s.start < day.end).map((s) => ({ ...s, end: Math.min(s.end, day.end) })).sort((a, b) => a.start - b.start),
-    lanes,
-    heart: beats.map((b) => (b.length ? b.reduce((n, v) => n + v, 0) / b.length : undefined)),
-  }
+  return { date: day.date, keys, clicks, presses, steps, computers, all, fronts, night, lanes, heart }
 }
 
 function sessionsOf(agent: string, records: Rec[], spoken: Set<string | undefined>, { start, end }: Day, { calls, about }: Awaited<ReturnType<typeof readMeasures>>): Session[] {
   const said = Map.groupBy(records, (r) => r.talk!)
-  const ids = new Set([...said.keys(), ...[...calls.keys()].filter((id) => id.startsWith(sessionOf(agent, "")))])
+  const ids = new Set([...said.keys(), ...[...calls.keys()].filter((id) => id.startsWith(`${agent} `))])
   return [...ids].map((id): Session => {
-    const [own, made] = [said.get(id) ?? [], calls.get(id) ?? new Map<number, number>()], { title, folder } = about.get(id) ?? { title: "", folder: "" }
+    const [own, made] = [said.get(id) ?? [], calls.get(id) ?? new Map<number, number>()], { title, folder } = about[id] ?? { title: "", folder: "" }
     const at = new Set([...own.map((r) => Math.floor(((r.at - start) / (end - start)) * bins)), ...[...made.keys()].map((m) => Math.floor(m / 5))])
     return { id, title: title || own[0]?.title || own[0]?.text || folder || "无标题", folder, sent: !spoken.has(id), records: own, calls: made, bins: [...at].sort((x, y) => x - y) }
   }).sort((x, y) => x.bins[0] - y.bins[0])
