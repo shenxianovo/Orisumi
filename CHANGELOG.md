@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [6.11.0] - 2026-12-24
+
 - `orisumi-dev release --plan` 预览本轮要发的平台。macOS、Windows 和 Android 只打包有改动的平台，签名 APK 也可从 GitHub Release 下载。
 - `orisumi-dev check` 中的 `Instance` 与 Windows 托管进程检查或 macOS 应用测试并行运行，缩短全套检查时间。
 - 修复 Windows 上 `orisumi-dev release --verify` 和 `check` 重建开发工具时因 DLL 被占用而失败的问题，缩短两端 `Instance` 的检查时间。
