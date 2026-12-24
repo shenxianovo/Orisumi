@@ -204,7 +204,8 @@ try
             Item(r, "search", "exec", "WebSearch", midnight + 57, search);
             r.WriteEvent("item", now, Fields(("thread", "exec"), ("item_type", "WebSearch"), ("item_id", "search"),
                 ("kind", "web_search_call"), ("recorded_at", midnight + 8), ("content", search)));
-            return Item(r, "image", "exec", "ImageGeneration", midnight + 59, """{"revised_prompt":"red umbrella"}""");
+            Item(r, "image", "exec", "ImageGeneration", midnight + 59, """{"revised_prompt":"red umbrella"}""");
+            return Item(r, "nested", "child", "ImageView", midnight + 60, "{}");
         });
     using (var claude = Writer(ClaudeSchema.Schema))
         claude.Run(r =>
@@ -225,10 +226,11 @@ try
             return Set(r, "step", "ag/3", ("status", "DONE"));
         });
     var tools = (await Run(0, ["events", .. dates])).Where(e => Str(e, "kind") == "tool").ToArray();
-    Check(tools.Select(e => Str(e.GetProperty("data"), "tool")).SequenceEqual(["CommandExecution", "Bash", "read_file", "read_file", "WebSearch", "ImageGeneration"]),
+    Check(tools.Select(e => Str(e.GetProperty("data"), "tool")).SequenceEqual(["CommandExecution", "Bash", "read_file", "read_file", "WebSearch", "ImageGeneration", "ImageView"]),
         "default tool calls include delegated sessions, sidechains and repeated tools in a revised step");
     Check(Str(tools[4], "summary")!.Contains("original") && Str(tools[4], "summary")!.Contains("expanded") &&
         Str(tools[5], "summary")!.Contains("red umbrella"), "search query, expanded queries and revised image prompt");
+    Check(Str(tools[6].GetProperty("data"), "session") == "root", "a call of a child thread belongs to the root session");
     var dispatch = (await Run(0, ["events", .. dates, "--kind", "tool", "--match", "派活"])).Single();
     var data = dispatch.GetProperty("data");
     Check(Str(dispatch, "ref") == commandRef && Str(dispatch, "at") == "2026-07-01T00:00:00+09:00" &&
@@ -412,7 +414,7 @@ try
         var multi = first.Where(e => Str(e, "ref") == multiRef).ToArray();
         var errors = new List<string>();
         void Expect(bool ok, string name) { if (!ok) errors.Add(name); }
-        Expect(!second.Any(e => Str(e.GetProperty("data"), "session") == "child") &&
+        Expect(!second.Any(e => Str(e, "source") == "codex") &&
             both.Count(e => Str(e, "source") == "codex") == 3, "CodexCopiedHistory");
         Expect(multi.Select(e => Str(e.GetProperty("data"), "tool")).SequenceEqual(["Write", "Bash"]) &&
             multi.Select(e => Str(e, "end")).SequenceEqual(["2026-07-10T00:00:00.003+09:00", "2026-07-10T00:00:00.004+09:00"]) &&

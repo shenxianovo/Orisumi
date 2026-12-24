@@ -7,14 +7,14 @@ namespace Orisumi.Cli;
 
 internal static class AgentTools
 {
-    internal static void Read(string source, IReadOnlyList<FactStream> streams, QueryRange range, EventSink events)
+    internal static void Read(string source, IReadOnlyList<FactStream> streams, AgentMetadata metadata, QueryRange range, EventSink events)
     {
         var ordered = streams.OrderBy(s => s.Id, StringComparer.Ordinal).ToArray();
         switch (source)
         {
-            case "codex": Codex(ordered, range, events); break;
-            case "claude": Claude(ordered, range, events); break;
-            case "antigravity": Antigravity(ordered, range, events); break;
+            case "codex": Codex(ordered, metadata, range, events); break;
+            case "claude": Claude(ordered, metadata, range, events); break;
+            case "antigravity": Antigravity(ordered, metadata, range, events); break;
         }
     }
 
@@ -76,7 +76,7 @@ internal static class AgentTools
             if (parent[i] == i && range.Contains(calls[i].At)) yield return calls[i];
     }
 
-    private static void Codex(FactStream[] streams, QueryRange range, EventSink events)
+    private static void Codex(FactStream[] streams, AgentMetadata metadata, QueryRange range, EventSink events)
     {
         var calls = new List<Call>();
         foreach (var stream in streams)
@@ -111,14 +111,14 @@ internal static class AgentTools
                 _ => ""
             };
             var code = Field(root, "exit_code");
-            Emit(events, item.Stamp, item.Session, item.At, tool, input, item.End,
+            Emit(events, item.Stamp, metadata.Root(item.Session), item.At, tool, input, item.End,
                 code.ValueKind == JsonValueKind.Number ? code.GetInt64() : null, Field(root, "server").GetStringOrNull());
         }
     }
 
     private sealed record Chain(string Session, bool Sidechain, string? Agent);
 
-    private static void Claude(FactStream[] streams, QueryRange range, EventSink events)
+    private static void Claude(FactStream[] streams, AgentMetadata metadata, QueryRange range, EventSink events)
     {
         var calls = new List<Call>();
         var parents = new Dictionary<(Chain, string), string>();
@@ -181,7 +181,7 @@ internal static class AgentTools
                 foreach (var result in ends)
                     if (result.At >= call.At && (end == null || result.At < end) && DescendsFrom(call, result.Parent))
                         end = result.At;
-            Emit(events, call.Stamp, call.Session, call.At, name, Text(Field(doc.RootElement, "input")), end, index: call.Index);
+            Emit(events, call.Stamp, metadata.Root(call.Session), call.At, name, Text(Field(doc.RootElement, "input")), end, index: call.Index);
         }
 
         bool DescendsFrom(Call call, string parent)
@@ -197,7 +197,7 @@ internal static class AgentTools
         }
     }
 
-    private static void Antigravity(FactStream[] streams, QueryRange range, EventSink events)
+    private static void Antigravity(FactStream[] streams, AgentMetadata metadata, QueryRange range, EventSink events)
     {
         var candidates = new List<Call>();
         foreach (var (step, stream) in AgentEvents.FinalSteps(streams, includeTools: true))
@@ -221,7 +221,7 @@ internal static class AgentTools
             }
         }
         foreach (var call in Originals(candidates, range))
-            Emit(events, call.Stamp, call.Session, call.At, call.Type, call.Content ?? "", index: call.Index);
+            Emit(events, call.Stamp, metadata.Root(call.Session), call.At, call.Type, call.Content ?? "", index: call.Index);
     }
 
     private static JsonElement Field(JsonElement obj, string key) =>

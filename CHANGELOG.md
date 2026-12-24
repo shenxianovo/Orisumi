@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `orisumi events` 里 Codex 和 Antigravity 子 Agent 的工具调用，`data.session` 改为派出它的会话，能和 `said`、会话标题对上。
+
 ## [6.11.0] - 2026-12-24
 
 - `orisumi-dev release --plan` 预览本轮要发的平台。macOS、Windows 和 Android 只打包有改动的平台，签名 APK 也可从 GitHub Release 下载。

@@ -36,13 +36,13 @@ internal static class DayAgents
         var events = days.Events;
         var emitSessions = events == null || events.Emits(source) && events.Wants("session");
         var emitMessages = events != null && events.Emits(source) && events.Wants("message");
-        if (events != null && events.Emits(source) && events.Wants("tool"))
-            AgentTools.Read(source, streams, days.Range, events);
+        var emitTools = events != null && events.Emits(source) && events.Wants("tool");
         var windows = days.AttentionTitles != null;
-        if (!emitSessions && !emitMessages && !days.NeedsIdleFacts && !windows) return;
+        if (!emitSessions && !emitMessages && !emitTools && !days.NeedsIdleFacts && !windows) return;
         var range = days.Range;
         var metadata = new AgentMetadata();
         metadata.Read(source, [.. streams.Select(s => s.Paths)], folders: emitSessions || emitMessages);
+        if (emitTools) AgentTools.Read(source, streams, metadata, range, events!);
         if (windows) days.AgentWindows.Add(source, metadata);
         if (days.NeedsIdleFacts) DayTurns.Read(source, streams, days, metadata);
         if (!emitSessions && !emitMessages) return;

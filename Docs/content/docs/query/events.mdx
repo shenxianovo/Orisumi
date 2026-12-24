@@ -60,7 +60,7 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 
 同一设备上，调用 ID 或原始条目相同的副本只列一次，包括子线程、跨会话和跨流的复制。先取最早的业务时间，再按 `at` 筛选。所有副本都缺业务时间时，取首次观测时间。
 
-`data.tool` 是工具名，`data.session` 是发起调用的会话 ID。命令（`data.command`）或参数（`data.arguments`）只显示前 200 字，原行用 `show <ref>` 查。
+`data.tool` 是工具名，`data.session` 是会话 ID，子 Agent 的调用算在派出它的那个会话上。命令（`data.command`）或参数（`data.arguments`）只显示前 200 字，原行用 `show <ref>` 查。
 
 | 来源 | 调用与时间 |
 | --- | --- |
