@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Windows 安装包不再包含调试符号，下载体积缩小约一半。
+
 ## [6.10.0] - 2026-12-24
 
 - `orisumi day` 和 `overview` 能读手机了：亮屏、锁屏、息屏和没有记录的时段分开，列出各应用在前台多久，[口径](Docs/content/docs/query/day.mdx#手机)里写了分屏、停在桌面不动和同时用电脑时怎么算。

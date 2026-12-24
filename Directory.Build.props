@@ -17,6 +17,12 @@
     <DefaultItemExcludes Condition="'$(OrisumiPlatform)' == 'Windows'">$(DefaultItemExcludes);**/Platforms/Unix/**</DefaultItemExcludes>
   </PropertyGroup>
 
+  <!-- Keep both NativeAOT and referenced project PDBs in the build tree, outside the Windows package. -->
+  <PropertyGroup Condition="'$(OrisumiPlatform)' == 'Windows'">
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <PublishReferencesSymbols>false</PublishReferencesSymbols>
+  </PropertyGroup>
+
   <ItemGroup Condition="'$(OrisumiPlatform)' != '' and '$(OrisumiPlatform)' != 'Android' and '$(MSBuildProjectExtension)' == '.csproj'">
     <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
       <_Parameter1>$(OrisumiPlatform.ToLowerInvariant())</_Parameter1>

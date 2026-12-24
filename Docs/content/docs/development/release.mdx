@@ -68,6 +68,8 @@ macOS 在本机签名，Windows 在本机编译 NativeAOT。两端可以并行�
 
 `HEAD` 必须等于拉取后的 `origin/main`，已有的版本标签也必须指向这个提交。允许 detached HEAD。`release` 在临时目录检出这个提交再构建，工作树里没提交的改动不会进包，也不会被动到；只有 `Tools/Dev` 不能有未提交的改动，它决定怎么构建和打包。每个桌面组件的标识必须与本机开发实例一致。
 
+Windows 的调试符号（`.pdb`）只留在构建目录，`release` 结束时随临时检出一起清理。
+
 打包成功后，检出目录的 `bin/release/` 保留当前版本的包和清单，清理旧版本。先上传包，再上传清单。网络中断后重跑同一命令，版本、平台、提交、组件标识和包的 SHA-256 校验通过就复用本地产物。远端只有包时，只补缺少或摘要不符的包和清单。已有清单时，全部文件摘要都与本地一致就跳过，否则拒绝覆盖。
 
 Mac 上传慢时，可另开终端运行 `ssh -N -L 127.0.0.1:17897:127.0.0.1:7897 windows-pc`，再用 `HTTPS_PROXY=http://127.0.0.1:17897 orisumi-dev release` 借用 Windows 代理。Mac 的签名证书和 `gh` 登录在登录钥匙串里，远程运行 Mac 的 `deploy`、`release` 要放进图形会话（如一次性的 LaunchAgent）。
@@ -172,7 +174,7 @@ Windows 上是托盘 `orisumi-app.exe` 和 WinUI 3 窗口 `orisumi-window.exe`�
 
 窗口的构建：
 
-- 不打包，自带 Windows App SDK 运行时，只引用 `Microsoft.WindowsAppSDK.WinUI`：总包还会带上约 80 MB 的 AI 运行时。`window` 目录约 95 MB，其中 pdb 28 MB。
+- 窗口以非打包模式运行，自带 Windows App SDK 运行时。只引用 `Microsoft.WindowsAppSDK.WinUI`，避免额外带上约 80 MB 的 AI 运行时。
 - 不打包发布时 SDK 不把 `orisumi-window.pri` 和 `*.xbf` 放进发布目录，缺了它们窗口一启动就在 `Microsoft.UI.Xaml.dll` 里崩溃（`0xc000027b`）；项目的 `PublishXamlResources` 补上。
 - NativeAOT 下，WinUI 交回的资源和 presenter 要靠类型名找到 .NET 类型，没保留类型名的只是裸的 `DependencyObject`，转换时抛 `InvalidCastException`。要转换的类型登记在 `Theme.KeepTypes`。Debug 构建不走 AOT，看不出这类问题：改了窗口，要在 `deploy` 后打开装好的程序看一遍。
 - 每显示器 DPI 感知由项目的 `app.manifest` 声明（托盘在代码里设置）。没有它，系统按 96 DPI 绘制窗口再拉伸，缩放过的显示器上会发糊。
