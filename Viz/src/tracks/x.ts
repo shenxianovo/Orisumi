@@ -4,7 +4,7 @@ type Post = { type?: string; text?: string | null; to?: Who; from?: Who; post?: 
 
 const self = { key: "x", name: "X" }
 export const x = track({
-  ...self, unit: "条", shape: { model: "post" },
+  ...self, paint: "#5cbcf2", unit: "条", shape: { model: () => "post" },
   reads: { x: ["post", "received"] },
   records: (lines: EventLine<Post>[]) => lines.map((l) => (l.kind === "post" ? posted(l) : received(self, l))),
 })

@@ -4,15 +4,16 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { clock, duration } from "../data"
 import type { Day } from "../range"
 import { trackOf } from "../tracks"
-import { isProject } from "../tracks/projects"
+import { isAgent } from "../tracks/agents"
 import type { Rec } from "../tracks/track"
 import { keys } from "../world/keys"
-import { nameOf, pressesIn, unnamed, type Detail } from "../world/model"
-import { you, day as tone, type Colors } from "../world/paint"
+import { nameOf, pressesIn, unnamed, type Detail, type Session } from "../world/model"
+import { day as tone, type Colors } from "../world/paint"
 import type { Hit, World } from "../world/world"
 import { useFrame } from "./frame"
 import { IconButton } from "./icons"
 import { Records, reveal, type Row } from "./records"
+import { Sessions } from "./sessions"
 import { Count } from "./summary"
 
 // Holds what is open, and what was closed for as long as it takes to leave. `tied` when it is about one thing in the picture.
@@ -99,48 +100,20 @@ export function Panel({ title, color, big, unit, note, below, dated, children, o
 
 type Props = {
   world: World; day: Day; detail: Detail | undefined; colors: Colors
-  onChoose: (row: Row) => void; onTalk: (record: Rec) => void; onTime: (bin: number) => void
+  onChoose: (row: Row) => void; onTalk: (record: Rec) => void; onPick: (hit: Hit) => void
   onWatch: (ms: number, device: string) => void // what a computer showed then
   onClose: () => void
 }
 
-// When agents were at work: what they called within ten minutes of each other is one piece of it.
-function worksOf(calls: Float32Array) {
-  const out: { a: number; b: number; n: number }[] = []
-  calls.forEach((n, m) => {
-    if (!n) return
-    const last = out.at(-1)
-    if (last && m - last.b <= 10) { last.b = m + 1; last.n += n } else out.push({ a: m, b: m + 1, n })
-  })
-  return out
-}
-
-export function HitPanel({ hit, world, day, detail, colors, onChoose, onTalk, onTime, onWatch, onClose }: Props & { hit: Hit }) {
-  if (hit.kind === "record" || hit.kind === "lane") {
-    const { lane } = hit
-    const { shape, unit, tally } = trackOf(lane.key)
-    const calls = lane.calls.reduce((n, v) => n + v, 0)
-    // Agents that others had sent there: nobody said anything, but there is what they did.
-    if (!lane.records.length) {
-      const works = worksOf(lane.calls), most = Math.max(...works.map((w) => w.n))
-      return (
-        <Panel title={lane.name} big={calls} unit="次工具调用" onClose={onClose}>
-          <ul>
-            {works.map((w, i) => (
-              <li key={w.a} {...reveal(i + 1)}>
-                <button type="button" onClick={() => onTime(Math.floor((w.a + w.b) / 10))} className="mark block w-full px-1.5 py-1 text-left">
-                  <span className="flex items-baseline"><time className="grow">{clock(world.timeAt(w.a / 5))}–{clock(world.timeAt(w.b / 5))}</time><span className="wide text-[15px]">{w.n.toLocaleString("en")}</span></span>
-                  <i className="mt-1 block h-0.5 bg-line"><i className="block h-full bg-current" style={{ width: `${(w.n / most) * 100}%` }} /></i>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </Panel>
-      )
-    }
+export function HitPanel({ hit, world, day, detail, colors, onPick, onChoose, onTalk, onWatch, onClose }: Props & { hit: Hit }) {
+  if ("lane" in hit) {
+    const { lane } = hit, { paint, unit, tally } = trackOf(lane.key)
+    const calls = lane.calls.reduce((n, v) => n + v, 0), chosen = hit.kind === "record" ? hit.record : undefined
+    const session = (s: Session) => onPick({ kind: "session", bin: Math.floor((s.bins[0] + s.bins.at(-1)!) / 2), session: s, lane })
     return (
-      <Panel title={lane.name} color={shape === "cube" ? you : undefined} big={lane.records.length} unit={unit} note={calls > 0 ? `工具调用 ${calls.toLocaleString("en")} 次` : tally?.(lane.records)} onClose={onClose}>
-        <Records key={`${day.date} ${lane.key}`} rows={lane.records.map((record) => ({ day, record }))} named={!isProject(lane.key) && shape === "cube"} chosen={hit.kind === "record" ? hit.record : undefined} onChoose={onChoose} onTalk={onTalk} />
+      <Panel title={lane.name} color={paint} big={lane.records.length || calls} unit={lane.records.length ? unit : "次工具调用"} note={lane.records.length > 0 && (calls > 0 ? `工具调用 ${calls.toLocaleString("en")} 次` : tally?.(lane.records))} onClose={onClose}>
+        {lane.sessions.length ? <Sessions key={`${day.date} ${lane.key}`} world={world} day={day} lane={lane} chosen={hit.kind === "session" ? hit.session.id : undefined} record={chosen} onSession={session} onChoose={onChoose} onTalk={onTalk} />
+          : <Records key={`${day.date} ${lane.key}`} rows={lane.records.map((record) => ({ day, record }))} chosen={chosen} onChoose={onChoose} onTalk={onTalk} />}
       </Panel>
     )
   }
@@ -159,7 +132,7 @@ export function HitPanel({ hit, world, day, detail, colors, onChoose, onTalk, on
   const all = [...titles].filter(([, t]) => t.ms >= 5000).sort((x, y) => y[1].ms - x[1].ms)
   const rows = all.length === 1 && all[0][0] === nameOf(cell) ? [] : all // a single window that has nothing to say
   // What was said meanwhile, and what went on in the app itself.
-  const said = day.records.filter((r) => (isProject(r.key) && r.at >= a || trackOf(r.key).app?.name.test(cell.app) && (r.end ?? r.at) > a) && r.at < b)
+  const said = day.records.filter((r) => (isAgent(r.key) && r.at >= a || trackOf(r.key).app?.name.test(cell.app) && (r.end ?? r.at) > a) && r.at < b)
   const pressed = cell.phone ? [] : detail?.presses.filter((p) => p.ms >= a && p.ms < b && p.app.toLowerCase() === (cell.app || unnamed).toLowerCase()) ?? []
   const [clicks, typed] = [true, false].map((click) => pressed.filter((p) => p.click === click).length)
   return (

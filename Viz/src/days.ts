@@ -148,7 +148,7 @@ export function useDays(date: string, daily: boolean) {
   }, [range.names])
   const last = useRef<Detail>(undefined)
   const detail = useMemo(() => daily && day?.last && windows && measures && !(measures instanceof Error)
-    ? detailOf(day, names, measures, windows) : undefined, [daily, day, names, measures, windows])
+    ? detailOf(day, range.days, names, measures, windows) : undefined, [daily, day, range.days, names, measures, windows])
   if (detail) last.current = detail
   return {
     ...range, day,

@@ -1,17 +1,18 @@
 // All tracks, in the order their lanes lie in. A new source is a file beside this one and a place in this list.
+import { agents } from "./agents"
 import { bilibili } from "./bilibili"
-import { bookmarks, downloads, visits } from "./browser"
+import { browser, visits } from "./browser"
 import { liked } from "./liked"
-import { projects } from "./projects"
 import type { EventLine, Rec, Track } from "./track"
 import { valorant } from "./valorant"
 import { vrchat } from "./vrchat"
 import { x } from "./x"
 
-export const tracks: Track[] = [x, bilibili, vrchat, valorant, downloads, bookmarks, liked]
+export const tracks: Track[] = [...agents, x, bilibili, vrchat, valorant, browser, liked]
 
 const known = new Map([...tracks, visits].map((t) => [t.key, t]))
-export const trackOf = (key: string): Track => known.get(key) ?? projects
+export const trackOf = (key: string): Track => known.get(key)!
+export const trackPaints = new Map(tracks.flatMap(({ key, paint }) => (paint ? [[key, paint]] : [])))
 export const timed = (r: Rec) => !trackOf(r.key).untimed
 
 const reads = tracks.flatMap((t) => Object.entries(t.reads ?? {}))

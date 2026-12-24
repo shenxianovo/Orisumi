@@ -13,7 +13,7 @@ const paints = ["#ff5a2b", "#2f3338", "#16a3a0", "#f6f8fa", "#2f5fe8", "#8d72e8"
 
 export type Colors = Map<string, string> // by the app's name in lower case
 
-// An app keeps its paint for as long as it is among the first eight; whoever moves up gets one that has become free.
+// Each keeps its paint for as long as it is among the first ones; whoever moves up gets one that has become free.
 export function paintsOf(apps: { name: string }[], given: Colors, order = paints): Colors {
   const names = apps.slice(0, order.length).map((a) => a.name.toLowerCase())
   const kept = names.flatMap((n) => given.get(n) ?? [])
@@ -23,7 +23,7 @@ export function paintsOf(apps: { name: string }[], given: Colors, order = paints
 
 // Kept between visits, or the ranking would hand them out anew every morning.
 const place = "orisumi.paints"
-export function givenPaints(key = place): Colors {
-  try { return new Map(Object.entries(JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, string>).filter(([, p]) => paints.includes(p))) } catch { return new Map() }
+export function givenPaints(key = place, order = paints): Colors {
+  try { return new Map(Object.entries(JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, string>).filter(([, p]) => order.includes(p))) } catch { return new Map() }
 }
 export const keepPaints = (colors: Colors, key = place) => localStorage.setItem(key, JSON.stringify(Object.fromEntries(colors)))

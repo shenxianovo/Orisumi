@@ -175,6 +175,8 @@ totalEmissiveRadiance += vTint * vec3(1.0, 0.8, 0.56) * uNight * uLamps * step(-
     for (const a of [fromPos, fromSize, toPos, toSize, joints, extra, when]) a.needsUpdate = true
   }
 
+  // How far a block without a delay has come after a part of the move.
+  way(t: number) { return eased(Math.min(1, t * (1 + (this.uniforms.uSpread.value as number)))) }
   // Straight to the end of the current move.
   settle() { this.uniforms.uMove.value = 1 }
 

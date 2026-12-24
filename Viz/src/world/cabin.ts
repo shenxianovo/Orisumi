@@ -7,7 +7,6 @@ import { clock } from "../data"
 import { bins, type Day } from "../range"
 import { strike } from "../sound"
 import { trackOf } from "../tracks"
-import { isProject } from "../tracks/projects"
 import type { Models } from "./gantry"
 import { Hands, Played, upTo, type Moment } from "./hands"
 import { board, keys, mouse } from "./keys"
@@ -324,7 +323,7 @@ export class Cabin {
     const minute = Math.floor(m.at * 5), seconds = m.mode === "live" ? Math.floor(m.ms / 1000) % 60 : 0
     const time = clock(m.mode === "run" ? Math.floor(m.ms / 300_000) * 300_000 : m.ms)
     const beat = detail.heart[bin + before]
-    const lamps = detail.lanes.filter((l) => isProject(l.key)).slice(0, 8).map((l) => {
+    const lamps = detail.lanes.filter((l) => l.sessions.length).map((l) => {
       const calls = l.calls.slice(Math.max(0, minute - 2), Math.max(0, minute + 1)).reduce((n, v) => n + v, 0)
       return { name: l.name, said: l.records.some((r) => r.at <= m.ms && r.at > m.ms - 3 * 60_000), on: Math.round(Math.min(1, calls / 10) * 10) / 10 }
     })

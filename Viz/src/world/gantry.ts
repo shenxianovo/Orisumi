@@ -78,15 +78,15 @@ export class Gantry {
     this.group.add(take("tower"), take("bracket"), this.board, take("trolley"), this.rope, this.lift, this.arm, this.lamp, this.lamp.target)
   }
 
-  // The arm reaches over every lane, with a lamp above the middle of each.
-  reach(lanes: number, from: number, pitch: number) {
+  // The arm reaches over every lane, with a lamp above the middle of each while none is open.
+  reach(start: number, end: number, pitch: number) {
     this.arm.clear()
-    if (!lanes) return
+    const parts = Math.ceil((end - start) / pitch - 0.01)
+    if (!parts) return
     const put = (name: string, z: number) => { const m = this.models.get(name)!.clone(); m.position.set(0, 7.4, z); this.arm.add(m) }
-    const start = from - pitch / 2
     put("root", start)
-    for (let i = 0; i < lanes; i++) put("arm", start + i * pitch)
-    put("tip", start + lanes * pitch)
+    for (let i = 0; i < parts; i++) put("arm", start + i * pitch)
+    put("tip", start + parts * pitch)
   }
 
   write(text: string) {

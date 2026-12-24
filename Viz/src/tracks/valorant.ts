@@ -35,7 +35,7 @@ function matchOf(id: string, lines: Line[]): Rec<Match>[] {
 }
 
 export const valorant = track<Match>({
-  key: "valorant", name: "VALORANT", unit: "局",
+  key: "valorant", name: "VALORANT", paint: "#8f2431", unit: "局",
   shape: { block: (r) => ({ tint: tints[r.more!.result ?? ""] ?? "#cfd4d9", names: [r.text, r.text.split("　").at(-1)!, results[r.more!.result ?? ""] ?? ""], cuts: r.more!.rounds.slice(0, -1).map((c) => c.end) }) },
   reads: { valorant: ["game_entered", "map_loaded", "agent", "round_ended", "match_ended", "game_left"] },
   records: (lines: Line[]) => [...Map.groupBy(lines.filter((l) => l.data?.match_id), (l) => l.data!.match_id!)].flatMap(([id, list]) => matchOf(id, list)),

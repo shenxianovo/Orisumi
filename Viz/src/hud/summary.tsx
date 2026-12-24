@@ -2,8 +2,8 @@
 import type { ReactNode } from "react"
 import { atBin, duration, hours, thisDay, weekdayName } from "../data"
 import { add, typical, type App, type Day } from "../range"
-import { timed, trackOf, tracks } from "../tracks"
-import { isProject } from "../tracks/projects"
+import { timed, tracks } from "../tracks"
+import { isAgent } from "../tracks/agents"
 import { before, isBlank, type Detail } from "../world/model"
 import { day as tone, dotted, you, type Colors } from "../world/paint"
 import { IconButton } from "./icons"
@@ -45,7 +45,7 @@ const AtDesk = ({ label, ms, of, onClick }: { label: string; ms: number; of: Day
 )
 
 export const mean = (list: number[]) => (list.length ? list.reduce((n, v) => n + v, 0) / list.length : 0)
-const saidIn = (days: Day[]) => days.reduce((n, d) => n + d.records.filter((r) => isProject(r.key)).length, 0)
+const saidIn = (days: Day[]) => days.reduce((n, d) => n + d.records.filter((r) => isAgent(r.key)).length, 0)
 // Without idle detection the hours are worked out from keys and clicks.
 export const guessed = (days: Day[]) => days.reduce((n, d) => n + d.estimatedMs, 0) > days.reduce((n, d) => n + d.activeMs, 0) / 2
 
@@ -126,24 +126,23 @@ export function Apps({ apps, days, colors, most = 8, chosen, site, onChoose, onS
   )
 }
 
-// What the person said in each project, and below it what else they did.
+// What the person said to each agent, and what else they did.
 export function Doings({ days, chosen, onChoose }: { days: Day[]; chosen?: string; onChoose: (key: string | undefined, name: string) => void }) {
   const all = Map.groupBy(days.flatMap((d) => d.records.filter(timed)), (r) => r.key)
-  const projects = [...all].filter(([key]) => isProject(key)).sort((a, b) => b[1].length - a[1].length).slice(0, 6)
-  const others = [...all].filter(([key]) => !isProject(key)).sort(([a], [b]) => tracks.indexOf(trackOf(a)) - tracks.indexOf(trackOf(b)))
-  return [projects, others].map((group, i) => group.length > 0 && (
-    <ul key={i} className={list}>
-      {group.map(([key, records]) => (
+  const shown = tracks.filter((t) => all.has(t.key))
+  return shown.length > 0 && (
+    <ul className={list}>
+      {shown.map(({ key, name, paint, unit }) => (
         <li key={key}>
-          <button type="button" aria-pressed={chosen === key} onClick={() => onChoose(chosen === key ? undefined : key, records[0].label)} className={`mark -mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 px-1.5 py-0.5 text-left ${chosen && chosen !== key ? "opacity-45" : ""}`}>
-            <i className="size-2.5 shrink-0" style={{ background: you }} />
-            <span className="min-w-0 grow truncate">{records[0].label}</span>
-            <span className="shrink-0"><span className="wide text-[15px]">{records.length.toLocaleString("en")}</span><span className="ml-1 text-[11px] text-muted">{trackOf(key).unit}</span></span>
+          <button type="button" aria-pressed={chosen === key} onClick={() => onChoose(chosen === key ? undefined : key, name)} className={`mark -mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 px-1.5 py-0.5 text-left ${chosen && chosen !== key ? "opacity-45" : ""}`}>
+            <i className="size-2.5 shrink-0 ring-1 ring-edge" style={{ background: paint }} />
+            <span className="min-w-0 grow truncate">{name}</span>
+            <span className="shrink-0"><span className="wide text-[15px]">{all.get(key)!.length.toLocaleString("en")}</span><span className="ml-1 text-[11px] text-muted">{unit}</span></span>
           </button>
         </li>
       ))}
     </ul>
-  ))
+  )
 }
 
 // The large one leads to the days around it: from a day to its month, from there to the year.

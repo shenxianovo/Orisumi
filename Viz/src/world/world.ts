@@ -1,5 +1,5 @@
 // Everything the page shows is one yard: each view is another arrangement of the same blocks, seen through a long lens.
-import { Box3, Color, MathUtils, Mesh, Vector3, type Material, type Vector4 } from "three"
+import { Box3, Color, MathUtils, Mesh, Vector3, type Material, type Vector2, type Vector4 } from "three"
 import { addDays, clock as clockOf, dayOf, hours, monthDay, startOfDay, thisDay, weekdayName } from "../data"
 import { isNight } from "../light"
 import { bins, type App, type Day } from "../range"
@@ -13,7 +13,7 @@ import { Gantry, lit, loadModels, release } from "./gantry"
 import { Stacks, type Moment } from "./hands"
 import { board, keys, mouse } from "./keys"
 import { BED, D, dayPlaces, heightOf, lane0, monthPlaces, pilePlaces, pitch, rowBehind, rowOf, rowPitch, topOf, type Pile } from "./layouts"
-import { cellsOf, type Cell, type Detail, type Lane } from "./model"
+import { cellsOf, type Cell, type Detail, type Lane, type Session } from "./model"
 import { day as tone, you } from "./paint"
 import type { Shot } from "./rig"
 import { DayParts, pulseZ, type Rest } from "./scene-day"
@@ -26,6 +26,7 @@ export type View = "day" | "month" | "apps" | "year"
 export type Hit =
   | { kind: "record"; bin: number; record: Rec; lane: Lane }
   | { kind: "lane"; bin: number; lane: Lane }
+  | { kind: "session"; bin: number; session: Session; lane: Lane }
   | { kind: "cell"; bin: number; cell: Cell }
   | { kind: "rest"; bin: number; rest: Rest }
   | { kind: "pulse"; bin: number }
@@ -61,12 +62,14 @@ type Near = Exclude<Extract<Hit, { bin: number } | { kind: "key" | "pile" }>, { 
 
 const always = 1e6
 const answers = (h: Hit | undefined) => !!h && h.kind !== "bin" // to a click
+const floats = (h: Hit | undefined) => h?.kind === "key" || h?.kind === "keys" || h?.kind === "room" // along with the present
 const box = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) => new Box3(new Vector3(x0, y0, z0), new Vector3(x1, y1, z1))
 // The five minutes at a place, within a block of them.
 const binOf = (x: number, from = 0, to = bins) => Math.min(to - 1, Math.max(from, Math.floor(x)))
 // What a hit is on, wherever that is. All blocks of a deck share theirs.
 const nameOf = (h: Hit) => `${h.kind} ${
-  h.kind === "record" ? h.record.id : h.kind === "key" ? h.key : h.kind === "keys" ? h.click : h.kind === "seen" ? h.seen : h.kind === "month" ? h.date : h.kind === "pulse" ? h.bin : h.kind === "lane" ? h.lane.key : h.kind === "day" ? `${h.date} ${h.record ? h.record.id : ""}` : h.kind === "pile" ? h.pile.app : h.kind === "cell" ? h.cell.deck : h.kind === "rest" ? h.rest.a : ""}`
+  h.kind === "record" ? h.record.id : h.kind === "key" ? h.key : h.kind === "keys" ? h.click : h.kind === "seen" ? h.seen : h.kind === "month" ? h.date : h.kind === "pulse" ? h.bin : h.kind === "lane" ? h.lane.key : h.kind === "session" ? h.session.id : h.kind === "day" ? `${h.date} ${h.record ? h.record.id : ""}` : h.kind === "pile" ? h.pile.app : h.kind === "cell" ? h.cell.deck : h.kind === "rest" ? h.rest.a : ""}`
+const laneOf = (h: Hit | Near | undefined) => (h && "lane" in h ? h.lane.key : undefined)
 const same = (a: Hit | undefined, b: Hit | undefined) => (a && b ? nameOf(a) === nameOf(b) && ("bin" in a ? a.bin : 0) === ("bin" in b ? b.bin : 0) : a === b)
 
 export class World {
@@ -98,6 +101,7 @@ export class World {
   private model: Cell[] = []
   private spare: { app: string }[] = []
   private things: { box: Box3; hit: (at: Vector3) => Hit; near?: boolean }[] = []
+  private still: { things: number; labels: Label[] } = { things: 0, labels: [] } // those that stand elsewhere than among the lanes
   private finds: { box: Box3; hit: Hit }[] = [] // what was looked for, in the wider views
   private words = 1 // how far the labels of a new view have come in
   hour?: number // of the light; the hour it is now when nothing else is asked for
@@ -397,7 +401,7 @@ export class World {
 
   // Everything but the cells: floor plates, what stands around the day, the words.
   private furnish(labels: Label[], fresh: boolean) {
-    const { view, days, date, year } = this.scene
+    const { view, days, year } = this.scene
     const { index, parts, gantry } = this
     const plates: Place[] = [], tints: string[] = []
     const put = (p: Place, tint: string) => { plates.push(p); tints.push(tint) }
@@ -423,29 +427,53 @@ export class World {
       this.pile()
       this.cabin.build(this.scene.detail)
     } else this.stacks.group.visible = false
-    if (onDay) parts.build(this.day, this.model.filter((c) => c.day === index), this.scene.detail, this.now, this.home)
+    if (onDay) parts.build(this.day, this.model.filter((c) => c.day === index), this.scene.detail, this.now, this.home, fresh ? undefined : laneOf(this.selected))
     else parts.clear()
     const { ground } = this.stage
     ground.cut(onDay ? parts.holes : [])
     ground.uniforms.uLineAlpha.value = onDay || month ? 1 : 0
-    ;(ground.uniforms.uLines.value as Vector4).set(onDay ? parts.start : 0, bins, onDay ? -3 : rowOf(0, days.length) - 4, onDay ? parts.front + 0.5 : 5)
-    const land = ((year?.length ?? 0) - 1) * dayDepth
-    ;(ground.uniforms.uKnown.value as Vector4).set(...((onDay && this.known ? [parts.start, this.now, -9, parts.front + 0.5] : month ? [0, bins, rowOf(0, days.length) - 4, 4] : view === "year" ? [0, bins, -land, 0] : [0, 0, 1, 0]) as [number, number, number, number]))
-    ;(ground.uniforms.uLanes.value as Vector4).set(lane0, pitch, onDay ? parts.lanes.length : 0, this.home + 3.2)
-    if (!onDay) return this.labels.set(labels)
+    this.still = { things: this.things.length, labels }
+    if (onDay) this.line()
+    else {
+      const land = ((year?.length ?? 0) - 1) * dayDepth
+      ;(ground.uniforms.uLines.value as Vector4).set(0, bins, rowOf(0, days.length) - 4, 5)
+      ;(ground.uniforms.uKnown.value as Vector4).set(...((month ? [0, bins, rowOf(0, days.length) - 4, 4] : view === "year" ? [0, bins, -land, 0] : [0, 0, 1, 0]) as [number, number, number, number]))
+      ;(ground.uniforms.uLanes.value as Vector4).set(lane0, pitch, 0, 0)
+      return this.labels.set(labels)
+    }
+    if (fresh) { gantry.x = this.home; this.stand(undefined) } else this.follow()
+  }
 
-    this.labels.set([...labels, ...parts.labels, ...parts.names,
-      { text: monthDay(date), x: Math.max(this.home, 60), y: 0, z: parts.front + 17, size: 11, on: "floor", color: tone.ink, alpha: 0.1, face: "wide", align: "right" }])
-    gantry.reach(parts.lanes.length, lane0, pitch)
-    for (const s of parts.spots) this.things.push({
-      box: new Box3(s.min, s.max), near: !s.record,
-      hit: (p) => s.record ? { kind: "record", bin: Math.floor((s.min.x + s.max.x) / 2), record: s.record, lane: s.lane } : { kind: "lane", bin: binOf(p.x), lane: s.lane },
+  // The lanes, and what lies on the floor in front of them.
+  private line() {
+    const { parts, gantry, stage: { ground: { uniforms } }, still } = this
+    const open = parts.slots[parts.lanes.findIndex((l) => l.key === parts.open)]
+    ;(uniforms.uLines.value as Vector4).set(parts.start, bins, -3, parts.front + 0.5)
+    ;(uniforms.uKnown.value as Vector4).set(...((this.known ? [parts.start, this.now, -9, parts.front + 0.5] : [0, 0, 1, 0]) as [number, number, number, number]))
+    ;(uniforms.uLanes.value as Vector4).set(lane0, pitch, parts.lanes.length, this.home + 3.2)
+    ;(uniforms.uOpen.value as Vector2).set(open ? open.a : always, open ? open.b - open.a - pitch : 0)
+    this.labels.set([...still.labels, ...parts.labels, ...parts.names,
+      { text: monthDay(this.scene.date), x: Math.max(this.home, 60), y: 0, z: parts.front + 17, size: 11, on: "floor", color: tone.ink, alpha: 0.1, face: "wide", align: "right" }])
+    gantry.reach(lane0 - pitch / 2, parts.slots.at(-1)?.b ?? lane0 - pitch / 2, pitch)
+    this.things.length = still.things
+    for (const { min, max, record, session, lane } of parts.spots) this.things.push({
+      box: new Box3(min, max), near: !record,
+      hit: (p) => record ? { kind: "record", bin: Math.floor((min.x + max.x) / 2), record, lane } : session ? { kind: "session", bin: binOf(p.x, session.bins[0], session.bins.at(-1)! + 1), session, lane } : { kind: "lane", bin: binOf(p.x), lane },
     })
     // The names of the lanes as well, though they lie beside them.
-    parts.names.forEach((l, i) => { const { max } = parts.spots.find((s) => !s.record && s.lane === parts.lanes[i])!; this.things.push({ box: box(l.x - 0.5, l.x + this.labels.room(l) + 0.5, 0, 0.1, l.z - 1.3, l.z + 1.1), hit: () => ({ kind: "lane", bin: binOf(max.x - 1), lane: parts.lanes[i] }) }) })
+    parts.names.forEach((l, i) => { const { max } = this.belt(parts.lanes[i].key)!; this.things.push({ box: box(l.x - 0.5, l.x + this.labels.room(l) + 0.5, 0, 0.1, l.z - 1.3, l.z + 1.1), hit: () => ({ kind: "lane", bin: binOf(max.x - 1), lane: parts.lanes[i] }) }) })
     for (const { bin, y } of parts.beats) this.things.push({ box: box(bin, bin + 1, y - 1.2, y + 1.2, pulseZ - 0.6, pulseZ + 0.6), hit: () => ({ kind: "pulse", bin }) })
     for (const r of parts.rests) this.things.push({ box: box(r.a, r.b, r.asleep ? -4 : 0, r.asleep ? 0 : 1.9, -2.4, 2.4), hit: (p) => ({ kind: "rest", bin: binOf(p.x, Math.floor(r.a), Math.ceil(r.b)), rest: r }) })
-    if (fresh) { gantry.x = this.home; this.stand(undefined) } else this.follow()
+  }
+  private belt(lane: string) { return this.parts.spots.find((s) => !s.record && !s.session && s.lane.key === lane) }
+
+  // Lays the sessions of an agent side by side for as long as something of it is open.
+  private unfold(lane: string | undefined) {
+    const { parts } = this
+    if (this.scene.view !== "day" || lane === parts.open || (!parts.open && !parts.lanes.find((l) => l.key === lane)?.sessions.length)) return
+    parts.lay(lane, true)
+    this.line()
+    this.words = -0.3 // or they would lie where a lane still has to leave
   }
 
   // ---- the clock ----
@@ -638,6 +666,7 @@ export class World {
 
   // It leans into its turns on the way, unless a hand moves it.
   private travel(shot: Shot, stiffness: number, via?: Shot, seconds?: number) {
+    this.pointed = false
     this.stage.rig.bank = 0.1
     this.stage.rig.go(shot, stiffness, via, seconds)
     this.wake()
@@ -682,6 +711,7 @@ export class World {
     this.awaited = undefined
     this.again = false
     if (hit.kind === "key") { this.topic = topicOf(hit); this.sought = false }
+    if (laneOf(hit)) this.unfold(laneOf(hit)) // first, for it moves what is looked at
     this.approach(hit)
     this.aimed = hit.kind !== "bin"
   }
@@ -728,14 +758,16 @@ export class World {
       stage.sharp.set(x, Math.min(5, topOf(hit.cell)), D / 2)
       return stage.fit(box(a - 5, b + 5, 0, Math.max(8, topOf(hit.cell)) + 3, -4, 6), { ...close, tilt: 10 })
     }
-    if (hit.kind === "record" || hit.kind === "lane") {
-      const at = parts.lanes.findIndex((l) => l.key === hit.lane.key), z = lane0 + at * pitch
-      if (hit.kind === "record") {
-        stage.sharp.set(x, 1, z)
-        return stage.fit(box(x - 3, x + 3, 0, 6, z - 3, z + 3), { ...close, tilt: 17 })
-      }
+    if (hit.kind === "record") {
+      const { min, max } = parts.spots.find((s) => s.record?.id === hit.record.id)!, z = (min.z + max.z) / 2
+      stage.sharp.set(x, 1, z)
+      // Between the rows of an open lane one looks down from higher up, or the next would hide it.
+      return stage.fit(box(x - 3, x + 3, 0, 6, z - 3, z + 3), { ...close, tilt: hit.lane.key === parts.open ? 38 : 17 })
+    }
+    if (hit.kind === "lane" || hit.kind === "session") {
+      const at = parts.lanes.findIndex((l) => l.key === hit.lane.key), { a } = parts.slots[at]
       // A lane lies flat and is as long as the day, so it is read from above, over the hours: all of it, or as much as there is room for, but eight hours at least.
-      const { min, max } = parts.spots.find((s) => !s.record && s.lane === parts.lanes[at])!
+      const { min, max } = this.belt(hit.lane.key)!
       const { pad, size } = stage
       const long = Math.min(Math.max(96, size.w / 13), Math.max(36, max.x - min.x)), spare = Math.max(0, long - (max.x - min.x)) / 2
       const from = Math.min(max.x + spare - long, Math.max(min.x - spare, x - long / 2))
@@ -744,7 +776,7 @@ export class World {
       // What is left of the height goes to what stands behind it, not to the empty floor before the hours.
       const tilt = 62, front = parts.front + 5
       const deep = (((to - from) / (size.w - pad.left - pad.right)) * (size.h - pad.top - pad.bottom)) / Math.sin(tilt * rad)
-      return stage.fit(box(from - 2, to, 0, 1, Math.min(z - 5, Math.max(-8, front - deep)), front), { turn: 0, tilt, lens: 24 })
+      return stage.fit(box(from - 2, to, 0, 1, Math.min(a - 3.2, Math.max(-8, front - deep)), front), { turn: 0, tilt, lens: 24 })
     }
     stage.sharp.set(x, 3, D / 2)
     return stage.fit(box(hit.bin - 30, hit.bin + 18, 0, 15, -3, 13), { turn: 44, tilt: 17, lens: 34, lean: -1.5, blur: 0.35 })
@@ -943,10 +975,20 @@ export class World {
 
   private point(at: { x: number; y: number } | undefined) {
     this.pointer = at
+    this.pointed = !!at
     const found = at && this.under(at.x, at.y)
     this.canvas.style.cursor = answers(found?.hit) ? "pointer" : "grab"
     if (this.pinned !== undefined && !answers(found?.hit)) this.hover()
     else this.hover(found?.hit, found?.box)
+  }
+
+  // The picture goes on giving way to the pointer for a while after it has stopped. What comes under it is marked, for a
+  // click opens that. Once the camera goes somewhere by itself nobody points there until the pointer moves again.
+  private pointed = false
+  private repoint() {
+    if (!this.pointed || !this.pointer || this.seated || floats(this.over)) return
+    const hit = this.under(this.pointer.x, this.pointer.y)?.hit
+    if (!floats(hit) && !same(hit, this.over)) this.point(this.pointer)
   }
 
   // Also from outside: the strip at the bottom points at a time as well.
@@ -980,7 +1022,7 @@ export class World {
   // What the callout belongs to, and the nearest edge of what is open, in pixels.
   get marked() {
     const { over } = this
-    const b = over?.kind === "key" || over?.kind === "keys" || over?.kind === "room" ? this.afloat.find((t) => same(t.hit(), over))?.box : over?.kind === "seen" ? this.inside.find((t) => same(t.hit(), over))?.box : this.overBox
+    const b = floats(over) ? this.afloat.find((t) => same(t.hit(), over))?.box : over?.kind === "seen" ? this.inside.find((t) => same(t.hit(), over))?.box : this.overBox
     return b && this.stage.covered(b)
   }
   get chosen() {
@@ -999,6 +1041,8 @@ export class World {
   isOpen(hit: Hit | undefined) {
     const { selected } = this
     if (hit?.kind === "seen") return hit.seen === this.gaze
+    if (hit?.kind === "lane") return hit.lane.key === laneOf(selected)
+    if (hit?.kind === "session" && selected?.kind === "session") return hit.session.id === selected.session.id
     if (hit?.kind === "cell" && selected?.kind === "cell") return hit.cell.deck === selected.cell.deck && hit.cell.bin - hit.cell.run === selected.cell.bin - selected.cell.run
     return !!hit && same(hit, selected)
   }
@@ -1012,11 +1056,12 @@ export class World {
   private hold(hit: Hit | undefined) {
     const at = hit && "bin" in hit ? hit.bin : 0
     const middle = new Vector3(at + 0.5, 0, 0)
+    this.unfold(laneOf(hit))
     // It may have grown since. A block is the one of its deck that reaches those five minutes.
     const thing = hit && this.things.find(({ box: b, hit: of }) => nameOf(of(middle)) === nameOf(hit) && (hit.kind !== "cell" || (b.min.x <= at && b.max.x > at)))
     this.selected = thing?.hit(middle)
     // Of a long block, the part that is looked at.
-    this.selectedBox = hit?.kind === "lane" || hit?.kind === "pile" ? thing?.box : thing?.box.clone().intersect(box(at - 12, at + 12, -99, 99, -999, 999))
+    this.selectedBox = hit?.kind === "lane" || hit?.kind === "session" || hit?.kind === "pile" ? thing?.box : thing?.box.clone().intersect(box(at - 12, at + 12, -99, 99, -999, 999))
     this.outline(thing?.box)
     this.follow()
     this.wake()
@@ -1026,7 +1071,7 @@ export class World {
   private outline(b: Box3 | undefined) {
     if (!b) { if (this.edges.count) this.edges.arrange(this.edges.places.map((p) => ({ ...p, hide: true }))); return }
     const px = this.stage.unit(this.stage.rig.goal, this.selectedBox!.getCenter(new Vector3()))
-    const flat = this.selected?.kind === "lane" || (this.selected?.kind === "rest" && this.selected.rest.asleep)
+    const flat = this.selected?.kind === "lane" || this.selected?.kind === "session" || (this.selected?.kind === "rest" && this.selected.rest.asleep)
     const t = Math.max(0.02, px * 2.2), gap = px * 2
     const [x0, x1] = [b.min.x - gap, b.max.x + gap]
     const [v0, v1] = flat ? [b.min.z - gap, b.max.z + gap] : [Math.max(t / 2, b.min.y - gap), b.max.y + gap]
@@ -1171,6 +1216,7 @@ export class World {
       const busy = this.step(dt)
       this.draw()
       this.frame = busy ? requestAnimationFrame(tick) : 0
+      this.repoint()
       // A moment goes on while nothing moves in it, and there is no need to draw that.
       if (!busy && this.living) this.nap = window.setTimeout(() => { this.frame = requestAnimationFrame(tick) }, this.cabin.wait({ at: this.at!, ms: this.timeAt(this.at!) }) * 1000)
     }

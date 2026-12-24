@@ -1,10 +1,39 @@
 // Where every cell stands in each arrangement. One unit along x is five minutes.
 import { bins, type App } from "../range"
 import type { Place } from "./blocks"
-import type { Cell } from "./model"
+import type { Cell, Lane, Session } from "./model"
 
 export const D = 5, H = 4.4, BED = 0.62
 export const lane0 = 7.8, pitch = 3.6
+
+// An open lane has a row for every session, unless one was over before the next began: then they share it.
+const rows = { own: 2.5, sent: 1.7, edge: 0.7 }
+export type Row = { z: number; sent: boolean; sessions: Session[] }
+export type Slot = { a: number; b: number; rows?: Row[] } // from one edge to the other
+export function slotsOf(lanes: Lane[], open: string | undefined): Slot[] {
+  let z = lane0 - pitch / 2
+  return lanes.map((lane) => {
+    const a = z
+    if (lane.key !== open || !lane.sessions.length) return { a, b: (z += pitch) }
+    z += rows.edge
+    const own = [false, true].flatMap((sent) => pack(lane.sessions.filter((s) => s.sent === sent)).map((sessions): Row => {
+      const deep = sent ? rows.sent : rows.own
+      return { z: (z += deep) - deep / 2, sent, sessions }
+    }))
+    return { a, b: (z += rows.edge), rows: own }
+  })
+}
+function pack(sessions: Session[]) {
+  const out: Session[][] = []
+  for (const s of sessions) { const row = out.find((r) => r.at(-1)!.bins.at(-1)! + 1 < s.bins[0]); if (row) row.push(s); else out.push([s]) }
+  return out
+}
+// The stretches one was at work or spoken to, with no more than twenty minutes in between.
+export function burstsOf({ bins }: Session) {
+  const out: { a: number; b: number }[] = []
+  for (const bin of bins) { const last = out.at(-1); if (last && bin - last.b < 5) last.b = bin + 1; else out.push({ a: bin, b: bin + 1 }) }
+  return out
+}
 const gap = 0.06
 
 // A phone is a container of half the height. Low and only dots where nothing tells whether anyone was there.

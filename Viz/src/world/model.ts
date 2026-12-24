@@ -3,7 +3,7 @@ import { each } from "../api"
 import { addDays, startOfDay } from "../data"
 import { add, appKey, bins, eventsUrl, isPhone, nightOf, readActivity, type Activity, type Day, type Night, type Sleep } from "../range"
 import { tracks } from "../tracks"
-import { isProject, keyOf as laneOf, projectOf, projects as rest } from "../tracks/projects"
+import { agents, folderOf, isAgent, sessionOf } from "../tracks/agents"
 import type { EventLine, Rec } from "../tracks/track"
 import { keyOf, type Code } from "./keys"
 
@@ -58,11 +58,20 @@ export function cellsOf(days: Day[]): Cell[] {
   return out
 }
 
-// A row of the day's floor: a project with its agents' work, or what a track has of the day.
+// A row of the day's floor: what one track has of the day.
 export type Lane = {
   key: string; name: string
-  calls: Float32Array // tool calls per minute
   records: Rec[]
+  calls: Float32Array // of an agent, its tool calls per minute
+  sessions: Session[] // and what they were made in
+}
+// A conversation with an agent, as far as this day has of it.
+export type Session = {
+  id: string; title: string; folder: string
+  sent: boolean // out by another agent: the person never said a word in it
+  records: Rec[]
+  calls: Map<number, number> // in each minute that has any
+  bins: number[] // the five minutes that have something in them
 }
 export type Detail = {
   date: string
@@ -91,8 +100,6 @@ export const before = 108 // a night may begin nine hours before the day does
 // Whether nothing at all is known of a day.
 export const isBlank = (day: Day, detail?: Detail) =>
   !day.records.length && !day.states.some(Boolean) && !day.asleepMs && !detail?.lanes.length && !detail?.heart.slice(before).some(Boolean)
-const most = 7
-const agents = ["claude", "codex", "antigravity"]
 
 type Input = EventLine & { data: Code & { x?: number | null; y?: number | null; held_ms?: number | null; value?: { steps?: number } } }
 
@@ -103,10 +110,8 @@ export async function readMeasures(date: string, live: boolean, signal: AbortSig
   const minute = size / 5
   const steps = new Float32Array(bins * 5)
   const beats = Array.from({ length: bins + before }, () => [] as number[])
-  const calls = new Map<string, Float32Array>()
-  const projectNames = new Map<string, string>()
-  const homes = new Map<string, string>()
-  const tools: [string, number][] = []
+  const calls = new Map<string, Session["calls"]>() // of each session
+  const about = new Map<string, Pick<Session, "title" | "folder">>()
   const sleeps: Night[] = []
   const pressed: Press[] = []
   const early = new Date(start - before * size).toISOString()
@@ -126,30 +131,23 @@ export async function readMeasures(date: string, live: boolean, signal: AbortSig
       }
       pressed.push({ at: (ms - start) / size, ms, device, click: kind === "mouse_press", key: keyOf(source, d), app: "", held: d.held_ms ?? 0, x: d.x ?? undefined, y: d.y ?? undefined })
     }, signal, "timeline"),
-    each<EventLine<{ id?: string; cwd?: string | null; session?: string }>>(url(["session", "tool"], { sources: agents }), (l) => {
-      if (l.kind === "tool") tools.push([`${l.source} ${l.data?.session}`, at(l, minute)])
-      else if (l.data?.id) homes.set(`${l.source} ${l.data.id}`, l.data.cwd ?? "")
+    each<EventLine<{ id: string; title?: string | null; cwd?: string | null; session: string }>>(url(["session", "tool"], { sources: agents.map((a) => a.key) }), ({ source, kind, at: time, data }) => {
+      if (kind === "session") return void about.set(sessionOf(source, data!.id), { title: data!.title ?? "", folder: folderOf(data!.cwd) })
+      const m = Math.floor((Date.parse(time) - start) / minute), id = sessionOf(source, data!.session)
+      if (m < 0 || m >= steps.length) return
+      if (!calls.has(id)) calls.set(id, new Map())
+      add(calls.get(id)!, m, 1)
     }, signal, "timeline"),
     each<EventLine<{ value?: { bpm?: number } }> & Sleep>(url(["heart_rate", "sleep"], { from: early }), (l) => {
       if (l.kind === "sleep") sleeps.push(nightOf(l))
       else if (l.data?.value?.bpm) beats[at(l, size) + before]?.push(l.data.value.bpm)
     }, signal),
   ])
-  for (const [session, m] of tools) {
-    if (m < 0 || m >= steps.length) continue
-    const name = projectOf(homes.get(session))
-    const key = laneOf(name)
-    projectNames.set(key, name)
-    let list = calls.get(key)
-    if (!list) calls.set(key, (list = new Float32Array(bins * 5)))
-    list[m]++
-  }
-  return { activity, steps, calls, projectNames, sleeps, pressed, beats }
+  return { activity, steps, calls, about, sleeps, pressed, beats }
 }
 
-export function detailOf(day: Day, names: Map<string, string>, measures: Awaited<ReturnType<typeof readMeasures>>, activity: Activity): Detail {
-  const { steps, calls, sleeps, pressed, beats } = measures
-  const projectNames = new Map(measures.projectNames)
+export function detailOf(day: Day, days: Day[], names: Map<string, string>, measures: Awaited<ReturnType<typeof readMeasures>>, activity: Activity): Detail {
+  const { steps, sleeps, pressed, beats } = measures
   const keys = new Float32Array(bins * 5), clicks = new Float32Array(bins * 5)
   const fronts: Front[] = []
   const called = new Map<string, string>()
@@ -173,17 +171,13 @@ export function detailOf(day: Day, names: Map<string, string>, measures: Awaited
   const presses = once(pressed.map((p) => ({ ...p })), byDevice).filter((p) => p.at >= 0 && p.at < bins)
   for (const p of presses) (p.click ? clicks : keys)[Math.floor(p.at * 5)]++
   const records = Map.groupBy(day.records, (r) => r.key)
-  for (const [key, list] of records) if (isProject(key)) projectNames.set(key, list[0].label)
-  const quiet = new Float32Array(bins * 5)
-  const projects = [...projectNames].map(([key, name]): Lane => ({ key, name, calls: calls.get(key) ?? quiet, records: records.get(key) ?? [] }))
-    .sort((a, b) => b.records.length - a.records.length || sum(b.calls) - sum(a.calls))
-  // Those that do not fit share the last row, so nothing goes missing.
-  if (projects.length > most + 1) {
-    const others = projects.splice(most)
-    const together = new Float32Array(bins * 5)
-    for (const p of others) p.calls.forEach((n, i) => (together[i] += n))
-    projects.push({ key: rest.key, name: `其他 ${others.length} 个项目`, calls: together, records: others.flatMap((p) => p.records).sort((a, b) => a.at - b.at) })
-  }
+  const spoken = new Set(days.flatMap((d) => d.records.map((r) => r.talk))) // also on the days before
+  const lanes = tracks.filter((t) => !t.untimed).map(({ key, name }): Lane => {
+    const own = records.get(key) ?? [], calls = new Float32Array(bins * 5)
+    const sessions = isAgent(key) ? sessionsOf(key, own, spoken, day, measures) : []
+    for (const s of sessions) for (const [m, n] of s.calls) calls[m] += n
+    return { key, name, records: own, calls, sessions }
+  }).filter((l) => l.records.length || l.sessions.length)
   const told = (c?: Pick<Computer, "phone" | "active" | "unknown">) => !!c && (c.phone || c.active.length + c.unknown.length > 0)
   const all = [...byDevice].filter(([device]) => told(present.get(device))).map(([device, list]): Computer => {
     // No smaller than the farthest click says.
@@ -195,10 +189,21 @@ export function detailOf(day: Day, names: Map<string, string>, measures: Awaited
     .sort((a, b) => b.device.localeCompare(a.device)) // always the same one on the left
   return {
     date: day.date, keys, clicks, presses, steps, computers, all, fronts, night: sleeps.flat().filter((s) => s.start < day.end).map((s) => ({ ...s, end: Math.min(s.end, day.end) })).sort((a, b) => a.start - b.start),
-    lanes: [...projects, ...tracks.flatMap(({ key, name, untimed }) => (records.has(key) && !untimed ? [{ key, name, calls: quiet, records: records.get(key)! }] : []))],
+    lanes,
     heart: beats.map((b) => (b.length ? b.reduce((n, v) => n + v, 0) / b.length : undefined)),
   }
 }
+
+function sessionsOf(agent: string, records: Rec[], spoken: Set<string | undefined>, { start, end }: Day, { calls, about }: Awaited<ReturnType<typeof readMeasures>>): Session[] {
+  const said = Map.groupBy(records, (r) => r.talk!)
+  const ids = new Set([...said.keys(), ...[...calls.keys()].filter((id) => id.startsWith(sessionOf(agent, "")))])
+  return [...ids].map((id): Session => {
+    const [own, made] = [said.get(id) ?? [], calls.get(id) ?? new Map<number, number>()], { title, folder } = about.get(id) ?? { title: "", folder: "" }
+    const at = new Set([...own.map((r) => Math.floor(((r.at - start) / (end - start)) * bins)), ...[...made.keys()].map((m) => Math.floor(m / 5))])
+    return { id, title: title || own[0]?.title || own[0]?.text || folder || "无标题", folder, sent: !spoken.has(id), records: own, calls: made, bins: [...at].sort((x, y) => x - y) }
+  }).sort((x, y) => x.bins[0] - y.bins[0])
+}
+export const callsIn = (s: Session) => [...s.calls.values()].reduce((n, v) => n + v, 0)
 
 // How many of them went into each app, the most first.
 export function pressesIn(presses: Press[]) {
@@ -215,7 +220,6 @@ function titleOf(app: string, title: string) {
 }
 
 const long = (spans: Span[]) => spans.reduce((n, [a, b]) => n + b - a, 0)
-const sum = (list: Float32Array) => list.reduce((n, v) => n + v, 0)
 
 // Into which app each of them went. What is pressed in a window that shows another computer arrives there too, and both write
 // it down: it counts where it arrived. Their clocks differ by a fraction of a second, and a key may arrive as another one. What

@@ -7,6 +7,7 @@ import { keys } from "../world/keys"
 import { before, nameOf, pressesIn, type Detail } from "../world/model"
 import type { Hit, World } from "../world/world"
 import { useFrame } from "./frame"
+import { did } from "./sessions"
 
 const vague = "无法判断是否在用"
 type Words = { title: string; time?: string; text?: string; apps?: { app: string; n: number }[]; pulse?: number; where?: string }
@@ -19,6 +20,7 @@ function wordsOf(hit: Hit, world: World, detail: Detail | undefined, days: Day[]
   switch (hit.kind) {
     case "record": return { title: hit.lane.name, time: clock(hit.record.at), text: hit.record.text, pulse }
     case "lane": return { title: hit.lane.name, time: hit.lane.records.length ? `${hit.lane.records.length} ${trackOf(hit.lane.key).unit}` : undefined }
+    case "session": return { title: hit.session.title, time: between(world, hit.session.bins[0], hit.session.bins.at(-1)! + 1), text: did(hit.session) }
     case "rest": {
       const { asleep, a, b } = hit.rest
       const steps = asleep ? 0 : (detail?.steps.slice(a * 5, b * 5).reduce((n, v) => n + v, 0) ?? 0)
@@ -28,7 +30,7 @@ function wordsOf(hit: Hit, world: World, detail: Detail | undefined, days: Day[]
     case "room": return { title: "进入控制室" }
     case "keys": return { title: hit.click ? "鼠标" : "键盘" }
     case "month": return { title: `${Number(hit.date.slice(5, 7))} 月`, time: hit.ms ? `${hours(hit.ms)} 小时` : undefined }
-    case "seen": return { title: { agents: "项目", phone: "手机", visor: "头显", hands: "键盘和鼠标", left: "", right: "" }[hit.seen] || world.nameOf(hit.seen) }
+    case "seen": return { title: { agents: "Agent", phone: "手机", visor: "头显", hands: "键盘和鼠标", left: "", right: "" }[hit.seen] || world.nameOf(hit.seen) }
     // As many as lie there. While the day plays their number changes from picture to picture.
     case "key": {
       const { name } = keys[hit.key]
@@ -91,8 +93,8 @@ export function Callout({ world, detail, days, devices, chosen, pinned }: { worl
       <svg className="absolute inset-0 size-full"><path ref={leader} className="fill-none stroke-ink" strokeWidth={1.5} /></svg>
       <div ref={label} className="absolute top-0 left-0 max-w-80">
         <p className="flex w-fit items-center gap-3 bg-ink px-2 py-[3px] text-[13px] leading-5 text-ground">
-          <b className="font-semibold">{words.title}</b>
-          {words.time && <span className="opacity-75">{words.time}</span>}
+          <b className="truncate font-semibold">{words.title}</b>
+          {words.time && <span className="shrink-0 opacity-75">{words.time}</span>}
           {words.pulse && <span className="text-pulse">♥ {Math.round(words.pulse)}</span>}
         </p>
         {!!words.apps?.length && <ul className="w-fit bg-glass px-2 py-1 text-[13px] leading-5 text-ink">{words.apps.map((a, _, all) => <li key={a.app} className="flex justify-between gap-4">{a.app}{all.length > 1 && <span className="tabular-nums">{a.n.toLocaleString("en")}</span>}</li>)}</ul>}

@@ -7,9 +7,9 @@ export type Topic = { name: string; title: string; bin?: number }
 
 export function topicOf(hit: Hit): Topic | undefined {
   switch (hit.kind) {
-    // One project has a lane of its own on some days, and shares one on others.
-    case "record": return { name: `record ${hit.record.key}`, title: hit.lane.key === hit.record.key ? hit.lane.name : hit.record.label, bin: hit.bin }
-    case "lane": return { name: `lane ${hit.lane.key}`, title: hit.lane.name, bin: hit.bin }
+    case "record": return { name: `record ${hit.lane.key}`, title: hit.lane.name, bin: hit.bin }
+    // A session is over by the next day, the agent it was held with is there.
+    case "lane": case "session": return { name: `lane ${hit.lane.key}`, title: hit.lane.name, bin: hit.bin }
     case "cell": return { name: `app ${nameOf(hit.cell).toLowerCase()}`, title: nameOf(hit.cell), bin: hit.bin }
     case "rest": return hit.rest.asleep ? { name: "sleep", title: "睡眠" } : { name: "away", title: "没用设备", bin: hit.bin }
     case "pulse": return { name: "pulse", title: "心率", bin: hit.bin }

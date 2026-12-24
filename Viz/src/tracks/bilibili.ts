@@ -8,7 +8,7 @@ type Thing = {
 
 const self = { key: "bilibili", name: "B站" }
 export const bilibili = track({
-  ...self, unit: "条", shape: { model: "video" },
+  ...self, paint: "#ff9fbd", unit: "条", shape: { model: () => "video" },
   reads: { bilibili: ["watch", "coin", "favorite", "comment", "received"] },
   records: (lines: EventLine<Thing>[]) => lines.map((l) => {
     const d = l.data ?? {}, title = d.title ?? l.summary

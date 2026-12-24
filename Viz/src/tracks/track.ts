@@ -33,7 +33,7 @@ export type Rec<M = unknown> = {
 }
 
 // How one of them stands on its lane: a yellow cube, a small model, or a block as long as it took.
-export type Shape<M> = "cube" | { model: string } | { block: (r: Rec<M>) => Block }
+export type Shape<M> = "cube" | { model: (r: Rec<M>) => string } | { block: (r: Rec<M>) => Block }
 export type Block = {
   tint: string
   glass?: boolean // it is a place one was in, and not a thing
@@ -43,8 +43,9 @@ export type Block = {
 
 // `M` is what its records carry in `more`.
 export type Track<M = unknown> = {
-  key: string
+  key: string // of one with a lane: the source it is read from
   name: string
+  paint?: string // that source has the same one wherever it is shown
   unit: string // what one of them is counted as
   // The kinds it is made from, by source.
   reads?: Record<string, string[]>

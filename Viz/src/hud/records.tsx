@@ -13,9 +13,10 @@ export type Row = { day: Day; record: Rec }
 // Lines come out of the rail one after the other, those that are far down all at once.
 export const reveal = (i: number, more = "") => (i < 40 ? { className: `reveal ${more}`, style: { "--i": Math.min(i, 14) } as CSSProperties } : { className: more })
 
-export function Records({ rows, query = "", named, dated, chosen, after = 0, onChoose, onTalk }: {
+export function Records({ rows, query = "", named, untitled, dated, chosen, after = 0, onChoose, onTalk }: {
   rows: Row[]; query?: string
-  named?: boolean // the rows belong to different projects and sites
+  named?: boolean // the rows belong to different agents and sites
+  untitled?: boolean // what they belong to is said above them
   dated?: boolean // and to different days
   after?: number // so many lines have come before these
   chosen?: Rec; onChoose: (row: Row) => void
@@ -45,7 +46,7 @@ export function Records({ rows, query = "", named, dated, chosen, after = 0, onC
         {...come(i, `grid w-full scroll-my-10 cursor-pointer grid-cols-[2.9rem_minmax(0,1fr)] gap-x-2 border-l-3 border-transparent py-1 pr-1 pl-2 text-left select-text hover:bg-well ${i === at ? "small:border-you" : ""} ${same ? "" : "mt-1"}`)}>
         <time className="text-xs leading-[21px] text-muted" title={r.after ? `${clock(r.after)} 之后，${clock(r.at)} 之前` : undefined}>{clock(r.at)}{r.after && "前"}</time>
         <span className="block min-w-0">
-          {!same && (named || r.note) && <span className="block truncate text-xs leading-[21px] text-muted">{named && <b className="mr-2 font-semibold text-ink">{r.label}</b>}<Marked text={r.note} query={query} /></span>}
+          {!untitled && !same && (named || r.note) && <span className="block truncate text-xs leading-[21px] text-muted">{named && <b className="mr-2 font-semibold text-ink">{r.label}</b>}<Marked text={r.note} query={query} /></span>}
           {r.of && <span className="block truncate border-l-2 border-line pl-2 text-xs leading-[21px] text-muted" title={r.of}>{r.of}</span>}
           <span className={`wrap-anywhere ${i === at ? "whitespace-pre-line" : "line-clamp-2"}`}><Marked text={i === at ? r.text : around(r.text, query)} query={query} /></span>
         </span>

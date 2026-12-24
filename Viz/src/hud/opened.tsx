@@ -2,7 +2,7 @@
 import type { Device } from "../data"
 import { bins, type App, type Day } from "../range"
 import { trackOf } from "../tracks"
-import { isProject } from "../tracks/projects"
+import { isAgent } from "../tracks/agents"
 import type { Rec } from "../tracks/track"
 import { you, type Colors } from "../world/paint"
 import type { Detail } from "../world/model"
@@ -19,7 +19,7 @@ export type Open =
   | { kind: "pressed"; click: boolean; key?: number }
   | { kind: "desk"; at?: { date: string; bin: number } }
   | { kind: "days"; by: By } | { kind: "app" }
-  | { kind: "group"; key: string; name: string } // a project, or what one track has
+  | { kind: "group"; key: string; name: string } // what one track has
   | { kind: "site"; host: string }
   | { kind: "talk"; record: Rec; from?: Open }
 
@@ -35,7 +35,7 @@ export type Ways = {
 }
 
 // Another lane, or another block, opens anew; another record of the same lane does not.
-const keyOf = (hit: Hit) => (hit.kind === "record" || hit.kind === "lane" ? hit.lane.key : hit.kind === "cell" ? `${hit.cell.deck} ${hit.cell.bin - hit.cell.run}` : hit.kind === "rest" ? `rest ${hit.rest.a}` : hit.kind)
+const keyOf = (hit: Hit) => ("lane" in hit ? hit.lane.key : hit.kind === "cell" ? `${hit.cell.deck} ${hit.cell.bin - hit.cell.run}` : hit.kind === "rest" ? `rest ${hit.rest.a}` : hit.kind)
 
 const titleOf = (open: Open, { world, app }: Shown) => {
   switch (open.kind) {
@@ -63,7 +63,7 @@ export function Opened({ open, picked, shown, to }: { open: Open; picked?: Rec; 
     return one ? <AppPanel key={one.name} app={one} days={days} colors={colors} onDay={to.day} onMonth={to.month} onSite={to.site} onClose={to.close} /> : none
   }
   if (open.kind === "said") {
-    const rows = rowsOf(view !== "day" ? scope.toReversed() : day ? [day] : [], (r) => isProject(r.key))
+    const rows = rowsOf(view !== "day" ? scope.toReversed() : day ? [day] : [], (r) => isAgent(r.key))
     return <Panel key="said" title="说的话" color={you} big={rows.length} unit="句" dated={view !== "day"} onClose={to.close}><Records key={`${view} ${date}`} rows={rows} named dated={view !== "day"} chosen={picked} onChoose={to.choose} onTalk={to.talk} /></Panel>
   }
   if (!day) return null
@@ -83,15 +83,15 @@ export function Opened({ open, picked, shown, to }: { open: Open; picked?: Rec; 
   if (!hit) return none
   if (hit.kind === "rest") return <RestPanel key={keyOf(hit)} hit={hit} world={world} days={days} day={day} detail={detail} onPick={to.pick} onChoose={to.choose} onClose={to.close} />
   if (hit.kind === "pulse") return <PulsePanel key="pulse" hit={hit} world={world} day={day} detail={detail} colors={colors} onPick={to.pick} onClose={to.close} />
-  return <HitPanel key={keyOf(hit)} hit={hit} world={world} day={day} detail={detail} colors={colors} onChoose={to.choose} onTalk={to.talk} onTime={to.time} onWatch={to.watch} onClose={to.close} />
+  return <HitPanel key={keyOf(hit)} hit={hit} world={world} day={day} detail={detail} colors={colors} onPick={to.pick} onChoose={to.choose} onTalk={to.talk} onWatch={to.watch} onClose={to.close} />
 }
 
-// What was found in all days that are shown: for some words, of one project or track, or on one site.
+// What was found in all days that are shown: for some words, of one track, or on one site.
 export function Found({ rows, query, open, app, state, picked, to }: { rows: Row[]; query: string; open?: Open; app?: string; state?: string; picked?: Rec; to: Ways }) {
   const q = query.toLowerCase(), group = !q && open?.kind === "group" ? open : undefined, site = !q && open?.kind === "site" ? open.host : undefined
-  const { unit, tally } = trackOf(group?.key ?? "")
+  const track = group && trackOf(group.key)
   return (
-    <Panel key={site} title={q ? `“${query}”` : site ?? group?.name} color={group && you} big={state ?? rows.length} unit={site ? "次" : group ? unit : "条"} note={site ? app : tally?.(rows.map((r) => r.record))} dated onClose={to.close}>
+    <Panel key={site} title={q ? `“${query}”` : site ?? group?.name} color={track?.paint} big={state ?? rows.length} unit={site ? "次" : track?.unit ?? "条"} note={site ? app : track?.tally?.(rows.map((r) => r.record))} dated onClose={to.close}>
       {!state && <Records key={group?.key} rows={rows.toReversed()} query={q} named={!group && !site} dated chosen={picked} onChoose={to.choose} onTalk={to.talk} />}
     </Panel>
   )

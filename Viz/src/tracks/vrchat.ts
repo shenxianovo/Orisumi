@@ -11,7 +11,7 @@ const together = (guests: Guest[]) => (guests.length ? `和 ${[...new Set(guests
 const told = (r: Rec<Visit>): Rec<Visit> => ({ ...r, note: words(duration(r.end! - r.at), together(r.more!.guests) || (r.more!.players ? `同场 ${r.more!.players} 人` : "")) })
 
 export const vrchat = track<Visit>({
-  ...self, unit: "条",
+  ...self, paint: "#1d3f73", unit: "条",
   shape: { block: (r) => ({ tint: "#cfe0ff", glass: true, names: [r.text] }) },
   reads: { vrchat: ["room", "player"] },
   records: (lines: Line[]) => {

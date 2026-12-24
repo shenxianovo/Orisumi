@@ -3,7 +3,7 @@ import { useMemo, useRef, useState, type PointerEvent } from "react"
 import { clock } from "../data"
 import { bins, runs, type Day } from "../range"
 import { sound } from "../sound"
-import { isProject } from "../tracks/projects"
+import { isAgent } from "../tracks/agents"
 import type { Rec } from "../tracks/track"
 import type { Detail } from "../world/model"
 import { day as tone, dotted, type Colors } from "../world/paint"
@@ -96,7 +96,7 @@ export function Strip({ world, day, detail, colors }: { world: World; day: Day |
 export function Caption({ world, detail, high, onOpen }: { world: World; detail: Detail | undefined; high: boolean; onOpen: (record: Rec) => void }) {
   const [now, setNow] = useState<Rec>()
   const [phone, setPhone] = useState<Rec>() // what one looks at on the phone
-  const said = useMemo(() => (detail?.lanes ?? []).flatMap((l) => l.records.filter((r) => isProject(r.key))).sort((a, b) => a.at - b.at), [detail])
+  const said = useMemo(() => (detail?.lanes ?? []).flatMap((l) => l.records.filter((r) => isAgent(r.key))).sort((a, b) => a.at - b.at), [detail])
   useFrame(world, () => {
     const at = world.at === undefined ? 0 : world.timeAt(world.at)
     // It stays for as long as it takes to read, unless something else is said.

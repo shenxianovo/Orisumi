@@ -1,15 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
+import { trackPaints } from "../tracks"
 import { day as tone, givenPaints, keepPaints, paintsOf, type Colors } from "../world/paint"
 import { count, isMonth, measure, percent, silence, type Makeup, type Shape, type Source } from "./data"
 
 // ---- paint ----
 
-const paints = ["#2f5fe8", "#2f3338", "#16a3a0", "#f6f8fa", "#ff5a2b", "#8d72e8", "#d3457e", "#8a9aa8"]
+// A source with a lane has the paint of that. The others get these, in the order of their size.
+const paints = ["#2f5fe8", "#2f3338", "#8d72e8", "#8a9aa8", "#5f9f38", "#8a5a34", "#a6dccb", "#cdb4f0"]
 const place = "orisumi.sources"
 export function useSourcePaints(sources: Source[]): Colors {
-  const colors = useMemo(() => paintsOf(sources, givenPaints(place), paints), [sources])
-  useEffect(() => { if (colors.size) keepPaints(colors, place) }, [colors])
-  return colors
+  const others = useMemo(() => paintsOf(sources.filter((s) => !trackPaints.has(s.name)), givenPaints(place, paints), paints), [sources])
+  useEffect(() => { if (others.size) keepPaints(others, place) }, [others])
+  return useMemo(() => new Map([...trackPaints, ...others]), [others])
 }
 export const paintOf = (colors: Colors, source: string) => colors.get(source) ?? tone.other
 
