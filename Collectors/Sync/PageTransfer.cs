@@ -38,12 +38,16 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
         var entries = Catalog.Read(Store);
         wire.Send(Tag.Catalog, entries, Json.EntryArray);
         var offered = entries.Index().ToDictionary(item => item.Index, item => item.Item);
+        // Requests follow the order of the catalog, so what lies before one is done or not wanted.
+        var total = Math.Max(1.0, entries.Sum(e => e.Size));
         while (true)
         {
             var tag = wire.ReadHeader(out var length);
             if (tag == Tag.CatalogEnd)
             {
-                wire.ReadSignal(length);
+                session.Refused = wire.Json(length, Json.CatalogEnd).Refused;
+                session.Fraction = 1;
+                session.SendingUntil = Environment.TickCount64;
                 return;
             }
             if (tag != Tag.Request) throw new InvalidDataException("Expected a database request");
@@ -51,7 +55,10 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
             if (!offered.Remove(request.EntryIndex, out var entry))
                 throw new InvalidDataException("Database was not offered");
             var transfer = new Transfer(direction, entry);
-            try { Send(entry, request, transfer); }
+            var before = entries.Take(request.EntryIndex).Sum(e => e.Size);
+            session.Stage = SyncStage.Sending;
+            session.SendingFrom ??= Environment.TickCount64;
+            try { Send(entry, request, transfer, part => session.Fraction = (before + part * entry.Size) / total); }
             catch (Exception error)
             {
                 transfer.Reason = error.Message;
@@ -61,7 +68,7 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
         }
     }
 
-    private void Send(Entry entry, Request request, Transfer transfer)
+    private void Send(Entry entry, Request request, Transfer transfer, Action<double> reached)
     {
         var name = SegmentFileName.Parse(entry.Segment)!.Value;
         var path = Store.SegmentFile(entry.Category, entry.Source, entry.StreamId, name);
@@ -71,10 +78,19 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
             var current = Catalog.ReadFile(path, entry.Category, entry.Source, entry.StreamId, name);
             if (current != entry) throw new Refusal("Sealed segment changed");
             wire.Send(Tag.Metadata, new Metadata(entry.Size, 0, entry.Sha256!, true, entry.Progress), Json.Metadata);
+            Count(path, request, transfer);
             using var file = File.OpenRead(path);
             using var frames = new DataFrames(wire, transfer, config.BytesPerSecond, stop);
             using (var compressed = new CompressionStream(frames, 3, leaveOpen: true))
-                file.CopyTo(compressed, Snapshot.BlockSize);
+            {
+                var buffer = new byte[Snapshot.BlockSize];
+                int count;
+                while ((count = file.Read(buffer)) > 0)
+                {
+                    compressed.Write(buffer, 0, count);
+                    reached((double)file.Position / entry.Size);
+                }
+            }
             wire.Signal(Tag.DataEnd);
             Acknowledged(wire.ReadHeader(out var length), length, transfer);
             return;
@@ -83,6 +99,7 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
         transfer.SizeBytes = snapshot.Size;
         transfer.Progress = snapshot.Progress;
         wire.Send(Tag.Metadata, new Metadata(snapshot.Size, snapshot.PageSize, snapshot.Hash, snapshot.Sealed, snapshot.Progress), Json.Metadata);
+        Count(path, request, transfer);
         for (long offset = 0; offset < snapshot.Size; offset += Snapshot.BlockSize)
         {
             stop.ThrowIfCancellationRequested();
@@ -111,14 +128,32 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
                 previous = index;
                 wire.WritePage(snapshot.PageAt(index), limiter, transfer, stop);
                 transfer.Pages++;
+                reached((double)(index + 1) * snapshot.PageSize / snapshot.Size);
             }
         }
     }
 
+    // The log of the rounds themselves grows with every one of them. It is no news to whoever started this one.
+    private void Count(string path, Request request, Transfer transfer)
+    {
+        if (!IsNews(transfer.Source)) return;
+        // The receiver may have left out earlier segments. Their records do not travel with this one.
+        if (request.Have is not long have) session.Uncounted = true;
+        else session.Sending = session.Sent + Math.Max(0, transfer.Progress!.Seq - Math.Max(have, Catalog.FirstSeq(path) - 1));
+    }
+
+    private static bool IsNews(string source) => source != SyncEngine.Collector.Source;
+
     private void Acknowledged(Tag tag, int length, Transfer transfer)
     {
-        if (tag == Tag.Stored) { wire.ReadSignal(length); return; }
+        if (tag == Tag.Stored)
+        {
+            wire.ReadSignal(length);
+            session.Sent = session.Sending;
+            return;
+        }
         if (tag != Tag.Rejected) throw new InvalidDataException("Expected transfer acknowledgement");
+        session.Sending = session.Sent;
         var fault = wire.Json(length, Json.Fault);
         transfer.Outcome = fault.Outcome;
         transfer.Reason = fault.Message;
@@ -130,18 +165,25 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
     internal void Fetch(string direction)
     {
         var entries = wire.Receive(Tag.Catalog, Json.EntryArray);
+        string? refused = null;
         foreach (var (index, entry) in entries.Index())
         {
             var transfer = new Transfer(direction, entry);
             try
             {
-                if (!Want(entry)) continue;
+                if (!Want(entry))
+                {
+                    if (entry.Category == "facts" && IsNews(entry.Source) && config.Sources?.Contains(entry.Source) == false)
+                        refused ??= $"Not subscribed to {entry.Source}";
+                    continue;
+                }
                 Receive(index, entry, transfer);
             }
             catch (Refusal error)
             {
                 transfer.Outcome = "refused";
                 transfer.Reason = error.Message;
+                if (IsNews(entry.Source)) refused ??= error.Message;
             }
             catch (Exception error)
             {
@@ -151,7 +193,7 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
             }
             session.Transfers.Add(transfer);
         }
-        wire.Signal(Tag.CatalogEnd);
+        wire.Send(Tag.CatalogEnd, new CatalogEnd(refused), Json.CatalogEnd);
     }
 
     private void Receive(int index, Entry entry, Transfer transfer)
@@ -182,7 +224,7 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
                     file.ReadExactly(buffer.AsSpan(0, count));
                     blocks.Add(Digest(buffer.AsSpan(0, count)));
                 }
-                wire.Send(Tag.Request, new Request(index, blocks.ToArray()), Json.Request);
+                wire.Send(Tag.Request, new Request(index, blocks.ToArray(), Catalog.LastSeq(Store, entry)), Json.Request);
                 meta = wire.Receive(Tag.Metadata, Json.Metadata);
                 transfer.SizeBytes = meta.Size;
                 transfer.Progress = meta.Progress;

@@ -1,0 +1,5 @@
+<menu xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item android:id="@+id/open_sync" android:icon="@drawable/sync" android:title="同步" app:showAsAction="ifRoom" />
+    <item android:id="@+id/refresh" android:title="刷新" app:showAsAction="never" />
+    <item android:id="@+id/pause" android:title="暂停采集" app:showAsAction="never" />
+</menu>

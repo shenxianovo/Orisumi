@@ -8,11 +8,11 @@ description: 在手机本地记录和查看屏幕、锁屏、应用界面事件�
 1. 在 Android 10 及以上的 ARM64 手机上安装 APK，打开 Orisumi，点「去授权」，允许访问使用情况。如果系统显示应用列表，先选 Orisumi。
 2. 回到 Orisumi 确认已开启。切换到另一个应用、锁屏再唤醒，回来查看结果。
 3. 小米手机在系统的应用信息里打开「自启动」，并把「省电策略」改成「无限制」。HyperOS 2 实测，自启动关着时应用没在运行就收不到时区变化的通知，限制后台时定时读取到点也不执行，应用会显示「采集需要留意」。
-4. 点日期选一天，按「屏幕」或「应用」筛选。点记录可看包名、Activity、发生和观测时间。日期按手机当前时区划分，应用名按当前安装情况显示，查不到时显示包名。
+4. 点日期选一天，按「屏幕」或「应用」筛选，下拉刷新。点记录可看包名、Activity、发生和观测时间。日期按手机当前时区划分，应用名按当前安装情况显示，查不到时显示包名。
 
 记录来自 Android 的[使用情况事件](https://developer.android.com/reference/android/app/usage/UsageEvents.Event)。亮息屏指屏幕进入或退出可操作状态。锁屏界面隐藏不一定是本人解锁。前台、暂停、停止是单个 Activity 的变化，应用内部跳转也会产生事件，分屏时可同时有多个前台界面。以 QQ 为例，能看到打开和离开哪个界面，读不到聊天内容。
 
-从首次检测到授权开始。回到应用或点「刷新」时立即读取，另向系统申请每 15 分钟执行一次持久任务。系统可能推迟执行，[使用情况日志只保留几天](https://developer.android.com/reference/android/app/usage/UsageStatsManager)。临时停记用「暂停」，恢复后从当下重新开始。权限和补读边界见[覆盖与恢复](../recovery.mdx#恢复边界)。
+从首次检测到授权开始。回到应用或刷新时立即读取，另向系统申请每 15 分钟执行一次持久任务。系统可能推迟执行，[使用情况日志只保留几天](https://developer.android.com/reference/android/app/usage/UsageStatsManager)。临时停记用右上角菜单里的「暂停采集」，恢复后从当下重新开始。权限和补读边界见[覆盖与恢复](../recovery.mdx#恢复边界)。
 
 ## 怎么看出哪段时间采到了
 
@@ -29,8 +29,11 @@ description: 在手机本地记录和查看屏幕、锁屏、应用界面事件�
 默认关闭。手机只发送自己的记录，不接收其他设备的数据（`sources` 固定为空名单）。正式版使用 `prod` 实例，开发版使用 `dev` 实例，只和同名实例同步。连接由手机发起，见[设备同步](../../overview/devices.mdx#同步)。
 
 1. 在每台要接收的电脑上给同名实例的 `sync.json` 设置 `listen`，绑定到可信网络地址，启动同步采集器。若电脑已有 `sources` 名单，把 `android` 加进去。协议依赖可信网络，不要把端口暴露在公网。
-2. 在手机点「同步」，填电脑在 Tailscale 里的名称，多个用逗号分隔。Android 17 起，局域网连接需要[本地网络权限](https://developer.android.com/privacy-and-security/local-network-permission)。
-3. 点「保存并同步」，之后系统约每 30 分钟安排一次，一台电脑离线不影响发给另一台。电脑上用 [`orisumi day`](../../query/day.mdx#手机) 看使用时段和各应用时长，用 `orisumi events --source android --kind usage` 看逐条事件，用 `orisumi raw rows android.usage` 查原始行。关闭同步会停止后续连接，已发出的副本仍保留。
+2. 在手机点右上角的同步图标，填电脑在 Tailscale 里的名称，多个用逗号分隔。Android 17 起，局域网连接需要[本地网络权限](https://developer.android.com/privacy-and-security/local-network-permission)。
+3. 点「保存并同步」，之后系统约每 30 分钟安排一次，一台电脑离线不影响发给另一台。没连上的那几轮不丢数据，下次连上时补发。
+4. 同步时面板显示进度、要发的记录条数、已发送的流量和速度，结束后留下这一轮电脑收到的条数、流量、平均速度和用时。平均速度按开始发送到电脑全部存好的时间算。条数是对方还没有的行数，不含同步自己的日志。电脑版本较旧、不报自己有到第几条时，条数显示为「—」。
+
+电脑上用 [`orisumi day`](../../query/day.mdx#手机) 看使用时段和各应用时长，用 `orisumi events --source android --kind usage` 看逐条事件，用 `orisumi raw rows android.usage` 查原始行。关闭同步会停止后续连接，已发出的副本仍保留。
 
 卸载或清除应用数据会删除手机实例。覆盖安装须沿用[同一签名](../../development/release.mdx#android-签名)。
 

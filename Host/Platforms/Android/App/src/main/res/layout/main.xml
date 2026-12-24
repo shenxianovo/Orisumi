@@ -1,0 +1,57 @@
+<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent">
+
+    <com.google.android.material.appbar.AppBarLayout android:id="@+id/bar"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:fitsSystemWindows="true"
+        app:liftOnScrollTargetViewId="@id/list" app:statusBarForeground="?attr/colorSurface">
+
+        <com.google.android.material.appbar.MaterialToolbar android:id="@+id/toolbar"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            app:menu="@menu/main" app:layout_scrollFlags="scroll|enterAlways|snap" />
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:paddingHorizontal="4dp">
+            <ImageButton android:id="@+id/previous_day"
+                android:layout_width="48dp" android:layout_height="48dp"
+                android:background="?attr/actionBarItemBackground" android:contentDescription="前一天"
+                android:src="@drawable/previous" app:tint="?attr/colorOnSurfaceVariant" />
+            <Button android:id="@+id/date" style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:textAppearance="?attr/textAppearanceTitleMedium" android:textColor="?attr/colorOnSurface" />
+            <ImageButton android:id="@+id/next_day"
+                android:layout_width="48dp" android:layout_height="48dp"
+                android:background="?attr/actionBarItemBackground" android:contentDescription="后一天"
+                android:src="@drawable/next" app:tint="?attr/colorOnSurfaceVariant" />
+            <Space android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" />
+            <Button android:id="@+id/today" style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:contentDescription="回到今天" android:text="今天" android:visibility="gone" />
+        </LinearLayout>
+
+        <com.google.android.material.chip.ChipGroup android:id="@+id/filters"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:paddingHorizontal="16dp"
+            app:chipSpacingHorizontal="8dp" app:selectionRequired="true" app:singleSelection="true">
+            <com.google.android.material.chip.Chip android:id="@+id/filter_all" style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content" android:layout_height="wrap_content" android:checked="true" android:text="全部" />
+            <com.google.android.material.chip.Chip android:id="@+id/filter_screen" style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="屏幕" />
+            <com.google.android.material.chip.Chip android:id="@+id/filter_app" style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="应用" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <com.google.android.material.progressindicator.LinearProgressIndicator android:id="@+id/syncing"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:contentDescription="正在同步" android:indeterminate="true" android:visibility="invisible" />
+    </com.google.android.material.appbar.AppBarLayout>
+
+    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout android:id="@+id/pull"
+        android:layout_width="match_parent" android:layout_height="match_parent"
+        app:layout_behavior="@string/appbar_scrolling_view_behavior">
+        <androidx.recyclerview.widget.RecyclerView android:id="@+id/list"
+            android:layout_width="match_parent" android:layout_height="match_parent"
+            android:clipToPadding="false" android:scrollbars="vertical" />
+    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+</androidx.coordinatorlayout.widget.CoordinatorLayout>

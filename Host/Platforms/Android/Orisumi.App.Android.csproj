@@ -38,7 +38,9 @@
     <ProjectReference Include="../../../Collectors/Sync/Orisumi.Collectors.Sync.csproj" />
     <AndroidGradleProject Include="App/build.gradle.kts" />
     <_GradleInputs Include="../../../Collectors/Android/Native/**/*.kt;../../../Assets/android.png" />
-    <PackageReference Include="Xamarin.Kotlin.StdLib" Version="2.2.10" />
+    <PackageReference Include="Xamarin.Kotlin.StdLib" Version="2.4.0.1" />
+    <PackageReference Include="Xamarin.Google.Android.Material" Version="1.14.0.6" />
+    <PackageReference Include="Xamarin.AndroidX.SwipeRefreshLayout" Version="1.2.0.3" />
   </ItemGroup>
   <Target Name="CheckAndroidTarget" BeforeTargets="AndroidPrepareForBuild">
     <Error Condition="'$(OrisumiPlatform)' != 'Android'" Text="Build with -p:OrisumiPlatform=Android to target the Android platform in shared projects." />

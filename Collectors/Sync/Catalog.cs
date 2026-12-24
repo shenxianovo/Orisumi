@@ -76,6 +76,26 @@ internal static class Catalog
         return entry;
     }
 
+    // Sequence numbers run on from one segment to the next. A new segment can be empty.
+    internal static long LastSeq(Store store, Entry entry)
+    {
+        foreach (var (path, file) in store.LatestSegments(entry.Category, entry.Source, entry.StreamId).Reverse())
+        {
+            if (file.SegmentNo > entry.SegmentNo) continue;
+            using var db = DatabaseSnapshot.OpenStandalone(path);
+            using var cmd = db.CreateCommand();
+            if (ReadHeader(cmd, entry.Category, entry.Source, entry.StreamId, file).Progress.Seq is > 0 and var seq) return seq;
+        }
+        return 0;
+    }
+
+    internal static long FirstSeq(string path)
+    {
+        using var db = DatabaseSnapshot.Open(path, SqliteOpenMode.ReadOnly);
+        using var cmd = db.CreateCommand();
+        return cmd.Scalar("SELECT seq_min FROM _segment") as long? ?? 1;
+    }
+
     internal static bool Want(Store store, HostIdentity host, SyncConfig config, Entry entry, long nowUtcMs)
     {
         if (entry.Category is not ("facts" or "statements" or "readings") || !Instance.IsName(entry.Source) ||

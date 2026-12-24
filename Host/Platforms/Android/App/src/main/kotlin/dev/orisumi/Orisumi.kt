@@ -11,6 +11,9 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -19,7 +22,6 @@ import android.util.Log
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 abstract class Orisumi : Application() {
@@ -73,12 +75,35 @@ abstract class Orisumi : Application() {
     protected abstract fun queryTimeline(begin: Long, end: Long): String?
     protected abstract fun readConfig(): String?
     protected abstract fun writeConfig(peers: String): String?
-    protected abstract fun runSync(): String
+    /** Calls [reportProgress] while it runs and [reportPeer] for each peer. Returns what kept it from running to the end. */
+    protected abstract fun runSync(): String?
     abstract fun cancelSync()
 
     // Network I/O must never hold up a pause or a permission revocation.
     private val network = Executors.newSingleThreadExecutor()
-    private val syncing = AtomicBoolean()
+    private val peers = mutableListOf<PeerResult>()
+
+    // Both belong to the main thread. A round of the background job shows as well as one started by hand.
+    internal var onSyncChanged: (() -> Unit)? = null
+    internal var progress: SyncProgress? = null
+        private set
+    internal var lastRound: SyncRound? = null
+        private set
+
+    /** A negative count of [records] is an unknown one. */
+    protected fun reportProgress(peer: String, stage: Int, fraction: Double, records: Long, bytes: Long, speed: Long) {
+        val now = SyncProgress(peer, SyncProgress.Stage.entries[stage], fraction.toFloat(), records.takeIf { it >= 0 }, bytes, speed)
+        main.post {
+            progress = now
+            onSyncChanged?.invoke()
+        }
+    }
+
+    protected fun reportPeer(peer: String, outcome: String, reached: Boolean, error: String?, records: Long, bytes: Long,
+                             milliseconds: Long, sending: Long) {
+        peers.add(PeerResult(peer, outcome, reached, error, records.takeIf { it >= 0 }, bytes, milliseconds, sending))
+    }
+
     private fun scheduleSync(enabled: Boolean): Boolean {
         if (!enabled) {
             jobs.cancel(2)
@@ -101,22 +126,42 @@ abstract class Orisumi : Application() {
         }
     }
 
-    fun saveSync(peers: String, done: (String?) -> Unit) {
+    /** The addresses can be saved and still have a problem, when the system takes no background job for them. */
+    fun saveSync(peers: String, done: (saved: Boolean, problem: String?) -> Unit) {
         worker.execute {
-            var error = writeConfig(peers)
-            if (error == null && !scheduleSync(peers.isNotBlank()))
-                error = "配置已保存，系统没有接受后台任务。可手动同步。"
-            main.post { done(error) }
+            val error = writeConfig(peers)
+            val problem = error ?: if (scheduleSync(peers.isNotBlank())) null else "地址已保存，但系统没有安排后台同步，只能手动同步。"
+            main.post {
+                if (error == null && peers.isBlank()) lastRound = null
+                done(error == null, problem)
+            }
         }
     }
 
-    fun syncNow(done: (String) -> Unit): Boolean {
-        if (!syncing.compareAndSet(false, true)) return false
-        network.execute {
-            val result = try { runSync() } finally { syncing.set(false) }
-            main.post { done(result) }
-        }
+    /** Runs after a round of the background job that has not ended yet. [first] is the peer it will turn to. */
+    fun syncNow(first: String, done: () -> Unit) {
+        progress = SyncProgress(first, SyncProgress.Stage.CONNECTING, 0f, null, 0, 0)
+        onSyncChanged?.invoke()
+        startRound(done)
+    }
+
+    /** False when a round is running already. */
+    fun syncInBackground(done: () -> Unit): Boolean {
+        if (progress != null) return false
+        startRound(done)
         return true
+    }
+
+    private fun startRound(done: () -> Unit) = network.execute {
+        peers.clear()
+        val problem = runSync()
+        val round = SyncRound(System.currentTimeMillis(), peers.toList(), problem)
+        main.post {
+            progress = null
+            if (problem != null || round.peers.isNotEmpty()) lastRound = round
+            onSyncChanged?.invoke()
+            done()
+        }
     }
 
     fun queryUsage(begin: Long, end: Long): String {
@@ -143,6 +188,21 @@ abstract class Orisumi : Application() {
         }
     }
 
+    // Only the worker touches these.
+    private val icons = mutableMapOf<String, Bitmap?>()
+
+    private fun appIcon(pkg: String): Bitmap? = try {
+        val size = (40 * resources.displayMetrics.density).toInt()
+        Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { bitmap ->
+            packageManager.getApplicationIcon(pkg).run {
+                setBounds(0, 0, size, size)
+                draw(Canvas(bitmap))
+            }
+        }
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
+    }
+
     private fun timeline(day: LocalDate, problem: String?): Timeline? {
         val zone = ZoneId.systemDefault()
         val begin = day.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -158,7 +218,8 @@ abstract class Orisumi : Application() {
                 row.getString("activity"), name, row.getLong("observedAt"))
         }
         val gaps = data.getJSONArray("interruptions")
-        return Timeline(day, entries, hasAccess(), data.getBoolean("paused"),
+        val shown = labels.keys.mapNotNull { pkg -> icons.getOrPut(pkg) { appIcon(pkg) }?.let { pkg to it } }.toMap()
+        return Timeline(day, entries, shown, hasAccess(), data.getBoolean("paused"),
             if (data.isNull("lastRead")) null else data.getLong("lastRead"),
             List(gaps.length()) { i ->
                 val gap = gaps.getJSONObject(i)
@@ -224,7 +285,7 @@ class SyncJob : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         running = params
-        val started = (application as Orisumi).syncNow {
+        val started = (application as Orisumi).syncInBackground {
             if (running === params) {
                 running = null
                 jobFinished(params, false)

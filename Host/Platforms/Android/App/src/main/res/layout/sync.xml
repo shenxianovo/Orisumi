@@ -1,0 +1,89 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+
+    <com.google.android.material.bottomsheet.BottomSheetDragHandleView
+        android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+    <androidx.core.widget.NestedScrollView android:layout_width="match_parent" android:layout_height="wrap_content">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"
+            android:paddingHorizontal="24dp" android:paddingBottom="16dp">
+
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:accessibilityHeading="true"
+                android:text="同步" android:textAppearance="?attr/textAppearanceHeadlineSmall" android:textColor="?attr/colorOnSurface" />
+            <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="4dp" android:accessibilityLiveRegion="polite"
+                android:textAppearance="?attr/textAppearanceBodyMedium" android:textColor="?attr/colorOnSurfaceVariant" />
+
+            <com.google.android.material.card.MaterialCardView android:id="@+id/round" style="@style/Widget.Material3.CardView.Filled"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp"
+                app:cardBackgroundColor="?attr/colorSurfaceContainerHighest">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:orientation="vertical" android:padding="16dp">
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+                        <ImageView android:id="@+id/outcome" android:layout_width="24dp" android:layout_height="24dp"
+                            android:layout_marginEnd="12dp" android:importantForAccessibility="no" />
+                        <TextView android:id="@+id/headline" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                            android:accessibilityLiveRegion="polite"
+                            android:textAppearance="?attr/textAppearanceTitleMedium" android:textColor="?attr/colorOnSurface" />
+                        <TextView android:id="@+id/percent" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                            android:layout_marginStart="12dp" android:fontFeatureSettings="tnum"
+                            android:textAppearance="?attr/textAppearanceLabelLarge" android:textColor="?attr/colorOnSurfaceVariant" />
+                    </LinearLayout>
+                    <com.google.android.material.progressindicator.LinearProgressIndicator android:id="@+id/progress"
+                        android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp"
+                        android:max="1000" />
+                    <TextView android:id="@+id/explanation" android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:textAppearance="?attr/textAppearanceBodyMedium" android:textColor="?attr/colorOnSurfaceVariant" />
+                    <LinearLayout android:id="@+id/figures" android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp" android:baselineAligned="false">
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:id="@+id/records" android:layout_width="match_parent" android:layout_height="wrap_content"
+                            android:fontFeatureSettings="tnum" android:maxLines="1"
+                            android:textAppearance="?attr/textAppearanceTitleMedium" android:textColor="?attr/colorOnSurface" />
+                        <TextView android:id="@+id/records_label" android:layout_width="match_parent" android:layout_height="wrap_content"
+                            android:textAppearance="?attr/textAppearanceBodySmall" android:textColor="?attr/colorOnSurfaceVariant" />
+                    </LinearLayout>
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:id="@+id/bytes" android:layout_width="match_parent" android:layout_height="wrap_content"
+                            android:fontFeatureSettings="tnum" android:maxLines="1"
+                            android:textAppearance="?attr/textAppearanceTitleMedium" android:textColor="?attr/colorOnSurface" />
+                        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                            android:textAppearance="?attr/textAppearanceBodySmall" android:textColor="?attr/colorOnSurfaceVariant" android:text="已发送" />
+                    </LinearLayout>
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:id="@+id/pace" android:layout_width="match_parent" android:layout_height="wrap_content"
+                            android:fontFeatureSettings="tnum" android:maxLines="1"
+                            android:textAppearance="?attr/textAppearanceTitleMedium" android:textColor="?attr/colorOnSurface" />
+                        <TextView android:id="@+id/pace_label" android:layout_width="match_parent" android:layout_height="wrap_content"
+                            android:textAppearance="?attr/textAppearanceBodySmall" android:textColor="?attr/colorOnSurfaceVariant" />
+                    </LinearLayout>
+                    </LinearLayout>
+                    <Button android:id="@+id/stop" style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="end"
+                        android:layout_marginTop="8dp" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.textfield.TextInputLayout android:id="@+id/peers_field"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="24dp"
+                android:hint="电脑地址" app:helperText="Tailscale 里的名称或 IP，多个用逗号分隔" app:helperTextEnabled="true">
+                <com.google.android.material.textfield.TextInputEditText android:id="@+id/peers"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:imeOptions="actionDone" android:importantForAutofill="no" android:inputType="text|textNoSuggestions" />
+            </com.google.android.material.textfield.TextInputLayout>
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp"
+                android:text="只发送这台手机的记录，不接收其他设备的数据。同步本身不加密，只填可信网络里的地址。"
+                android:textAppearance="?attr/textAppearanceBodySmall" android:textColor="?attr/colorOnSurfaceVariant" />
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp"
+                android:gravity="center_vertical">
+                <Button android:id="@+id/off" style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="关闭同步" android:textColor="?attr/colorError" />
+                <Space android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" />
+                <Button android:id="@+id/start" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+            </LinearLayout>
+        </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
+</LinearLayout>

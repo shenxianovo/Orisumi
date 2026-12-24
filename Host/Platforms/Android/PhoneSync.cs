@@ -30,8 +30,8 @@ public sealed partial class PhoneApplication
             }
             return null;
         }
-        catch (InvalidDataException) { return "请检查对端地址。"; }
-        catch (Exception e) { Log.Error("Orisumi", e.ToString()); return "保存同步配置失败。"; }
+        catch (InvalidDataException) { return "地址格式不对。只填名称或 IP，不带 http://。"; }
+        catch (Exception e) { Log.Error("Orisumi", e.ToString()); return "没有保存成功，请检查手机的剩余空间。"; }
     }
 
     public override void CancelSync()
@@ -39,7 +39,7 @@ public sealed partial class PhoneApplication
         lock (syncLock) syncing?.Cancel();
     }
 
-    protected override string RunSync()
+    protected override string? RunSync()
     {
         using var stop = new CancellationTokenSource();
         try
@@ -47,17 +47,16 @@ public sealed partial class PhoneApplication
             SyncConfig config;
             lock (syncLock)
             {
-                if (syncing != null) return "正在同步。";
                 config = SyncConfig.Read(instance.Value, out _);
                 syncing = stop;
             }
-            var (completed, failed) = PeerSync.Run(instance.Value, config, stop.Token).GetAwaiter().GetResult();
-            if (stop.IsCancellationRequested) return "同步已停止。";
-            if (failed > 0) return $"已完成 {completed} 台，失败 {failed} 台。请检查可信网络、地址和实例名。";
-            return completed == 0 ? "同步已关闭。" : $"同步完成，共 {completed} 台设备。";
+            var peers = PeerSync.Run(instance.Value, config, stop.Token,
+                p => ReportProgress(p.Peer, (int)p.Stage, p.Fraction, p.Records ?? -1, p.Bytes, p.BytesPerSecond)).GetAwaiter().GetResult();
+            foreach (var p in peers)
+                ReportPeer(p.Peer, p.Outcome, p.Reached, p.Error, p.Records ?? -1, p.Bytes, p.Milliseconds, p.SendingMilliseconds);
+            return null;
         }
-        catch (OperationCanceledException) { return "同步已停止。"; }
-        catch (Exception e) { Log.Error("Orisumi", e.ToString()); return "同步失败，请检查配置和网络。"; }
-        finally { lock (syncLock) if (syncing == stop) syncing = null; }
+        catch (Exception e) { Log.Error("Orisumi", e.ToString()); return "请检查同步设置和手机的剩余空间。"; }
+        finally { lock (syncLock) syncing = null; }
     }
 }

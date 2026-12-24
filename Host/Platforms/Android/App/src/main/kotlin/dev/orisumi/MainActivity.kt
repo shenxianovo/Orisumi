@@ -1,7 +1,6 @@
 package dev.orisumi
 
 import android.Manifest
-import android.app.Activity
 import android.content.pm.PackageManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -9,47 +8,42 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.WindowInsets
-import android.widget.FrameLayout
-import android.widget.Toast
+import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.snackbar.Snackbar
 import java.time.LocalDate
 
-class MainActivity : Activity() {
+class MainActivity : AppCompatActivity() {
     private lateinit var timeline: TimelineView
-    private var sync: SyncDialog? = null
+    private var sync: SyncSheet? = null
     // Leave today unpinned so returning after midnight follows the new day.
     private var selected: LocalDate? = null
     private var request = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         selected = savedInstanceState?.getString("day")?.let(LocalDate::parse)
         timeline = TimelineView(this, { day ->
             selected = day.takeUnless { it == LocalDate.now() }
             refresh()
         }, { refresh() }, ::access, { refresh(it) }, ::openSync)
-        val frame = FrameLayout(this)
-        if (Build.VERSION.SDK_INT >= 30) {
-            @Suppress("DEPRECATION")
-            if (Build.VERSION.SDK_INT < 35) window.setDecorFitsSystemWindows(false)
-            frame.setOnApplyWindowInsetsListener { view, insets ->
-                val pad = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                view.setPadding(pad.left, pad.top, pad.right, pad.bottom)
-                WindowInsets.CONSUMED
-            }
-        }
-        frame.addView(timeline.root)
-        setContentView(frame)
+        setContentView(timeline.root)
     }
 
     override fun onResume() {
         super.onResume()
-        (application as Orisumi).onCaptureChanged = { refresh(collect = false, problem = it) }
+        val app = application as Orisumi
+        app.onCaptureChanged = { refresh(collect = false, problem = it) }
+        app.onSyncChanged = ::showSync
+        showSync()
         refresh()
     }
 
     override fun onPause() {
-        (application as Orisumi).onCaptureChanged = null
+        val app = application as Orisumi
+        app.onCaptureChanged = null
+        app.onSyncChanged = null
         super.onPause()
     }
 
@@ -63,7 +57,20 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun openSync() = (sync ?: SyncDialog(this).also { sync = it }).open()
+    private fun openSync() = (sync ?: SyncSheet(this).also { sync = it }).open()
+
+    private fun showSync() {
+        timeline.showSyncing((application as Orisumi).progress != null)
+        sync?.update()
+    }
+
+    /** Over the sync sheet when that is open, where it would otherwise be covered. */
+    fun tell(words: String, onMore: (() -> Unit)? = null) {
+        if (isDestroyed) return
+        val bar = Snackbar.make(sync?.shown ?: timeline.root, words, Snackbar.LENGTH_LONG).setTextMaxLines(4)
+        if (onMore != null) bar.setAction("查看") { onMore() }
+        bar.show()
+    }
 
     private var pendingNetwork: (() -> Unit)? = null
 
@@ -83,7 +90,7 @@ class MainActivity : Activity() {
         val action = pendingNetwork
         pendingNetwork = null
         if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED)
-            Toast.makeText(this, "未授权本地网络，局域网对端可能无法连接。", Toast.LENGTH_LONG).show()
+            tell("没有本地网络权限，可能连不上局域网里的电脑。")
         action?.invoke()
     }
 
@@ -106,6 +113,6 @@ class MainActivity : Activity() {
                 // Some vendor settings apps only expose the full list.
             }
         }
-        Toast.makeText(this, "请在系统设置中搜索「使用情况访问权限」，允许 ${appName(packageName)}。", Toast.LENGTH_LONG).show()
+        tell("请在系统设置中搜索「使用情况访问权限」，允许 ${appName(packageName)}。")
     }
 }

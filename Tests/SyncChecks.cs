@@ -163,17 +163,85 @@ try
 
     var (phoneId, phonePath) = Fixture(a, AndroidSchema.Schema, false);
     Update(phonePath, "UPDATE _segment SET platform='android', hardware_uuid='123456789abcdef0'");
-    Check(await PeerSync.Run(fresh, SyncConfig.Read(fresh, out _), token) == (0, 0)
+    Check(await PeerSync.Run(fresh, SyncConfig.Read(fresh, out _), token) is []
         && !fresh.Store.FactStreams("sync").Any(), "no peers by default");
     (fast with { Peers = [endpoint], Sources = ["android"] }).Save(fresh);
     try { new SyncConfig(Peers: ["invalid/peer"]).Save(fresh); throw new Exception("saved invalid peer"); }
     catch (InvalidDataException) { }
     var phoneRound = PeerSync.Run(fresh, SyncConfig.Read(fresh, out _), token);
     Completed(await server.Respond(await listener.AcceptTcpClientAsync(token), fast, token));
-    Check(await phoneRound == (1, 0) && fresh.Store.FactStreams("android").Contains(phoneId)
+    Check(await phoneRound is [{ Outcome: "completed", Reached: true, Records: 0, Bytes: > 0 }] && fresh.Store.FactStreams("android").Contains(phoneId)
         && fresh.Store.FactStreams("sync").Any(), "persisted peer, source subscription and recorded outbound round");
     new SyncConfig(Peers: []).Save(fresh);
-    Check(await PeerSync.Run(fresh, SyncConfig.Read(fresh, out _), token) == (0, 0), "disabled peer");
+    Check(await PeerSync.Run(fresh, SyncConfig.Read(fresh, out _), token) is [], "disabled peer");
+
+    // What the phone shows of a round: records the peer did not have, and how far it has got.
+    async Task<(PeerResult Result, List<SyncProgress> Seen)> Send(long rate = 100_000_000)
+    {
+        var seen = new List<SyncProgress>();
+        var round = PeerSync.Run(sendOnly, fast with { BytesPerSecond = rate, Peers = [endpoint], Sources = [] }, token, seen.Add);
+        Completed(await server.Respond(await listener.AcceptTcpClientAsync(token), fast, token));
+        return ((await round).Single(), seen);
+    }
+    void Add(int records) => Update(ownPath, $"""
+        WITH RECURSIVE more(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM more WHERE n<{records})
+        INSERT INTO _coverage(seq,run,scope,mode,start_at,end_at,evidence,detail)
+        SELECT (SELECT max(seq) FROM _coverage)+n,1,'test','snapshot',1000,1000,'complete',hex(randomblob(500)) FROM more;
+        UPDATE _segment SET seq_max=(SELECT max(seq) FROM _coverage);
+        """);
+    Check((await Send()).Result is { Outcome: "completed", Records: 0 }, "nothing new but the log of the rounds");
+    Add(300);
+    var (slow, steps) = await Send(200_000);
+    Check(slow is { Outcome: "completed", Records: 300, Bytes: > 300_000, Milliseconds: > 1000 }, "new records are counted: " + slow);
+    var sending = steps.Where(s => s.Stage == SyncStage.Sending).ToArray();
+    Check(sending.Length > 3 && sending.All(s => s.Records == 300) && sending.Zip(sending.Skip(1)).All(p => p.First.Fraction <= p.Second.Fraction && p.First.Bytes <= p.Second.Bytes)
+        && sending[^1].Fraction is > 0.5 and <= 1 && sending[^1].BytesPerSecond is > 100_000 and < 400_000, "progress of a slow round: " + string.Join('\n', sending.AsEnumerable()));
+    Add(20);
+    Seal(ownPath);
+    Check((await Send()).Result is { Outcome: "completed", Records: 20 }, "a sealed segment is sent whole and counts only what is new");
+    var unwanted = PeerSync.Run(sendOnly, fast with { Peers = [endpoint], Sources = [] }, token);
+    Completed(await server.Respond(await listener.AcceptTcpClientAsync(token), fast with { Sources = ["codex"] }, token));
+    Check((await unwanted).Single() is { Outcome: "refused", Error: "Not subscribed to android", Records: 0 }, "a computer that leaves the phone out says so");
+
+    var late = Instance.Create(Path.Combine(temp.FullName, "late"), "dev");
+    Update(Fixture(late, AndroidSchema.Schema, false).Path, """
+        UPDATE _coverage SET seq=1001; UPDATE _segment SET seq_min=1001, seq_max=1001, platform='android', hardware_uuid='00000000deadbeef'
+        """);
+    var skipped = PeerSync.Run(late, fast with { Peers = [endpoint], Sources = [] }, token);
+    Completed(await server.Respond(await listener.AcceptTcpClientAsync(token), fast, token));
+    Check((await skipped).Single() is { Outcome: "completed", Records: 1 }, "segments the computer never got are not counted");
+
+    var rejecting = PeerSync.Run(sendOnly, fast with { Peers = [endpoint], Sources = [] }, token);
+    using (var socket = await listener.AcceptTcpClientAsync(token))
+    {
+        var wire = Greet(socket);
+        wire.Send(Tag.Catalog, [], SyncJson.Default.EntryArray);
+        _ = wire.Receive(Tag.CatalogEnd, SyncJson.Default.CatalogEnd);
+        var offered = wire.Receive(Tag.Catalog, SyncJson.Default.EntryArray);
+        void Answer(string source, Tag last, Action reply)
+        {
+            wire.Send(Tag.Request, new Request(Array.FindIndex(offered, e => e.Source == source), [], 0), SyncJson.Default.Request);
+            Tag tag;
+            do
+            {
+                tag = wire.ReadHeader(out var length);
+                wire.Read(new byte[length]);
+            } while (tag != last);
+            reply();
+        }
+        Answer("android", Tag.DataEnd, () => wire.Send(Tag.Rejected, new Fault("refused", "no room"), SyncJson.Default.Fault));
+        Answer("sync", Tag.HashesEnd, () => wire.Signal(Tag.Stored));
+        wire.Send(Tag.CatalogEnd, new CatalogEnd(), SyncJson.Default.CatalogEnd);
+        wire.Expect(Tag.End);
+        wire.Signal(Tag.End);
+        Check((await rejecting).Single() is { Outcome: "refused", Error: "no room", Records: 0 }, "a segment turned away is not counted by the next one");
+    }
+    using (var called = new CancellationTokenSource())
+    {
+        called.Cancel();
+        Check(await PeerSync.Run(sendOnly, fast with { Peers = [endpoint, endpoint], Sources = [] }, called.Token) is [{ Outcome: "stopped" }], "a round called off");
+    }
+    Check((await PeerSync.Run(sendOnly, fast with { Peers = ["127.0.0.1:1"], Sources = [] }, token)).Single() is { Outcome: "failed", Reached: false, Records: 0, Bytes: 0 }, "a peer that is not there");
 
     var wrongProtocol = client.Connect(endpoint, fast, token);
     using (var wrong = await listener.AcceptTcpClientAsync(token))
@@ -320,17 +388,22 @@ async Task<Session> Scripted(Action<Wire> action)
     var dialing = client.Connect(endpoint, fast, token);
     using (var socket = await listener.AcceptTcpClientAsync(token))
     {
-        var wire = new Wire(socket, new Session("responder", endpoint));
-        wire.Send(Tag.Hello, new Hello(2, "dev", "fixture", "test"), SyncJson.Default.Hello);
-        _ = wire.Receive(Tag.Hello, SyncJson.Default.Hello);
-        for (var i = 0; i < 5; i++)
-        {
-            var t = wire.Receive(Tag.Clock, SyncJson.Default.Clock);
-            wire.Send(Tag.Clock, t, SyncJson.Default.Clock);
-        }
-        action(wire);
+        action(Greet(socket));
     }
     return await dialing;
+}
+
+Wire Greet(TcpClient socket)
+{
+    var wire = new Wire(socket, new Session("responder", endpoint));
+    wire.Send(Tag.Hello, new Hello(2, "dev", "fixture", "test"), SyncJson.Default.Hello);
+    _ = wire.Receive(Tag.Hello, SyncJson.Default.Hello);
+    for (var i = 0; i < 5; i++)
+    {
+        var t = wire.Receive(Tag.Clock, SyncJson.Default.Clock);
+        wire.Send(Tag.Clock, t, SyncJson.Default.Clock);
+    }
+    return wire;
 }
 
 (string Id, string Path) Fixture(Instance instance, StreamSchema schema, bool seal)

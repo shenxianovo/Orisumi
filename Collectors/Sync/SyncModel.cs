@@ -20,10 +20,13 @@ internal sealed record Entry(string Category, string Source, string StreamId, in
 }
 
 internal sealed record Signal;
+// Refused is why the receiver left out something it was offered. The sender would otherwise take it for up to date.
+internal sealed record CatalogEnd(string? Refused = null);
 internal sealed record Hello(int Protocol, string Instance, string DeviceKey, string Version);
 internal sealed record Clock(long T1, long T2 = 0, long T3 = 0);
 internal sealed record Sample(long T1, long T2, long T3, long T4);
-internal sealed record Request(int EntryIndex, string[] Blocks);
+// Have is the last sequence number the receiver holds of the stream. Senders use it to say how many records are new.
+internal sealed record Request(int EntryIndex, string[] Blocks, long? Have = null);
 internal sealed record Metadata(long Size, int PageSize, string Sha256, bool Sealed, Progress Progress);
 internal sealed record Block(long Offset, string[] Hashes);
 internal sealed record Fault(string Outcome, string Message);
@@ -58,6 +61,17 @@ internal sealed class Session(string role, string endpoint)
     public long BytesReceived { get; set; }
     public List<Transfer> Transfers { get; } = [];
     public List<Sample> Samples { get; } = [];
+
+    // How far the sending has got, read by another thread while it runs. The receiver records what arrived.
+    internal SyncStage Stage { get; set; }
+    internal double Fraction { get; set; }
+    internal long Sending { get; set; }
+    internal long Sent { get; set; }
+    // A receiver of an older version does not say what it has.
+    internal bool Uncounted { get; set; }
+    internal long? SendingFrom { get; set; }
+    internal long? SendingUntil { get; set; }
+    internal string? Refused { get; set; }
 
     internal void Record(SegmentStreamWriter writer) => writer.Run(round =>
     {
@@ -115,6 +129,7 @@ internal sealed class Session(string role, string endpoint)
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower,
     RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
 [JsonSerializable(typeof(Signal))]
+[JsonSerializable(typeof(CatalogEnd))]
 [JsonSerializable(typeof(Hello))]
 [JsonSerializable(typeof(Clock))]
 [JsonSerializable(typeof(Fault))]

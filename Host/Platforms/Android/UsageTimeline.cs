@@ -42,8 +42,8 @@ internal sealed record UsageTimeline(bool Paused, long? LastRead, UsageEntry[] E
                 gaps.Add(new(interruptions.GetInt64(0), interruptions.GetInt64(1), interruptions.GetString(2) switch
                 {
                     "clock_rollback" => "系统时间回拨",
-                    "retention_uncertain" => "超过一天未读取，系统保留的事件可能不完整",
-                    _ => "暂停或失去授权后恢复"
+                    "retention_uncertain" => "超过一天没读取，系统留下的记录可能不全",
+                    _ => "暂停了采集或没有授权"
                 }));
         }
         return new(status.Paused, status.LastRead, [.. events.OrderByDescending(e => e.Time)], [.. gaps]);

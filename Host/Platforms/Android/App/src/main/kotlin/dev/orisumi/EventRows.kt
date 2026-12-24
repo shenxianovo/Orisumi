@@ -1,27 +1,38 @@
 package dev.orisumi
 
-import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Paint
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.view.Gravity
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.BaseAdapter
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.color.MaterialColors
+import dev.orisumi.ui.R
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import com.google.android.material.R as M
 
 internal val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.CHINA)
+internal val MINUTE: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA)
+internal val DAY_AND_MINUTE: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日 HH:mm", Locale.CHINA)
 private val EXACT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.CHINA)
 
 internal fun Long.atPhoneZone(): ZonedDateTime = Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault())
+internal fun visibleIf(condition: Boolean) = if (condition) View.VISIBLE else View.GONE
 
 internal val Kind.isApp get() = this == Kind.RESUMED || this == Kind.PAUSED || this == Kind.STOPPED
 
@@ -37,6 +48,17 @@ private val Kind.title get() = when (this) {
     Kind.SHUTDOWN -> "关机前的存盘标记"
 }
 
+private val Kind.icon get() = when (this) {
+    Kind.SCREEN_ON, Kind.SCREEN_OFF -> R.drawable.screen
+    Kind.UNLOCKED -> R.drawable.unlock
+    Kind.LOCKED -> R.drawable.lock
+    Kind.RESUMED, Kind.PAUSED, Kind.STOPPED -> R.drawable.app
+    Kind.STARTUP, Kind.SHUTDOWN -> R.drawable.power
+}
+
+/** Something comes up. The others are its end, and step back. */
+private val Kind.begins get() = this == Kind.RESUMED || this == Kind.SCREEN_ON || this == Kind.UNLOCKED || this == Kind.STARTUP
+
 /** What the system's word does and does not say, where it is easily read as more. */
 private val Kind.meaning get() = when (this) {
     Kind.SCREEN_ON -> "屏幕进入可操作状态，不一定是手动点亮。"
@@ -49,102 +71,116 @@ private val Kind.meaning get() = when (this) {
     Kind.LOCKED, Kind.STARTUP -> null
 }
 
+/** [hour] is set on the first row of an hour. The [zone] is part of what a row shows, and changes on a journey. */
+internal data class EventRow(val entry: Entry, val hour: Int?, val open: Boolean, val zone: ZoneId = ZoneId.systemDefault())
+
 /** A day's events, newest first, in groups by the hour. At most one row is open. */
-internal class EventRows(private val context: Context) : BaseAdapter() {
-    private var entries: List<Entry> = emptyList()
-    var open: Entry? = null
-
-    fun show(events: List<Entry>) {
-        entries = events
-        notifyDataSetChanged()
-    }
-
-    fun toggle(entry: Entry) {
-        open = entry.takeIf { it != open }
-        notifyDataSetChanged()
-    }
-
-    override fun getCount() = entries.size
-    override fun getItem(position: Int) = entries[position]
-    override fun getItemId(position: Int) = position.toLong()
-
-    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-        val row = convertView as? EventRow ?: EventRow(context)
-        val last = position == entries.lastIndex || startsHour(position + 1)
-        row.bind(entries[position], startsHour(position), last, entries[position] === open)
-        return row
-    }
-
-    private fun startsHour(position: Int) = position == 0 ||
-        entries[position].time.atPhoneZone().hour != entries[position - 1].time.atPhoneZone().hour
-}
-
-private class EventRow(context: Context) : LinearLayout(context) {
-    private val hour = context.text(13f, Palette.MUTED, bold = true).apply {
-        setPadding(0, context.dp(18), 0, context.dp(4))
-        isAccessibilityHeading = true
-    }
-    private val time = context.text(13f, Palette.MUTED).apply { isSingleLine = true }
-    private val title = context.text(16f)
-    private val subtitle = context.text(13f, Palette.MUTED)
-    private val detail = context.text(13f).apply {
-        setPadding(0, context.dp(8), 0, context.dp(6))
-        setLineSpacing(0f, 1.25f)
-    }
-    private val body = LinearLayout(context).apply {
-        minimumHeight = context.dp(48)
-        setPadding(0, context.dp(10), 0, context.dp(10))
-        val words = LinearLayout(context).apply {
-            orientation = VERTICAL
-            addView(title)
-            baselineAlignedChildIndex = 0
-            addView(subtitle)
-            addView(detail)
-        }
-        addView(time, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        addView(words, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = context.dp(2 * RAIL) })
-    }
-
-    private val line = Paint().apply {
-        color = Palette.LINE
-        strokeWidth = context.dp(2).toFloat()
-    }
-    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = context.dp(2).toFloat() }
-    private var kind = Kind.RESUMED
-    private var first = false
-    private var last = false
+internal class EventRows : ListAdapter<EventRow, EventHolder>(Same) {
+    private var events: List<Entry> = emptyList()
+    private var icons: Map<String, Bitmap> = emptyMap()
+    private var open: Entry? = null
 
     init {
-        orientation = VERTICAL
-        setPadding(context.dp(16), 0, context.dp(16), 0)
-        setWillNotDraw(false)
-        addView(hour)
-        addView(body, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        // The list comes from another thread. Until then there is no place in it to go back to.
+        stateRestorationPolicy = StateRestorationPolicy.PREVENT_WHEN_EMPTY
     }
 
-    fun bind(entry: Entry, first: Boolean, last: Boolean, open: Boolean) {
-        kind = entry.kind
-        this.first = first
-        this.last = last
-        val at = entry.time.atPhoneZone()
-        hour.visibility = visibleIf(first)
-        hour.text = "${at.hour} 时"
-        time.text = at.format(CLOCK)
+    fun show(entries: List<Entry>, icons: Map<String, Bitmap>, shown: () -> Unit) {
+        events = entries
+        this.icons = icons
+        submitList(rows(), shown)
+    }
 
-        // Coming to the front is what one looks for; leaving it stays readable but steps back.
-        title.setTextColor(if (kind == Kind.PAUSED || kind == Kind.STOPPED) Palette.MUTED else Palette.INK)
+    /** Another day has nothing in common with this one. */
+    fun clear() {
+        open = null
+        submitList(null)
+    }
+
+    private fun toggle(entry: Entry) {
+        open = entry.takeIf { it != open }
+        submitList(rows())
+    }
+
+    private fun rows(): List<EventRow> {
+        var before: Int? = null
+        return events.map { entry ->
+            val hour = entry.time.atPhoneZone().hour
+            EventRow(entry, hour.takeIf { it != before }, entry == open).also { before = hour }
+        }
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
+        EventHolder(LayoutInflater.from(parent.context).inflate(R.layout.event, parent, false)) { toggle(getItem(it).entry) }
+
+    override fun onBindViewHolder(holder: EventHolder, position: Int) =
+        getItem(position).let { holder.bind(it, icons[it.entry.packageName]) }
+
+    private object Same : DiffUtil.ItemCallback<EventRow>() {
+        override fun areItemsTheSame(old: EventRow, new: EventRow) = old.entry == new.entry
+        override fun areContentsTheSame(old: EventRow, new: EventRow) = old == new
+        // Opening a row changes it in place instead of fading in another one.
+        override fun getChangePayload(old: EventRow, new: EventRow) = Unit
+    }
+}
+
+internal class EventHolder(view: View, onTap: (Int) -> Unit) : RecyclerView.ViewHolder(view) {
+    private val hour: TextView = view.findViewById(R.id.hour)
+    private val icon: ImageView = view.findViewById(R.id.icon)
+    private val title: TextView = view.findViewById(R.id.title)
+    private val subtitle: TextView = view.findViewById(R.id.subtitle)
+    private val detail: TextView = view.findViewById(R.id.detail)
+    private val time: TextView = view.findViewById(R.id.time)
+    private val symbolPadding = (8 * view.resources.displayMetrics.density).toInt()
+
+    private val event: LinearLayout = view.findViewById(R.id.event)
+
+    init {
+        event.setOnClickListener {
+            bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION }?.let(onTap)
+        }
+    }
+
+    fun bind(row: EventRow, appIcon: Bitmap?) {
+        val (entry, startsHour, open) = row
+        val kind = entry.kind
+        hour.visibility = visibleIf(startsHour != null)
+        hour.text = "$startsHour 时"
+        time.text = entry.time.atPhoneZone().format(CLOCK)
+
         title.text = if (kind.isApp) entry.label else kind.title
+        title.setTextColor(color(if (kind.begins) M.attr.colorOnSurface else M.attr.colorOnSurfaceVariant))
         subtitle.visibility = visibleIf(kind.isApp)
         subtitle.text = listOf(kind.title, entry.activity.substringAfterLast('.')).filter(String::isNotEmpty).joinToString(" · ")
-
         detail.visibility = visibleIf(open)
-        if (open) detail.text = detailOf(entry)
-        invalidate()
+        event.gravity = if (open) Gravity.TOP else Gravity.CENTER_VERTICAL
+        detail.text = if (open) detailOf(entry) else null
+        ViewCompat.setStateDescription(event, if (open) "已展开" else "已收起")
+        ViewCompat.replaceAccessibilityAction(event, AccessibilityActionCompat.ACTION_CLICK, if (open) "收起" else "展开详情", null)
+        showIcon(kind, appIcon.takeIf { kind.isApp })
+    }
+
+    private fun showIcon(kind: Kind, app: Bitmap?) {
+        icon.alpha = if (app != null && !kind.begins) 0.6f else 1f
+        val padding = if (app != null) 0 else symbolPadding
+        icon.setPadding(padding, padding, padding, padding)
+        if (app != null) {
+            icon.background = null
+            icon.imageTintList = null
+            icon.setImageBitmap(app)
+            return
+        }
+        icon.setBackgroundResource(R.drawable.circle)
+        icon.backgroundTintList = ColorStateList.valueOf(
+            color(if (kind.begins) M.attr.colorTertiaryContainer else M.attr.colorSurfaceContainerHighest))
+        icon.imageTintList = ColorStateList.valueOf(
+            color(if (kind.begins) M.attr.colorOnTertiaryContainer else M.attr.colorOnSurfaceVariant))
+        icon.setImageResource(kind.icon)
     }
 
     private fun detailOf(entry: Entry): CharSequence {
         val text = SpannableStringBuilder()
-        kind.meaning?.let { text.append(it).append('\n') }
+        entry.kind.meaning?.let { text.append(it).append('\n') }
         val facts = listOf(
             "包名" to entry.packageName,
             "Activity" to entry.activity,
@@ -154,37 +190,10 @@ private class EventRow(context: Context) : LinearLayout(context) {
         ).filter { it.second.isNotEmpty() }
         facts.forEachIndexed { index, (name, value) ->
             if (index > 0) text.append('\n')
-            text.append(name, ForegroundColorSpan(Palette.MUTED), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE).append("  ").append(value)
+            text.append(name, ForegroundColorSpan(color(M.attr.colorOnSurfaceVariant)), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE).append("  ").append(value)
         }
         return text
     }
 
-    /** The rail: apps blue, the screen amber, power black; filled when something begins, hollow when it ends. */
-    override fun onDraw(canvas: Canvas) {
-        val x = (body.left + time.right + context.dp(RAIL)).toFloat()
-        val y = body.top + time.top + time.baseline - time.textSize * 0.36f
-        canvas.drawLine(x, if (first) y else 0f, x, if (last) y else height.toFloat(), line)
-
-        val radius = context.dp(if (kind == Kind.RESUMED || kind == Kind.SCREEN_ON || kind == Kind.SCREEN_OFF) 5 else 4).toFloat()
-        dot.style = Paint.Style.FILL
-        dot.color = Palette.PAPER
-        canvas.drawCircle(x, y, radius + context.dp(2), dot)
-        dot.color = when (kind) {
-            Kind.RESUMED -> Palette.APP
-            Kind.PAUSED, Kind.STOPPED -> Palette.FAINT
-            Kind.STARTUP, Kind.SHUTDOWN -> Palette.INK
-            else -> Palette.SCREEN
-        }
-        if (kind == Kind.RESUMED || kind == Kind.SCREEN_ON || kind == Kind.UNLOCKED || kind == Kind.STARTUP) {
-            canvas.drawCircle(x, y, radius, dot)
-        } else {
-            dot.style = Paint.Style.STROKE
-            canvas.drawCircle(x, y, radius - dot.strokeWidth / 2, dot)
-        }
-    }
-
-    private companion object {
-        /** From the time to the rail, and again from the rail to the words. */
-        const val RAIL = 14
-    }
+    private fun color(attribute: Int) = MaterialColors.getColor(itemView, attribute)
 }

@@ -1,11 +1,4 @@
 <resources>
-    <style name="Orisumi" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:statusBarColor">#F8FAFC</item>
-        <item name="android:navigationBarColor">#F8FAFC</item>
-        <item name="android:windowBackground">#F8FAFC</item>
-        <item name="android:colorAccent">#125FC3</item>
-        <item name="android:forceDarkAllowed">false</item>
-    </style>
+    <!-- Colors follow the wallpaper from Android 12 on, and light or dark follows the system. -->
+    <style name="Orisumi" parent="Theme.Material3Expressive.DynamicColors.DayNight.NoActionBar" />
 </resources>

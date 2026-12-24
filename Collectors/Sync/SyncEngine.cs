@@ -12,15 +12,17 @@ internal sealed class SyncEngine(Instance instance)
     private static long Micros() => (DateTime.UtcNow.Ticks - DateTime.UnixEpoch.Ticks) / 10;
 
     internal Task<Session> Connect(string endpoint, SyncConfig config, CancellationToken stop) =>
-        Task.Run(() => Run(endpoint, null, config, stop));
+        Connect(new Session("initiator", endpoint), config, stop);
+
+    internal Task<Session> Connect(Session session, SyncConfig config, CancellationToken stop) =>
+        Task.Run(() => Run(session, null, config, stop));
 
     internal Task<Session> Respond(TcpClient socket, SyncConfig config, CancellationToken stop) =>
-        Task.Run(() => Run(socket.Client.RemoteEndPoint!.ToString()!, socket, config, stop));
+        Task.Run(() => Run(new Session("responder", socket.Client.RemoteEndPoint!.ToString()!), socket, config, stop));
 
-    private Session Run(string endpoint, TcpClient? inbound, SyncConfig config, CancellationToken stop)
+    private Session Run(Session result, TcpClient? inbound, SyncConfig config, CancellationToken stop)
     {
         var initiator = inbound is null;
-        var result = new Session(initiator ? "initiator" : "responder", endpoint);
         var client = inbound ?? new TcpClient();
         FileStream? guard = null;
         using var cancel = stop.Register(client.Dispose);
@@ -41,7 +43,7 @@ internal sealed class SyncEngine(Instance instance)
             }
             if (initiator)
             {
-                var address = SyncConfig.Address(endpoint, instance.SyncPort);
+                var address = SyncConfig.Address(result.PeerEndpoint, instance.SyncPort);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
                 timeout.CancelAfter(TimeSpan.FromSeconds(10));
                 client.ConnectAsync(address.Host, address.Port, timeout.Token).AsTask().GetAwaiter().GetResult();
@@ -89,6 +91,7 @@ internal sealed class SyncEngine(Instance instance)
         if (initiator) wire.Send(Tag.Hello, hello, json.Hello);
         if (result.Peer.Protocol != 2 || result.Peer.Instance != instance.Name)
             throw new Refusal("Protocol or instance mismatch");
+        result.Stage = SyncStage.Comparing;
 
         for (var i = 0; i < 5; i++)
         {
