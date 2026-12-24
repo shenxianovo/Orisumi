@@ -23,10 +23,19 @@ orisumi raw state <来源>.<表> [--key <对象>] [--device <设备键>] [--from
 | `--where 字段=值` | 等于；`字段=` 是明确为空 |
 | `--where 字段~子串` | 包含，不区分 ASCII 大小写 |
 | `--where 字段:状态` | `value` 有值且不为空，`unknown` 读不到，`cleared` 明确清空，`null` 没提到（不含 `gone` 行） |
+| `--where 字段:A..B` | 数值在 `A` 到 `B` 之间，两端都含。`utc_ms` 字段写日期或时刻，含义同 `--from` / `--to`，但上界可以晚于现在 |
+| `--where 字段:length:A..B` | 文本的字符数、BLOB 的字节数在 `A` 到 `B` 之间，两端都含，和 `lengths`、`sizes` 同一口径 |
 | `--device <设备键>` | 只读一台[设备](./index.mdx#设备) |
 | `--from` / `--to` | 按观测时间 `at` 截取，默认不限，写法见[时间范围](./index.mdx#时间范围)。`_coverage` 按 `start_at`，`_runs` 按 `started_at` |
 
 `raw` 直接读分段，能分清没有这个字段和字段为空；其他查询经 `SegmentRows.Open` 读，旧分段缺的列当 `NULL`、缺的表当空表。写下时还没有这个字段的旧分段，不符合这个字段的任何条件，也不计入它的 `rows`。
+
+范围可以只写一端：`A..`、`..B`。没有值的行不符合任何范围。例如最长的那些回复，和 11 月收藏的视频：
+
+```sh
+orisumi raw rows claude.event --where row_type=assistant --where content:length:20000..
+orisumi raw rows bilibili.folder_item --where favorited_at:2026-11-01..2026-11-30
+```
 
 值以 `-` 开头时写成 `--where=字段=值`。
 

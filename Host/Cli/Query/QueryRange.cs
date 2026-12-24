@@ -15,25 +15,32 @@ internal record QueryRange(TimeZoneInfo Zone, long From, long To)
         var zone = ResolveZone(zoneId);
         var now = DateTimeOffset.UtcNow;
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
-        long? from = defaultToToday || first != null ? Bound(first, false) : null;
-        long? to = defaultToToday || last != null ? Bound(last, true) : null;
+        var (from, to) = Bounds(first, last, zone, defaultToToday ? today : null);
+        return new(zone, from ?? long.MinValue, to.HasValue ? Math.Min(to.Value, now.ToUnixTimeMilliseconds()) : long.MaxValue);
+    }
+
+    internal static (long? From, long? To) Bounds(string? first, string? last, TimeZoneInfo zone, DateOnly? today = null, string? field = null)
+    {
+        var (from, firstDay) = Bound(first, false);
+        var (to, lastDay) = Bound(last, true);
         // Compare the instants as written; rounding first can reorder two bounds within the same millisecond.
-        if (from > to) throw new ArgumentException("--from 不能晚于 --to。");
-        return new(zone, from.HasValue ? Milliseconds(from.Value) : long.MinValue,
-            to.HasValue ? Math.Min(Milliseconds(to.Value), now.ToUnixTimeMilliseconds()) : long.MaxValue);
+        if (from > to || field != null && firstDay > lastDay)
+            throw new ArgumentException(field == null ? "--from 不能晚于 --to。" : $"--where {field}:A..B 的 A 不能晚于 B。");
+        return (from.HasValue ? Milliseconds(from.Value) : null, to.HasValue ? Milliseconds(to.Value) : null);
 
         // UTC ticks since the Unix epoch.
-        long Bound(string? value, bool upper)
+        (long? Ticks, DateOnly? Day) Bound(string? value, bool upper)
         {
-            var date = today;
+            if (value == null && today == null) return default;
+            var date = today.GetValueOrDefault();
             if (value != null && !TryDate(value, out date))
             {
-                if (!TimestampOption.TryParse(value, out var time))
-                    throw new ArgumentException($"{(upper ? "--to" : "--from")} 需要 YYYY-MM-DD 或带 Z 或 UTC 偏移的 ISO 8601 时间。");
-                return time.UtcTicks - DateTimeOffset.UnixEpoch.Ticks;
+                if (TimestampOption.TryParse(value, out var time)) return (time.UtcTicks - DateTimeOffset.UnixEpoch.Ticks, null);
+                var option = field != null ? $"--where {field}:A..B" : upper ? "--to" : "--from";
+                throw new ArgumentException($"{option} 需要 YYYY-MM-DD 或带 Z 或 UTC 偏移的 ISO 8601 时间。");
             }
-            if (upper && date == DateOnly.MaxValue) return long.MaxValue;
-            return Midnight(upper ? date.AddDays(1) : date, zone) * TimeSpan.TicksPerMillisecond;
+            if (upper && date == DateOnly.MaxValue) return (long.MaxValue, date);
+            return (Midnight(upper ? date.AddDays(1) : date, zone) * TimeSpan.TicksPerMillisecond, date);
         }
 
         // Facts have millisecond resolution, so both half-open bounds round up.

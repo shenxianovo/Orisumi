@@ -76,6 +76,8 @@ try
     Check(lag.Length == 101 && lag[0] == 0 && lag[50] == 2000 && lag[100] == 4000, "percentiles of the delay behind the source's time");
     var longest = item["content"].GetProperty("top").EnumerateArray().Single(t => t.TryGetProperty("length", out _));
     Check(Text(longest, "value") == new string('x', 399) && longest.GetProperty("length").GetInt32() == 405, "cut text keeps whole characters");
+    Check((await Lines("raw", "rows", "codex.item", "--where=content:length:405..405")).Single()
+        .GetProperty("cut").GetProperty("content").GetInt32() == 405, "length uses the whole text before cutting");
     Check((await Lines("raw", "values", "codex.item", "--field", "kind", "--where=kind=-start")).Single().GetProperty("rows").GetInt64() == 1,
         "a value may start with a dash");
 
@@ -118,6 +120,55 @@ try
     // The new segment holds its own row and the baseline of "old"; the older segment's row counts nowhere.
     Check(mode.GetProperty("rows").GetInt64() == 2 && (await Lines("raw", "rows", "vrchat.launch", "--where=mode:null")).Length == 1, "a missing column");
     Check(Text(written.GetProperty("row"), "key") == longKey, "an object's key is never cut");
+    Check((await Lines("raw", "rows", "vrchat.launch", "--where=mode:length:..2")).Single().GetProperty("ref").ValueEquals(Text(written, "ref")),
+        "a length range skips a missing column and a null baseline");
+
+    const string zone = "America/New_York";
+    const long ns = 1_800_000_000_000_000_000;
+    var midnight = DateTimeOffset.Parse("2026-11-01T00:00:00-04:00").ToUnixTimeMilliseconds();
+    var next = DateTimeOffset.Parse("2026-11-02T00:00:00-05:00").ToUnixTimeMilliseconds();
+    var future = DateTimeOffset.Parse("2099-01-01T12:00:00Z").ToUnixTimeMilliseconds();
+    using (var writer = Writer(new("facts", "sample",
+        [new("item", KindShape.Event, 1, false, "log", "", "samples", "",
+            [new("n", "INTEGER", ""), new("stamp", "INTEGER", "", "ns"), new("score", "REAL", ""),
+             new("label", "TEXT", ""), new("data", "BLOB", ""), new("expires", "INTEGER", "", "utc_ms")])])))
+        writer.Run(r =>
+        {
+            r.WriteEvent("item", midnight - 2, Fields());
+            r.WriteEvent("item", midnight - 1, Fields(("n", -5), ("stamp", ns), ("label", ""), ("data", Array.Empty<byte>()), ("expires", midnight - 1)));
+            r.WriteEvent("item", midnight, Fields(("n", -1), ("stamp", ns + 1), ("score", -0.5), ("label", "😀"), ("data", new byte[2]), ("expires", midnight)));
+            r.WriteEvent("item", next - 1, Fields(("n", 0), ("stamp", ns + 2), ("score", 0.25), ("label", "a\0b"), ("data", new byte[3]), ("expires", next - 1)));
+            r.WriteEvent("item", next, Fields(("n", 4), ("score", 0.5), ("label", "four"), ("data", new byte[4]), ("expires", future)));
+            return 0;
+        });
+
+    var sample = (await Lines("raw", "values", "sample.item", "--time-zone", zone)).ToDictionary(v => Text(v, "field")!);
+    var stamps = sample["stamp"].GetProperty("percentiles");
+    var lengths = sample["label"].GetProperty("lengths");
+    var sizes = sample["data"].GetProperty("sizes");
+    Check(stamps[50].GetInt64() == ns + 1 && stamps[100].GetInt64() == ns + 2, "integer percentiles retain nanoseconds");
+    Check(lengths[0].GetInt32() == 2 && lengths[50].GetInt32() == 3, "UTF-16 lengths include embedded NULs");
+    foreach (var (where, expected) in new (string, int[])[]
+    {
+        ("n:-5..-1", [-1, -5]), ("n:-1..", [4, 0, -1]), ("n:..0", [0, -1, -5]), ("n:-1.5..-0.5", [-1]),
+        ($"stamp:{stamps[50]}..{stamps[100]}", [0, -1]), ("score:-0.5..0.25", [0, -1]),
+        ($"label:length:{lengths[0]}..{lengths[50]}", [0, -1]), ("label:length:0..0", [-5]), ("label:length:3..", [4, 0]),
+        ($"data:length:{sizes[50]}..{sizes[75]}", [0, -1]), ("data:length:..0", [-5]),
+        ("at:2026-11-01T00:00-04:00..2026-11-02T05:00:00Z", [0, -1]),
+        ("at:2026-11-01T03:59:59.9999Z..2026-11-01T04:00:00.0001Z", [-1]),
+        ("expires:2099-01-01..2099-01-01", [4]), ("expires:2099-01-01T12:00Z..", [4]), ("expires:..2026-11-01", [0, -1, -5])
+    })
+        Check((await Lines("raw", "rows", "sample.item", "--time-zone", zone, "--where=" + where))
+            .Select(r => r.GetProperty("row").GetProperty("n").GetInt32()).SequenceEqual(expected), where);
+    foreach (var field in new[] { "at", "expires" })
+    {
+        var count = sample[field].GetProperty("days").GetProperty("2026-11-01").GetInt32();
+        Check(count == 2 && (await Lines("raw", "rows", "sample.item", "--time-zone", zone, $"--where={field}:2026-11-01..2026-11-01")).Length == count,
+            $"days and ranges agree on a 25-hour day for {field}");
+    }
+    var combined = (await Lines("raw", "values", "sample.item", "--field=n", "--where=label:value", "--where=n:..0",
+        "--where=label:length:3..", "--where=data:length:..3")).Single();
+    Check(combined.GetProperty("rows").GetInt32() == 1 && combined.GetProperty("top")[0].GetProperty("value").GetInt32() == 0, "combined conditions");
 
     // Without the segment between them, a later baseline takes effect after its row was observed.
     using (var writer = Writer(DesktopSchema.For("windows")))
@@ -147,6 +198,19 @@ try
         ("没有这张表", ["raw", "rows", "macos.nothing"]), ("表名写成", ["raw", "rows", "window"]), ("只有状态表", ["raw", "state", "codex.item"]),
         ("只有状态表", ["raw", "state", "macos._runs", "--from", "2026-07-01"]), ("没有这台设备", ["raw", "rows", "macos.window", "--device", "x"]),
         ("--where", ["raw", "rows", "macos.window", "--where=title"]), ("状态只有", ["raw", "rows", "macos.window", "--where=title:gone"]),
+        ("length:A..B", ["raw", "rows", "sample.item", "--where=label:other"]),
+        ("数值", ["raw", "rows", "sample.item", "--where=n:length:1..2"]),
+        ("label:length:A..B", ["raw", "values", "sample.item", "--where=label:1..2"]),
+        ("data:length:A..B", ["raw", "rows", "sample.item", "--where=data:..2"]),
+        ("不能大于", ["raw", "rows", "sample.item", "--where=stamp:1800000000000000001..1800000000000000000"]),
+        ("不能大于", ["raw", "rows", "sample.item", "--where=label:length:3..2"]),
+        ("不能晚于", ["raw", "values", "sample.item", "--where=expires:2026-11-02..2026-11-01"]),
+        ("数字", ["raw", "rows", "sample.item", "--where=score:x..1"]),
+        ("数字", ["raw", "rows", "sample.item", "--where=data:length:..NaN"]),
+        ("YYYY-MM-DD", ["raw", "rows", "sample.item", "--where=at:..2026-11-01T00:00"]),
+        ("至少", ["raw", "rows", "sample.item", "--where=n:.."]),
+        ("至少", ["raw", "values", "sample.item", "--where=label:length:.."]),
+        ("没有这个字段", ["raw", "rows", "sample.item", "--where=missing:1..2"]),
         ("没有这个字段", ["raw", "values", "macos.window", "--field", "nothing"]), ("cursor", ["raw", "rows", "macos.window", "--after", "1"]),
         ("没有这个字段", ["raw", "rows", "macos.window", "--where=nothing=1"]), ("没有时间列", ["raw", "rows", "macos._progress", "--from", "2026-07-01"])
     })

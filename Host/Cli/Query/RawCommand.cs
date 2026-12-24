@@ -24,7 +24,8 @@ internal static class RawCommand
     private static Store Location(ParseResult result, Option<string?> store) => new(result.GetValue(store) ?? Instance.DefaultRoot());
     private static Argument<string> TableArgument() => new("table") { Description = "<来源>.<表>，例如 macos.window。" };
     private static Option<string[]> WhereOption() => new("--where")
-        { Description = "条件，可重复，同时成立：字段=值、字段~子串、字段:value|null|unknown|cleared。" };
+        { Description = "条件可重复，同时成立。字段=值、字段~子串、字段:value|null|unknown|cleared、字段:A..B、字段:length:A..B。" +
+            "范围可省一端。数值、文本长度（UTF-16）和 BLOB 字节数含两端。utc_ms 同 --from、--to，含结束日期，不含结束时刻。" };
 
     private static Option<string?> DeviceOption() => new("--device") { Description = "只读一台设备，用设备键，默认全部。" };
 
@@ -33,8 +34,18 @@ internal static class RawCommand
     {
         var items = source.ToArray();
         var parts = new List<TResult>[items.Length];
-        Parallel.For(0, items.Length, i => parts[i] = map(items[i]).ToList());
+        RunParallel(items.Length, i => parts[i] = map(items[i]).ToList());
         return [.. parts.SelectMany(part => part)];
+    }
+
+    // A --where type error is only known when the worker opens its segment.
+    private static void RunParallel(int count, Action<int> action)
+    {
+        try { Parallel.For(0, count, action); }
+        catch (AggregateException error) when (error.InnerExceptions.All(e => e is ArgumentException))
+        {
+            throw error.InnerExceptions[0];
+        }
     }
 
     private static Command Tables(Option<string?> store, TextWriter output)
@@ -179,7 +190,7 @@ internal static class RawCommand
                 using var db = SegmentDb.Open(segment.Path);
                 if (!source.In(db)) continue;
                 var units = RawTable.Units(db, source.Name);
-                foreach (var (name, column) in SegmentDb.Columns(db, source.Name)) fields[name] = (column.Type, name == source.Time ? "utc_ms" : units.GetValueOrDefault(name, ""));
+                foreach (var (name, column) in SegmentDb.Columns(db, source.Name)) fields[name] = (column.Type, source.Unit(name, units));
             }
             if (result.GetValue(only) is { Length: > 0 } names)
             {
@@ -187,7 +198,7 @@ internal static class RawCommand
                 fields = fields.Where(f => names.Contains(f.Key)).ToDictionary();
             }
             var counts = fields.Select(f => new ValueCount(f.Key, f.Value.Unit, f.Value.Type == "BLOB")).ToArray();
-            Parallel.ForEach(segments, segment => Count(source, segment, filter, counts));
+            RunParallel(segments.Length, i => Count(source, segments[i], filter, counts));
             foreach (var count in counts)
                 JsonLine.Write(output, json => WriteValues(json, count, range, result.GetValue(limit)));
         });
@@ -322,20 +333,23 @@ internal static class RawCommand
                 json.WriteNumber(day.Key, day.Sum(v => v.Value));
             json.WriteEndObject();
         }
-        var numbers = count.Values.Where(v => v.Key is long or double)
-            .Select(v => (Value: Convert.ToDouble(v.Key, CultureInfo.InvariantCulture), v.Value)).ToArray();
-        if (numbers.Length > 0) Percentiles(count.Blob ? "sizes" : "percentiles", numbers);
-        if (count.Lags.Count > 0) Percentiles("lag_ms", count.Lags.Select(v => ((double)v.Key, v.Value)).ToArray());
+        if (count.Values.Keys.Any(v => v is double))
+            Percentiles("percentiles", count.Values.Where(v => v.Key is long or double)
+                .Select(v => (Convert.ToDouble(v.Key, CultureInfo.InvariantCulture), v.Value)).ToArray());
+        else
+            Percentiles(count.Blob ? "sizes" : "percentiles", count.Values.Where(v => v.Key is long).Select(v => ((long)v.Key, v.Value)).ToArray());
+        if (count.Lags.Count > 0) Percentiles("lag_ms", count.Lags.Select(v => (v.Key, v.Value)).ToArray());
         var lengths = count.Values.Select(v => (Length: v.Key is LongText text ? text.Length : (v.Key as string)?.Length ?? 0, v.Value))
-            .Where(v => v.Length > 0).Select(v => ((double)v.Length, v.Value)).ToArray();
-        if (lengths.Length > 0) Percentiles("lengths", lengths);
+            .Where(v => v.Length > 0).Select(v => ((long)v.Length, v.Value)).ToArray();
+        Percentiles("lengths", lengths);
 
         string Date(long at) => TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(at), range.Zone)
             .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
         // The minimum, then the value below which 1%, 2% … 100% of the rows fall.
-        void Percentiles(string name, (double Value, long Count)[] values)
+        void Percentiles<T>(string name, (T Value, long Count)[] values) where T : struct
         {
+            if (values.Length == 0) return;
             Array.Sort(values);
             var total = values.Sum(v => v.Count);
             json.WriteStartArray(name);
@@ -343,7 +357,7 @@ internal static class RawCommand
             for (var p = 0; p <= 100; p++)
             {
                 while (seen * 100 < total * p) seen += values[++index].Count;
-                json.WriteNumberValue(values[index].Value);
+                WriteValue(json, values[index].Value);
             }
             json.WriteEndArray();
         }

@@ -1,8 +1,10 @@
 using System.Globalization;
+using System.Text;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
+using SQLitePCL;
 
 namespace Orisumi.Cli;
 
@@ -20,6 +22,7 @@ internal sealed record RawTable(string Source, string Name)
     // _progress is a mutable cursor table without a time or an address.
     internal string? Time => Name switch { "_coverage" => "start_at", "_runs" => "started_at", "_progress" => null, _ => "at" };
     internal bool HasRef => Name is not ("_runs" or "_progress");
+    internal string Unit(string field, Dictionary<string, string> units) => field == Time ? "utc_ms" : units.GetValueOrDefault(field, "");
 
     internal static (RawTable Table, RawSegment[] Segments) Find(Store store, string name, string? device)
     {
@@ -80,7 +83,7 @@ internal sealed record RawTable(string Source, string Name)
     }
 }
 
-// Conditions on stored columns: field=value, field~text (contains), or field:state.
+// Conditions on stored columns, interpreted against each segment's declaration.
 internal sealed class RawFilter
 {
     private static readonly string[] States = ["value", "null", "unknown", "cleared"];
@@ -93,11 +96,11 @@ internal sealed class RawFilter
         foreach (var text in where)
         {
             var at = text.IndexOfAny(['=', '~', ':']);
-            if (at <= 0) throw new ArgumentException($"--where 写成 字段=值、字段~子串 或 字段:状态：{text}");
+            if (at <= 0) throw new ArgumentException($"--where 写成 字段=值、字段~子串、字段:状态、字段:A..B 或 字段:length:A..B：{text}");
             var (field, op, value) = (text[..at], text[at], text[(at + 1)..]);
             SegmentDb.Identifier(field);
-            if (op == ':' && !States.Contains(value))
-                throw new ArgumentException($"--where 的状态只有 {string.Join("、", States)}：{text}");
+            if (op == ':' && !States.Contains(value) && !value.Contains("..", StringComparison.Ordinal))
+                throw new ArgumentException($"--where 的状态只有 {string.Join("、", States)}，范围写成 字段:A..B 或 字段:length:A..B：{text}");
             conditions.Add((field, op, value));
         }
     }
@@ -134,7 +137,7 @@ internal sealed class RawFilter
         foreach (var (field, op, value) in conditions)
         {
             var listed = (string list) => columns.ContainsKey(list) ? $"instr(','||coalesce({list},'')||',',{Bind($",{field},")})>0" : "0";
-            if (!columns.ContainsKey(field)) return null;
+            if (!columns.TryGetValue(field, out var info)) return null;
             var column = SegmentDb.Identifier(field);
             tests.Add((op, value) switch
             {
@@ -143,7 +146,8 @@ internal sealed class RawFilter
                 (_, "value") => $"{column} IS NOT NULL AND {column} <> ''",
                 (_, "null") => $"{column} IS NULL AND NOT {listed("unknown")} AND NOT {listed("cleared")}" +
                     (columns.ContainsKey("op") && declared.ContainsKey(field) ? " AND op<>'gone'" : ""),
-                _ => listed(value)
+                (_, "unknown" or "cleared") => listed(value),
+                _ => Interval(field, column, info.Type, value)
             });
         }
         return ($"FROM {SegmentDb.Identifier(table.Name)} WHERE {string.Join(" AND ", tests)}", [.. values]);
@@ -153,5 +157,57 @@ internal sealed class RawFilter
             values.Add(value);
             return "$p" + (values.Count - 1).ToString(CultureInfo.InvariantCulture);
         }
+
+        string Interval(string field, string column, string type, string value)
+        {
+            var length = value.StartsWith("length:", StringComparison.Ordinal);
+            var ends = (length ? value["length:".Length..] : value).Split("..", 2);
+            var (a, b) = (ends[0], ends[1]);
+            if (a == "" && b == "") throw new ArgumentException($"--where {field}:{value} 至少要写一个端点，写成 A.. 或 ..B。");
+            if (length)
+                column = type switch
+                {
+                    "TEXT" => TextLength(db, column),
+                    "BLOB" => $"length({column})",
+                    _ => throw new ArgumentException($"--where 数值字段 {field} 不能用 length，范围写成 {field}:A..B。")
+                };
+            else if (type is "TEXT" or "BLOB")
+                throw new ArgumentException($"--where {field} 的长度范围写成 {field}:length:A..B。");
+            else if (table.Unit(field, declared) == "utc_ms")
+            {
+                var (from, to) = QueryRange.Bounds(a == "" ? null : a, b == "" ? null : b, range.Zone, field: field);
+                if (from == null) return $"{column} < {Bind(to)}";
+                if (to == null) return $"{column} >= {Bind(from)}";
+                return $"{column} >= {Bind(from)} AND {column} < {Bind(to)}";
+            }
+
+            if (a == "") return $"{column} <= {Bind(Number(b))}";
+            if (b == "") return $"{column} >= {Bind(Number(a))}";
+            var (low, high) = (Number(a), Number(b));
+            // Let SQLite compare mixed INTEGER and REAL bounds without rounding a large integer.
+            using var cmd = db.CreateCommand();
+            if (cmd.Scalar("SELECT $p0 > $p1", low, high) is 1L)
+                throw new ArgumentException($"--where {field}:{value} 的 A 不能大于 B。");
+            return $"{column} BETWEEN {Bind(low)} AND {Bind(high)}";
+
+            object Number(string text)
+            {
+                if (long.TryParse(text, CultureInfo.InvariantCulture, out var integer)) return integer;
+                if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var real) && double.IsFinite(real)) return real;
+                throw new ArgumentException($"--where {field}:{value} 的端点需要数字：{text}");
+            }
+        }
+    }
+
+    private static string TextLength(SqliteConnection db, string column)
+    {
+        // SQLite length(TEXT) stops at NUL and counts code points. Count UTF-16 units directly on the row's UTF-8 bytes.
+        var rc = raw.sqlite3_create_function(db.Handle, "utf16_length", 1, raw.SQLITE_DETERMINISTIC, null, static (context, _, args) =>
+        {
+            if (raw.sqlite3_value_type(args[0]) == raw.SQLITE_NULL) raw.sqlite3_result_null(context);
+            else raw.sqlite3_result_int(context, Encoding.UTF8.GetCharCount(raw.sqlite3_value_blob(args[0])));
+        });
+        SqliteException.ThrowExceptionForRC(rc, db.Handle);
+        return $"utf16_length({column})";
     }
 }
