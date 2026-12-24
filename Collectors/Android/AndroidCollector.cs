@@ -14,7 +14,8 @@ public sealed record UsageSample(long Time, string Type, string PackageName, str
 public sealed record UsageBatch(UsageSample[] Events, int[] Uncaptured, Dictionary<string, string?> Apps);
 public sealed record DeviceClock(long At, long MonotonicNs, string TimeZone);
 internal sealed record Seen(UsageSample Sample, int Count);
-internal sealed record Cursor(bool Paused, bool Allowed, long? EnabledFrom, long? Through, long? LastRead, long? ClockOffset, Seen[] Recent);
+// Run is the last one whose baseline is written. A run can be open without one, when its first read failed.
+internal sealed record Cursor(bool Paused, bool Allowed, long? EnabledFrom, long? Through, long? LastRead, long? ClockOffset, Seen[] Recent, long? Run);
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
 [JsonSerializable(typeof(Cursor))]
@@ -42,7 +43,7 @@ public static class AndroidCollector
         return Parse(cmd.Scalar("SELECT value_json FROM _progress WHERE scope=$p0", Scope) as string);
     }
 
-    private static Cursor Parse(string? text) => text == null ? new(false, false, null, null, null, null, []) :
+    private static Cursor Parse(string? text) => text == null ? new(false, false, null, null, null, null, [], null) :
         JsonSerializer.Deserialize(text, UsageJson.Default.Cursor) ?? throw new InvalidDataException("Missing usage cursor");
 
     private static void Save(SegmentRound round, Cursor state) =>
@@ -104,13 +105,14 @@ public static class AndroidCollector
         try { batch = query(from, end); }
         catch (Exception e) { writer.RecordReadFailure(e, Scope); throw; }
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var starting = state.Run != writer.RunId;
         return writer.Run(round =>
         {
             if (end - last > Day) round.WriteCoverage(Scope, "replay", last, end, "retention_uncertain");
             // The log also covers the time between the previous run and this one.
-            else if (!writer.Resumed) round.WriteCoverage(Scope, "replay", last, end, "complete");
-            var next = Observe(round, state, clock, !writer.Resumed, end);
-            next = next with { Through = end, LastRead = now, Recent = Append(round, state.Recent, batch, from, end, now) };
+            else if (starting) round.WriteCoverage(Scope, "replay", last, end, "complete");
+            var next = Observe(round, state, clock, starting, end);
+            next = next with { Run = writer.RunId, Through = end, LastRead = now, Recent = Append(round, state.Recent, batch, from, end, now) };
             Save(round, next);
             return next;
         }, observedThrough: end, failureScope: Scope);
@@ -121,7 +123,7 @@ public static class AndroidCollector
         if (state.Through is long previous && previous != end)
             round.WriteCoverage(Scope, "replay", Math.Min(previous, end), Math.Max(previous, end),
                 end < previous ? "clock_rollback" : "interrupted");
-        var next = Observe(round, new(false, true, end, end, state.LastRead, null, []), clock, true, end);
+        var next = Observe(round, new(false, true, end, end, state.LastRead, null, [], writer.RunId), clock, true, end);
         Save(round, next);
         return next;
     }, observedThrough: end);

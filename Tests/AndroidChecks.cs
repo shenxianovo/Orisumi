@@ -82,9 +82,16 @@ try
 
     // Two hours of scheduled reads, each in a process of its own.
     var quiet = Instance.Create(Path.Combine(temp.FullName, "quiet"), "dev").Store;
+    var broken = false;
     void Job(int minutes, bool allowed = true, bool? pause = null) => AndroidCollector.Capture(quiet, midnight + minutes * 60_000L, allowed, pause,
         new(midnight + minutes * 60_000L, (midnight + minutes * 60_000L - boot) * 1_000_000, zone),
-        (from, end) => Batch(history.Where(e => e.Time >= from && e.Time < end)));
+        (from, end) => broken ? throw new IOException() : Batch(history.Where(e => e.Time >= from && e.Time < end)));
+    void Update(int run)
+    {
+        using var older = DatabaseSnapshot.Open(quiet.LatestSegments("facts", "android", quiet.ReadSegmentStreamId("facts", "android")!)[^1].Path, SqliteOpenMode.ReadWrite);
+        using var cmd = older.CreateCommand();
+        cmd.Execute("UPDATE _runs SET collector_version='older' WHERE run=$p0", run);
+    }
     string[] Rows(string sql)
     {
         using var db = DatabaseSnapshot.Open(quiet.LatestSegments("facts", "android", quiet.ReadSegmentStreamId("facts", "android")!)[^1].Path, SqliteOpenMode.ReadOnly);
@@ -125,12 +132,24 @@ try
         && Rows($"SELECT evidence,(start_at-{midnight})/60000,(end_at-{midnight})/60000 FROM _coverage WHERE mode='replay'").SequenceEqual(["interrupted|180|210"])
         && Rows("SELECT time_zone FROM system WHERE run=2").SequenceEqual(["Asia/Shanghai"]), "a pause ends the run and the next one starts with its own baseline");
 
-    using (var older = DatabaseSnapshot.Open(quiet.LatestSegments("facts", "android", quiet.ReadSegmentStreamId("facts", "android")!)[^1].Path, SqliteOpenMode.ReadWrite))
-    using (var cmd = older.CreateCommand()) cmd.Execute("UPDATE _runs SET collector_version='older' WHERE run=2");
+    Update(2);
     Job(225);
     Check(Rows($"SELECT run,(confirmed_until_at-{midnight})/60000,(stopped_at-{midnight})/60000 FROM _runs WHERE run>1").SequenceEqual(["2|210|210", "3|225|"])
         && Rows($"SELECT evidence,(start_at-{midnight})/60000,(end_at-{midnight})/60000 FROM _coverage WHERE run=3").SequenceEqual(["complete|210|225"]),
         "an update starts another run and the log covers the time between them");
+
+    Update(3);
+    broken = true;
+    foreach (var minutes in (int[])[240, 255])
+        try { Job(minutes); throw new Exception("expected failure"); }
+        catch (IOException) { }
+    broken = false;
+    Job(270);
+    Job(285);
+    Check(Rows($"SELECT run,(confirmed_until_at-{midnight})/60000 FROM _runs WHERE run>3").SequenceEqual(["4|285"])
+        && Rows($"SELECT evidence,(start_at-{midnight})/60000,(end_at-{midnight})/60000 FROM _coverage WHERE run=4 AND mode='replay'").SequenceEqual(["complete|225|270"])
+        && Rows("SELECT name,available FROM channel WHERE run=4").SequenceEqual(["usage|1"]) && Rows("SELECT time_zone FROM system WHERE run=4").SequenceEqual(["Asia/Shanghai"])
+        && Rows("SELECT event_kind FROM clock WHERE run=4").SequenceEqual(["snapshot"]), "a run whose first reads failed starts with the first one that works");
     Check(SegmentChecker.Check(quiet.LatestSegments("facts", "android", quiet.ReadSegmentStreamId("facts", "android")!)[^1].Path).Valid, "contract after resumed runs");
     Console.WriteLine("PASS: Android replay, authorization, rollback, restart, clock changes, timeline and v6 contract");
 
