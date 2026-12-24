@@ -58,7 +58,7 @@ Reject("raw/rows", "?table=--help");
 
 // A CLI pipe may split a multibyte name, or deliver the end of one row and several more at once.
 var events = """
-    {"kind":"attention","at":"a","end":"b","device":"one","summary":"x","data":{"app":"浏览器","app_id":"id","remote":{"device":"two"},"title":"title","tab":{"url":"url"}}}
+    {"kind":"attention","at":"a","end":"b","source":"windows","device":"one","summary":"x","data":{"app":"浏览器","app_id":"id","remote":{"device":"two"},"title":"title","tab":{"url":"url"}}}
     {"kind":"presence","at":"a","end":"b","device":"one","data":{"state":"active","estimated":true}}
     {"kind":"mouse_press","at":"c","source":"macos","device":"one","data":{"button":0,"x":null,"y":72,"held_ms":310}}
     {"kind":"key_press","at":"d","source":"windows","device":"two","data":{"code":3,"scan_code":7,"is_extended":1}}
@@ -78,7 +78,7 @@ var rows = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOpti
     .Select(line => JsonElement.Parse(line)).ToArray();
 var window = rows[0].GetProperty("data");
 Check(rows.Length == 6 && window.GetProperty("app").GetString() == "浏览器" &&
-    window.GetProperty("remote").GetProperty("device").GetString() == "two" &&
+    rows[0].GetProperty("source").GetString() == "windows" && window.GetProperty("remote").GetProperty("device").GetString() == "two" &&
     !window.TryGetProperty("title", out _) && !window.TryGetProperty("tab", out _), "window projection");
 Check(rows[1].GetProperty("data").GetProperty("estimated").GetBoolean(), "keep presence");
 Check(rows[2].GetProperty("data").GetProperty("held_ms").GetInt32() == 310 &&

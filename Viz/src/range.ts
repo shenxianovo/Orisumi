@@ -19,12 +19,13 @@ export type Day = {
   last: number // bins already begun
   states: State[]
   finished: boolean
-  active: boolean[] // whether any computer had input, per bin
+  active: boolean[] // whether any device was in use, per bin
   used: (Map<string, number> | undefined)[] // milliseconds per app and bin
   fronts: (string | undefined)[] // the app in front longest, also where nothing tells whether anyone was there
-  seconds: (string | undefined)[] // the app in front on another computer that was in use at the same time
-  share: number[] // how much of the bin some computer had input, 0 to 1
-  activeMs: number // at any computer, counted once when several were
+  held: boolean[] // whether that was on a phone
+  others: Deck[][] // what was in front on other devices in use at the same time
+  share: number[] // how much of the bin some device was in use, 0 to 1
+  activeMs: number // on any device, counted once when several were
   estimatedMs: number // the part worked out from keys and clicks, in recordings that had no idle detection
   apps: Map<string, number>
   unsureApps: Map<string, number> // in front, but nothing tells whether anyone was there
@@ -35,6 +36,8 @@ export type Day = {
   asleepMs: number
 }
 
+// An app in front, and whether that was on a phone.
+export type Deck = { app: string; phone: boolean }
 export type Range = { days: Day[]; names: Map<string, string> }
 
 const span = (from: string, to: string) =>
@@ -70,12 +73,13 @@ function nightsOf(sleeps: Night[]) {
 
 type Span = [number, number]
 type Front = { a: number; b: number; app: string; remote?: string }
-type Use = { active: Span[]; estimated: Span[]; unknown: Span[]; fronts: Front[] }
+type Use = { phone: boolean; active: Span[]; estimated: Span[]; unknown: Span[]; fronts: Front[] }
 
-// Which app was in front of a computer, and whether anyone was at it.
+// Which app was in front on a device, and whether anyone was using it.
 type Attention = EventLine<{ app?: string | null; app_id?: string | null; title?: string | null; remote?: { device: string } }> & { kind: "attention" }
 type Presence = EventLine<{ state?: string; estimated?: boolean }> & { kind: "presence" }
 type VisitLine = EventLine<Visit> & { kind: "visit" }
+export const isPhone = (l: EventLine) => l.source === "android"
 export const appKey = (l: Attention) => (l.data?.app_id ?? l.data?.app ?? "").toLowerCase()
 
 // Presence and attention of every device. An app is known by its ID here: its name follows the version and the system
@@ -86,7 +90,7 @@ function collect() {
   const latest = new Map<string, string>()
   const at = (l: EventLine): [Use, Span] => {
     let use = uses.get(l.device)
-    if (!use) uses.set(l.device, (use = { active: [], estimated: [], unknown: [], fronts: [] }))
+    if (!use) uses.set(l.device, (use = { phone: isPhone(l), active: [], estimated: [], unknown: [], fronts: [] }))
     return [use, [Date.parse(l.at), Date.parse(l.end ?? l.at)]]
   }
   const attend = (l: Attention) => {
@@ -105,7 +109,7 @@ function collect() {
   return { uses, attend, attest, latest }
 }
 
-// Spans by app; what several computers had in front at once counts once.
+// Spans by app; what several devices had in front at once counts once.
 function byApp(called: (app: string) => string) {
   const out = new Map<string, Span[]>()
   const put = (f: Front, a: number, b: number) => {
@@ -116,8 +120,8 @@ function byApp(called: (app: string) => string) {
   return { put, spans: () => [...out].flatMap(([app, spans]) => union(spans).map(([a, b]) => ({ app, a, b }))) }
 }
 
-// When each app was in use on any computer. Time spent controlling another one counts there, while that one is active too.
-function inUse(uses: Map<string, Use>, called: (app: string) => string) {
+// When each app was in use on any device. Time spent controlling another one counts there, while that one is active too.
+function inUse(uses: Map<string, Pick<Use, "active" | "fronts">>, called: (app: string) => string) {
   const { put, spans } = byApp(called)
   for (const use of uses.values()) {
     // A window stays in front while the person is away, so only its part inside an active span counts.
@@ -194,7 +198,7 @@ export function rangeOf(input: Awaited<ReturnType<typeof readPeriod>>, known?: M
     const finished = now >= end
     return {
       date, start, end, finished, last: Math.max(0, Math.min(bins, Math.ceil(((now - start) / (end - start)) * bins))),
-      states: [], active: Array(bins).fill(false), used: Array(bins).fill(undefined), fronts: Array(bins).fill(undefined), seconds: Array(bins).fill(undefined), share: Array(bins).fill(0), activeMs: 0, estimatedMs: 0,
+      states: [], active: Array(bins).fill(false), used: Array(bins).fill(undefined), fronts: Array(bins).fill(undefined), held: Array(bins).fill(false), others: Array(bins).fill([]), share: Array(bins).fill(0), activeMs: 0, estimatedMs: 0,
       apps: new Map(), unsureApps: new Map(), sites: sites.get(date) ?? new Map(), records: [], longest: new Map(), nights: [], asleepMs: 0,
     }
   })
@@ -221,15 +225,17 @@ export function rangeOf(input: Awaited<ReturnType<typeof readPeriod>>, known?: M
       }
     }
   }
-  const computers = [...uses.values()]
+  const devices = [...uses.values()]
   const busy = new Map(days.map((d) => [d, new Float64Array(bins)]))
   const unsure = new Map(days.map((d) => [d, new Float64Array(bins)]))
   const ahead = new Map(days.map((d) => [d, Array<Map<string, number> | undefined>(bins).fill(undefined)])) // apps in front meanwhile
-  for (const [a, b] of union(computers.flatMap((u) => u.active))) cut(a, b, (d, i, ms) => (busy.get(d)![i] += ms))
-  // Time another computer observed is not an estimate.
-  const observed = union(computers.flatMap((u) => without(union([...u.active]), union([...u.estimated]))))
-  for (const [a, b] of without(union(computers.flatMap((u) => u.estimated)), observed)) cut(a, b, (d, _, ms) => (d.estimatedMs += ms))
-  for (const [a, b] of union(computers.flatMap((u) => u.unknown))) cut(a, b, (d, i, ms) => (unsure.get(d)![i] += ms))
+  const seated = new Map(days.map((d) => [d, new Uint8Array(bins)])) // whether a computer was in use
+  for (const [a, b] of union(devices.flatMap((u) => u.active))) cut(a, b, (d, i, ms) => (busy.get(d)![i] += ms))
+  for (const u of devices) if (!u.phone) for (const [a, b] of u.active) cut(a, b, (d, i) => (seated.get(d)![i] = 1))
+  // Time another device observed is not an estimate.
+  const observed = union(devices.flatMap((u) => without(union([...u.active]), union([...u.estimated]))))
+  for (const [a, b] of without(union(devices.flatMap((u) => u.estimated)), observed)) cut(a, b, (d, _, ms) => (d.estimatedMs += ms))
+  for (const [a, b] of union(devices.flatMap((u) => u.unknown))) cut(a, b, (d, i, ms) => (unsure.get(d)![i] += ms))
   // Away from an app for less than five minutes is still the same use of it.
   let stay: { app: string; at: number; end: number; ms: number } | undefined
   const keep = () => { const longest = stay && dayAt(stay.at)?.longest; if (longest && stay!.ms > (longest.get(stay!.app)?.ms ?? 0)) longest.set(stay!.app, stay!) }
@@ -241,18 +247,18 @@ export function rangeOf(input: Awaited<ReturnType<typeof readPeriod>>, known?: M
     if (stay?.app === app && a - stay.end < 300_000) { stay.end = b; stay.ms += b - a } else { keep(); stay = { app, at: a, end: b, ms: b - a } }
   }
   keep()
-  // Per computer, to tell when two were in use at once. A window that shows another computer is that one's work.
-  const apart = computers.map((u) => {
+  // Per device, to tell when several were in use at once. A window that shows another computer is that one's work.
+  const apart = devices.map((u) => {
     const seen = new Map<Day, (Front[] | undefined)[]>()
     both(u.fronts.filter((f) => !f.remote), u.active, (f, a, b) => cut(a, b, (d, i, ms, from) => {
       const list = seen.get(d) ?? Array<Front[] | undefined>(bins).fill(undefined)
       seen.set(d, list)
       ;(list[i] ??= []).push({ a: from, b: from + ms, app: called(f.app) })
     }))
-    return seen
+    return { phone: u.phone, seen }
   })
   const vague = byApp(called)
-  for (const u of computers) both(u.fronts, u.unknown, vague.put)
+  for (const u of devices) both(u.fronts, u.unknown, vague.put)
   for (const { app, a, b } of vague.spans()) cut(a, b, (d, i, ms) => {
     add(ahead.get(d)![i] ??= new Map(), app, ms)
     add(d.unsureApps, app, ms)
@@ -273,8 +279,10 @@ export function rangeOf(input: Awaited<ReturnType<typeof readPeriod>>, known?: M
       day.activeMs += here[i]
       day.share[i] = Math.min(1, share)
       day.active[i] = share > 0
-      day.fronts[i] = used[0]?.[0]
-      day.seconds[i] = meanwhile(apart.flatMap((seen) => { const list = seen.get(day)?.[i]; return list ? [list] : [] }), day.fronts[i], size * 0.2)
+      const [ground, ...others] = decksOf(apart.flatMap(({ phone, seen }) => { const list = seen.get(day)?.[i]; return list ? [{ phone, list }] : [] }), used[0]?.[0], size * 0.2)
+      day.fronts[i] = ground?.app || used[0]?.[0]
+      day.held[i] = ground ? ground.phone : share > 0 && !seated.get(day)![i]
+      day.others[i] = others
       day.states.push(share < 0.5 && during(beds, at) ? "sleep"
         : during(worlds, at) && (share < 0.5 || used.some(([app]) => vrchat.app!.name.test(app))) ? "vr"
         : share > 0.6 ? "desk" : share > 0 ? "some" : maybe[i] > 0 ? "unsure" : "")
@@ -303,17 +311,33 @@ export function appsOf(days: Day[]): App[] {
   return used.length ? used : list((d) => d.unsureApps, false)
 }
 
-// What was in front on another computer while the one with the app in front was in use, given what each had in front.
-function meanwhile(computers: Front[][], front: string | undefined, least: number) {
-  if (computers.length < 2) return undefined
+// What each device had in front while the one with the app in front was in use. A phone lies on top of the computers.
+function decksOf(devices: { phone: boolean; list: Front[] }[], front: string | undefined, least: number): Deck[] {
+  if (!devices.length) return []
   const time = (list: Front[], app?: string) => list.reduce((n, f) => n + (app === undefined || f.app === app ? f.b - f.a : 0), 0)
-  const [main, ...others] = computers.sort((x, y) => time(y, front) - time(x, front) || time(y) - time(x))
-  const shared = others.map((list) => {
+  const [main, ...others] = devices.sort((x, y) => time(y.list, front) - time(x.list, front) || time(y.list) - time(x.list))
+  const shared = others.map(({ phone, list }) => {
     const sums = new Map<string, number>()
-    for (const f of list) for (const g of main) { const ms = Math.min(f.b, g.b) - Math.max(f.a, g.a); if (ms > 0) add(sums, f.app, ms) }
-    return { total: [...sums.values()].reduce((n, v) => n + v, 0), app: [...sums].sort((x, y) => y[1] - x[1])[0]?.[0] }
-  }).sort((x, y) => y.total - x.total)[0]
-  return shared.total > least ? shared.app : undefined
+    for (const f of list) for (const g of main.list) { const ms = Math.min(f.b, g.b) - Math.max(f.a, g.a); if (ms > 0) add(sums, f.app, ms) }
+    return { phone, total: [...sums.values()].reduce((n, v) => n + v, 0), app: [...sums].sort((x, y) => y[1] - x[1])[0]?.[0] }
+  }).filter((o) => o.total > least).sort((x, y) => y.total - x.total)
+  return [{ app: front ?? "", phone: main.phone }, ...shared.map(({ app, phone }) => ({ app, phone }))].sort((x, y) => Number(x.phone) - Number(y.phone))
+}
+
+// The same day on some of its devices only.
+export function partOf(day: Day, devices: (Pick<Use, "active" | "fronts"> & { device: string })[]): Day {
+  const size = (day.end - day.start) / bins
+  const cut = (a: number, b: number, put: (bin: number, ms: number) => void) => {
+    for (let i = Math.max(0, Math.floor((a - day.start) / size)); i < bins && day.start + i * size < b; i++)
+      put(i, Math.min(b, day.start + (i + 1) * size) - Math.max(a, day.start + i * size))
+  }
+  const here = Array<number>(bins).fill(0), used = Array<Map<string, number> | undefined>(bins).fill(undefined), apps = new Map<string, number>()
+  for (const [a, b] of union(devices.flatMap((d) => d.active))) cut(a, b, (i, ms) => (here[i] += ms))
+  for (const { app, a, b } of inUse(new Map(devices.map((d) => [d.device, { ...d, fronts: d.fronts.filter((f) => f.app) }])), (app) => app)) cut(a, b, (i, ms) => { add(used[i] ??= new Map(), app, ms); add(apps, app, ms) })
+  return {
+    ...day, used, apps, activeMs: here.reduce((n, ms) => n + ms, 0), share: here.map((ms) => Math.min(1, ms / size)), active: here.map((ms) => ms > 0),
+    states: here.map((ms) => (ms > 0 ? "desk" : "")), fronts: used.map((u) => u && [...u].sort((x, y) => y[1] - x[1])[0]?.[0]),
+  }
 }
 
 export const add = <K,>(sums: Map<K, number>, key: K, value: number) => void sums.set(key, (sums.get(key) ?? 0) + value)

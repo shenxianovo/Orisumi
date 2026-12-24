@@ -7,10 +7,10 @@ export const D = 5, H = 4.4, BED = 0.62
 export const lane0 = 7.8, pitch = 3.6
 const gap = 0.06
 
-// Low and only dots where nothing tells whether anyone was there.
+// A phone is a container of half the height. Low and only dots where nothing tells whether anyone was there.
 const faint = 0.26
-export const heightOf = (c: Cell, h = H) => (c.kind === "unsure" ? h * 0.4 : h * (0.4 + 0.6 * Math.round(c.share * 4) / 4))
-export const topOf = (c: Cell, h = H, bed = BED) => bed + (c.under ? heightOf(c.under, h) + 0.08 : 0) + heightOf(c, h)
+export const heightOf = (c: Cell, h = H) => (c.phone ? 0.5 : 1) * (c.kind === "unsure" ? h * 0.4 : h * (0.4 + 0.6 * Math.round(c.share * 4) / 4))
+export const topOf = (c: Cell, h = H, bed = BED): number => (c.under ? topOf(c.under, h, bed) + 0.08 : bed) + heightOf(c, h)
 
 const inRow = (c: Cell, h: number, bed: number) => ({
   x: c.bin + 0.5 + (c.left ? 0 : gap / 2) - (c.right ? 0 : gap / 2), w: 1 - (c.left ? 0 : gap) - (c.right ? 0 : gap),

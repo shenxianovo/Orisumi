@@ -22,7 +22,7 @@ function wordsOf(hit: Hit, world: World, detail: Detail | undefined, days: Day[]
     case "rest": {
       const { asleep, a, b } = hit.rest
       const steps = asleep ? 0 : (detail?.steps.slice(a * 5, b * 5).reduce((n, v) => n + v, 0) ?? 0)
-      return { title: asleep ? "睡眠" : "离开电脑", time: between(world, a, b), text: `${duration(world.timeAt(b) - world.timeAt(a))}${steps ? `　走了 ${steps.toLocaleString("en")} 步` : ""}`, pulse }
+      return { title: asleep ? "睡眠" : "没用设备", time: between(world, a, b), text: `${duration(world.timeAt(b) - world.timeAt(a))}${steps ? `　走了 ${steps.toLocaleString("en")} 步` : ""}`, pulse }
     }
     case "pulse": return { title: "心率", time: clock(world.timeAt(hit.bin)), pulse }
     case "room": return { title: "进入控制室" }
@@ -39,7 +39,7 @@ function wordsOf(hit: Hit, world: World, detail: Detail | undefined, days: Day[]
     case "cell": {
       const { cell } = hit
       const at = world.timeAt(hit.bin + 0.5)
-      const window = detail?.fronts.findLast((w) => w.a <= at && w.b > at && w.app.toLowerCase() === cell.app.toLowerCase())
+      const window = detail?.fronts.findLast((w) => w.a <= at && w.b > at && w.phone === cell.phone && w.app.toLowerCase() === cell.app.toLowerCase())
       return { title: nameOf(cell), time: between(world, cell.bin - cell.run, cell.bin - cell.run + cell.length), text: cell.kind !== "unsure" ? window?.title : cell.app && vague, where: window && devices.get(window.device)?.short, pulse }
     }
     case "day": {

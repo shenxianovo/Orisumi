@@ -31,7 +31,7 @@ export type Hit =
   | { kind: "bin"; bin: number }
   | { kind: "day"; bin: number; date: string; record?: Rec } // one that was looked for
   | { kind: "pile"; pile: Pile }
-  | { kind: "month"; date: string; ms: number } // of a year: its first day, and how long at a computer
+  | { kind: "month"; date: string; ms: number } // of a year: its first day, and how long on any device
   | { kind: "key"; key: number }
   | { kind: "keys"; click: boolean } // all of them, or the mouse
   | { kind: "room" } // the one on the gantry
@@ -194,7 +194,7 @@ export class World {
     return at < 0 ? bins / 2 : Math.min(bins, at + 4)
   }
   private get reading() { return this.shown && this.scene.view === "day" && !this.day }
-  // Whether anything tells about the computers that day.
+  // Whether anything tells about the devices that day.
   private get known() { return !!this.day?.states.some(Boolean) }
   get begin() { return Math.min(Math.max(0, this.parts.first), this.now) }
 
@@ -464,7 +464,7 @@ export class World {
 
   play() {
     if (this.scene.view !== "day" || !this.day) return
-    // From the control room there is nothing to see before somebody was at a computer.
+    // From the control room there is nothing to see before somebody used a device.
     this.again = false
     this.halted = undefined
     if (this.at === undefined || this.at >= this.now) this.at = Math.max(this.begin, this.seated ? this.day.states.findIndex((s) => s && s !== "sleep") : 0)
@@ -764,7 +764,7 @@ export class World {
     return top && { kind: "pulse", bin: top.bin }
   }
   pileOf(app: string) { return this.things.map((t) => t.hit(t.box.min)).find((h) => h.kind === "pile" && h.pile.app.toLowerCase() === app.toLowerCase()) }
-  // Whoever was away at a time, if nobody was at a computer then.
+  // Whoever was away at a time, if no device was in use then.
   restAt(bin: number): Hit | undefined {
     const rest = this.parts.rests.find((r) => r.a <= bin && r.b > bin)
     return rest && { kind: "rest", bin, rest }

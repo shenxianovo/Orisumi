@@ -16,7 +16,7 @@ description: 在手机本地记录和查看屏幕、锁屏、应用界面事件�
 
 ## 怎么看出哪段时间采到了
 
-系统日志一直在记，应用只是定时来读。`_runs` 的一行从开始采集算起，每次读成功就把 `confirmed_until_at` 推进到读到的时刻，这段时间没有事件就是没用手机。暂停和撤权结束这次运行，恢复时用 `_coverage` 的 `interrupted` 记下空档。超过一天没读时记 `retention_uncertain`，这段可能不全。
+系统日志一直在记，应用只是定时来读。`_runs` 的一行从开始采集算起，每次读成功就把 `confirmed_until_at` 推进到读到的时刻，这段时间没有事件，说明屏幕和前台应用都没变过。暂停和撤权结束这次运行，恢复时用 `_coverage` 的 `interrupted` 记下空档。超过一天没读时记 `retention_uncertain`，这段可能不全。
 
 ## 时区、时钟和应用名
 
@@ -30,7 +30,7 @@ description: 在手机本地记录和查看屏幕、锁屏、应用界面事件�
 
 1. 在每台要接收的电脑上给同名实例的 `sync.json` 设置 `listen`，绑定到可信网络地址，启动同步采集器。若电脑已有 `sources` 名单，把 `android` 加进去。协议依赖可信网络，不要把端口暴露在公网。
 2. 在手机点「同步」，填电脑在 Tailscale 里的名称，多个用逗号分隔。Android 17 起，局域网连接需要[本地网络权限](https://developer.android.com/privacy-and-security/local-network-permission)。
-3. 点「保存并同步」，之后系统约每 30 分钟安排一次，一台电脑离线不影响发给另一台。电脑上用 `orisumi events --source android` 查发生时间，用 `orisumi raw rows android.usage` 查原始行。关闭同步会停止后续连接，已发出的副本仍保留。
+3. 点「保存并同步」，之后系统约每 30 分钟安排一次，一台电脑离线不影响发给另一台。电脑上用 [`orisumi day`](../../query/day.mdx#手机) 看使用时段和各应用时长，用 `orisumi events --source android --kind usage` 看逐条事件，用 `orisumi raw rows android.usage` 查原始行。关闭同步会停止后续连接，已发出的副本仍保留。
 
 卸载或清除应用数据会删除手机实例。覆盖安装须沿用[同一签名](../../development/release.mdx#android-签名)。
 

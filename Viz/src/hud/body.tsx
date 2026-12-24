@@ -1,4 +1,4 @@
-// What the band knows of a day: the nights, the pulse, and the steps while nobody was at a computer.
+// What the band knows of a day: the nights, the pulse, and the steps while no device was in use.
 import { clock, duration } from "../data"
 import { bins, type Day } from "../range"
 import { timed } from "../tracks"
@@ -27,7 +27,7 @@ export function RestPanel({ hit, world, days, day, detail, onPick, onChoose, onC
   if (!asleep) {
     const rows = rowsOf([day], (r) => timed(r) && r.at >= from && r.at < to)
     return (
-      <Panel title="离开电脑" big={big} note={duration(to - from)} below={[steps > 0 && `走了 ${steps.toLocaleString("en")} 步`, pulse].filter(Boolean).join("　")} onClose={onClose}>
+      <Panel title="没用设备" big={big} note={duration(to - from)} below={[steps > 0 && `走了 ${steps.toLocaleString("en")} 步`, pulse].filter(Boolean).join("　")} onClose={onClose}>
         {rows.length > 0 && <Records key={a} rows={rows} named onChoose={onChoose} />}
       </Panel>
     )
@@ -81,7 +81,7 @@ function doing(bin: number, world: World, day: Day, detail: Detail): { title: st
   const steps = Math.round(stepsIn(detail, bin, bin + 1))
   if (steps >= 100) return { title: "走路", text: `${steps} 步` }
   const app = day.states[bin] === "vr" ? "VRChat" : day.share[bin] > 0.04 ? day.fronts[bin] : undefined
-  if (!app) return { title: day.states[bin] === "unsure" ? "无法判断" : "离开电脑" }
+  if (!app) return { title: day.states[bin] === "unsure" ? "无法判断" : "没用设备" }
   const inside = detail.fronts.filter((f) => f.a < b && f.b > a && f.title && f.app.toLowerCase() === app.toLowerCase()).map((f) => ({ title: f.title, ms: Math.min(b, f.b) - Math.max(a, f.a) }))
   return { title: app, text: inside.sort((x, y) => y.ms - x.ms)[0]?.title }
 }

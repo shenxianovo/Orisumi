@@ -106,8 +106,9 @@ orisumi rules delete <key> [--note …]
 | macOS | bundle ID | `com.google.Chrome` |
 | Windows，打包应用 | AUMID | `OpenAI.Codex_2p2nqsd0c76g0!App` |
 | Windows，其他 | exe 文件名，小写 | `chrome.exe` |
+| Android | 包名 | `com.tencent.mobileqq` |
 
-Windows 的应用名 `app` 取文件版本信息的描述，没有时用 exe 文件名（保留大小写）。
+Windows 的应用名 `app` 取文件版本信息的描述，没有时用 exe 文件名（保留大小写）。Android 取最近记下的显示名。
 
 `attention` 里的 `tab` 只在前台是 Chrome（`com.google.Chrome`、`chrome.exe`）或 Edge（`com.microsoft.edgemac`、`msedge.exe`）时有。
 

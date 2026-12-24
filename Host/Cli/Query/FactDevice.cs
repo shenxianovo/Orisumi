@@ -8,6 +8,7 @@ internal sealed class FactDevice(string key, string? name, FactStream first, str
 {
     internal string Key { get; } = key;
     internal string Platform { get; } = first.Host.Platform ?? source;
+    internal bool IsPhone => Platform == "android";
     internal string? Name { get; private set; } = name;
     internal Dictionary<string, List<FactStream>> Sources { get; } = [];
     // A name given by a rule outranks every observed host name.

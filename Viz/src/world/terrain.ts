@@ -1,5 +1,5 @@
 // A year as a piece of land: the hours of the day run across it, the days run towards the viewer, and it is as high as
-// the computer was in use. Days that are not read yet, or not here yet, are a flat grid of dots.
+// a device was in use. Days that are not read yet, or not here yet, are a flat grid of dots.
 import {
   BufferAttribute, BufferGeometry, Color, DynamicDrawUsage, Mesh, MeshDepthMaterial, MeshStandardMaterial, RGBADepthPacking, Vector3, type IUniform, type Ray,
 } from "three"

@@ -28,7 +28,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 ### presence
 
-整天连续不重叠，相邻同状态合并后再细分 `idle`。同一时刻按优先级取最高的：
+整天连续不重叠，相邻同状态合并后再细分 `idle`。手机的状态见[手机](#手机)，电脑同一时刻按优先级取最高的：
 
 `unobserved`（没有系统采集器运行：macOS 或 Windows）> `asleep`（系统休眠）> `session_inactive`（用户会话切出）> `locked` > `active` / `idle`（离开判定）> `unknown`（离开通道不可用，或来源没有记录）。锁屏状态未知时往下落。
 
@@ -72,6 +72,26 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 - 会话改名后，旧窗口标题仍按当时的标题对上。
 - 几个会话标题相同，或者目录名正好也是一个会话的标题时不猜，不带 `agent`。子会话不参与。会话还没有标题（窗口只写着 `Claude Code`）时也没有。
 - 认哪些应用见 `Host/Cli/Day/AgentWindows.cs`。
+
+### 手机
+
+[Android](../capture/sources/android.mdx) 手机同样有 `presence`、`attention` 和 `summary`，时长各记各的：同时用手机和电脑时两边都算。要算一个人用了多久设备，取各设备 `active` 时段的并集，不要相加。
+
+| `presence` | 口径 |
+| --- | --- |
+| `unobserved` | 没读到系统日志的时段：没授权、暂停、还没同步过来，或日志可能已被系统清掉（`retention_uncertain` 里第一条留存事件之前） |
+| `screen_off` | 息屏或关机 |
+| `locked` | 亮屏，锁屏界面还在 |
+| `active` | 亮屏且没有锁屏界面，也不是 `idle` |
+| `idle` | 停在系统桌面满 5 分钟没有任何事件，从第 5 分钟起算。目前只认小米的桌面 `com.miui.home` |
+| `unknown` | 读到了日志，但里面没有能判断亮息屏的事件 |
+
+- 观察到的时段从通道可用算起，到 `confirmed_until_at` 为止。应用更新造成的两次运行，中间由 `_coverage` 的 `complete` 接上。
+- 第一条亮息屏、锁屏事件之前的状态由它反推：第一条是亮屏，之前就是息屏。整段没有亮息屏事件、但有界面事件时算亮屏。重启后重新判断。
+- `attention` 是最后进入前台的应用，到另一个应用进入前台为止；应用内换界面不分段。分屏和小窗只算最后进入前台的那个，它停止后回到仍在前台的另一个。`title` 总是 `null`。
+- 系统桌面也是一个应用，停在桌面的时间算在它名下。
+- 电脑 5 分钟没有键鼠输入算 `idle`，手机还没有采集触摸，所以只在系统桌面上用同样的 5 分钟；在别的应用里没有事件可能是在看，仍算 `active`，靠手机自动息屏结束。
+- 手机不参与远控推定，`idle` 也没有 `while`。
 
 ### visits
 

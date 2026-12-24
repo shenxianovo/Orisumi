@@ -45,9 +45,11 @@ function months(device: Inventory["devices"][number]) {
 }
 
 export function devicesOf(inventory: Inventory): Map<string, Device> {
-  const short = shortNames(inventory.devices.map((d) => d.device_name ?? d.device))
+  // A phone does not say what it is called.
+  const names = inventory.devices.map((d) => d.device_name ?? (d.sources.some((s) => s.source === "android") ? "手机" : d.device))
+  const short = shortNames(names)
   return new Map(inventory.devices.map((d, i) => [d.device, {
-    key: d.device, name: d.device_name ?? d.device,
+    key: d.device, name: names[i],
     short: short.filter((n) => n === short[i]).length > 1 ? `${short[i]} ${months(d)}` : short[i],
   }]))
 }

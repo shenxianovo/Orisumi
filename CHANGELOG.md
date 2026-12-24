@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `orisumi day` 和 `overview` 能读手机了：亮屏、锁屏、息屏和没有记录的时段分开，列出各应用在前台多久，[口径](Docs/content/docs/query/day.mdx#手机)里写了分屏、停在桌面不动和同时用电脑时怎么算。
+- `orisumi events --source android` 默认列出使用时段和前台应用，逐条的系统事件加 `--kind usage` 查看。
+
 ## [6.9.0] - 2026-12-23
 
 - 桌面端可同步接收 Android 设备的分段，用 `orisumi events --source android` 查看屏幕、锁屏和应用界面事件。

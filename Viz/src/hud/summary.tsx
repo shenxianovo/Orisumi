@@ -37,7 +37,7 @@ function Figure({ label, color, children, note, wide = "", onClick }: { label: s
   return onClick ? <button type="button" onClick={onClick} className={`mark -m-1.5 p-1.5 text-left ${wide}`}>{inside}</button> : <div className={wide}>{inside}</div>
 }
 
-// The hours at a computer. Of some days only the app in front is known.
+// The hours on any device. Of some days only the app in front is known.
 const AtDesk = ({ label, ms, of, onClick }: { label: string; ms: number; of: Day[]; onClick: () => void }) => (
   <Figure label={label} onClick={ms ? onClick : undefined} note={ms && guessed(of) ? "按键鼠估算" : undefined}>
     {ms ? <Amount ms={ms} /> : <span className="text-[15px] leading-[30px]">无法判断</span>}
@@ -59,7 +59,7 @@ export function DayFigures({ day, detail, onDesk, onSleep, onSaid, onPulse, onPr
   const [slow, fast] = [Math.min(...beats), Math.max(...beats)].map(Math.round)
   return (
     <div className={figures}>
-      {(day.activeMs > 0 || day.unsureApps.size > 0) && <AtDesk label="在电脑前" ms={day.activeMs} of={[day]} onClick={onDesk} />}
+      {(day.activeMs > 0 || day.unsureApps.size > 0) && <AtDesk label="设备使用" ms={day.activeMs} of={[day]} onClick={onDesk} />}
       {day.asleepMs > 0 && <Figure label="睡眠" color={tone.rem} onClick={detail && onSleep}><Amount ms={day.asleepMs} /></Figure>}
       {said > 0 && <Figure label="说的话" color={you} onClick={onSaid}><Count n={said} unit="句" /></Figure>}
       {beats.length > 0 && <Figure label="心率" color={tone.heart} onClick={onPulse}><Count n={slow === fast ? slow : `${slow}–${fast}`} /></Figure>}
@@ -79,7 +79,7 @@ export function RangeFigures({ days, onSaid, onDays }: { days: Day[]; onSaid: ()
   const said = saidIn(days)
   return (
     <div className={figures}>
-      {(whole.length > 0 || unsure) && <AtDesk label="平均每天在电脑前" ms={mean(whole.map((d) => d.activeMs))} of={whole} onClick={() => onDays("desk")} />}
+      {(whole.length > 0 || unsure) && <AtDesk label="平均每天设备使用" ms={mean(whole.map((d) => d.activeMs))} of={whole} onClick={() => onDays("desk")} />}
       {nights.length > 0 && <Figure label="平均睡眠" color={tone.rem} onClick={() => onDays("sleep")}><Amount ms={mean(nights.map((d) => d.asleepMs))} /></Figure>}
       {begin !== undefined && finish !== undefined && <Figure label="通常从几点到几点" wide="col-span-2" onClick={() => onDays("span")}><Count n={`${atBin(begin)}–${atBin(finish)}`} /></Figure>}
       {said > 0 && <Figure label="说的话" color={you} onClick={onSaid}><Count n={said} unit="句" /></Figure>}

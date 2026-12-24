@@ -44,8 +44,8 @@ const titleOf = (open: Open, { world, app }: Shown) => {
     case "liked": return "赞过"
     case "walked": return "走路"
     case "pressed": return open.click ? "鼠标" : "键盘"
-    case "days": return { desk: "在电脑前", sleep: "睡眠", span: "几点到几点" }[open.by]
-    case "desk": return "在电脑前"
+    case "days": return { desk: "设备使用", sleep: "睡眠", span: "几点到几点" }[open.by]
+    case "desk": return "设备使用"
     case "app": return app
   }
 }

@@ -55,7 +55,7 @@ internal sealed class Timeline(Stream output) : IDisposable
             Copy(row, "at");
             if (kind == "attention") Copy(row, "end");
             if (kind is "attention" or "key_press" or "mouse_press") Copy(row, "device");
-            if (kind is "key_press" or "mouse_press" or "tool") Copy(row, "source");
+            if (kind is "attention" or "key_press" or "mouse_press" or "tool") Copy(row, "source");
             json.WriteStartObject("data");
             var data = row.GetProperty("data");
             foreach (var field in fields) Copy(data, field);

@@ -25,7 +25,7 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 
 | 来源 | `kind` | 口径 |
 | --- | --- | --- |
-| macOS、Windows | `presence`、`attention` | 同 [`day`](./day.mdx) 的同名列表，但跨零点不切开；没有系统采集器的设备不列 |
+| macOS、Windows、Android | `presence`、`attention` | 同 [`day`](./day.mdx) 的同名列表，但跨零点不切开；没有系统采集器的设备不列。Android 的逐条界面和亮息屏事件用 `--kind usage` 点名才列 |
 | 浏览器 | `visit`、`download` | 同 [`day`](./day.mdx#visits)，访问用后补标题时附 `data.title_observed_at` |
 | 浏览器 | `bookmark_added`、`bookmark_used` | 书签的添加时刻、最近使用时刻 |
 | [小米运动健康](../capture/sources/xiaomi.mdx) | `heart_rate`、`steps`、`sleep` 等指标名 | 按小米记录时间列出每个来源的最新修订，`data.value` 为指标内容。`sleep` 是从入睡到醒来的时段，入睡时刻相同的算同一晚，只列最新一条，`data.stages` 列出整晚的分期 |

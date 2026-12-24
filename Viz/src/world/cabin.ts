@@ -141,8 +141,24 @@ export class Cabin {
       return { name, box: box.translate(foot.clone().negate()), facing: (keys ? new Vector3(0, 1, 0.75) : new Vector3(0, 0, 1)).transformDirection(keys ? this.desk.matrixWorld : o.matrixWorld) }
     })
   }
+  // The app in use on the phone, and nothing where it was observed to lie there. Undefined where nobody knows.
+  private using(ms: number) {
+    const on = ([a, b]: [number, number]) => a <= ms && b > ms
+    const phones = this.detail?.all.filter((c) => c.phone && c.seen.some(on)) ?? []
+    return phones.length ? phones.find((c) => c.active.some(on))?.fronts.find((f) => on([f.a, f.b])) ?? null : undefined
+  }
   // Which of the day's videos the phone shows, if any.
-  watched(ms: number) { return this.detail?.lanes.flatMap((l) => l.records.filter((r) => r.phone && r.at <= ms && r.at > ms - 10 * 60_000)).sort((a, b) => a.at - b.at).at(-1) }
+  watched(ms: number) {
+    const use = this.using(ms)
+    if (use !== undefined && !/哔哩哔哩|bilibili/i.test(use?.app ?? "")) return
+    return this.detail?.lanes.flatMap((l) => l.records.filter((r) => r.phone && r.at <= ms && r.at > ms - 10 * 60_000)).sort((a, b) => a.at - b.at).at(-1)
+  }
+  // What is on the phone: the video of an app that tells which, or only the app.
+  private held(ms: number) {
+    const video = this.watched(ms), use = this.using(ms)
+    if (video) return { id: video.id, label: video.label, text: video.text }
+    return use ? { id: `${use.app} ${use.a}`, label: use.app, text: "" } : undefined
+  }
   // The computer behind a screen.
   computer(name: Seen) { return this.detail?.computers[name === "right" ? 1 : 0] }
 
@@ -167,7 +183,7 @@ export class Cabin {
     this.clicks = computers.map((c) => { const list = detail!.presses.filter((p) => p.click && p.device === c.device && p.x !== undefined); return { list, at: list.map((p) => p.at) } })
     this.shown = computers.map(() => ({ picture: undefined, since: 9 }))
     this.hands.group.visible = !!detail?.presses.length // where none was written down, nothing can be said about them
-    this.phone.visible = !!detail?.lanes.some((l) => l.records.some((r) => r.phone))
+    this.phone.visible = !!detail?.lanes.some((l) => l.records.some((r) => r.phone)) || !!detail?.all.some((c) => c.phone)
     this.stands.forEach((m, i) => {
       m.visible = i < computers.length
       // One alone stands in the middle.
@@ -320,13 +336,13 @@ export class Cabin {
     })
 
     // ---- the phone ----
-    const watched = this.watched(m.ms)
+    const watched = this.held(m.ms)
     this.playing = !!watched
     this.call.draw(watched?.id ?? "off", (pen, w, h) => {
       pen.fillStyle = watched ? "#f4f6f7" : black; pen.fillRect(0, 0, w, h)
       if (!watched) return
       pen.fillStyle = tone.ink
-      font(pen, 46, true); pen.fillText(watched.label, 18, 68)
+      font(pen, 46, true); lines(pen, watched.label, w - 32, 2).forEach((l, k) => pen.fillText(l, 18, 68 + k * 54))
       font(pen, 38); lines(pen, watched.text, w - 32, 9).forEach((l, k) => pen.fillText(l, 18, 132 + k * 47))
     })
     return Math.abs(goal - this.bright) > 0.005 || (going && m.mode === "live" && (levels.some(Boolean) || clicked.some(Boolean)))

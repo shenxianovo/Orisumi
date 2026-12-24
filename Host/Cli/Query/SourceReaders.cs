@@ -17,6 +17,7 @@ internal static class SourceReaders
     {
         ["macos"] = new(DaySystem.Read, Desktop),
         ["windows"] = new(DaySystem.Read, Desktop),
+        ["android"] = new(DayPhone.Read, ["app", "system"]),
         ["browser"] = new(DayBrowser.Read, ["visit", "page", "download", "bookmark", "tab", "window", "browser"]),
         ["claude"] = new(DayAgents.Read, ["event", "session"]),
         ["codex"] = new(DayAgents.Read, ["item", "thread"]),
@@ -33,6 +34,9 @@ internal static class SourceReaders
 
     internal static bool HasDesktop(FactDevice facts) =>
         Readers.GetValueOrDefault(facts.Platform)?.Read == DaySystem.Read && facts.Sources.ContainsKey(facts.Platform);
+
+    // A phone tells whether its screen was in use, and what was on it, but takes no part in remote control, and nothing accompanies its idle time.
+    private static bool HasPresence(FactDevice facts) => HasDesktop(facts) || facts.IsPhone && facts.Sources.ContainsKey(facts.Platform);
 
     private static void Scan(DeviceDays days)
     {
@@ -91,21 +95,21 @@ internal static class SourceReaders
             if (kinds.Length == 0 || kinds.Contains("presence")) opened.AddRange(["claude", "codex", "antigravity", "vrchat"]);
         }
         var devices = new List<DeviceDays>();
-        var desktops = new List<(DesktopTimeline Timeline, EventSink Events, DaySummary Summary)>();
+        var timelines = new List<(DesktopTimeline Timeline, EventSink Events, DaySummary Summary)>();
         foreach (var facts in FactDevice.Read(store, [.. opened]))
         {
             var events = new EventSink(facts, sources, kinds, match);
-            var desktop = HasDesktop(facts);
-            var attention = desktop && events.Emits(facts.Platform) && events.Wants("attention");
+            var present = HasPresence(facts);
+            var attention = present && events.Emits(facts.Platform) && events.Wants("attention");
             var days = new DeviceDays(facts, false, range, attention ? titles.Value : null, events);
             devices.Add(days);
             Scan(days);
-            if (desktop && days.Timeline is { } timeline && (events.Wants("presence") || events.Wants("attention")))
-                desktops.Add((timeline, events, timeline.Summarize(range, attention)));
+            if (present && days.Timeline is { } timeline && (events.Wants("presence") || events.Wants("attention")))
+                timelines.Add((timeline, events, timeline.Summarize(range, attention)));
         }
         Merge(devices);
-        RemoteDesktop.Resolve(desktops.Select(d => d.Summary));
-        foreach (var (timeline, events, summary) in desktops)
+        RemoteDesktop.Resolve(timelines.Select(d => d.Summary).Where(s => !s.Device.IsPhone));
+        foreach (var (timeline, events, summary) in timelines)
             if (events.Emits(summary.Device.Platform)) timeline.Emit(events, summary);
         foreach (var device in devices)
         foreach (var entry in device.Events!.Entries) yield return entry;

@@ -1,5 +1,5 @@
 // Everything that stands around the line of one day: keys on the roofs, lanes in front, the pulse behind, the night below,
-// and what grows where nobody was at a computer.
+// and what grows where no device was in use.
 import {
   BackSide, BoxGeometry, CatmullRomCurve3, Color, Group, Matrix4, Mesh, MeshStandardMaterial, TubeGeometry, Vector3, type InstancedMesh, type IUniform,
 } from "three"
@@ -14,7 +14,7 @@ import { day as tone, you } from "./paint"
 import type { Label } from "./text"
 
 type Spot = { min: Vector3; max: Vector3; record?: Rec; lane: Lane }
-export type Rest = { a: number; b: number; asleep: boolean } // nobody at a computer, from one bin to another
+export type Rest = { a: number; b: number; asleep: boolean } // no device in use, from one bin to another
 type Token = { model: string; x: number; y: number; z: number; when: number; size: number; turn: number; record?: Rec }
 type Night = { a: number; b: number }
 
@@ -180,7 +180,7 @@ export class DayParts {
     for (const z of [-D / 2, D / 2]) for (let a = Math.ceil(now) + 2; a < bins; a += 3) slabs.put({ x: a + 0.8, y: 0, z, w: 1.6, h: 0.05, d: 0.14 }, tone.rail)
   }
 
-  // The longer nobody was at a computer, the higher it grows; after an hour there are flowers.
+  // The longer no device was in use, the higher it grows; after an hour there are flowers.
   private grass(day: Day, nights: Night[], tokens: Token[], detail: Detail) {
     const walked = (x: number, z: number) => [-1, 0, 1].some((k) => { const n = detail.steps[Math.floor(x * 5) + k] ?? 0; return n > 4 && (n > 30 || Math.abs(z) < 0.7) })
     for (const r of runs(day.states.map((s, i) => s === "" && !nights.some((n) => i + 1 > n.a && i < n.b)))) {
@@ -201,7 +201,7 @@ export class DayParts {
 
   // One plate per minute on the roof, as high as keys and buttons were pressed.
   private keys(detail: Detail, cells: Cell[]) {
-    const roof = new Map(cells.map((c) => [c.bin, c])) // the upper deck comes later, so it wins
+    const roof = new Map(cells.map((c) => [c.bin, c])) // the uppermost deck comes last, so it wins
     const fins: Place[] = []
     detail.keys.forEach((k, m) => {
       const n = k + detail.clicks[m]

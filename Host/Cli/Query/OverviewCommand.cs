@@ -26,7 +26,7 @@ internal static class OverviewCommand
                 return;
             }
             foreach (var device in SourceReaders.Read(location, range)
-                .Where(d => d.HasDesktop || d.HasBrowser || d.Sessions.Count > 0 || d.VRChat.HasData || d.Rows.Count > 0)
+                .Where(d => d.HasDesktop || d.HasPhone || d.HasBrowser || d.Sessions.Count > 0 || d.VRChat.HasData || d.Rows.Count > 0)
                 .OrderBy(d => d.Day.Date).ThenByDescending(d => d.ThisHost).ThenBy(d => d.Key, StringComparer.Ordinal))
                 JsonLine.Write(output, json => Daily(json, device));
         });
@@ -91,10 +91,6 @@ internal static class OverviewCommand
         if (device.HasDesktop)
         {
             var summary = device.Summary;
-            var attention = summary.Attention;
-            var switches = 0;
-            for (var i = 1; i < attention.Count; i++)
-                if (attention[i - 1].Value.App.Id != attention[i].Value.App.Id) switches++;
             json.WriteStartObject("desktop");
             json.WriteNumber("observed_ms", summary.Observed);
             json.WriteNumber("active_ms", summary.Active);
@@ -109,17 +105,18 @@ internal static class OverviewCommand
             json.WriteEndObject();
             json.WriteNumber("key_presses", device.KeyPresses);
             json.WriteNumber("mouse_presses", device.MousePresses);
-            json.WriteNumber("app_switches", switches);
-            json.WriteStartArray("apps");
-            foreach (var app in DayDevice.AppTotals(attention).Take(5))
-            {
-                json.WriteStartObject();
-                json.WriteString("app", app.App.Name);
-                json.WriteString("app_id", app.App.Id);
-                json.WriteNumber("active_ms", app.Active);
-                json.WriteEndObject();
-            }
-            json.WriteEndArray();
+            Apps(json, summary.Attention);
+            json.WriteEndObject();
+        }
+        if (device.HasPhone)
+        {
+            var summary = device.Summary;
+            json.WriteStartObject("phone");
+            json.WriteNumber("observed_ms", summary.Observed);
+            json.WriteNumber("active_ms", summary.Active);
+            json.WriteNumber("unknown_ms", summary.Unknown);
+            json.WriteNumber("idle_ms", summary.Presence.Where(s => s.State == "idle").Sum(s => s.End - s.Start));
+            Apps(json, summary.Attention);
             json.WriteEndObject();
         }
         if (device.HasBrowser)
@@ -155,5 +152,23 @@ internal static class OverviewCommand
             json.WriteEndObject();
         }
         DayJson.WriteRows(json, device);
+    }
+
+    private static void Apps(Utf8JsonWriter json, List<DayAttentionSpan> attention)
+    {
+        var switches = 0;
+        for (var i = 1; i < attention.Count; i++)
+            if (attention[i - 1].Value.App.Id != attention[i].Value.App.Id) switches++;
+        json.WriteNumber("app_switches", switches);
+        json.WriteStartArray("apps");
+        foreach (var app in DayDevice.AppTotals(attention).Take(5))
+        {
+            json.WriteStartObject();
+            json.WriteString("app", app.App.Name);
+            json.WriteString("app_id", app.App.Id);
+            json.WriteNumber("active_ms", app.Active);
+            json.WriteEndObject();
+        }
+        json.WriteEndArray();
     }
 }

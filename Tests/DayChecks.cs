@@ -57,20 +57,7 @@ try
     var store = new Store(temp.FullName);
     var from = day.From;
     var now = from - 86_400_000;
-    var phoneStore = new Store(Path.Combine(temp.FullName, "phone"));
-    using (var phone = new SegmentStreamWriter(phoneStore.Root, AndroidSchema.Schema, "fixture"))
-    {
-        phone.Run(r => r.WriteEvent("usage", from + 200, Fields(("occurred_at", from + 100), ("type", "SCREEN_ON"),
-            ("package_name", ""), ("activity", ""), ("occurrence", 1)), eventAtUtcMs: from + 100));
-        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = phone.CurrentPath, Pooling = false }.ToString());
-        db.Open();
-        using var cmd = db.CreateCommand();
-        cmd.CommandText = "UPDATE _segment SET platform='android',hardware_uuid='123456789abcdef0',machine_guid=NULL";
-        cmd.ExecuteNonQuery();
-    }
-    var phoneEvents = SourceReaders.Events(phoneStore, day, ["android"], [], null).ToArray();
-    Check(phoneEvents is [{ Kind: "usage", Device: "android:123456789abcdef0" }] && phoneEvents[0].At == from + 100,
-        "Android events use source time without synthetic desktop presence");
+    PhoneChecks(temp.FullName, day);
     SegmentStreamWriter Writer(StreamSchema schema) => new(store.Root, schema, "fixture", clockUtcMs: () => now);
 
     using (var statements = Writer(StatementsSchema.Schema))
@@ -1241,5 +1228,151 @@ static Dictionary<string, object?> Fields(params (string Name, object? Value)[] 
 static JsonElement[] Rows(JsonElement row, string field) => row.GetProperty(field).EnumerateArray().ToArray();
 static string? Text(JsonElement row, string field) => row.GetProperty(field).GetString();
 static long At(JsonElement row, string field) => DateTimeOffset.Parse(Text(row, field)!, CultureInfo.InvariantCulture).ToUnixTimeMilliseconds();
+static void PhoneChecks(string root, DayRange day)
+{
+    var from = day.From;
+    const long minute = 60_000;
+    // Every read is a run of its own, unless it follows on the previous one. Times are minutes of the day.
+    Store Phone(string name, params (long Start, long End, string? Gap, (double At, string Type, string App, string Activity)[] Events)[] reads)
+    {
+        var store = new Store(Path.Combine(root, name));
+        foreach (var (i, (start, end, gap, events)) in reads.Index())
+        {
+            var clock = from + start * minute;
+            using var phone = new SegmentStreamWriter(store.Root, AndroidSchema.Schema, "fixture", clockUtcMs: () => clock);
+            phone.Run(r =>
+            {
+                if (gap != null) r.WriteCoverage("usage", "replay", Math.Min(from + reads[i - 1].End * minute, clock), clock, gap);
+                r.WriteChannel(clock, "usage", 1, "replay");
+                r.WriteState("app", "video", "set", clock, "snapshot", Fields(("name", "视频")));
+                return r.WriteState("system", "", "set", clock, "snapshot", Fields(("time_zone", "Asia/Tokyo")));
+            }, observedThrough: clock);
+            clock = from + end * minute;
+            phone.Run(r =>
+            {
+                foreach (var (at, type, app, activity) in events)
+                    r.WriteEvent("usage", clock, Fields(("occurred_at", from + (long)(at * minute)), ("type", type),
+                        ("package_name", app), ("activity", activity), ("occurrence", 1)), eventAtUtcMs: from + (long)(at * minute));
+                return 0L;
+            }, observedThrough: clock);
+            // Access was lost a while after the last read.
+            clock += 5 * minute;
+            phone.Run(r => r.WriteChannel(clock, "usage", 0, "replay", "permission_denied"), confirm: false);
+        }
+        foreach (var path in store.LatestSegments("facts", "android", store.FactStreams("android").Single()).Select(s => s.Path))
+        {
+            using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "UPDATE _segment SET platform='android',hardware_uuid='123456789abcdef0',machine_guid=NULL";
+            cmd.ExecuteNonQuery();
+        }
+        return store;
+    }
+    DayDevice Read(Store store) => SourceReaders.Read(store, day).Single();
+    string Minutes(long at) => ((at - from) / (double)minute).ToString("0.##", CultureInfo.InvariantCulture);
+    string Presence(Store store) => string.Join(' ', Read(store).Summary.Presence.Select(p => $"{p.State}:{Minutes(p.Start)}-{Minutes(p.End)}"));
+    string Attention(Store store) => string.Join(' ', Read(store).Summary.Attention
+        .Select(a => $"{a.Value.App.Name ?? a.Value.App.Id ?? "?"}:{Minutes(a.Start)}-{Minutes(a.End)}/{Minutes(from + a.Active)}"));
+
+    var usual = Phone("usual", (10, 100, null, [
+        (20, "SCREEN_ON", "", ""), (21, "UNLOCKED", "", ""), (21, "RESUMED", "home", "h"),
+        (25, "PAUSED", "home", "h"), (25.01, "RESUMED", "video", "a"), (25.02, "STOPPED", "home", "h"),
+        (30, "PAUSED", "video", "a"), (30.01, "RESUMED", "video", "b"), (30.02, "STOPPED", "video", "a"),
+        (40, "SCREEN_OFF", "", ""), (40.01, "LOCKED", "", ""), (40.02, "PAUSED", "video", "b"), (40.03, "STOPPED", "video", "b"),
+        (60, "SCREEN_ON", "", ""), (61, "SCREEN_OFF", "", "")]));
+    var end = Minutes(day.To);
+    Equal($"unobserved:0-10 screen_off:10-20 locked:20-21 active:21-40 screen_off:40-60 locked:60-61 screen_off:61-100 unobserved:100-{end}",
+        Presence(usual), "a phone that is off, locked, in use and not observed are four things");
+    Equal("?:20-21/0 home:21-25.01/4.01 视频:25.01-40/14.99 视频:60-61/0", Attention(usual), "an app stays in front while its own screens change");
+    var phone = Read(usual);
+    Check(phone is { HasPhone: true, HasDesktop: false } && phone.Desktop.TimeZones.SequenceEqual(["Asia/Tokyo"]) && phone.Rows["android"]["usage.occurred_at"] == 15,
+        "a phone is no desktop, and its raw rows are still counted");
+    var entries = SourceReaders.Events(usual, day, ["android"], [], null).ToArray();
+    Check(entries.All(e => e.Kind is "presence" or "attention" && e.Device == "android:123456789abcdef0") &&
+        entries.First(e => e is { Kind: "attention", Data: var d } && (string?)d["app_id"] == "video") is { Ref: not null, Data: var video } &&
+        (string?)video["app"] == "视频" && (long)video["active_ms"]! == (long)(14.99 * minute), "events give the same spans with a reference");
+    Equal(15, SourceReaders.Events(usual, day, ["android"], ["usage"], null).Count(), "raw rows are listed when asked for");
+    using (var output = new StringWriter())
+    {
+        DayJson.Write(output, day, [phone]);
+        using var json = JsonDocument.Parse(output.ToString());
+        Equal((long)(19 * minute), json.RootElement.GetProperty("devices")[0].GetProperty("summary").GetProperty("active_ms").GetInt64(), "day output of a phone");
+    }
+
+    Equal("unobserved,active,unobserved", string.Join(',', Read(Phone("on", (10, 100, null, [(50, "RESUMED", "video", "a")]))).Summary.Presence.Select(p => p.State)),
+        "without any screen event an app can only have come up on a screen that was on all along");
+    Equal($"unobserved:0-10 unknown:10-100 unobserved:100-{end}", Presence(Phone("quiet", (10, 100, null, []))), "a log without events does not tell whether the screen was on");
+    Equal("?:10-20/10 视频:20-50/30 chat:50-60.02/10.02 视频:60.02-100/39.98", Attention(Phone("split", (10, 100, null, [
+        (20, "RESUMED", "video", "a"), (50, "RESUMED", "chat", "c"), (60, "PAUSED", "chat", "c"), (60.02, "STOPPED", "chat", "c")]))),
+        "of two on the screen the later one counts, and the other again once it is closed");
+    Equal("?:10-20/10 视频:20-40/20 home:40-100/60", Attention(Phone("same", (10, 100, null, [
+        (20, "RESUMED", "video", "a"), (30, "PAUSED", "video", "a"), (30.01, "RESUMED", "video", "a"), (30.02, "STOPPED", "video", "a"),
+        (40, "RESUMED", "home", "h"), (41, "STOPPED", "video", "a"), (50, "PAUSED", "home", "h"), (50.01, "RESUMED", "home", "h")]))),
+        "a screen that opened another of its own class, and one that was stopped without a pause");
+    Equal($"unobserved:0-10 active:10-30 screen_off:30-40 locked:40-41 active:41-50 screen_off:50-100 unobserved:100-{end}", Presence(Phone("boot", (10, 100, null, [
+        (20, "RESUMED", "video", "a"), (30, "SHUTDOWN", "", ""), (40, "STARTUP", "", ""), (41, "UNLOCKED", "", ""), (41.01, "RESUMED", "home", "h"), (50, "SCREEN_OFF", "", "")]))),
+        "a boot starts over");
+    Equal($"screen_off:0-30 locked:30-31 active:31-100 unobserved:100-{end}", Presence(Phone("night", (-60, 100, null, [
+        (-50, "SCREEN_ON", "", ""), (-40, "SCREEN_OFF", "", ""), (30, "SCREEN_ON", "", ""), (31, "UNLOCKED", "", "")]))),
+        "a phone that was already off when the day began was observed all the same");
+    Equal("unobserved:0-1400 screen_off:1400-1450 locked:1450-1500", Presence(Phone("evening", (1400, 1600, null, [
+        (1450, "SCREEN_ON", "", ""), (1510, "UNLOCKED", "", "")]))), "what the day ends with does not depend on where the question ends");
+    Equal($"unobserved:0-10 screen_off:10-20 active:20-50 unknown:50-60 unobserved:60-110 screen_off:110-111 active:111-200 unobserved:200-{end}",
+        Presence(Phone("back", (10, 100, null, [(20, "SCREEN_ON", "", ""), (90, "RESUMED", "video", "a")]), (50, 60, "clock_rollback", []),
+            (120, 200, "retention_uncertain", [(110, "SCREEN_OFF", "", ""), (111, "SCREEN_ON", "", "")]))),
+        "after the clock was set back, what an earlier run read does not vouch for a later one");
+    Equal("?:0-10/10 A:10-20/10 B:20-30.02/10.02 C:30.02-40.01/9.99 B:40.01-100/59.99", Attention(Phone("over", (0, 100, null, [
+        (10, "RESUMED", "A", "a"), (20, "RESUMED", "B", "b"), (30, "PAUSED", "B", "b"), (30.01, "RESUMED", "B", "b"), (30.02, "RESUMED", "C", "c"),
+        (30.03, "STOPPED", "B", "b"), (40, "PAUSED", "C", "c"), (40.01, "STOPPED", "C", "c")]))), "a window over split view gives way to the app under it");
+    // Left alone on its home screen, a phone counts as put down after five minutes, as a computer does without input.
+    var rested = Phone("rested", (10, 100, null, [
+        (20, "SCREEN_ON", "", ""), (20.5, "UNLOCKED", "", ""), (21, "RESUMED", "com.miui.home", "h"), (24, "RESUMED", "video", "a"),
+        (40, "RESUMED", "com.miui.home", "h"), (52, "RESUMED", "video", "a"), (53, "RESUMED", "com.miui.home", "h"), (70, "SCREEN_OFF", "", "")]));
+    Equal($"unobserved:0-10 screen_off:10-20 locked:20-20.5 active:20.5-45 idle:45-52 active:52-58 idle:58-70 screen_off:70-100 unobserved:100-{end}",
+        Presence(rested), "a phone lying on its home screen is not in use, an app without events is");
+    Equal("?:20-21/0.5 com.miui.home:21-24/3 视频:24-40/16 com.miui.home:40-52/5 视频:52-53/1 com.miui.home:53-70/5", Attention(rested), "and its time there ends with it");
+
+    (double, string, string, string)[] before = [(20, "SCREEN_ON", "", ""), (20.5, "RESUMED", "video", "a")], after = [(150, "SCREEN_OFF", "", "")];
+    Equal($"unobserved:0-10 screen_off:10-20 active:20-150 screen_off:150-200 unobserved:200-{end}",
+        Presence(Phone("update", (10, 100, null, before), (120, 200, "complete", after))), "an update of the app leaves no gap");
+    Equal($"unobserved:0-10 screen_off:10-20 active:20-100 unobserved:100-120 active:120-150 screen_off:150-200 unobserved:200-{end}",
+        Presence(Phone("paused", (10, 100, null, before), (120, 200, "interrupted", after))), "a pause does");
+    Equal($"unobserved:0-10 screen_off:10-20 active:20-100 unobserved:100-110 active:110-150 screen_off:150-200 unobserved:200-{end}",
+        Presence(Phone("late", (10, 100, null, before), (120, 200, "retention_uncertain", [(110, "SCREEN_ON", "", ""), .. after]))), "read too late, the log is complete only from its first event on");
+
+    // The window of a remote desktop client shows a computer, whoever is at the phone meanwhile.
+    var desk = new Store(Path.Combine(root, "beside"));
+    var now = from + 20 * minute;
+    using (var desktop = new SegmentStreamWriter(desk.Root, DesktopSchema.For("windows"), "fixture", clockUtcMs: () => now))
+    {
+        desktop.Run(r =>
+        {
+            r.WriteState("process", "p", "set", now, "snapshot", Fields(("app_id", "rfbdesk.exe"), ("app_name", "OrchardScreen")));
+            r.WriteState("focus", "", "set", now, "snapshot", Fields(("process", "p")));
+            return r.WriteState("system", "", "set", now, "snapshot", Fields(("afk_state", "active")));
+        });
+        now += 30 * minute;
+        desktop.Run(r => r.WriteState("system", "", "set", now, "afk", Fields(("afk_state", "idle"))));
+    }
+    foreach (var path in Directory.GetFiles(desk.Root, "*.sqlite", SearchOption.AllDirectories))
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "UPDATE _segment SET platform='windows',hardware_uuid='W',machine_guid=NULL";
+        cmd.ExecuteNonQuery();
+    }
+    foreach (var file in Directory.GetFiles(Path.Combine(root, "on"), "*", SearchOption.AllDirectories))
+    {
+        var copy = Path.Combine(desk.Root, Path.GetRelativePath(Path.Combine(root, "on"), file));
+        Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+        if (!File.Exists(copy)) File.Copy(file, copy);
+    }
+    var both = SourceReaders.Read(desk, day).ToArray();
+    Check(both.Length == 2 && both.Single(d => d.HasDesktop).Summary is { Remote: 0, Active: 30 * minute } alone && alone.Attention.All(a => a.Remote == null) &&
+        SourceReaders.Events(desk, day, [], ["attention"], null).All(e => e.Data["remote"] == null), "a phone in use is not what a remote window shows");
+}
+
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
 static void Equal<T>(T expected, T actual, string message) => Check(Equals(expected, actual), $"{message}: expected {expected}, got {actual}");

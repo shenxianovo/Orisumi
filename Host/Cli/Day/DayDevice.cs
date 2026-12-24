@@ -48,7 +48,8 @@ internal sealed class DayDevice(DayRange day, FactDevice facts, bool thisHost, A
     internal List<DayDownload> Downloads { get; } = [];
     internal VRChatDay VRChat { get; } = new();
 
-    internal bool HasDesktop => Desktop.Presence.Count > 0 || KeyPresses > 0 || MousePresses > 0;
+    internal bool HasPhone => facts.IsPhone && Desktop.Presence.Count > 0;
+    internal bool HasDesktop => !facts.IsPhone && (Desktop.Presence.Count > 0 || KeyPresses > 0 || MousePresses > 0);
     internal bool HasBrowser => Visits.Count > 0 || Downloads.Count > 0 || BookmarksAdded.Count > 0 || BookmarksUsed.Count > 0;
 
     internal DaySummary Summary => field ??= Desktop.Summarize(Day);
@@ -118,7 +119,7 @@ internal sealed class DesktopTimeline(FactDevice facts, AgentWindows agents)
             "session_inactive" => 4,
             "locked" => 3,
             "active" or "idle" => 2,
-            "unknown" => 1,
+            "unknown" or "screen_off" => 1,
             _ => 0,
         }, mergeEqualValues: true);
 
@@ -139,7 +140,7 @@ internal sealed class DesktopTimeline(FactDevice facts, AgentWindows agents)
         var result = new List<DayAttentionSpan>();
         foreach (var (start, end, state, context) in DayTimeline.Align(presence, contexts))
         {
-            if (state is null || state.Value.Name is "unobserved" or "asleep") continue;
+            if (state is null || state.Value.Name is "unobserved" or "asleep" or "screen_off") continue;
             var value = context?.Value ?? new(new(null, null), null, null);
             var active = state.Value.Name == "active" ? end - start : 0;
             if (result.Count > 0 && result[^1].End == start && result[^1].Value == value)

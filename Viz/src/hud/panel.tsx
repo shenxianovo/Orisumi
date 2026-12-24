@@ -149,7 +149,7 @@ export function HitPanel({ hit, world, day, detail, colors, onChoose, onTalk, on
   const [a, b] = [cell.bin - cell.run, cell.bin - cell.run + cell.length].map((n) => world.timeAt(n))
   const titles = new Map<string, { ms: number; most: number; at: number; device: string }>() // and when it was longest in use
   // A window stays in front while nobody is there, and its screen is dark then.
-  const there = new Map(detail?.all.map((c) => [c.device, cell.kind === "unsure" ? c.unknown : c.active]))
+  const there = new Map(detail?.all.filter((c) => c.phone === cell.phone).map((c) => [c.device, cell.kind === "unsure" ? c.unknown : c.active]))
   for (const w of detail?.fronts ?? []) if (w.app.toLowerCase() === cell.app.toLowerCase()) for (const [from, to] of there.get(w.device) ?? []) {
     const [x, y] = [Math.max(a, w.a, from), Math.min(b, w.b, to)], ms = y - x, title = w.title || nameOf(cell)
     if (ms <= 0) continue
@@ -160,11 +160,11 @@ export function HitPanel({ hit, world, day, detail, colors, onChoose, onTalk, on
   const rows = all.length === 1 && all[0][0] === nameOf(cell) ? [] : all // a single window that has nothing to say
   // What was said meanwhile, and what went on in the app itself.
   const said = day.records.filter((r) => (isProject(r.key) && r.at >= a || trackOf(r.key).app?.name.test(cell.app) && (r.end ?? r.at) > a) && r.at < b)
-  const pressed = detail?.presses.filter((p) => p.ms >= a && p.ms < b && p.app.toLowerCase() === (cell.app || unnamed).toLowerCase()) ?? []
+  const pressed = cell.phone ? [] : detail?.presses.filter((p) => p.ms >= a && p.ms < b && p.app.toLowerCase() === (cell.app || unnamed).toLowerCase()) ?? []
   const [clicks, typed] = [true, false].map((click) => pressed.filter((p) => p.click === click).length)
   return (
     <Panel title={nameOf(cell)} color={colors.get(cell.app.toLowerCase()) ?? tone.other} big={`${clock(a)}–${clock(b)}`} note={duration(b - a)} onClose={onClose}
-      below={[typed && `键盘 ${typed.toLocaleString("en")} 次`, clicks && `鼠标 ${clicks.toLocaleString("en")} 次`].filter(Boolean).join("　")}>
+      below={[cell.phone && "手机", typed && `键盘 ${typed.toLocaleString("en")} 次`, clicks && `鼠标 ${clicks.toLocaleString("en")} 次`].filter(Boolean).join("　")}>
       <ul className="-ml-1.5 space-y-0.5">
         {rows.slice(0, 60).map(([title, { ms, at, device }], i) => (
           <li key={title} {...reveal(i + 1)}>

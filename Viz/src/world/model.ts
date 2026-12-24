@@ -1,14 +1,15 @@
-// What the world is built from: one cell per five minutes at a computer, and what else a single day holds.
+// What the world is built from: one cell per five minutes on a device, and what else a single day holds.
 import { each } from "../api"
 import { addDays, startOfDay } from "../data"
-import { add, appKey, bins, eventsUrl, nightOf, readActivity, type Activity, type Day, type Night, type Sleep } from "../range"
+import { add, appKey, bins, eventsUrl, isPhone, nightOf, readActivity, type Activity, type Day, type Night, type Sleep } from "../range"
 import { tracks } from "../tracks"
 import { isProject, keyOf as laneOf, projectOf, projects as rest } from "../tracks/projects"
 import type { EventLine, Rec } from "../tracks/track"
 import { keyOf, type Code } from "./keys"
 
 export type Cell = {
-  day: number; bin: number; deck: 0 | 1
+  day: number; bin: number; deck: number
+  phone: boolean
   app: string // empty where that is unknown
   share: number; kind: "desk" | "vr" | "unsure"
   left: boolean; right: boolean // the same app goes on in the neighbouring five minutes
@@ -23,19 +24,22 @@ export const nameOf = (c: Cell) => c.app || (c.kind === "unsure" ? "无法判断
 export function cellsOf(days: Day[]): Cell[] {
   const out: Cell[] = []
   days.forEach((d, day) => {
-    const decks: (Cell | undefined)[][] = [[], []]
-    const put = (bin: number, deck: 0 | 1, app: string, share: number, kind: Cell["kind"]) => {
-      const cell: Cell = { day, bin, deck, app, share, kind, left: false, right: false, run: 0, length: 1, under: deck ? decks[0][bin] : undefined }
-      decks[deck][bin] = cell
+    const decks: (Cell | undefined)[][] = []
+    const put = (bin: number, deck: number, app: string, share: number, kind: Cell["kind"], phone = false) => {
+      const cell: Cell = { day, bin, deck, phone, app, share, kind, left: false, right: false, run: 0, length: 1, under: decks[deck - 1]?.[bin] }
+      ;(decks[deck] ??= [])[bin] = cell
       out.push(cell)
     }
     for (let bin = 0; bin < d.states.length; bin++) {
       const [vr, share] = [d.states[bin] === "vr", d.share[bin]]
-      if (share > 0.04 || vr) put(bin, 0, vr ? "VRChat" : (d.fronts[bin] ?? ""), vr ? Math.max(0.55, share) : share, vr ? "vr" : "desk")
+      if (share > 0.04 || vr) put(bin, 0, vr ? "VRChat" : (d.fronts[bin] ?? ""), vr ? Math.max(0.55, share) : share, vr ? "vr" : "desk", !vr && d.held[bin])
       else if (d.states[bin] === "unsure") put(bin, 0, d.fronts[bin] ?? "", 0, "unsure")
-      // Where the room is what counts, the other computer is the one that something else is in front on.
-      const other = vr && d.seconds[bin]?.toLowerCase() === "vrchat" ? d.fronts[bin] : d.seconds[bin]
-      if (other && share > 0.04) put(bin, 1, other, 1, "desk")
+      if (share <= 0.04) continue
+      // Where the room is what counts, the other device is the one that something else is in front on.
+      const others = d.others[bin].map((o) => (vr && o.app.toLowerCase() === "vrchat" ? { app: d.fronts[bin] ?? "", phone: d.held[bin] } : o))
+      // A phone used by itself meanwhile lies on the room.
+      if (vr && d.held[bin]) others.push({ app: d.fronts[bin] ?? "", phone: true })
+      others.filter((o) => o.app).forEach((o, i) => put(bin, i + 1, o.app, 1, "desk", o.phone))
     }
     for (const deck of decks) {
       let run: Cell[] = []
@@ -43,7 +47,7 @@ export function cellsOf(days: Day[]): Cell[] {
       for (let bin = 0; bin <= bins; bin++) {
         const c = deck[bin]
         const last = run.at(-1)
-        if (last && (!c || c.app !== last.app || c.kind !== last.kind)) close()
+        if (last && (!c || c.app !== last.app || c.kind !== last.kind || c.phone !== last.phone)) close()
         if (!c) continue
         if (run.length) { run.at(-1)!.right = true; c.left = true; c.run = run.length }
         run.push(c)
@@ -69,18 +73,19 @@ export type Detail = {
   heart: (number | undefined)[] // mean of five minutes, from `before` bins ahead of the day
   lanes: Lane[]
   night: Night // every stage that touches the day or the night before it
-  fronts: Front[] // on all computers
-  all: Computer[]
+  fronts: Front[] // on all devices
+  all: Computer[] // phones as well
   computers: Computer[] // the two of them that were used most
 }
 // A key or a button that went down: when, in bins and in milliseconds; which one, if it has a place; and into which app. A click
 // also says where on the screen.
 export type Press = { at: number; ms: number; device: string; click: boolean; key?: number; app: string; held: number; x?: number; y?: number }
-// What was in front of a computer, and the other one that it showed.
-export type Front = { a: number; b: number; device: string; app: string; title: string; remote?: string }
+// What was in front on a device, and the other one that it showed.
+export type Front = { a: number; b: number; device: string; phone: boolean; app: string; title: string; remote?: string }
 type Span = [from: number, to: number]
-// Its size is that of the screen, in the points its clicks are written down in. Someone was at it, or nothing tells whether.
-export type Computer = { device: string; name: string; w: number; h: number; fronts: Front[]; active: Span[]; unknown: Span[] }
+// Its size is that of the screen, in the points its clicks are written down in. Someone was at it, or nothing tells whether;
+// at other times it may not have been observed at all.
+export type Computer = { device: string; phone: boolean; name: string; w: number; h: number; fronts: Front[]; active: Span[]; unknown: Span[]; seen: Span[] }
 
 export const before = 108 // a night may begin nine hours before the day does
 // Whether nothing at all is known of a day.
@@ -148,18 +153,21 @@ export function detailOf(day: Day, names: Map<string, string>, measures: Awaited
   const keys = new Float32Array(bins * 5), clicks = new Float32Array(bins * 5)
   const fronts: Front[] = []
   const called = new Map<string, string>()
-  const present = new Map<string, Pick<Computer, "active" | "unknown">>()
+  const present = new Map<string, Pick<Computer, "phone" | "active" | "unknown" | "seen">>()
   for (const l of activity.presence) {
     const state = l.data?.state
-    if (!l.end || state !== "active" && state !== "unknown") continue
-    if (!present.has(l.device)) present.set(l.device, { active: [], unknown: [] })
-    present.get(l.device)![state].push([Date.parse(l.at), Date.parse(l.end)])
+    if (!l.end || state === "unobserved") continue
+    if (!present.has(l.device)) present.set(l.device, { phone: isPhone(l), active: [], unknown: [], seen: [] })
+    const own = present.get(l.device)!, span: Span = [Date.parse(l.at), Date.parse(l.end)], last = own.seen.at(-1)
+    if (state === "active" || state === "unknown") own[state].push(span)
+    if (last?.[1] === span[0]) last[1] = span[1]
+    else own.seen.push([...span])
   }
   for (const l of activity.attention) {
     if (!l.end) continue
     called.set(l.device, l.device_name ?? l.device)
     const app = names.get(appKey(l)) ?? ""
-    fronts.push({ a: Date.parse(l.at), b: Date.parse(l.end), device: l.device, app, title: titleOf(app, l.data?.title ?? ""), remote: l.data?.remote?.device })
+    fronts.push({ a: Date.parse(l.at), b: Date.parse(l.end), device: l.device, phone: isPhone(l), app, title: titleOf(app, l.data?.title ?? ""), remote: l.data?.remote?.device })
   }
   const byDevice = Map.groupBy(fronts, (f) => f.device)
   const presses = once(pressed.map((p) => ({ ...p })), byDevice).filter((p) => p.at >= 0 && p.at < bins)
@@ -176,13 +184,14 @@ export function detailOf(day: Day, names: Map<string, string>, measures: Awaited
     for (const p of others) p.calls.forEach((n, i) => (together[i] += n))
     projects.push({ key: rest.key, name: `其他 ${others.length} 个项目`, calls: together, records: others.flatMap((p) => p.records).sort((a, b) => a.at - b.at) })
   }
-  const all = [...byDevice].filter(([device]) => present.has(device)).map(([device, list]): Computer => {
+  const told = (c?: Pick<Computer, "phone" | "active" | "unknown">) => !!c && (c.phone || c.active.length + c.unknown.length > 0)
+  const all = [...byDevice].filter(([device]) => told(present.get(device))).map(([device, list]): Computer => {
     // No smaller than the farthest click says.
     let [w, h] = [1280, 800]
     for (const p of pressed) if (p.device === device) [w, h] = [Math.max(w, (p.x ?? 0) + 1), Math.max(h, (p.y ?? 0) + 1)]
     return { device, name: called.get(device)!.replace(/\.local$/, ""), w, h: Math.max(h, w / 1.6), fronts: list, ...present.get(device)! }
   })
-  const computers = all.toSorted((a, b) => long(b.active) - long(a.active) || long(b.unknown) - long(a.unknown)).slice(0, 2)
+  const computers = all.filter((c) => !c.phone).sort((a, b) => long(b.active) - long(a.active) || long(b.unknown) - long(a.unknown)).slice(0, 2)
     .sort((a, b) => b.device.localeCompare(a.device)) // always the same one on the left
   return {
     date: day.date, keys, clicks, presses, steps, computers, all, fronts, night: sleeps.flat().filter((s) => s.start < day.end).map((s) => ({ ...s, end: Math.min(s.end, day.end) })).sort((a, b) => a.start - b.start),
