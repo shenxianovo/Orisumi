@@ -10,13 +10,31 @@ namespace Orisumi.Dev;
 
 internal static class ReleaseCommand
 {
+    private readonly record struct Asset(bool Uploaded, string? Digest);
+
     internal static Command Create(string rid, IHostBuilder host)
     {
         var version = new Argument<string?>("version") { Arity = ArgumentArity.ZeroOrOne };
         var store = DevInstance.StoreOption("--dev-store");
-        var command = new Command("release", "构建并发布已在开发实例验证的版本。") { version, store };
-        command.SetAction((result, token) => Run(Repository.Require(), result.GetValue(version), result.GetRequiredValue(store),
-            rid, RunProcess.Dotnet, Console.Out, token, host));
+        var plan = new Option<bool>("--plan") { Description = "列出工作树需要发布的平台。" };
+        var verify = new Option<bool>("--verify") { Description = "仅在目标平台有变化时部署开发版并检查，不发布。" };
+        var android = new Option<bool>("--android") { Description = "目标为 Android，默认目标为本机桌面平台。" };
+        var command = new Command("release", "按平台检查变化，构建并发布正式版。") { version, store, plan, verify, android };
+        command.SetAction(async (result, token) =>
+        {
+            var checkout = Repository.Require();
+            var target = result.GetValue(android) ? ReleasePlan.Android : rid;
+            var requested = result.GetValue(version);
+            var root = result.GetRequiredValue(store);
+            if (result.GetValue(plan) || result.GetValue(verify))
+            {
+                if (requested is not null || result.GetValue(plan) && (result.GetValue(verify) || result.GetValue(android)))
+                    throw new ArgumentException("用法：release --plan 或 release --verify [--android]");
+                return await ReleasePlan.Preview(checkout, result.GetValue(verify) ? target : null, root, token);
+            }
+            await Run(checkout, requested, root, target, RunProcess.Dotnet, Console.Out, token, host);
+            return 0;
+        });
         return command;
     }
 
@@ -54,9 +72,38 @@ internal static class ReleaseCommand
                 ? $"{ReleaseChangelog.FileName} 顶部版本 {tag} 已指向更早的提交。请先在 {ReleaseChangelog.FileName} 中添加新版本节。"
                 : $"标签 {tag} 指向的提交与 HEAD 不同。");
 
+        var previous = (await ReleasePlan.Latest(checkout, token, version)).GetValueOrDefault(rid);
+        if (!await ReleasePlan.Changed(checkout, source.Commit, rid, previous, token))
+        {
+            output.WriteLine($"SKIP {rid} (与 v{previous} 相同)");
+            return;
+        }
+        var prefix = ReleaseVersion.AssetPrefix(version, rid);
+        if (rid == ReleasePlan.Android)
+        {
+            var name = prefix + ".apk";
+            if (hasTag && (await ViewAssets())?.GetValueOrDefault(name).Uploaded == true)
+            {
+                output.WriteLine($"Already published: {tag} {rid}");
+                return;
+            }
+            var built = await AndroidBuild.Build(checkout, version, true, token);
+            if (await ReleaseBuild.Source(checkout, token) != source)
+                throw new InvalidDataException("构建改动了源码，请重新运行 release。");
+            var apk = Path.Combine(Directory.CreateDirectory(local).FullName, name);
+            File.Copy(built, apk, overwrite: true);
+            var published = await EnsureRelease();
+            var remote = published.GetValueOrDefault(name);
+            if (!remote.Uploaded)
+                await UploadFile(published, apk);
+            else if (!string.Equals(remote.Digest, "sha256:" + ReleaseManifest.HashFile(apk), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"发布 {tag} 已有不同的 {name}。");
+            output.WriteLine(apk);
+            return;
+        }
+
         var inputs = await ReleaseBuild.ReadInputs(checkout, [], rid, dotnet, token);
         var (dev, installed) = VerifyDev(inputs.Identities);
-        var prefix = ReleaseVersion.AssetPrefix(version, rid);
         var packageName = prefix + ".tar.gz";
         var manifestName = prefix + ".json";
         var package = Path.Combine(local, packageName);
@@ -64,7 +111,7 @@ internal static class ReleaseCommand
         var release = LocalRelease(manifest, package, version, rid, source, installed);
         if (release is null)
         {
-            if (hasTag && (await ViewAssets())?.ContainsKey(manifestName) == true)
+            if (hasTag && (await ViewAssets())?.GetValueOrDefault(manifestName).Uploaded == true)
                 throw new InvalidDataException($"发布 {tag} 已有 {rid} 的清单，本地没有可复用的发布包。");
             release = await BuildPackage();
         }
@@ -103,7 +150,7 @@ internal static class ReleaseCommand
                 foreach (var file in Directory.EnumerateFiles(local, "orisumi-*")
                     .OrderByDescending(file => file.EndsWith(".json", StringComparison.Ordinal)))
                 {
-                    if (TryParseReleaseAssetVersion(Path.GetFileName(file)) is { } assetVersion && assetVersion != version)
+                    if (TryParseReleaseAssetVersion(Path.GetFileName(file), rid) is { } assetVersion && assetVersion != version)
                         File.Delete(file);
                 }
                 return built;
@@ -111,7 +158,7 @@ internal static class ReleaseCommand
             finally { staging.Delete(recursive: true); }
         }
 
-        async Task<Dictionary<string, string?>> EnsureRelease()
+        async Task<Dictionary<string, Asset>> EnsureRelease()
         {
             if (hasTag && await ViewAssets() is { } existing) return existing;
             try
@@ -135,25 +182,30 @@ internal static class ReleaseCommand
             }
         }
 
-        async Task Upload(Dictionary<string, string?> assets)
+        async Task UploadFile(Dictionary<string, Asset> assets, string file)
         {
-            var pending = !string.Equals(assets.GetValueOrDefault(packageName), "sha256:" + release.Package!.Sha256,
+            output.Write(await Gh(["release", "upload", tag, file, .. assets.ContainsKey(Path.GetFileName(file)) ? new[] { "--clobber" } : []]));
+        }
+
+        async Task Upload(Dictionary<string, Asset> assets)
+        {
+            var archive = assets.GetValueOrDefault(packageName);
+            var pending = !archive.Uploaded || !string.Equals(archive.Digest, "sha256:" + release.Package!.Sha256,
                 StringComparison.OrdinalIgnoreCase);
-            if (assets.TryGetValue(manifestName, out var digest))
+            if (assets.GetValueOrDefault(manifestName) is { Uploaded: true } remote)
             {
-                if (pending || !string.Equals(digest, "sha256:" + ReleaseManifest.HashFile(manifest), StringComparison.OrdinalIgnoreCase))
+                if (pending || !string.Equals(remote.Digest, "sha256:" + ReleaseManifest.HashFile(manifest), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"发布 {tag} 已有 {rid} 的清单，远端清单或发布包与本地不一致。");
                 output.WriteLine($"Already published: {tag} {rid}");
                 return;
             }
             output.WriteLine(FormatUpdateCommand(version, local, rid));
             output.Flush();
-            if (pending)
-                output.Write(await Gh(["release", "upload", tag, package, .. assets.ContainsKey(packageName) ? new[] { "--clobber" } : []]));
-            output.Write(await Gh("release", "upload", tag, manifest));
+            if (pending) await UploadFile(assets, package);
+            await UploadFile(assets, manifest);
         }
 
-        async Task<Dictionary<string, string?>?> ViewAssets()
+        async Task<Dictionary<string, Asset>?> ViewAssets()
         {
             string response;
             try { response = await Gh("release", "view", tag, "--json", "assets"); }
@@ -161,7 +213,8 @@ internal static class ReleaseCommand
             using var json = JsonDocument.Parse(response);
             return json.RootElement.GetProperty("assets").EnumerateArray().ToDictionary(
                 asset => asset.GetProperty("name").GetString()!,
-                asset => asset.TryGetProperty("digest", out var digest) ? digest.GetString() : null, StringComparer.Ordinal);
+                asset => new Asset(ReleasePlan.Uploaded(asset), asset.TryGetProperty("digest", out var digest) ? digest.GetString() : null),
+                StringComparer.Ordinal);
         }
 
         (Instance Dev, ReleaseManifest Installed) VerifyDev(IReadOnlyDictionary<string, string> identities)
@@ -191,7 +244,7 @@ internal static class ReleaseCommand
         return $"orisumi update {version} --from {quoted}";
     }
 
-    private static Version? TryParseReleaseAssetVersion(string filename)
+    private static Version? TryParseReleaseAssetVersion(string filename, string rid)
     {
         const string prefix = "orisumi-";
         if (!filename.StartsWith(prefix, StringComparison.Ordinal)) return null;
@@ -201,9 +254,7 @@ internal static class ReleaseCommand
         else return null;
         var dash = rest.IndexOf('-');
         if (dash <= 0) return null;
-        var version = ReleaseVersion.Parse(rest[..dash]);
-        var platform = rest[(dash + 1)..];
-        return version is not null && (platform is "osx-arm64" or "win-x64") ? version : null;
+        return rest[(dash + 1)..] == rid ? ReleaseVersion.Parse(rest[..dash]) : null;
     }
 
     private static ReleaseManifest? LocalRelease(string manifest, string package, Version version, string rid, ReleaseSource source, ReleaseManifest installed)

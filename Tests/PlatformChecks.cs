@@ -4,6 +4,7 @@
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Schemas;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
 
@@ -97,7 +98,7 @@ finally { temp.Delete(recursive: true); }
 var moves = Directory.EnumerateFiles(".", "*.cs", SearchOption.AllDirectories)
     .Select(path => path.Replace('\\', '/'))
     .Where(path => !path.Contains("/bin/") && !path.Contains("/obj/") && !path.StartsWith("./Tests/") && !path.StartsWith("./.claude/") && !path.Contains("/Platforms/MacOS/"))
-    .Where(path => File.ReadAllText(path).Contains("overwrite: true"))
+    .Where(path => Regex.IsMatch(File.ReadAllText(path), @"\.Move(To)?\([^;]*,\s*(overwrite:\s*)?true\)"))
     .ToList();
 Check(moves.Count == 0, $"replace files with AtomicFile.Replace, not File.Move overwrite: {string.Join(", ", moves)}");
 

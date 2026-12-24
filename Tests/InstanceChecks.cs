@@ -544,7 +544,7 @@ async Task Deployment(string source)
         File.Delete(Path.Combine(fixture, "edit-during-publish"));
         File.Delete(Path.Combine(source, "Collectors", "Codex", "edit.txt"));
         File.Delete(Path.Combine(source, "Collectors", "Codex", "edited-during-publish.txt"));
-        await Release(source, fixture, dotnet, instance, host);
+        await Release(source, fixture, dotnet, instance, host, jobs);
 
         var props = Path.Combine(source, "Collectors", "Directory.Build.props");
         var timestamp = File.GetLastWriteTimeUtc(props);
@@ -590,7 +590,7 @@ async Task Deployment(string source)
     }
 }
 
-async Task Release(string source, string fixture, string dotnet, Instance dev, IHostBuilder host)
+async Task Release(string source, string fixture, string dotnet, Instance dev, IHostBuilder host, MemoryJobs jobs)
 {
     var commands = new RootCommand();
     DevPlatform.AddCommands(commands);
@@ -724,6 +724,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Check(Builds() == builds, "retries reuse verified files and refuse invalid local assets before rebuilding a published platform");
 
     await Git("switch", "main");
+    await ChangeDesktop();
     await SetChangelog("""
         # Changelog
 
@@ -740,7 +741,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     var nextPackage = $"orisumi-6.1.0-{rid}.tar.gz";
     var nextManifest = $"orisumi-6.1.0-{rid}.json";
     var otherRid = rid == "win-x64" ? "osx-arm64" : "win-x64";
-    var otherPackage = Path.Combine(local, $"orisumi-6.1.0-{otherRid}.tar.gz");
+    var otherPackage = Path.Combine(local, $"orisumi-6.0.0-{otherRid}.tar.gz");
     var unrelatedNote = Path.Combine(local, "orisumi-notes.txt");
     File.WriteAllText(otherPackage, "other platform");
     File.WriteAllText(unrelatedNote, "keep me");
@@ -758,7 +759,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         !File.Exists(Path.Combine(remote, "v6.1.0", nextPackage)), "local update is available before the first upload");
     var expectedFiles = new List<string> { nextPackage, nextManifest, Path.GetFileName(otherPackage), Path.GetFileName(unrelatedNote) };
     Check(Directory.GetFiles(local).Select(Path.GetFileName).Order().SequenceEqual(expectedFiles.Order()),
-        "keep only this version, preserving other platforms and unrelated files while removing older release assets");
+        "remove older releases only for this platform, preserving unrelated files");
     File.Delete(unrelatedNote);
     builds = Builds();
     File.WriteAllText(Path.Combine(remote, "fail-upload"), nextManifest);
@@ -767,12 +768,16 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Check(Builds() == builds && Events().Skip(before).SequenceEqual(["assets v6.1.0",
         $"upload v6.1.0 {nextPackage}", $"upload v6.1.0 {nextManifest}"]) &&
         !File.Exists(Path.Combine(remote, "v6.1.0", nextManifest)), "retry package upload without rebuilding");
+    File.WriteAllText(Path.Combine(remote, "v6.1.0", nextManifest), "");
+    Check((await ReleasePlan.Latest(source, default))[rid] == new Version(6, 0, 0),
+        "an interrupted upload is not a release baseline");
     before = Events().Length;
     await Run(null);
-    Check(Events().Skip(before).SequenceEqual(["assets v6.1.0", $"upload v6.1.0 {nextManifest}"]) &&
+    Check(Events().Skip(before).SequenceEqual(["assets v6.1.0", $"upload v6.1.0 {nextManifest} --clobber"]) &&
         output.ToString().Contains("Reusing local release") && Builds() == builds && ReadAssets("v6.1.0").Version == "6.1.0",
         "retry reuses the local build and completes a matching remote package with just its manifest");
 
+    await ChangeDesktop();
     await SetChangelog("""
         # Changelog
 
@@ -791,6 +796,13 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Check(ReadAssets("v6.12.3").Version == "6.12.3" &&
         File.ReadAllText(Path.Combine(remote, "v6.12.3", "notes")) == "- 显式带 v 前缀发布。",
         "create the missing release for a tag with its explicit changelog section");
+    before = Events().Length;
+    builds = Builds();
+    await Run(null);
+    Check(output.ToString().Contains($"SKIP {rid}") && Events().Length == before && Builds() == builds,
+        "publishing a new version with unchanged platform inputs skips build and upload");
+    await ChangeDesktop();
+    await Commit();
     await Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "tag.gpgSign=false",
         "tag", "-a", "v6.13.0", "-m", "release", "HEAD");
     var existing = Directory.CreateDirectory(Path.Combine(remote, "v6.13.0")).FullName;
@@ -803,6 +815,20 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         "adding the second platform preserves the original notes and assets");
     Check(cachedQueries > 0 && Directory.GetFiles(fixture, "msbuild-*").Length == cachedQueries,
         "fresh worktrees reuse MSBuild references and versions when project inputs are unchanged");
+    File.WriteAllText(Path.Combine(published, $"orisumi-6.0.0-{otherRid}.tar.gz"), "package");
+    File.WriteAllText(Path.Combine(published, $"orisumi-6.0.0-{otherRid}.json"), "manifest");
+    File.WriteAllText(Path.Combine(remote, "v6.1.0", "orisumi-6.1.0-android-arm64.apk"), "apk");
+    File.WriteAllText(Path.Combine(existing, "orisumi-6.13.0-android-arm64.apk"), "");
+    var latest = await ReleasePlan.Latest(source, default);
+    Check(latest[rid] == new Version(6, 13, 0) && latest[otherRid] == new Version(6, 0, 0) &&
+        latest[ReleasePlan.Android] == new Version(6, 1, 0), "each platform uses its latest complete upload");
+    await Targets("Host/Platforms/Windows/Tray.cs", "win-x64");
+    await Targets("Collectors/Xiaomi/New.cs", "osx-arm64");
+    await Targets("Host/Platforms/Android/App/New.kt", ReleasePlan.Android);
+    await Targets("Collectors/Sync/Peer.cs", "win-x64", "osx-arm64", ReleasePlan.Android);
+    await Targets("Host/Cli/New.cs", "win-x64", "osx-arm64");
+    await Targets("Host/Viz/Page.cs");
+    await Targets("Shared/Core/Tests/New.cs");
     Console.WriteLine("PASS: local release reuse, offline update, parallel creation and resumable uploads");
 
     int Builds() => File.ReadAllLines(publishLog).Length;
@@ -814,10 +840,35 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Task<string> Git(params string[] arguments) => Repository.Query("git", source, default, arguments);
     string[] Events() => File.Exists(Path.Combine(remote, "events")) ? File.ReadAllLines(Path.Combine(remote, "events")) : [];
 
+    async Task Targets(string relative, params string[] expected)
+    {
+        var file = Path.Combine(source, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "new");
+        var tree = await Repository.WorkTree(source, default);
+        foreach (var target in ReleasePlan.PlatformsToCheck)
+            Check(await ReleasePlan.Changed(source, tree, target, latest[rid], default) == expected.Contains(target),
+                $"select {target} for {relative}");
+        File.Delete(file);
+    }
+
+    async Task ChangeDesktop()
+    {
+        const string program = "Collectors/Codex/Program.cs";
+        File.AppendAllText(Path.Combine(source, program), " changed");
+        await Git("add", program);
+        await Deploy.Run(source, dev.Store.Root, ["codex"], rid, dotnet, _ => jobs, host, output, default);
+    }
+
     async Task SetChangelog(string markdown)
     {
         File.WriteAllText(Path.Combine(source, ReleaseChangelog.FileName), markdown.Replace("\r\n", "\n") + "\n");
         await Git("add", ReleaseChangelog.FileName);
+        await Commit();
+    }
+
+    async Task Commit()
+    {
         await Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
             "commit", "-m", "docs: update changelog");
         await Git("push", "origin", "main");

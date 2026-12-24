@@ -73,6 +73,14 @@ switch (name, args)
         Directory.CreateDirectory(output);
         File.WriteAllText(Path.Combine(output, "worker.js"), "extension\n");
         return 0;
+    case ("gh", ["api", "repos/{owner}/{repo}/releases?per_page=100", "--paginate", "--slurp"]):
+        var history = Directory.EnumerateDirectories(remote, "v*").Select(folder => new
+        {
+            tag_name = Path.GetFileName(folder), draft = false, prerelease = false,
+            assets = Directory.EnumerateFiles(folder).Select(file => new { name = Path.GetFileName(file), state = State(file) }),
+        });
+        Console.WriteLine(JsonSerializer.Serialize(new[] { history }));
+        return 0;
     case ("gh", ["release", "view", var tag, "--json", "assets"]):
         Event("assets " + tag);
         var path = Path.Combine(remote, tag);
@@ -80,7 +88,7 @@ switch (name, args)
         var assets = Directory.EnumerateFiles(path).Where(file => Path.GetFileName(file) != "notes").Select(file =>
         {
             using var stream = File.OpenRead(file);
-            return new { name = Path.GetFileName(file), digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(stream)) };
+            return new { name = Path.GetFileName(file), state = State(file), digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(stream)) };
         });
         Console.WriteLine(JsonSerializer.Serialize(new { assets }));
         return 0;
@@ -116,3 +124,4 @@ switch (name, args)
 }
 
 void Event(string line) => File.AppendAllText(Path.Combine(remote, "events"), line + "\n");
+static string State(string file) => new FileInfo(file).Length == 0 ? "starter" : "uploaded";

@@ -72,8 +72,8 @@ internal static class OnCommand
             throw new InvalidDataException($"Git remote {device} 必须恰好只有一个推送地址，当前有 {urls.Length} 个。");
         var (host, path, port) = ParseRemote(urls[0]);
         var head = await Git("rev-parse", "HEAD");
-        // A release builds the pushed commit, so unfinished work stays here.
-        var release = command is ["release", ..];
+        // Only publishing uses the pushed commit. Planning and verification include working edits.
+        var release = command is ["release", ..] && !command.Contains("--plan") && !command.Contains("--verify");
         var tree = release ? await Git("rev-parse", head + "^{tree}") : await Repository.WorkTree(checkout, token);
         var clean = release || (await Git("--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all")).Length == 0;
         if (clean && await Git("rev-parse", head + "^{tree}") != tree)

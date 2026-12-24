@@ -110,6 +110,8 @@ try
     Check(await Run("mirror", "release", "--dev-store", "a’s b'$", "-c", "--json", "--", "") == exit &&
         script.Contains("@('release', '--dev-store', 'a’’s b''$', '-c', '--json', '--', '')"), "remote options and empty argument");
     Check(await Remote("rev-parse", "sync") == head, "a release sends the commit, without unfinished work");
+    Check(await Run("mirror", "release", "--verify") == exit && await Remote("rev-parse", "sync^{tree}") == tree,
+        "pre-release verification uses the working tree including untracked changes");
     verified = false;
     exit = 1;
     Check(await Run("mirror", "check") == 1 && output.ToString() == "", "no command summary before verification");
