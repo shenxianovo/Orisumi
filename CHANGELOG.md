@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [6.11.1] - 2026-12-24
+
 - `orisumi events` 里 Codex 和 Antigravity 子 Agent 的工具调用，`data.session` 改为派出它的会话，能和 `said`、会话标题对上。
 
 ## [6.11.0] - 2026-12-24
