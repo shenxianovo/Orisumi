@@ -1,4 +1,5 @@
 import { lines, read, zone } from "../api"
+import { isDate } from "../data"
 
 // Shapes of `orisumi raw` lines; see Docs/content/docs/query/raw.mdx.
 export type Field = {
@@ -27,7 +28,10 @@ export type Span = {
   value?: Scalar; length?: number; state?: "unknown" | "cleared"
 }
 
+// `day` is a date, or a month as its dates begin: "2026-11".
 export type Filter = { where: string[]; day?: string; device?: string }
+export const isMonth = (text: string) => /^\d{4}-\d\d$/.test(text) && isDate(`${text}-01`)
+export const lastOf = (day: string) => (isMonth(day) ? new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5)), 0)).toISOString().slice(0, 10) : day)
 
 function query(params: Record<string, string | string[] | undefined>) {
   const search = new URLSearchParams()
@@ -36,11 +40,11 @@ function query(params: Record<string, string | string[] | undefined>) {
   return search
 }
 
-const ranged = (f: Filter) => ({ device: f.device, where: f.where, from: f.day, to: f.day, "time-zone": zone })
+const ranged = (f: Filter) => ({ device: f.device, where: f.where, from: f.day && (isMonth(f.day) ? `${f.day}-01` : f.day), to: f.day && lastOf(f.day), "time-zone": zone })
 
 export const readTables = async () => lines<Table>(await read("/api/raw/tables"))
-export const readValues = async (table: string, filter: Filter, signal?: AbortSignal, field?: string) =>
-  lines<Values>(await read(`/api/raw/values?${query({ table, field, ...ranged(filter) })}`, signal))
+export const readValues = async (table: string, filter: Filter, signal?: AbortSignal, field?: string, limit?: number) =>
+  lines<Values>(await read(`/api/raw/values?${query({ table, field, ...ranged(filter), limit: limit?.toString() })}`, signal))
 
 // The column the CLI's --from and --to cut by.
 export const timeOf = (table: Table) =>
@@ -60,6 +64,11 @@ export async function readDays(table: Table, filter: Filter, signal?: AbortSigna
     if (next) next(); else free++
   }
 }
+// The same days are asked for by the table, by the calendar and by the numbers of one day.
+export const daysOf = (table: Table, { where, device }: Filter) => ({
+  queryKey: ["raw", "days", table.table, where.length || device ? { where, device } : {}],
+  queryFn: ({ signal }: { signal: AbortSignal }) => readDays(table, { where, device }, signal),
+})
 export const pageSize = 100
 export const readRows = async (table: string, filter: Filter, after?: string, signal?: AbortSignal) =>
   lines<Row>(await read(`/api/raw/rows?${query({ table, ...ranged(filter), limit: String(pageSize), after })}`, signal))
@@ -122,6 +131,9 @@ export const shapes: Record<Shape, { label: string; hint: string }> = {
   shared: { label: "内置", hint: "各分段内置，记录采集运行本身" },
 }
 
+// NULL that no list explains, in the words of each shape.
+export const silence = (shape: Shape) => (shape === "state" ? "没提到" : "未记录")
+
 export const count = (n: number) => n.toLocaleString("zh-CN")
 export const short = (n: number) => (n >= 1e8 ? `${(n / 1e8).toFixed(1)} 亿` : n >= 1e4 ? `${(n / 1e4).toFixed(n >= 1e5 ? 0 : 1)} 万` : count(n))
 
@@ -142,7 +154,7 @@ export function measure(value: number, unit: string) {
   if (unit === "utc_ms") return moment(value)
   if (unit === "bytes") return value < 1024 ? `${value} B` : value < 1048576 ? `${(value / 1024).toFixed(1)} KB` : `${(value / 1048576).toFixed(1)} MB`
   if (unit === "ms") return value < 1000 ? `${value} ms` : value < 60_000 ? `${(value / 1000).toFixed(1)} 秒` : span(value)
-  return Number.isInteger(value) ? (Math.abs(value) >= 1e5 ? value.toLocaleString("zh-CN") : String(value)) : value.toFixed(1)
+  return Number.isInteger(value) ? (Math.abs(value) >= 1e5 ? value.toLocaleString("zh-CN") : String(value)) : Math.abs(value) < 1 ? String(Number(value.toPrecision(2))) : value.toFixed(1)
 }
 
 export function span(ms: number): string {
@@ -160,19 +172,59 @@ export const tail = (key: string, room = 28) => (key.length > room ? `…${key.s
 export const textOf = (value: Scalar, unit = "") =>
   typeof value === "object" ? measure(value.bytes, "bytes") : typeof value === "number" ? (unit === "utc_ms" ? moment(value) : String(value)) : value
 
+// The rows that hold this value. Long text is not listed whole, so its beginning has to do.
+const cut = 400
+export const holds = (field: string, value: string | number, length?: number) =>
+  typeof value === "string" && (length || value.length > cut) ? `${field}~${value.slice(0, cut).replace(/[\uD800-\uDBFF]$/, "")}` : `${field}=${value}`
+
+// The rows whose own time falls on a day or in a month, and back: which day or month a condition picks.
+export const within = (field: string, day: string) => `${field}:${isMonth(day) ? `${day}-01` : day}..${lastOf(day)}`
+export function dayIn(where: string[], field: string) {
+  for (const w of where.toReversed()) {
+    const [, first] = w.match(/:(\d{4}-\d\d-\d\d)\.\./) ?? []
+    const day = first && [first, first.slice(0, 7)].find((d) => within(field, d) === w)
+    if (day) return day
+  }
+}
+
 // "title=foo" → what a person reads on the filter chip.
-export function readable(where: string) {
+export function readable(where: string, table: Table) {
   const at = where.search(/[=~:]/)
   const [field, op, value] = [where.slice(0, at), where[at], where.slice(at + 1)]
+  if (op === ":" && value.includes("..")) {
+    const day = dayIn([where], field)
+    if (day) return `${field} ${day.replaceAll("-", ".")}`
+    const { type, unit = "" } = table.fields.find((f) => f.name === field) ?? {}
+    const long = value.startsWith("length:"), [from, to] = value.slice(long ? 7 : 0).split("..")
+    const name = !long ? field : `${field} ${type === "BLOB" ? "体积" : "长度"}`
+    const say = (end: string) => (unit === "utc_ms" ? end : measure(Number(end), !long ? unit : type === "BLOB" ? "bytes" : ""))
+    return !to ? `${name} ≥ ${say(from)}` : !from ? `${name} ≤ ${say(to)}` : `${name} ${say(from)} – ${say(to)}`
+  }
   if (op === "~") return `${field} 包含 “${value}”`
-  if (op === "=") return value === "" ? `${field} 明确为空` : `${field} = ${value}`
-  return `${field} ${{ value: "有值", null: "没提到", unknown: "读不到", cleared: "明确清空" }[value] ?? value}`
+  if (op === "=") return value === "" ? `${field} 明确为空` : `${field} = ${table.fields.find((f) => f.name === field)?.unit === "utc_ms" ? moment(Number(value)) : value}`
+  return `${field} ${{ value: "有值", null: silence(table.shape), unknown: "读不到", cleared: "明确清空" }[value] ?? value}`
 }
 
 export const sourceOf = (table: Table) => table.table.slice(0, table.table.indexOf("."))
 export const nameOf = (table: Table) => table.table.slice(table.table.indexOf(".") + 1)
 export const ownOf = (table: Table) => table.fields.filter((f) => f.declared || table.shape === "shared")
 export const makeupsOf = (table: Table) => ownOf(table).map((field) => ({ field, makeup: makeupOf(field, table.parts) }))
+
+// A field called like a table of objects of its source holds their keys: the `process` of a window is a key of `process`.
+// Not where those objects have a field of that name themselves: then both say the same thing of different objects.
+export function targetOf(tables: Table[], table: Table, field: string) {
+  const to = tables.find((t) => t.shape === "state" && t.table === `${sourceOf(table)}.${field}`)
+  return to && !to.fields.some((f) => f.declared && f.name === field) ? to : undefined
+}
+export const pointingAt = (tables: Table[], table: Table) =>
+  tables.filter((t) => rowsOf(t.parts) > 0 && t.fields.some((f) => f.declared && f.name === nameOf(table)) && targetOf(tables, t, nameOf(table)) === table)
+
+// Two machines can share a host name; the end of the device key then tells them apart.
+export function namesOf(parts: Part[]): Map<string, string> {
+  const names = new Map(parts.filter((p) => p.rows > 0).map((p) => [p.device, (p.device_name ?? p.device).replace(/\.local$/, "")]))
+  const all = [...names.values()]
+  return new Map([...names].map(([key, name]) => [key, all.filter((n) => n === name).length > 1 ? `${name} …${key.slice(-4)}` : name]))
+}
 
 export type Source = { name: string; tables: Table[]; rows: number }
 

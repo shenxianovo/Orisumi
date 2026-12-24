@@ -26,7 +26,7 @@ function Amount({ ms, small }: { ms: number; small?: boolean }) {
 
 export const Count = ({ n, unit }: { n: number | string; unit?: string }) => <><span className="wide text-[30px] leading-none small:text-[24px]">{typeof n === "number" ? n.toLocaleString("en") : n}</span>{unit && <span className="ml-1 text-xs text-muted">{unit}</span>}</>
 
-function Figure({ label, color, children, note, wide = "", onClick }: { label: string; color?: string; children: ReactNode; note?: string; wide?: string; onClick?: () => void }) {
+export function Figure({ label, color, children, note, wide = "", on, onClick }: { label: string; color?: string; children: ReactNode; note?: string; wide?: string; on?: boolean; onClick?: () => void }) {
   const inside = (
     <>
       <span className="flex items-center gap-1.5 text-xs text-muted">{color && <i className="size-2.5" style={{ background: color }} />}{label}{onClick && <span aria-hidden>›</span>}</span>
@@ -34,7 +34,7 @@ function Figure({ label, color, children, note, wide = "", onClick }: { label: s
       {note && <span className="block text-[11px] text-muted">{note}</span>}
     </>
   )
-  return onClick ? <button type="button" onClick={onClick} className={`mark -m-1.5 p-1.5 text-left ${wide}`}>{inside}</button> : <div className={wide}>{inside}</div>
+  return onClick ? <button type="button" aria-pressed={on} onClick={onClick} className={`mark -m-1.5 p-1.5 text-left ${on ? "resting" : ""} ${wide}`}>{inside}</button> : <div className={wide}>{inside}</div>
 }
 
 // The hours on any device. Of some days only the app in front is known.

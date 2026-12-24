@@ -5,7 +5,7 @@
   "said": ["from", "to", "time-zone", "replies", "around", "context"],
   "show": ["ref"],
   "raw/tables": [],
-  "raw/values": ["table", "field", "device", "where", "from", "to", "time-zone"],
+  "raw/values": ["table", "field", "device", "where", "from", "to", "time-zone", "limit"],
   "raw/rows": ["table", "device", "where", "from", "to", "time-zone", "limit", "after"],
   "raw/state": ["table", "device", "key", "from", "to", "time-zone"]
 }

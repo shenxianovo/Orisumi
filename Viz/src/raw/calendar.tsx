@@ -3,20 +3,20 @@ import { useQueries } from "@tanstack/react-query"
 import { memo, useMemo, useState, type PointerEvent } from "react"
 import { addDays, today } from "../data"
 import type { Colors } from "../world/paint"
-import { count, dayOf, nameOf, readDays, rowsOf, timeOf, type Source, type Table } from "./data"
+import { count, dayOf, daysOf, nameOf, rowsOf, timeOf, type Source, type Table } from "./data"
 import { Blocks, dateOf, dayNo, dotted, paintOf, tip, useSize, useTurn, useTurns, vars } from "./marks"
 
 type Lane = { table: Table; color: string; y: number; source?: string }
 const deep = 4
 
-export function Calendar({ sources, colors, day, until, small, onUntil, onOpen }: {
-  sources: Source[]; colors: Colors; day?: string; until?: string; small: boolean; onUntil: (day: string) => void; onOpen: (table: string, day?: string) => void
+export function Calendar({ sources, colors, device, day, until, small, onUntil, onDay, onSource, onOpen }: {
+  sources: Source[]; colors: Colors; device?: string; day?: string; until?: string; small: boolean; onUntil: (day: string) => void; onDay: (day: string | undefined, until: string | undefined) => void; onSource: (source: string) => void; onOpen: (table: string, day?: string) => void
 }) {
   const [ref, width] = useSize<HTMLDivElement>()
   const written = useMemo(() => sources.map((s) => ({ ...s, tables: s.tables.filter((t) => rowsOf(t.parts) > 0 && timeOf(t)) })).filter((s) => s.tables.length), [sources])
   const tables = written.flatMap((s) => s.tables)
   const turn = useTurns(tables.length)
-  const read = useQueries({ queries: tables.map((t) => ({ queryKey: ["raw", "days", t.table, {}], queryFn: ({ signal }: { signal: AbortSignal }) => readDays(t, { where: [] }, signal) })) })
+  const read = useQueries({ queries: tables.map((t) => daysOf(t, { where: [], device })) })
   const failed = read.find((r) => r.error)?.error
   const missing = read.filter((r) => r.isPending).length
 
@@ -78,7 +78,11 @@ export function Calendar({ sources, colors, day, until, small, onUntil, onOpen }
     const h = heights[at.lane]?.[at.no - first - start] || Math.min(pitch, 16)
     tip({ x: box.left + x(at.no), y: box.top + l.y - h, w: step - deep, h, title: l.table.table, more: `${dotted(dateOf(at.no))}　${!days ? "读取中" : n ? `${count(n)} 行` : "没有写入"}` }, e.pointerType)
   }
+  // Below the lanes stand the days themselves.
+  const along = (e: PointerEvent | React.MouseEvent) => first + start + Math.max(0, Math.min(shown - 1, Math.floor((e.clientX - ref.current!.getBoundingClientRect().left - left) / step)))
   const days = Array.from({ length: shown }, (_, i) => first + start + i)
+  const picked = day ? dayNo(day) : undefined
+  const pick = (no: number) => onDay(no === picked ? undefined : dateOf(no), start === total - shown ? undefined : dateOf(first + start + shown - 1))
   const month = (no: number) => dateOf(no).endsWith("-01")
   const starts = Array.from({ length: total }, (_, i) => first + i).filter(month)
   const every = [1, 2, 3, 6, 12].find((n) => (n * room) / starts.length > 30) ?? 12
@@ -99,21 +103,28 @@ export function Calendar({ sources, colors, day, until, small, onUntil, onOpen }
         )}
         {lanes.map((l, i) => (
           <div key={l.table.table}>
-            {l.source && <span className="wide absolute left-0 text-[11px] leading-none" style={{ top: l.y - (small ? 30 : 9) }}>{l.source}</span>}
+            {l.source && <button type="button" onClick={(e) => { e.stopPropagation(); onSource(l.source!) }} className="mark wide absolute -left-1 px-1 py-0.5 text-[11px] leading-none" style={{ top: l.y - (small ? 32 : 11) }}>{l.source}</button>}
             <button type="button" onClick={(e) => { e.stopPropagation(); onOpen(l.table.table) }} className={`mark absolute px-1 text-[10px] leading-[10px] small:text-[11px] ${over?.lane === i ? "bg-ink text-ground" : ""}`} style={small ? { left: -4, top: l.y - 10 } : { right: width - left + 6, top: l.y - 9.5 }}>{nameOf(l.table)}</button>
           </div>
         ))}
       </div>
       <div className="floor sticky bottom-0 z-10 -mx-2 px-2 pb-3">
-        <svg width={width} height={18} className="block overflow-visible">
-          {days.map((no) => (monday(no) || no === over?.no) && (no === over?.no || !over || Math.abs(no - over.no) * step > 44) && <text key={no} x={x(no)} y={14} className={`wide text-[11px] ${no === over?.no ? "fill-ink" : "fill-muted"}`}>{dotted(dateOf(no))}</text>)}
+        <svg width={width} height={18} className="block cursor-pointer overflow-visible" onPointerMove={(e) => { if (e.pointerType !== "touch") setOver({ lane: -1, no: along(e) }) }} onPointerLeave={() => setOver(undefined)} onClick={(e) => pick(along(e))}>
+          <rect x={left} width={room} height={18} fill="transparent" />
+          {day && dayNo(day) >= first + start && dayNo(day) < first + start + shown && <rect x={x(dayNo(day)) - 3} width={38} height={18} onPointerMove={(e) => { e.stopPropagation(); setOver(undefined) }} onClick={(e) => { e.stopPropagation(); pick(picked!) }} className="fill-you" />}
+          {days.map((no) => {
+            const own = no === over?.no, chosen = no === picked
+            const near = (other?: number) => other !== undefined && Math.abs(no - other) * step <= 44
+            // A label is wider than its day: it answers for the date it says.
+            return (chosen || (own && !near(picked)) || (monday(no) && !near(picked) && !near(over?.no))) && <text key={no} onClick={(e) => { e.stopPropagation(); pick(no) }} x={x(no)} y={14} className={`wide text-[11px] ${chosen ? "pointer-events-none fill-[#17191c]" : own ? "fill-ink" : "fill-muted"}`}>{dotted(dateOf(no))}</text>
+          })}
         </svg>
         <div className="relative mt-2" style={{ marginLeft: left, width: room }}>
           <svg width={room} height={46} className="block overflow-visible">
             <path d={`M0 30H${room}`} className="stroke-ink" />
             <path className="fill-ink" d={[...sums].map((n, i) => (n ? `M${(i / total) * room} 30v${-Math.max(1, Math.sqrt(n / most) * 26)}h${Math.max(0.8, room / total - 0.4)}V30z` : "")).join("")} />
             {starts.map((no, i) => (i % every === 0 && (i !== 1 || small || room / starts.length > 66)) && (
-              <text key={no} x={((no - first) / total) * room} y={44} className="wide fill-muted text-[11px]">{(dateOf(no).slice(5, 7) === "01" || i === 0) && !small ? dateOf(no).slice(0, 7).replace("-", ".") : dateOf(no).slice(5, 7)}</text>
+              <text key={no} x={((no - first) / total) * room} y={44} onClick={() => onUntil(dateOf(Math.min(first + total, Math.max(first, no) + shown) - 1))} className="wide cursor-pointer fill-muted text-[11px] hover:fill-ink">{(dateOf(no).slice(5, 7) === "01" || i === 0) && !small ? dateOf(no).slice(0, 7).replace("-", ".") : dateOf(no).slice(5, 7)}</text>
             ))}
           </svg>
           {total > shown && (

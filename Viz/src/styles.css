@@ -42,6 +42,7 @@ body { color: var(--ink); background: var(--ground); font-size: 14px; font-varia
 
 @layer components {
   .mark { cursor: pointer; transition: background-color 120ms ease-out, color 120ms ease-out, opacity 160ms ease-out; }
+  .mark.resting { background-color: var(--well); color: var(--ink); } /* below the hover, which a utility would cover */
   /* A finger does not hover: what it touched would stay marked. */
   @media (hover: hover) {
     .mark:not(:disabled):hover { background-color: var(--ink); color: var(--ground); }
