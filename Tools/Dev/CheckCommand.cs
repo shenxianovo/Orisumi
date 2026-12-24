@@ -50,6 +50,7 @@ internal static class CheckCommand
             // Run checks that reference Orisumi.Dev before AOT changes the shared build inputs.
             // Windows locks the running check command's copies of the shared DLLs.
             FileCheck("Instance"),
+            DevPlatform.AlongsideInstance,
             FileCheck("OnCommand"),
             FileCheck("Loc", dev),
             .. DevPlatform.NativeChecks(),
@@ -111,41 +112,51 @@ internal static class CheckCommand
         var total = Stopwatch.StartNew();
         var temporary = Directory.CreateTempSubdirectory("orisumi-check-");
         var failed = new List<string>();
+        var hasInstance = checks.Any(check => check.Name == "Instance");
         try
         {
-            foreach (var (name, steps, _) in checks)
+            foreach (var group in checks.GroupBy(check => check == DevPlatform.AlongsideInstance ? "Instance" : check.Name))
             {
-                var elapsed = Stopwatch.StartNew();
-                using var log = new StringWriter();
-                var capture = TextWriter.Synchronized(log);
-                var passed = true;
-                try
+                foreach (var (name, seconds, error) in await Task.WhenAll(group.Select(RunOne)))
                 {
-                    foreach (var (executable, arguments) in await steps(checkout, temporary.FullName, token))
-                    {
-                        var command = Development.Command(executable, arguments);
-                        if (await RunProcess.Run(command.Executable, command.Arguments, capture, token, directory: checkout, errors: capture) == 0)
-                            continue;
-                        token.ThrowIfCancellationRequested();
-                        passed = false;
-                        break;
-                    }
+                    output.WriteLine(FormattableString.Invariant($"{(error is null ? "PASS" : "FAIL")} {name} ({seconds:F2}s)"));
+                    if (error is null) continue;
+                    failed.Add(name);
+                    output.WriteLine(error);
                 }
-                catch (Exception error) when (error is Win32Exception or IOException)
-                {
-                    capture.WriteLine(error.Message);
-                    passed = false;
-                }
-                output.WriteLine(FormattableString.Invariant($"{(passed ? "PASS" : "FAIL")} {name} ({elapsed.Elapsed.TotalSeconds:F2}s)"));
-                if (passed) continue;
-                failed.Add(name);
-                output.WriteLine(log.ToString().TrimEnd());
             }
         }
         finally { temporary.Delete(recursive: true); }
         var failures = failed.Count == 0 ? "" : $", failed: {string.Join(", ", failed)}";
         output.WriteLine(FormattableString.Invariant($"{checks.Length - failed.Count}/{checks.Length} passed{failures} ({total.Elapsed.TotalSeconds:F2}s)"));
         return failed.Count == 0 ? 0 : 1;
+
+        async Task<(string Name, double Seconds, string? Error)> RunOne(Check check)
+        {
+            var elapsed = Stopwatch.StartNew();
+            using var log = new StringWriter();
+            var capture = TextWriter.Synchronized(log);
+            try
+            {
+                foreach (var (executable, arguments) in await check.Steps(checkout, temporary.FullName, token))
+                {
+                    var command = Development.Command(executable, arguments);
+                    // Both file-based checks build the same project references on Windows.
+                    if (OperatingSystem.IsWindows() && hasInstance && check == DevPlatform.AlongsideInstance)
+                        command.Arguments = [.. command.Arguments, "--artifacts-path", Path.Combine(temporary.FullName, "supervisor")];
+                    if (await RunProcess.Run(command.Executable, command.Arguments, capture, token, directory: checkout, errors: capture) == 0)
+                        continue;
+                    token.ThrowIfCancellationRequested();
+                    return (check.Name, elapsed.Elapsed.TotalSeconds, log.ToString().TrimEnd());
+                }
+                return (check.Name, elapsed.Elapsed.TotalSeconds, null);
+            }
+            catch (Exception error) when (error is Win32Exception or IOException)
+            {
+                capture.WriteLine(error.Message);
+                return (check.Name, elapsed.Elapsed.TotalSeconds, log.ToString().TrimEnd());
+            }
+        }
     }
 
     private static Step Dotnet(params string[] arguments) => (RunProcess.Dotnet, arguments);

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- `orisumi-dev check` 中的 `Instance` 与 Windows 托管进程检查或 macOS 应用测试并行运行，缩短全套检查时间。
 - 修复 Windows 全套 `orisumi-dev check` 中 `Loc` 因 DLL 被占用而失败的问题，缩短两端 `Instance` 的检查时间。
 - Windows 安装包不再包含调试符号，下载体积缩小约一半。
 - Android 应用换成 Material 3 界面：颜色跟随壁纸，支持深色，列表显示应用图标，下拉刷新。

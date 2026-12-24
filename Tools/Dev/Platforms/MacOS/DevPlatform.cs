@@ -33,6 +33,8 @@ internal static class DevPlatform
             missing.Add($"Xcode：安装后运行 sudo xcode-select -s /Applications/Xcode.app（当前 {developer?.Trim() ?? "未安装"}）。");
     }
 
+    internal static Check AlongsideInstance { get; } = new("macOS app", [("swift", ["test", "--package-path", MacHostBuilder.AppPackage])]);
+
     internal static CheckCommand.Check[] NativeChecks() =>
     [
         FileCheck("MacOSCaptureStartup", requiresBuild: true),
@@ -41,7 +43,6 @@ internal static class DevPlatform
         FileCheck("MacOSObservation"),
         FileCheck("VizService"),
         FileCheck("WindowsApp"),
-        new("macOS app", [("swift", ["test", "--package-path", MacHostBuilder.AppPackage])]),
         new("Viz", (_, temporary, _) => Task.FromResult<(string, string[])[]>([
             ("npm", ["--prefix", DevCommand.VizDirectory, "run", "types:check"]),
             (RunProcess.Dotnet, PublishCommand.VizArguments(Path.Combine(temporary, "viz"), "dev")),
