@@ -1,7 +1,7 @@
-// Everything that stands around the line of one day: keys on the roofs, lanes in front, the pulse behind, the night below,
+// Everything that stands around the line of one day: keys on the roofs, lanes in front, the pulse, stress and blood oxygen behind, the night below,
 // and what grows where no device was in use.
 import {
-  BackSide, BoxGeometry, CatmullRomCurve3, Color, Group, Matrix4, Mesh, MeshStandardMaterial, TubeGeometry, Vector3, type InstancedMesh, type IUniform,
+  BackSide, BoxGeometry, CatmullRomCurve3, Color, Group, MathUtils, Matrix4, Mesh, MeshStandardMaterial, SphereGeometry, TubeGeometry, Vector3, type InstancedMesh, type IUniform,
 } from "three"
 import { bins, runs, type Day } from "../range"
 import { lay, type TrackSound } from "../sound"
@@ -10,7 +10,7 @@ import type { Block, Rec } from "../tracks/track"
 import { Blocks, type Place } from "./blocks"
 import { crowd, type Models } from "./gantry"
 import { burstsOf, D, lane0, pitch, slotsOf, topOf, type Row, type Slot } from "./layouts"
-import { before, type Cell, type Detail, type Lane, type Session } from "./model"
+import { before, type Cell, type Curve, type Detail, type Lane, type Session } from "./model"
 import { day as tone, you } from "./paint"
 import type { Label } from "./text"
 
@@ -20,14 +20,49 @@ type Token = { model: string; x: number; y: number; z: number; from?: number; wh
 type Night = { a: number; b: number }
 type About = { day: Day; detail: Detail; bin: (ms: number) => number; now: number; home: number; floor: Pile }
 
-const pulseAt = (bpm: number) => 8.4 + (bpm - 40) * 0.1
-export const pulseZ = -6.4
+// Above the roofs, one over the other on the same poles; models/build.py has the same heights. `gap` is how many bins may be missing
+// between two that belong together, `frame` how much is seen of what is around one, from where to where.
+type Look = { z: number; y: (v: number) => number; marks: number[]; tint: string; gap: number; frame: [number, number]; unit?: string }
+export const curves: Record<Curve, Look> = {
+  pulse: { z: -6.4, y: (bpm) => 8.4 + (bpm - 40) * 0.1, marks: [60, 90, 120], tint: tone.heart, gap: 0, frame: [4, 17] },
+  stress: { z: -7.2, y: (v) => 16.8 + v * 0.09, marks: [20, 40], tint: tone.stress, gap: 5, frame: [7, 21] },
+  oxygen: { z: -7.2, y: (v) => 20.9 + (v - 90) * 0.2, marks: [95, 100], tint: tone.oxygen, gap: 5, frame: [9, 24], unit: "%" },
+}
+export const curveKinds = Object.keys(curves) as Curve[]
 const depth: Record<string, number> = { deep: 3.6, light: 2.1, asleep: 2.1, rem: 1.1, awake: 0.12 }
 const trench = 7
 const top = 0.24 // of a lane's belt
 const tall = 1.5 // a block on it
 // The same day grows the same grass every time.
 const dice = (n: number) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s) }
+
+// Steps a minute, evened out over a few: a walk is one swell of a line, not a comb.
+function even(steps: Float32Array) {
+  const near = Array.from({ length: 17 }, (_, i) => Math.exp(-((i - 8) ** 2) / 14)), all = near.reduce((a, b) => a + b)
+  const list = Array.from(steps, (_, m) => near.reduce((n, k, i) => n + k * (steps[m + i - 8] ?? 0), 0) / all)
+  return (bin: number) => { const m = Math.floor(bin * 5 - 0.5), f = bin * 5 - 0.5 - m; return MathUtils.lerp(list[m] ?? 0, list[m + 1] ?? 0, f) }
+}
+
+// A line as if drawn with a brush: the faster one walks, the harder it is pressed. It grows up and down only, or it would lean over
+// where it is steep, and from the side it is hardly any deeper.
+const thin = 0.13
+function stroke(line: Vector3[], pace?: (bin: number) => number) {
+  const curve = new CatmullRomCurve3(line, false, "catmullrom", 0.2), long = line.length * (pace ? 8 : 4), round = pace ? 12 : 6
+  const tube = new TubeGeometry(curve, long, thin, round), { position } = tube.attributes
+  if (!pace) return tube
+  const c = new Vector3(), t = new Vector3(), v = new Vector3()
+  for (let i = 0; i <= long; i++) {
+    curve.getPointAt(i / long, c); curve.getTangentAt(i / long, t)
+    const more = Math.min(130, pace(c.x)) / 120
+    for (let k = i * (round + 1); k <= i * (round + 1) + round; k++) {
+      v.fromBufferAttribute(position, k).sub(c)
+      const up = (v.y * t.x - v.x * t.y) / thin // from -1 under the line to 1 over it
+      position.setXYZ(k, c.x + v.x, c.y + v.y + up * more * 0.95, c.z + v.z * (1 + more * 1.2))
+    }
+  }
+  tube.computeVertexNormals()
+  return tube
+}
 
 // Hidden past the clock, so that a day can be laid out from left to right.
 const clipped = (material: MeshStandardMaterial, clock: IUniform) => {
@@ -74,7 +109,7 @@ export class DayParts {
   holes: [number, number, number, number][] = []
   spots: Spot[] = []
   rests: Rest[] = []
-  beats: { bin: number; y: number }[] = [] // the pulse, as high as it hangs
+  curves: Record<Curve, { bin: number; y: number }[]> = { pulse: [], stress: [], oxygen: [] } // as high as they hang
   lanes: Lane[] = []
   slots: Slot[] = [] // where each of them lies
   open?: string // the one whose sessions lie side by side
@@ -93,7 +128,7 @@ export class DayParts {
   private nextPiece = 0
   private extra = new Group()
   private made: { dispose(): void }[] = []
-  private lines: MeshStandardMaterial[] = [] // of the pulse
+  private lines: MeshStandardMaterial[] = [] // of those
   private staffs?: Group // it is measured by
   private shown = NaN
   private found?: Set<string>
@@ -112,7 +147,7 @@ export class DayParts {
     for (const b of this.blocks) b.arrange([])
     for (const m of this.made) m.dispose()
     this.extra.clear()
-    this.made = []; this.tokens = []; this.spots = []; this.rests = []; this.beats = []; this.labels = []; this.holes = []; this.lanes = []; this.slots = []; this.names = []; this.lines = []
+    this.made = []; this.tokens = []; this.spots = []; this.rests = []; this.curves = { pulse: [], stress: [], oxygen: [] }; this.labels = []; this.holes = []; this.lanes = []; this.slots = []; this.names = []; this.lines = []
     this.first = this.start = 0
     this.staffs = undefined
     this.front = lane0
@@ -127,16 +162,16 @@ export class DayParts {
       const nights = this.sleep(detail, bin)
       const calls = detail.lanes.map((l) => l.calls.findIndex(Boolean) / 5).filter((b) => b >= 0)
       const starts = [...cells.slice(0, 1).map((c) => c.bin), ...nights.slice(0, 1).map((n) => n.a), ...day.records.filter(timed).map((r) => bin(r.at)), ...calls]
-      this.first = Math.min(now, ...(starts.length ? starts : [Math.max(0, detail.heart.slice(before).findIndex(Boolean))]))
+      this.first = Math.min(now, ...(starts.length ? starts : [Math.max(0, detail.measured.pulse.slice(before).findIndex(Boolean))]))
       this.start = Math.floor(Math.min(0, nights[0]?.a ?? 0) / 12) * 12
       const [floor, grass] = [new Pile(), [] as Token[]]
       if (day.states.some(Boolean)) {
-        this.grass(day, nights, grass, detail)
-        detail.steps.forEach((n, m) => { if (n > 4) floor.put({ x: (m + 0.5) / 5, y: 0.3, z: 0, w: 0.16, h: 0.42, d: 0.4 + Math.min(1, n / 120) * 2.9, when: m / 5 }, tone.crate, `step ${m}`) })
+        this.grass(day, nights, grass)
         this.bed(floor, nights, now)
       }
       this.keys(detail, cells)
-      this.pulse(detail, now)
+      for (const kind of curveKinds) this.curve(kind, detail, now)
+      this.measure()
       this.plant(grass)
       this.lanes = detail.lanes
       this.about = { day, detail, bin, now, home, floor }
@@ -247,8 +282,7 @@ export class DayParts {
   }
 
   // The longer no device was in use, the higher it grows; after an hour there are flowers.
-  private grass(day: Day, nights: Night[], tokens: Token[], detail: Detail) {
-    const walked = (x: number, z: number) => [-1, 0, 1].some((k) => { const n = detail.steps[Math.floor(x * 5) + k] ?? 0; return n > 4 && (n > 30 || Math.abs(z) < 0.7) })
+  private grass(day: Day, nights: Night[], tokens: Token[]) {
     for (const r of runs(day.states.map((s, i) => s === "" && !nights.some((n) => i + 1 > n.a && i < n.b)))) {
       if (!r.value) continue
       this.rests.push({ a: r.a, b: r.b, asleep: false })
@@ -256,7 +290,6 @@ export class DayParts {
       for (let i = r.a; i < r.b; i++) for (let k = 0; k < 6; k++) {
         const n = i * 6 + k
         const edge = Math.min(1, (Math.min(i - r.a, r.b - 1 - i) + 1) / 4)
-        if (walked(i + dice(n), ((k + dice(n + 0.5)) / 6 - 0.5) * 3.3)) continue
         tokens.push({
           model: r.b - r.a >= 12 && dice(n + 0.3) < 0.16 ? "tall" : "grass", x: i + dice(n), y: 0.55, z: ((k + dice(n + 0.5)) / 6 - 0.5) * 3.3, when: i,
           size: (0.6 + long * 0.75) * (0.55 + edge * 0.45) * (0.8 + dice(n + 0.7) * 0.4), turn: dice(n + 0.9) * 6.3,
@@ -358,34 +391,41 @@ export class DayParts {
     if (fits) this.labels.push(fits)
   }
 
-  // The pulse hangs behind the line, with a staff every three hours to read it against. Where nothing was measured it is cut.
-  private pulse(detail: Detail, now: number) {
-    const known = detail.heart.flatMap((h, i) => (h && i - before < now ? [{ x: i - before, bpm: h }] : []))
-    this.beats = known.map(({ x, bpm }) => ({ bin: x, y: pulseAt(bpm) }))
+  // They hang behind the line. Where nothing was measured they are cut, and what was measured only once is a bead.
+  private curve(kind: Curve, detail: Detail, now: number) {
+    const { z, y, tint, gap } = curves[kind]
+    const pace = kind === "pulse" ? even(detail.steps) : undefined
+    const known = detail.measured[kind].flatMap((v, i) => (v && i - before < now ? [{ bin: i - before, y: y(v) }] : []))
     let line: Vector3[] = []
     const flush = () => {
-      if (line.length > 1) {
-        const paint = clipped(new MeshStandardMaterial({ color: tone.heart, roughness: 0.45, emissive: tone.heart, emissiveIntensity: 0.3, transparent: true }), this.clock)
-        const tube = new Mesh(new TubeGeometry(new CatmullRomCurve3(line, false, "catmullrom", 0.2), line.length * 4, 0.13, 6), paint)
-        tube.castShadow = true
-        this.lines.push(paint)
-        this.add(tube)
-      }
+      if (!line.length) return
+      const paint = clipped(new MeshStandardMaterial({ color: tint, roughness: 0.45, emissive: tint, emissiveIntensity: 0.3, transparent: true }), this.clock)
+      const mesh = new Mesh(line.length > 1 ? stroke(line, pace) : new SphereGeometry(0.24, 10, 8).translate(...line[0].toArray()), paint)
+      mesh.castShadow = true
+      this.lines.push(paint)
+      this.add(mesh)
       line = []
     }
-    known.forEach(({ x, bpm }, i) => {
-      if (i && x - known[i - 1].x > 1) flush()
-      line.push(new Vector3(x + 0.5, pulseAt(bpm), pulseZ))
+    known.forEach((k, i) => {
+      if (i && k.bin - known[i - 1].bin > gap + 1) flush()
+      line.push(new Vector3(k.bin + 0.5, k.y, z))
     })
     flush()
+    this.curves[kind] = known
+  }
+
+  // Every three hours there is a pole to read them against.
+  private measure() {
+    const known = this.curves.pulse, places: Matrix4[] = []
     if (!known.length) return
-    const places: Matrix4[] = []
-    for (let x = Math.ceil(known[0].x / 36) * 36; x <= known.at(-1)!.x; x += 36) {
-      places.push(new Matrix4().makeTranslation(x, 0, pulseZ))
-      for (const bpm of [60, 90, 120]) this.labels.push({ text: String(bpm), x: x + 0.75, y: pulseAt(bpm), z: pulseZ, size: 0.52, on: "front", color: tone.soft, when: x, far: true })
+    for (let x = Math.ceil(known[0].bin / 36) * 36; x <= known.at(-1)!.bin; x += 36) {
+      places.push(new Matrix4().makeTranslation(x, 0, curves.pulse.z))
+      for (const kind of curveKinds) if (this.curves[kind].length) for (const v of curves[kind].marks)
+        this.labels.push({ text: `${v}${curves[kind].unit ?? ""}`, x: x + 0.75, y: curves[kind].y(v), z: curves.pulse.z, size: 0.52, on: "front", color: kind === "pulse" ? tone.soft : curves[kind].tint, when: x, far: true })
     }
     if (!places.length) return
     this.staffs = crowd(this.models.get("staff")!, places)
+    if (this.curves.stress.length || this.curves.oxygen.length) this.staffs.add(...crowd(this.models.get("mast")!, places).children)
     this.extra.add(this.staffs)
     this.made.push(...(this.staffs.children as InstancedMesh[]))
   }
@@ -399,7 +439,7 @@ export class DayParts {
     this.follow()
   }
 
-  // Out of focus the pulse would glow like a lamp, and without it and its numbers its staffs are only poles: a close-up has none of them.
+  // Out of focus they would glow like lamps, and without them and their numbers the staffs are only poles: a close-up has none of them.
   close(k: number) {
     for (const m of this.lines) { m.opacity = 1 - k; m.visible = k < 1 }
     if (this.staffs) { this.staffs.scale.y = Math.max(0.001, 1 - k); this.staffs.visible = k < 1 }

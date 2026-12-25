@@ -4,19 +4,21 @@ import { clock, duration, hours, monthDay, weekdayName, type Device } from "../d
 import { bins, type Day } from "../range"
 import { trackOf } from "../tracks"
 import { keys } from "../world/keys"
-import { before, nameOf, pressesIn, type Detail } from "../world/model"
+import { before, curveNames, nameOf, pressesIn, type Detail } from "../world/model"
+import { curves } from "../world/scene-day"
 import type { Hit, World } from "../world/world"
+import { walkAt } from "./body"
 import { useFrame } from "./frame"
 import { did } from "./sessions"
 
 const vague = "无法判断是否在用"
-type Words = { title: string; time?: string; text?: string; apps?: { app: string; n: number }[]; pulse?: number; where?: string }
+type Words = { title: string; time?: string; text?: string; apps?: { app: string; n: number }[]; pulse?: number; value?: string; where?: string }
 
 // The span between two bins of the day shown.
 const between = (world: World, a: number, b: number) => `${clock(world.timeAt(a))}–${clock(world.timeAt(b))}`
 
 function wordsOf(hit: Hit, world: World, detail: Detail | undefined, days: Day[], devices: Map<string, Device>, chosen: string | undefined, pinned: number | undefined, until: number | undefined): Words | undefined {
-  const pulse = "bin" in hit ? detail?.heart[hit.bin + before] : undefined
+  const pulse = "bin" in hit ? detail?.measured.pulse[hit.bin + before] : undefined
   switch (hit.kind) {
     case "record": return { title: hit.lane.name, time: clock(hit.record.at), text: hit.record.text, pulse }
     case "lane": return { title: hit.lane.name, time: hit.lane.records.length ? `${hit.lane.records.length} ${trackOf(hit.lane.key).unit}` : undefined }
@@ -26,7 +28,11 @@ function wordsOf(hit: Hit, world: World, detail: Detail | undefined, days: Day[]
       const steps = asleep ? 0 : (detail?.steps.slice(a * 5, b * 5).reduce((n, v) => n + v, 0) ?? 0)
       return { title: asleep ? "睡眠" : "没用设备", time: between(world, a, b), text: `${duration(world.timeAt(b) - world.timeAt(a))}${steps ? `　走了 ${steps.toLocaleString("en")} 步` : ""}`, pulse }
     }
-    case "pulse": return { title: "心率", time: clock(world.timeAt(hit.bin)), pulse }
+    case "pulse": {
+      const walk = detail && walkAt(detail, hit.bin)
+      return { title: "心率", time: clock(world.timeAt(hit.bin)), text: walk && `${between(world, walk.a / 5, walk.b / 5)}　走了 ${Math.round(walk.n).toLocaleString("en")} 步`, pulse }
+    }
+    case "stress": case "oxygen": { const v = detail?.measured[hit.kind][hit.bin + before]; return { title: curveNames[hit.kind], time: clock(world.timeAt(hit.bin)), value: v === undefined ? v : `${Math.round(v)}${curves[hit.kind].unit ?? ""}` } }
     case "room": return { title: "进入控制室" }
     case "keys": return { title: hit.click ? "鼠标" : "键盘" }
     case "month": return { title: `${Number(hit.date.slice(5, 7))} 月`, time: hit.ms ? `${hours(hit.ms)} 小时` : undefined }
@@ -96,6 +102,7 @@ export function Callout({ world, detail, days, devices, chosen, pinned }: { worl
           <b className="truncate font-semibold">{words.title}</b>
           {words.time && <span className="shrink-0 opacity-75">{words.time}</span>}
           {words.pulse && <span className="text-pulse">♥ {Math.round(words.pulse)}</span>}
+          {words.value && <span>{words.value}</span>}
         </p>
         {!!words.apps?.length && <ul className="w-fit bg-glass px-2 py-1 text-[13px] leading-5 text-ink">{words.apps.map((a, _, all) => <li key={a.app} className="flex justify-between gap-4">{a.app}{all.length > 1 && <span className="tabular-nums">{a.n.toLocaleString("en")}</span>}</li>)}</ul>}
         {(words.text || words.where) && <p className="line-clamp-3 w-fit bg-glass px-2 py-1 text-[13px] leading-5 wrap-anywhere text-ink">{words.text}{words.where && <span className={`text-muted ${words.text ? "ml-2" : ""}`}>{words.where}</span>}</p>}

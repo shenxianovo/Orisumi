@@ -322,7 +322,7 @@ export class Cabin {
     // ---- the time, the pulse, the agents ----
     const minute = Math.floor(m.at * 5), seconds = m.mode === "live" ? Math.floor(m.ms / 1000) % 60 : 0
     const time = clock(m.mode === "run" ? Math.floor(m.ms / 300_000) * 300_000 : m.ms)
-    const beat = detail.heart[bin + before]
+    const beat = detail.measured.pulse[bin + before]
     const lamps = detail.lanes.filter((l) => l.sessions.length).map((l) => {
       const calls = l.calls.slice(Math.max(0, minute - 2), Math.max(0, minute + 1)).reduce((n, v) => n + v, 0)
       return { name: l.name, said: l.records.some((r) => r.at <= m.ms && r.at > m.ms - 3 * 60_000), on: Math.round(Math.min(1, calls / 10) * 10) / 10 }

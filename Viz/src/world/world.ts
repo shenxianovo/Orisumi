@@ -13,23 +13,24 @@ import { Gantry, lit, loadModels, release } from "./gantry"
 import { Stacks, type Moment } from "./hands"
 import { board, keys, mouse } from "./keys"
 import { BED, D, dayPlaces, heightOf, lane0, monthPlaces, pilePlaces, pitch, rowBehind, rowOf, rowPitch, topOf, type Pile } from "./layouts"
-import { cellsOf, type Cell, type Detail, type Lane, type Session } from "./model"
+import { cellsOf, type Cell, type Curve, type Detail, type Lane, type Session } from "./model"
 import { day as tone, you } from "./paint"
 import type { Shot } from "./rig"
-import { DayParts, pulseZ, type Rest } from "./scene-day"
+import { curveKinds, curves, DayParts, type Rest } from "./scene-day"
 import { rad, Stage, towards, type Pad } from "./stage"
 import { base, dayDepth, Terrain } from "./terrain"
 import { Labels, ready, type Label } from "./text"
 import { nearest, topicOf, type Topic } from "./topic"
 
 export type View = "day" | "month" | "apps" | "year"
+type CurveHit = { [K in Curve]: { kind: K; bin: number } }[Curve]
 export type Hit =
   | { kind: "record"; bin: number; record: Rec; lane: Lane }
   | { kind: "lane"; bin: number; lane: Lane }
   | { kind: "session"; bin: number; session: Session; lane: Lane }
   | { kind: "cell"; bin: number; cell: Cell }
   | { kind: "rest"; bin: number; rest: Rest }
-  | { kind: "pulse"; bin: number }
+  | CurveHit
   | { kind: "bin"; bin: number }
   | { kind: "day"; bin: number; date: string; record?: Rec } // one that was looked for
   | { kind: "pile"; pile: Pile }
@@ -61,6 +62,7 @@ diffuseColor.rgb *= 1.0 - uDetail * up * seam * 0.2 * min(1.0, 0.06 / px);
 type Near = Exclude<Extract<Hit, { bin: number } | { kind: "key" | "pile" }>, { kind: "bin" }> | { kind: "bin"; bin: number; to?: number }
 
 const always = 1e6
+const onCurve = (h: Hit | undefined): h is CurveHit => !!h && h.kind in curves
 const answers = (h: Hit | undefined) => !!h && h.kind !== "bin" // to a click
 const floats = (h: Hit | undefined) => h?.kind === "key" || h?.kind === "keys" || h?.kind === "room" // along with the present
 const box = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) => new Box3(new Vector3(x0, y0, z0), new Vector3(x1, y1, z1))
@@ -68,7 +70,7 @@ const box = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: num
 const binOf = (x: number, from = 0, to = bins) => Math.min(to - 1, Math.max(from, Math.floor(x)))
 // What a hit is on, wherever that is. All blocks of a deck share theirs.
 const nameOf = (h: Hit) => `${h.kind} ${
-  h.kind === "record" ? h.record.id : h.kind === "key" ? h.key : h.kind === "keys" ? h.click : h.kind === "seen" ? h.seen : h.kind === "month" ? h.date : h.kind === "pulse" ? h.bin : h.kind === "lane" ? h.lane.key : h.kind === "session" ? h.session.id : h.kind === "day" ? `${h.date} ${h.record ? h.record.id : ""}` : h.kind === "pile" ? h.pile.app : h.kind === "cell" ? h.cell.deck : h.kind === "rest" ? h.rest.a : ""}`
+  h.kind === "record" ? h.record.id : h.kind === "key" ? h.key : h.kind === "keys" ? h.click : h.kind === "seen" ? h.seen : h.kind === "month" ? h.date : onCurve(h) ? h.bin : h.kind === "lane" ? h.lane.key : h.kind === "session" ? h.session.id : h.kind === "day" ? `${h.date} ${h.record ? h.record.id : ""}` : h.kind === "pile" ? h.pile.app : h.kind === "cell" ? h.cell.deck : h.kind === "rest" ? h.rest.a : ""}`
 const laneOf = (h: Hit | Near | undefined) => (h && "lane" in h ? h.lane.key : undefined)
 const same = (a: Hit | undefined, b: Hit | undefined) => (a && b ? nameOf(a) === nameOf(b) && ("bin" in a ? a.bin : 0) === ("bin" in b ? b.bin : 0) : a === b)
 
@@ -263,7 +265,7 @@ export class World {
     this.sought = false
     const hit = name === "keys" ? (this.stacks.group.visible ? { kind: "key", key: 0 } as const : undefined)
       : name === "sleep" ? this.night
-      : name === "pulse" && bin === undefined ? this.peak
+      : name in curves && bin === undefined ? this.peak(name as Curve)
       : nearest({ name, title, bin }, this.things.map((t) => (bin) => t.hit(new Vector3(bin + 0.5, 0, 0))))
     if (hit?.kind !== "key") this.hold(hit)
     if (!this.aimed) return
@@ -462,7 +464,11 @@ export class World {
     })
     // The names of the lanes as well, though they lie beside them.
     parts.names.forEach((l, i) => { const { max } = this.belt(parts.lanes[i].key)!; this.things.push({ box: box(l.x - 0.5, l.x + this.labels.room(l) + 0.5, 0, 0.1, l.z - 1.3, l.z + 1.1), hit: () => ({ kind: "lane", bin: binOf(max.x - 1), lane: parts.lanes[i] }) }) })
-    for (const { bin, y } of parts.beats) this.things.push({ box: box(bin, bin + 1, y - 1.2, y + 1.2, pulseZ - 0.6, pulseZ + 0.6), hit: () => ({ kind: "pulse", bin }) })
+    // Those that are not measured in every bin are to be had between their readings as well.
+    for (const kind of curveKinds) for (const { bin, y } of parts.curves[kind]) {
+      const { z, gap } = curves[kind], wide = gap ? 0.5 : 0
+      this.things.push({ box: box(bin - wide, bin + 1 + wide, y - 1.2, y + 1.2, z - 0.6, z + 0.6), hit: () => ({ kind, bin }) })
+    }
     for (const r of parts.rests) this.things.push({ box: box(r.a, r.b, r.asleep ? -4 : 0, r.asleep ? 0 : 1.9, -2.4, 2.4), hit: (p) => ({ kind: "rest", bin: binOf(p.x, Math.floor(r.a), Math.ceil(r.b)), rest: r }) })
   }
   private belt(lane: string) { return this.parts.spots.find((s) => !s.record && !s.session && s.lane.key === lane) }
@@ -562,7 +568,7 @@ export class World {
     const { selected, over } = this
     if (selected?.kind === "cell") { const from = selected.cell.bin - selected.cell.run; return this.stand(from - 10, this.timeAt(from)) }
     if (selected?.kind === "record") return this.stand(selected.bin - 8, selected.record.at)
-    if (selected?.kind === "pulse") return this.stand(selected.bin - 15, this.timeAt(selected.bin))
+    if (onCurve(selected)) return this.stand(selected.bin - 15, this.timeAt(selected.bin))
     if (selected?.kind === "rest") { const { a, b, asleep } = selected.rest; return asleep ? this.stand(b + 6, this.timeAt(b)) : this.stand(a - 10, this.timeAt(a)) }
     this.stand(over && "bin" in over && over.kind !== "day" && over.bin <= this.now ? over.bin + 0.5 : undefined)
   }
@@ -715,6 +721,8 @@ export class World {
     this.approach(hit)
     this.aimed = hit.kind !== "bin"
   }
+  // The steps are in the line of the pulse.
+  stroll(bin: number) { this.look(this.parts.curves.pulse.length ? { kind: "pulse", bin } : { kind: "bin", bin }) }
   private approach(hit: Near) {
     const close = this.free && (!!this.aim || this.aimed)
     this.free = true
@@ -737,13 +745,14 @@ export class World {
     // A pile is seen from its foot to its top, with what it is called.
     if (hit.kind === "pile") return stage.fit(box(hit.pile.x - 6.5, hit.pile.x + 6.5, 0, Math.max(9, hit.pile.top + 2), -4, 12), { turn: -31, tilt: 11, lens: 30 })
     const x = hit.bin + 0.5
-    // The pulse is read straight from the front, over a few hours.
-    if (hit.kind === "pulse") {
-      const [first, last] = [parts.beats[0].bin, parts.beats.at(-1)!.bin], long = Math.min(last - first + 6, Math.max(40, stage.size.w / 22))
+    // What the band measured is read straight from the front, over a few hours.
+    if (onCurve(hit)) {
+      const own = parts.curves[hit.kind], { z, frame: [low, high] } = curves[hit.kind]
+      const [first, last] = [own[0].bin, own.at(-1)!.bin], long = Math.min(last - first + 6, Math.max(40, stage.size.w / 22))
       const from = Math.min(last + 3 - long, Math.max(first - 3, x - long / 2))
-      stage.sharp.set(x, 10, pulseZ)
+      stage.sharp.set(x, (low + high) / 2, z)
       // From so low that the days behind stay below it.
-      return stage.fit(box(from, from + long, 4, 17, pulseZ, pulseZ), { turn: 4, tilt: 2, lens: 24, blur: 0.3 })
+      return stage.fit(box(from, from + long, low, high, z, z), { turn: 4, tilt: 2, lens: 24, blur: 0.3 })
     }
     // A night is looked down into, with the pulse over it. Grass is seen from as low as it grows.
     if (hit.kind === "rest") {
@@ -799,20 +808,15 @@ export class World {
     return true
   }
 
-  // What was slept until this day, the longest of it, the moment the pulse was highest, and the pile of an app.
+  // What was slept until this day, the longest of it, the moment the pulse or stress was highest or blood oxygen lowest, and the pile of an app.
   get sleeps() { return this.parts.rests.filter((r) => r.asleep && this.day?.nights.flat().some((s) => s.start < this.timeAt(r.b) && s.end > this.timeAt(r.a))) }
   asleep(rest: Rest): Hit { return { kind: "rest", bin: Math.floor((rest.a + rest.b) / 2), rest } }
   get night() { const [longest] = this.sleeps.sort((x, y) => y.b - y.a - (x.b - x.a)); return longest && this.asleep(longest) }
-  get peak(): Hit | undefined {
-    const top = this.parts.beats.filter((b) => b.bin >= 0).sort((x, y) => y.y - x.y)[0]
-    return top && { kind: "pulse", bin: top.bin }
+  peak(kind: Curve): Hit | undefined {
+    const top = this.parts.curves[kind].filter((b) => b.bin >= 0).sort((x, y) => (kind === "oxygen" ? x.y - y.y : y.y - x.y))[0]
+    return top && { kind, bin: top.bin }
   }
   pileOf(app: string) { return this.things.map((t) => t.hit(t.box.min)).find((h) => h.kind === "pile" && h.pile.app.toLowerCase() === app.toLowerCase()) }
-  // Whoever was away at a time, if no device was in use then.
-  restAt(bin: number): Hit | undefined {
-    const rest = this.parts.rests.find((r) => r.a <= bin && r.b > bin)
-    return rest && { kind: "rest", bin, rest }
-  }
 
   private moved() { this.free = true; this.aimed = false; this.aim = this.awaited = undefined; this.stage.rig.ride(this.carrier) }
   // Neither at the whole of what is shown nor at the one thing that is open.
@@ -1049,7 +1053,7 @@ export class World {
 
   select(hit: Hit | undefined) {
     this.topic = hit && topicOf(hit)
-    if (hit?.kind === "pulse" && hit.bin === (this.peak as typeof hit | undefined)?.bin) this.topic!.bin = undefined
+    if (onCurve(hit) && hit.bin === (this.peak(hit.kind) as CurveHit | undefined)?.bin) this.topic!.bin = undefined
     this.sought = false
     this.hold(hit)
   }

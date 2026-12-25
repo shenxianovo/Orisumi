@@ -87,9 +87,9 @@ export function Panel({ title, color, big, unit, note, below, dated, children, o
         <h2 className="flex items-center gap-2 text-[15px] leading-6 font-semibold">
           {onBack && <IconButton icon="back" label="返回" className="-my-1 -mr-1 -ml-2 p-2" onClick={onBack} />}
           {color && <i className="size-2.5 shrink-0 ring-1 ring-edge" style={{ background: color }} />}
-          <span className="min-w-0 truncate">{title}</span>
+          <span className={`min-w-0 ${typeof title === "string" ? "truncate" : ""}`}>{title}</span>
         </h2>
-        {big !== undefined && <p className="mt-1 whitespace-nowrap"><Count n={big} unit={unit} />{note && <span className="ml-3 text-xs text-muted">{note}</span>}</p>}
+        {big !== undefined && <p className={`whitespace-nowrap ${typeof title === "string" ? "mt-1" : "mt-2"}`}><Count n={big} unit={unit} />{note && <span className="ml-3 text-xs text-muted">{note}</span>}</p>}
         {below && <p className="mt-1.5 text-xs text-muted">{below}</p>}
         <IconButton icon="close" label="关闭" className="absolute -top-1 -right-2 p-2" onClick={onClose} />
       </header>

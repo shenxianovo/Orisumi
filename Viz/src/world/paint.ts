@@ -3,7 +3,7 @@
 export const you = "#f7d800"
 export const day = {
   ink: "#23262b", soft: "#7b8188", belt: "#c6cacd", lane: "#aab0b6", ghost: "#23262b", plate: "#eef0f1", dark: "#34383e", rail: "#a3a8ae", other: "#b9bfc5",
-  heart: "#ff4a26", crate: "#f4f6f7", steel: "#aeb4b8",
+  heart: "#ff4a26", stress: "#2f9e57", oxygen: "#9a5fe0", crate: "#f4f6f7", steel: "#aeb4b8",
   deep: "#1e3f9e", rem: "#5f8df0", light: "#a9c2f2", plain: "#8ea9e8", wall: "#c9ced6",
 }
 // What nothing is known of, or not for certain.

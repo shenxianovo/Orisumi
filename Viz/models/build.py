@@ -241,6 +241,22 @@ for bpm in range(50, 131, 10):
 staff.box(0, 0, LOW + 90 * BEAT, 0.3, 0.3, 0.3, "dark", 0.05)
 staff.done()
 
+# ---- and what is put on top of it to read stress against, up to 40, and blood oxygen, from 90 to 100 ----
+CALM, TENSE = 16.8, 0.09  # the height of none, and of one more
+THIN, BREATH = 20.9, 0.2  # of 90 percent, and of one more
+FULL = THIN + 10 * BREATH
+mast = Part("mast")
+mast.box(0, 0, LOW + 90 * BEAT + 0.3, 0.17, 0.17, FULL - LOW - 90 * BEAT - 0.3, "white", 0.03)
+for v in range(10, 41, 10):
+    main = v in (20, 40)
+    mast.box(0.32 if main else 0.2, 0, CALM + v * TENSE - 0.04, 0.62 if main else 0.3, 0.1, 0.08, "dark", 0)
+mast.box(0, 0, CALM + 40 * TENSE + 0.25, 0.3, 0.3, 0.3, "dark", 0.05)
+for v in range(90, 101):
+    main = v in (95, 100)
+    mast.box(0.32 if main else 0.2, 0, THIN + (v - 90) * BREATH - 0.04, 0.62 if main else 0.3, 0.1, 0.08, "dark", 0)
+mast.box(0, 0, FULL, 0.3, 0.3, 0.3, "dark", 0.05)
+mast.done()
+
 # ---- small things a day leaves on the lanes; each stands on z = 0 and is about one unit wide ----
 post = Part("post")  # X
 w = 0.17

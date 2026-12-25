@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearch } from "@tanstack/react-router"
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react"
 import { addDays, dayOf, monthDay, thisDay } from "./data"
 import { turn, useDays, useInventory, useVisits, useYear } from "./days"
+import { longestWalk } from "./hud/body"
 import { Callout } from "./hud/callout"
 import { useFrame, useWorld } from "./hud/frame"
 import { IconButton } from "./hud/icons"
@@ -145,6 +146,8 @@ export function App() {
     if (picked) { setPicked(undefined); world?.select(undefined); world?.leave() }
   }
   const goTo = (bin: number, to?: number) => { cue(date); world?.select(undefined); world?.look({ kind: "bin", bin, to }) }
+  const stroll = (bin: number) => { cue(date); world?.select(undefined); world?.stroll(bin) }
+  const openWalks = () => { const bin = detail.data && longestWalk(detail.data); show({ kind: "walked" }); if (bin !== undefined) world?.stroll(bin) }
   useEffect(() => { if (world) Object.assign(world, { onPick: pick, onDark: setDark }) })
 
   // ---- going through time ----
@@ -207,7 +210,7 @@ export function App() {
   const to: Ways = {
     open: setOpen, close, pick, press: openPressed, choose, mark: (record) => { sound(record ? "pick" : "release"); setPicked(record) }, talk: openTalk, back: talking && (() => leaveTalk(talking)),
     turn: (record) => { cue(dayOf(record.at)); setPicked(record); setOpen({ kind: "talk", record, from: open?.kind === "talk" ? open.from : undefined }); if (view !== "day" || dayOf(record.at) !== date) go({ view: "day", day: dayOf(record.at) }); world?.visit(record) },
-    time: goTo, watch: (ms, device) => { clear(); world?.watch(ms, device) },
+    time: goTo, stroll, watch: (ms, device) => { clear(); world?.watch(ms, device) },
     app: chooseApp, site: chooseSite, day: (day) => go({ view: "day", day }), month: () => go({ view: "month" }),
   }
 
@@ -227,7 +230,7 @@ export function App() {
           </Title>
         )}
         <div key={view} inert={away} className="numbers entering space-y-6 small:space-y-3">
-          {view === "day" ? day && <DayFigures day={day} detail={detail.data} onDesk={() => show({ kind: "desk" })} onSleep={() => pick(world?.night)} onSaid={() => show({ kind: "said" })} onPulse={() => pick(world?.peak)} onPressed={openPressed} onWalked={() => show({ kind: "walked" })} onLiked={() => show({ kind: "liked" })} />
+          {view === "day" ? day && <DayFigures day={day} detail={detail.data} onDesk={() => show({ kind: "desk" })} onSleep={() => pick(world?.night)} onSaid={() => show({ kind: "said" })} onPulse={() => pick(world?.peak("pulse"))} onPressed={openPressed} onWalked={openWalks} onLiked={() => show({ kind: "liked" })} />
             : !scope.every((d) => isBlank(d)) ? <RangeFigures days={scope} onSaid={() => show({ kind: "said" })} onDays={(by) => show({ kind: "days", by })} />
             : !loading && !year.loading && <p className="text-muted">没有记录</p>}
           {view === "day" ? day && <Apps apps={appsOf([day])} days={[day]} colors={colors} chosen={app} site={site} onChoose={chooseApp} onSite={chooseSite} />

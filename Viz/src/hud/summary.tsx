@@ -45,6 +45,8 @@ const AtDesk = ({ label, ms, of, onClick }: { label: string; ms: number; of: Day
 )
 
 export const mean = (list: number[]) => (list.length ? list.reduce((n, v) => n + v, 0) / list.length : 0)
+// From the lowest to the highest.
+export const span = (list: number[]) => [...new Set([Math.min(...list), Math.max(...list)].map(Math.round))].join("–")
 const saidIn = (days: Day[]) => days.reduce((n, d) => n + d.records.filter((r) => isAgent(r.key)).length, 0)
 // Without idle detection the hours are worked out from keys and clicks.
 export const guessed = (days: Day[]) => days.reduce((n, d) => n + d.estimatedMs, 0) > days.reduce((n, d) => n + d.activeMs, 0) / 2
@@ -54,18 +56,16 @@ export function DayFigures({ day, detail, onDesk, onSleep, onSaid, onPulse, onPr
   const said = saidIn([day])
   const liked = day.records.filter((r) => r.key === "liked").length
   if (isBlank(day, detail)) return detail ? <p className="text-muted">没有记录</p> : null
-  const beats = detail?.heart.slice(before).flatMap((h) => h ?? []) ?? []
+  const beats = detail?.measured.pulse.slice(before).flatMap((v) => v ?? []) ?? []
   const [typed, clicked, walked] = [detail?.keys, detail?.clicks, detail?.steps].map((l) => l?.reduce((n, v) => n + v, 0) ?? 0)
-  const [slow, fast] = [Math.min(...beats), Math.max(...beats)].map(Math.round)
   return (
     <div className={figures}>
       {(day.activeMs > 0 || day.unsureApps.size > 0) && <AtDesk label="设备使用" ms={day.activeMs} of={[day]} onClick={onDesk} />}
       {day.asleepMs > 0 && <Figure label="睡眠" color={tone.rem} onClick={detail && onSleep}><Amount ms={day.asleepMs} /></Figure>}
       {said > 0 && <Figure label="说的话" color={you} onClick={onSaid}><Count n={said} unit="句" /></Figure>}
-      {beats.length > 0 && <Figure label="心率" color={tone.heart} onClick={onPulse}><Count n={slow === fast ? slow : `${slow}–${fast}`} /></Figure>}
-      {typed > 0 && <Figure label="键盘" onClick={() => onPressed(false)}><Count n={typed} unit="次" /></Figure>}
-      {clicked > 0 && <Figure label="鼠标" onClick={() => onPressed(true)}><Count n={clicked} unit="次" /></Figure>}
-      {walked > 0 && <Figure label="走路" onClick={onWalked}><Count n={walked} unit="步" /></Figure>}
+      {beats.length > 0 && <Figure label="心率" color={tone.heart} onClick={onPulse}><Count n={span(beats)} /></Figure>}
+      {typed + clicked > 0 && <Figure label="键鼠" onClick={() => onPressed(!typed)}><Count n={typed + clicked} unit="次" /></Figure>}
+      {walked > 0 && <Figure label="步数" onClick={onWalked}><Count n={walked} unit="步" /></Figure>}
       {liked > 0 && <Figure label="赞过" onClick={onLiked}><Count n={liked} unit="条" /></Figure>}
     </div>
   )

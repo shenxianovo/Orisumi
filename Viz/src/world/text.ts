@@ -46,7 +46,8 @@ export class Labels {
     this.fade = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3)
     geometry.setAttribute("rect", this.rect)
     geometry.setAttribute("fade", this.fade)
-    const material = new MeshStandardMaterial({ transparent: true, depthWrite: false, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
+    // Letters have a depth, their quads have none: before the empty sky they would be as far out of focus as it is.
+    const material = new MeshStandardMaterial({ transparent: true, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
     material.onBeforeCompile = (s) => {
       s.uniforms.sheet = { value: this.sheet }
       s.uniforms.uOpacity = this.opacity
@@ -57,7 +58,7 @@ export class Labels {
       s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute vec4 rect; attribute vec3 fade; uniform float uClock, uClose; varying vec2 vSheet; varying float vFade, vFlat;")
         .replace("#include <begin_vertex>", "#include <begin_vertex>\nvSheet = rect.xy + uv * rect.zw; vFlat = max(fade.z, 0.0); vFade = fade.x * clamp((uClock - fade.y) * 0.4, 0.0, 1.0) * (1.0 - uClose * max(-fade.z, 0.0));")
       s.fragmentShader = s.fragmentShader.replace("#include <common>", "#include <common>\nuniform sampler2D sheet; uniform float uOpacity, uGlow, uNight; varying vec2 vSheet; varying float vFade, vFlat;")
-        .replace("#include <alphamap_fragment>", "diffuseColor.a *= texture2D(sheet, vSheet).a * uOpacity * vFade;\ndiffuseColor.rgb = mix(diffuseColor.rgb, 1.0 - diffuseColor.rgb * 0.6, uNight * vFlat);\ndiffuseColor.a *= 1.0 - 0.45 * uNight * vFlat * step(vFade, 0.2);")
+        .replace("#include <alphamap_fragment>", "diffuseColor.a *= texture2D(sheet, vSheet).a * uOpacity * vFade;\ndiffuseColor.rgb = mix(diffuseColor.rgb, 1.0 - diffuseColor.rgb * 0.6, uNight * vFlat);\ndiffuseColor.a *= 1.0 - 0.45 * uNight * vFlat * step(vFade, 0.2);\nif (diffuseColor.a < 0.02) discard;")
         .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance += diffuseColor.rgb * uGlow;")
     }
     this.mesh = new InstancedMesh(geometry, material, capacity)

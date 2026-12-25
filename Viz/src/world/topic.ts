@@ -1,8 +1,8 @@
 // What a thing is about, whichever day it is seen on: when another day is turned to, the same is looked for there.
-import { nameOf } from "./model"
+import { curveNames, nameOf } from "./model"
 import type { Hit } from "./world"
 
-// The one nearest to that time is meant. Without a time it is the longest sleep, or the highest pulse.
+// The one nearest to that time is meant. Without a time it is the longest sleep, the highest pulse or stress, or the lowest blood oxygen.
 export type Topic = { name: string; title: string; bin?: number }
 
 export function topicOf(hit: Hit): Topic | undefined {
@@ -12,7 +12,7 @@ export function topicOf(hit: Hit): Topic | undefined {
     case "lane": case "session": return { name: `lane ${hit.lane.key}`, title: hit.lane.name, bin: hit.bin }
     case "cell": return { name: `app ${nameOf(hit.cell).toLowerCase()}`, title: nameOf(hit.cell), bin: hit.bin }
     case "rest": return hit.rest.asleep ? { name: "sleep", title: "睡眠" } : { name: "away", title: "没用设备", bin: hit.bin }
-    case "pulse": return { name: "pulse", title: "心率", bin: hit.bin }
+    case "pulse": case "stress": case "oxygen": return { name: hit.kind, title: curveNames[hit.kind], bin: hit.bin }
     case "pile": return { name: `pile ${hit.pile.app.toLowerCase()}`, title: hit.pile.app }
     case "key": return { name: "keys", title: "键盘" }
   }

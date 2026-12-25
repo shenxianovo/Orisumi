@@ -7,7 +7,7 @@ import type { Rec } from "../tracks/track"
 import { you, type Colors } from "../world/paint"
 import type { Detail } from "../world/model"
 import type { Hit, View, World } from "../world/world"
-import { PulsePanel, RestPanel, stepsIn, WalkPanel } from "./body"
+import { CurvePanel, RestPanel, stepsIn, WalkPanel } from "./body"
 import { AppPanel, DaysPanel, DeskPanel, type By } from "./desk"
 import { HitPanel, Panel, Pressed, rowsOf } from "./panel"
 import { Records, type Row } from "./records"
@@ -15,9 +15,9 @@ import { Talk } from "./talk"
 
 export type Open =
   | { kind: "hit"; date: string; hit?: Hit } // one of its day; there may be none
-  | { kind: "said" } | { kind: "liked" } | { kind: "walked" }
+  | { kind: "said" } | { kind: "liked" }
   | { kind: "pressed"; click: boolean; key?: number }
-  | { kind: "desk"; at?: { date: string; bin: number } }
+  | { kind: "desk" | "walked"; at?: { date: string; bin: number } }
   | { kind: "days"; by: By } | { kind: "app" }
   | { kind: "group"; key: string; name: string } // what one track has
   | { kind: "site"; host: string }
@@ -30,7 +30,7 @@ export type Ways = {
   pick: (hit: Hit) => void; press: (click: boolean) => void
   choose: (row: Row) => void; mark: (record: Rec | undefined) => void // a line of a list, in the picture as well or only there
   talk: (record: Rec) => void; turn: (record: Rec) => void; back?: () => void // to a conversation, to another sentence of it, and out of it
-  time: (bin: number, to?: number) => void; watch: (ms: number, device: string) => void
+  time: (bin: number, to?: number) => void; stroll: (bin: number) => void; watch: (ms: number, device: string) => void
   app: (name: string | undefined) => void; site: (host: string) => void; day: (date: string) => void; month: () => void
 }
 
@@ -42,7 +42,7 @@ const titleOf = (open: Open, { world, app }: Shown) => {
     case "hit": return world.topic?.title
     case "said": return "说的话"
     case "liked": return "赞过"
-    case "walked": return "走路"
+    case "walked": return "步数"
     case "pressed": return open.click ? "鼠标" : "键盘"
     case "days": return { desk: "设备使用", sleep: "睡眠", span: "几点到几点" }[open.by]
     case "desk": return "设备使用"
@@ -75,14 +75,14 @@ export function Opened({ open, picked, shown, to }: { open: Open; picked?: Rec; 
     : <DeskPanel key="desk" world={world} day={day} detail={detail} devices={devices} colors={colors} picked={open.at?.date === date ? open.at.bin : undefined} onPick={(a, b) => { to.open({ kind: "desk", at: { date, bin: a } }); to.time(a, b) }} onClose={to.close} />
   if (!detail) return null
   if (open.kind === "walked") return !stepsIn(detail, 0, bins) ? none
-    : <WalkPanel key="walked" world={world} detail={detail} onPick={(bin) => { const rest = world.restAt(bin); if (rest) to.pick(rest); else to.time(bin) }} onClose={to.close} />
+    : <WalkPanel key="walked" world={world} detail={detail} picked={open.at?.date === date ? open.at.bin : undefined} onPick={(bin) => { to.open({ kind: "walked", at: { date, bin } }); to.stroll(bin) }} onClose={to.close} />
   if (open.kind === "pressed") return !detail.presses.length ? none
     : <Pressed key={String(open.click)} click={open.click} pinned={open.key} detail={detail} colors={colors} chosen={app} onTurn={to.press} onChoose={to.app} onClose={to.close} />
   if (open.kind !== "hit") return null
   const { hit } = open
   if (!hit) return none
   if (hit.kind === "rest") return <RestPanel key={keyOf(hit)} hit={hit} world={world} days={days} day={day} detail={detail} onPick={to.pick} onChoose={to.choose} onClose={to.close} />
-  if (hit.kind === "pulse") return <PulsePanel key="pulse" hit={hit} world={world} day={day} detail={detail} colors={colors} onPick={to.pick} onClose={to.close} />
+  if (hit.kind === "pulse" || hit.kind === "stress" || hit.kind === "oxygen") return <CurvePanel key={hit.kind} hit={hit} world={world} day={day} detail={detail} colors={colors} onPick={to.pick} onClose={to.close} />
   return <HitPanel key={keyOf(hit)} hit={hit} world={world} day={day} detail={detail} colors={colors} onPick={to.pick} onChoose={to.choose} onTalk={to.talk} onWatch={to.watch} onClose={to.close} />
 }
 

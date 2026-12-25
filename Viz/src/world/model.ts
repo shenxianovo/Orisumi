@@ -74,13 +74,19 @@ export type Session = {
   calls: Map<number, number> // in each minute that has any
   bins: number[] // the five minutes that have something in them
 }
+// What the band measures all day. Stress and blood oxygen are taken every ten minutes at most, and stress not while one moves.
+export type Curve = "pulse" | "stress" | "oxygen"
+export const curveNames: Record<Curve, string> = { pulse: "心率", stress: "压力", oxygen: "血氧" }
+// Of one sleep as a whole; a short one has none.
+export type Vitals = { start: number; end: number; spo2: number | null; lowest: number | null; hrv: number | null; breaths: number | null }
 export type Detail = {
   date: string
   keys: Float32Array // pressed per minute
   clicks: Float32Array
   presses: Press[] // every one of them, in order
   steps: Float32Array // per minute
-  heart: (number | undefined)[] // mean of five minutes, from `before` bins ahead of the day
+  measured: Record<Curve, (number | undefined)[]> // mean of five minutes, from `before` bins ahead of the day
+  vitals: Vitals[]
   lanes: Lane[]
   night: Night // every stage that touches the day or the night before it
   fronts: Front[] // on all devices
@@ -100,7 +106,7 @@ export type Computer = { device: string; phone: boolean; name: string; w: number
 export const before = 108 // a night may begin nine hours before the day does
 // Whether nothing at all is known of a day.
 export const isBlank = (day: Day, detail?: Detail) =>
-  !day.records.length && !day.states.some(Boolean) && !day.asleepMs && !detail?.lanes.length && !detail?.heart.slice(before).some(Boolean)
+  !day.records.length && !day.states.some(Boolean) && !day.asleepMs && !detail?.lanes.length && !detail?.measured.pulse.slice(before).some(Boolean)
 
 type Measures = {
   controls: { device: string; source: string; code: number | null; scan: number | null; extended: boolean | null; button: number | null }[]
@@ -117,7 +123,7 @@ export async function readMeasures(date: string, live: boolean, signal: AbortSig
   const [activity, data, pulse] = await Promise.all([
     live ? undefined : readWindows(date, signal),
     get<Measures>("measures", span, signal),
-    get<{ heart: (number | null)[]; steps: number[]; night: Night }>("pulse", span, signal),
+    get<{ heart: (number | null)[]; stress: (number | null)[]; spo2: (number | null)[]; steps: number[]; night: Night; vitals: Vitals[] }>("pulse", span, signal),
   ])
   const controls = data.controls.map(({ device, source, code, scan, extended, button }) => ({
     device, click: button != null,
@@ -127,14 +133,15 @@ export async function readMeasures(date: string, live: boolean, signal: AbortSig
     ...controls[index], at: (ms - start) / size, ms, app: "", held: held ?? 0, x: x ?? undefined, y: y ?? undefined,
   }))
   const calls = new Map(Object.entries(data.calls).map(([id, counts]) => [id, new Map(counts)]))
+  const known = (list: (number | null)[]) => list.map((v) => v ?? undefined)
   return {
     activity, pressed, calls, about: data.about, steps: new Float32Array(pulse.steps),
-    night: pulse.night, heart: pulse.heart.map((bpm) => bpm ?? undefined),
+    night: pulse.night, vitals: pulse.vitals, measured: { pulse: known(pulse.heart), stress: known(pulse.stress), oxygen: known(pulse.spo2) },
   }
 }
 
 export function detailOf(day: Day, days: Day[], names: Map<string, string>, measures: Awaited<ReturnType<typeof readMeasures>>, activity: Activity): Detail {
-  const { steps, night, pressed, heart } = measures
+  const { steps, night, vitals, pressed, measured } = measures
   const keys = new Float32Array(bins * 5), clicks = new Float32Array(bins * 5)
   const fronts: Front[] = []
   const called = new Map<string, string>()
@@ -173,7 +180,7 @@ export function detailOf(day: Day, days: Day[], names: Map<string, string>, meas
   })
   const computers = all.filter((c) => !c.phone).sort((a, b) => long(b.active) - long(a.active) || long(b.unknown) - long(a.unknown)).slice(0, 2)
     .sort((a, b) => b.device.localeCompare(a.device)) // always the same one on the left
-  return { date: day.date, keys, clicks, presses, steps, computers, all, fronts, night, lanes, heart }
+  return { date: day.date, keys, clicks, presses, steps, computers, all, fronts, night, vitals, lanes, measured }
 }
 
 function sessionsOf(agent: string, records: Rec[], spoken: Set<string | undefined>, { start, end }: Day, { calls, about }: Awaited<ReturnType<typeof readMeasures>>): Session[] {

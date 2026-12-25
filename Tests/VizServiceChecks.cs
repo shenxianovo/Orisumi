@@ -106,14 +106,20 @@ try
             }));
     using (var writer = new SegmentStreamWriter(store.Root, XiaomiSchema.Schema, "fixture", clockUtcMs: () => at))
     {
-        void Sample(string metric, long time, string content) => writer.Run(r => r.WriteEvent("sample", at,
-            new Dictionary<string, object?> { ["account"] = "a", ["metric"] = metric, ["sampled_at"] = time, ["content"] = content }));
+        void Sample(string metric, long time, string content, string sid = "band") => writer.Run(r => r.WriteEvent("sample", at,
+            new Dictionary<string, object?> { ["account"] = "a", ["metric"] = metric, ["sid"] = sid, ["sampled_at"] = time, ["content"] = content }));
         Sample("heart_rate", at, """{"bpm":60}""");
         Sample("heart_rate", at + 1000, """{"bpm":81}""");
+        // The phone counts the same walk a minute later, and alone another one while the band is off.
         Sample("steps", at, """{"steps":17}""");
+        Sample("steps", at + 60_000, """{"steps":12}""", "phone");
+        Sample("steps", at + 600_000, """{"steps":9}""", "phone");
+        Sample("stress", at, """{"stress":20}""");
+        Sample("spo2", at, """{"spo2":97}""");
+        Sample("stress", at + 600_000, """{"stress":0}""");
         var second = at / 1000;
-        Sample("sleep", at, $$"""{"bedtime":{{second-3600}},"wake_up_time":{{second}}}""");
-        Sample("sleep", at + 14_400_000, $$"""{"bedtime":{{second+10800}},"wake_up_time":{{second+14400}}}""");
+        Sample("sleep", at, $$"""{"bedtime":{{second-3600}},"wake_up_time":{{second}},"avg_spo2":98,"min_spo2":95,"avg_hrv":52,"avg_breath":16}""");
+        Sample("sleep", at + 14_400_000, $$"""{"bedtime":{{second+10800}},"wake_up_time":{{second+14400}},"avg_hrv":0}""");
     }
     var clock = at;
     using (var writer = new SegmentStreamWriter(store.Root, DesktopSchema.For(HostIdentity.Read().Platform), "fixture", clockUtcMs: () => clock))
@@ -181,6 +187,15 @@ try
     var heart = pulse.GetProperty("heart");
     Check(heart.GetArrayLength() == 396 && heart[180].GetDouble() == 70.5 && heart[179].ValueKind == JsonValueKind.Null &&
         pulse.GetProperty("steps")[360].GetInt64() == 17, "pulse uses the grid from 06:00 plus 108 preceding bins");
+    Check(pulse.GetProperty("steps").EnumerateArray().Sum(n => n.GetInt64()) == 26, "band and phone count one walk once");
+    Check(pulse.GetProperty("stress").EnumerateArray().Select((v, i) => (v, i)).Single(s => s.v.ValueKind != JsonValueKind.Null) is var tense &&
+        tense.i == 180 && tense.v.GetDouble() == 20, "stress shares the grid of the pulse, zero is no measurement");
+    Check(pulse.GetProperty("spo2")[180].GetDouble() == 97 && pulse.GetProperty("spo2")[179].ValueKind == JsonValueKind.Null,
+        "blood oxygen of the whole day, on the same grid");
+    var vitals = pulse.GetProperty("vitals");
+    Check(vitals.GetArrayLength() == 1 && vitals[0].GetProperty("end").GetInt64() == at &&
+        new[] { "spo2", "lowest", "hrv", "breaths" }.Select(name => vitals[0].GetProperty(name).GetInt64()).SequenceEqual([98L, 95L, 52L, 16L]),
+        "a short sleep has no vitals");
     var nights = await Page("nights");
     Check(nights.GetArrayLength() == 2 && nights[0].GetProperty("asleepMs").GetInt64() == 3_600_000, "strict three hour gap and short report");
     var summary = await Page("activity", day, "{}");

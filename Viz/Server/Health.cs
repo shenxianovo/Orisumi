@@ -37,17 +37,32 @@ internal static class Health
         var end = view.Start(view.First.AddDays(1));
         var size = (end - start) / (double)ViewRange.Bins;
         var early = view.Range with { From = start - (long)(size * ViewRange.Before) };
-        var heart = new double?[ViewRange.Before + ViewRange.Bins];
-        var samples = XiaomiQuery.HeartRate(store, early).Where(e => e.Value.Bpm is not (null or 0));
-        foreach (var group in samples.GroupBy(e => (int)Math.Floor((e.At - start) / size) + ViewRange.Before))
-            heart[group.Key] = group.Average(e => e.Value.Bpm);
+        // The mean of every five minutes, from the bins ahead of the day on. Nothing is measured as zero.
+        double?[] Means(IEnumerable<(long At, long? Value)> samples)
+        {
+            var means = new double?[ViewRange.Before + ViewRange.Bins];
+            foreach (var bin in samples.Where(e => e.Value is not (null or 0)).GroupBy(e => (int)Math.Floor((e.At - start) / size) + ViewRange.Before))
+                means[bin.Key] = bin.Average(e => e.Value);
+            return means;
+        }
+        var heart = Means(XiaomiQuery.HeartRate(store, early).Select(e => (e.At, e.Value.Bpm)));
+        var stress = Means(XiaomiQuery.Stress(store, early).Select(e => (e.At, e.Value.Stress)));
+        var spo2 = Means(XiaomiQuery.Spo2(store, early).Select(e => (e.At, e.Value.Percent)));
 
+        // The band and the phone count the same walk. Of every five minutes only the one that counted more is taken.
         var steps = new long[ViewRange.Bins * 5];
-        foreach (var e in XiaomiQuery.Steps(store, view.Range))
+        foreach (var bin in XiaomiQuery.Steps(store, view.Range).GroupBy(e => (int)((e.At - start) / size)))
+        foreach (var e in bin.GroupBy(e => e.Value.Source).MaxBy(source => source.Sum(e => e.Value.Steps ?? 0))!)
             steps[(int)((e.At - start) / (size / 5))] += e.Value.Steps ?? 0;
 
         var night = Reports(store, early).SelectMany(r => r).Where(s => s.Start < end).OrderBy(s => s.Start)
             .Select(s => new { s.Start, end = Math.Min(s.End, end), stage = s.Name });
-        return new { heart, steps, night };
+        var vitals = XiaomiQuery.Sleep(store, early).Where(s => s.Value.Vitals != new XiaomiQuery.SleepVitals(null, null, null, null))
+            .Select(s => new
+            {
+                s.Start, s.End, spo2 = s.Value.Vitals.AverageSpo2, lowest = s.Value.Vitals.LowestSpo2,
+                hrv = s.Value.Vitals.AverageHrvMs, breaths = s.Value.Vitals.BreathsPerMinute
+            });
+        return new { heart, stress, spo2, steps, night, vitals };
     }
 }
