@@ -19,7 +19,6 @@ internal static class SyncService
         var token = lifetime.Token;
         TcpListener? listener = null;
         CancellationTokenSource? binding = null;
-        string? previous = null;
         var config = new SyncConfig();
         DateTimeOffset? last = null;
         using var ticks = new PeriodicTimer(tickInterval ?? TimeSpan.FromMinutes(1));
@@ -32,36 +31,35 @@ internal static class SyncService
                 var configOk = true;
                 try
                 {
-                    var next = SyncConfig.Read(instance, out var contents);
-                    if (previous != contents || (next.Listen is not null && listener is null))
+                    var next = SyncConfig.Read(instance);
+                    var needRebind = next.Listen != config.Listen;
+                    if (needRebind)
                     {
-                        var needRebind = next.Listen != config.Listen || (next.Listen is not null && listener is null);
-                        if (needRebind)
+                        TcpListener? replacement = null;
+                        if (next.Listen is not null)
                         {
-                            TcpListener? replacement = null;
-                            if (next.Listen is not null)
-                            {
-                                replacement = next.Listener(instance.SyncPort);
-                                replacement.Start();
-                            }
-                            binding?.Cancel();
-                            listener?.Stop();
-                            binding?.Dispose();
-                            listener = replacement;
-                            binding = null;
-                            if (listener is not null)
-                            {
-                                binding = CancellationTokenSource.CreateLinkedTokenSource(token);
-                                work.Add(Accept(listener, binding.Token));
-                            }
+                            replacement = next.Listener(instance.SyncPort);
+                            replacement.Start();
                         }
-                        Volatile.Write(ref config, next);
-                        previous = contents;
+                        binding?.Cancel();
+                        listener?.Stop();
+                        binding?.Dispose();
+                        listener = replacement;
+                        binding = null;
+                    }
+                    // Accept can complete synchronously for an already queued connection.
+                    Volatile.Write(ref config, next);
+                    if (needRebind && listener is not null)
+                    {
+                        binding = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        work.Add(Accept(listener, binding.Token));
                     }
                 }
                 catch (Exception error) when (error is JsonException or InvalidDataException or IOException or UnauthorizedAccessException or SocketException)
                 {
                     configOk = false;
+                    // Keep receiving on the last working binding without granting stale send permissions.
+                    Volatile.Write(ref config, config with { Share = false });
                     var at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     lock (writeLock) writer.Run(round => round.WriteCoverage("config", "read", at, at, "read_failed", error.Message), confirm: false);
                 }
@@ -71,7 +69,7 @@ internal static class SyncService
                     (last is null || now - last >= TimeSpan.FromMinutes(30)))
                 {
                     last = now;
-                    outbound = Dial(peers, config);
+                    outbound = Dial(peers);
                     work.Add(outbound);
                 }
             } while (await ticks.WaitForNextTickAsync(token));
@@ -79,16 +77,20 @@ internal static class SyncService
         finally
         {
             lifetime.Cancel();
+            binding?.Cancel();
             listener?.Stop();
             try { await Task.WhenAll(work); }
             finally { binding?.Dispose(); }
         }
 
-        async Task Dial(string[] peers, SyncConfig settings)
+        async Task Dial(string[] peers)
         {
             foreach (var peer in peers)
             {
                 token.ThrowIfCancellationRequested();
+                // A long transfer to the previous peer may have spanned a configuration reload.
+                var settings = Volatile.Read(ref config);
+                if (settings.Peers?.Contains(peer) != true) continue;
                 Record(await engine.Connect(peer, settings, token));
             }
         }
@@ -124,7 +126,7 @@ internal static class SyncService
     {
         try
         {
-            var config = SyncConfig.Read(instance, out _);
+            var config = SyncConfig.Read(instance);
             var engine = new SyncEngine(instance);
             var sessions = new List<Session>();
             foreach (var endpoint in peer is null ? config.Peers ?? [] : [peer])

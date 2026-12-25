@@ -134,7 +134,7 @@ try
     foreach (var invalidConfig in new[] { """{"sources":["../escape"]}""", """{"since_days":0}""" })
     {
         File.WriteAllText(b.Store.SyncConfig, invalidConfig);
-        try { SyncConfig.Read(b, out _); throw new Exception("invalid subscription accepted"); }
+        try { SyncConfig.Read(b); throw new Exception("invalid subscription accepted"); }
         catch (InvalidDataException) { }
     }
     File.Delete(b.Store.SyncConfig);
@@ -163,17 +163,17 @@ try
 
     var (phoneId, phonePath) = Fixture(a, AndroidSchema.Schema, false);
     Update(phonePath, "UPDATE _segment SET platform='android', hardware_uuid='123456789abcdef0'");
-    Check(await PeerSync.Run(fresh, SyncConfig.Read(fresh, out _), token) is []
+    Check(await PeerSync.Run(fresh, SyncConfig.Read(fresh), token) is []
         && !fresh.Store.FactStreams("sync").Any(), "no peers by default");
     (fast with { Peers = [endpoint], Sources = ["android"] }).Save(fresh);
     try { new SyncConfig(Peers: ["invalid/peer"]).Save(fresh); throw new Exception("saved invalid peer"); }
     catch (InvalidDataException) { }
-    var phoneRound = PeerSync.Run(fresh, SyncConfig.Read(fresh, out _), token);
+    var phoneRound = PeerSync.Run(fresh, SyncConfig.Read(fresh), token);
     Completed(await server.Respond(await listener.AcceptTcpClientAsync(token), fast, token));
     Check(await phoneRound is [{ Outcome: "completed", Reached: true, Records: 0, Bytes: > 0 }] && fresh.Store.FactStreams("android").Contains(phoneId)
         && fresh.Store.FactStreams("sync").Any(), "persisted peer, source subscription and recorded outbound round");
     new SyncConfig(Peers: []).Save(fresh);
-    Check(await PeerSync.Run(fresh, SyncConfig.Read(fresh, out _), token) is [], "disabled peer");
+    Check(await PeerSync.Run(fresh, SyncConfig.Read(fresh), token) is [], "disabled peer");
 
     // What the phone shows of a round: records the peer did not have, and how far it has got.
     async Task<(PeerResult Result, List<SyncProgress> Seen)> Send(long rate = 100_000_000)
@@ -275,6 +275,7 @@ try
     }
     Console.WriteLine("PASS: invalid names, interrupted page stream, instance mismatch and busy from both roles");
 
+    await ShareChecks();
     await ResidentChecks();
     var rate = new RateLimiter(1_000_000);
     var watch = Stopwatch.StartNew();
@@ -294,10 +295,68 @@ finally
     temp.Delete(true);
 }
 
+async Task ShareChecks()
+{
+    var sink = Instance.Create(Path.Combine(temp.FullName, "sink"), "dev");
+    var desktop = Instance.Create(Path.Combine(temp.FullName, "desktop"), "dev");
+    var (local, _) = Fixture(sink, CodexSchema.Schema, false);
+    var (phone, _) = Fixture(desktop, AndroidSchema.Schema, false);
+    var (statement, _) = Fixture(desktop, StatementsSchema.Schema, true);
+    var (reading, _) = Fixture(desktop, new StreamSchema("readings", "test", []), true);
+    File.WriteAllText(desktop.Store.SyncConfig, """{"peers":[]}""");
+    Check(SyncConfig.Read(desktop).Share, "omitting share preserves bidirectional sync");
+    foreach (var invalid in new[] { """{"share":"false"}""", """{"shared":false}""", """{"Share":false}""" })
+    {
+        File.WriteAllText(sink.Store.SyncConfig, invalid);
+        try { SyncConfig.Read(sink); throw new Exception($"invalid sharing setting accepted: {invalid}"); }
+        catch (JsonException) { }
+    }
+    File.WriteAllText(sink.Store.SyncConfig, """{"share":false}""");
+    SyncConfig.Read(sink).Save(sink);
+    var config = SyncConfig.Read(sink);
+    Check(!config.Share, "share survives saving and reloading sync.json");
+    var dialing = new SyncEngine(sink).Connect(endpoint, config, token);
+    var peer = await new SyncEngine(desktop).Respond(await listener.AcceptTcpClientAsync(token), fast, token);
+    var received = await dialing;
+    Completed(received);
+    Completed(peer);
+    Check(received.Transfers.Select(t => t.StreamId).ToHashSet().SetEquals([phone, statement, reading]),
+        "a receive-only initiator pulls all three categories");
+    Check(peer.Transfers.Count == 0 && !desktop.Store.FactStreams("codex").Contains(local),
+        "a receive-only initiator does not push its own segments");
+
+    var remote = Instance.Create(Path.Combine(temp.FullName, "remote"), "dev");
+    var (next, _) = Fixture(remote, BrowserSchema.Schema, true);
+    var pulling = new SyncEngine(remote).Connect(endpoint, fast, token);
+    var accepted = await new SyncEngine(sink).Respond(await listener.AcceptTcpClientAsync(token), config, token);
+    var pushed = await pulling;
+    Completed(accepted);
+    Completed(pushed);
+    Check(accepted.Transfers is [{ Direction: "push", StreamId: var id }] && id == next &&
+        pushed.Transfers.Count == 0 && Catalog.Read(remote.Store).Length == 1,
+        "a receive-only responder accepts pushes without sharing local or replicated segments");
+
+    Fixture(remote, ClaudeSchema.Schema, false);
+    var blocked = new SyncEngine(sink).Connect(endpoint, config with { Sources = [] }, token);
+    using (var socket = await listener.AcceptTcpClientAsync(token))
+    {
+        var wire = Greet(socket);
+        wire.Send(Tag.Catalog, Catalog.Read(remote.Store), SyncJson.Default.EntryArray);
+        _ = wire.Receive(Tag.CatalogEnd, SyncJson.Default.CatalogEnd);
+        Check(wire.Receive(Tag.Catalog, SyncJson.Default.EntryArray).Length == 0, "no segment metadata is offered");
+        wire.Send(Tag.Request, new Request(0, []), SyncJson.Default.Request);
+        try { _ = wire.ReadHeader(out _); throw new Exception("unexpected response to an unoffered request"); }
+        catch (PeerError error) when (error.Message == "Database was not offered") { }
+    }
+    Check((await blocked).Outcome == "failed", "an unoffered index cannot send any pages");
+    Console.WriteLine("PASS: share setting, receive-only in both roles, empty catalog and unoffered requests");
+}
+
 async Task ResidentChecks()
 {
     var resident = Instance.Create(Path.Combine(temp.FullName, "resident"), "dev");
     var manual = Instance.Create(Path.Combine(temp.FullName, "manual"), "dev");
+    var (privateId, _) = Fixture(resident, BrowserSchema.Schema, false);
     Check(resident.SyncPort == 47821 && Instance.Open(Path.Combine(temp.FullName, "prod")).SyncPort == 47820,
         "default ports");
     using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -305,34 +364,64 @@ async Task ResidentChecks()
     var path = resident.Store.LatestSegments("facts", "sync", resident.Store.ReadSegmentStreamId("facts", "sync")!).Single().Path;
     try
     {
-        var first = Read("SELECT confirmed_until_at FROM _runs");
-        await Until(() => Read("SELECT confirmed_until_at FROM _runs") > first);
+        await Reloaded();
         using var reservation = new TcpListener(IPAddress.Loopback, 0);
         reservation.Start();
         var address = reservation.LocalEndpoint.ToString()!;
+        using var firstPeer = new TcpListener(IPAddress.Loopback, 0);
+        firstPeer.Start();
         reservation.Stop();
-        Config($$"""{"listen":"{{address}}","peers":["{{endpoint}}"]}""");
+        Config($$"""{"listen":"{{address}}","peers":["{{firstPeer.LocalEndpoint}}","{{endpoint}}"]}""");
+        // Hold the first connection while the next peer's permission changes.
+        using var pending = await firstPeer.AcceptTcpClientAsync(token);
+        Config($$"""{"listen":"{{address}}","peers":["{{firstPeer.LocalEndpoint}}","{{endpoint}}"],"share":false}""");
+        await Reloaded();
+        Completed(await server.Respond(pending, fast with { Sources = [] }, token));
         Completed(await server.Respond(await listener.AcceptTcpClientAsync(token), fast, token));
-        await Until(() => Read("SELECT count(*) FROM session WHERE role='initiator' AND outcome='completed'") == 1);
-        Config("{");
+        await Until(() => Read("SELECT count(*) FROM session WHERE role='initiator' AND outcome='completed'") == 2);
+        Check(!a.Store.FactStreams("browser").Contains(privateId), "a scheduled dial respects share");
+        Config("""{"share":null}""");
         await Until(() => Read("SELECT count(*) FROM _coverage WHERE scope='config'") > 0);
 
-        File.WriteAllText(manual.Store.SyncConfig, $$"""{"peers":["{{address}}"]}""");
+        var (manualId, _) = Fixture(manual, AndroidSchema.Schema, false);
+        File.WriteAllText(manual.Store.SyncConfig, $$"""{"peers":["{{address}}"],"share":false}""");
         using var output = new StringWriter();
         Check(await SyncService.Now(manual, null, output, token) == 0, "configured now");
         using var result = JsonDocument.Parse(output.ToString());
         Check(result.RootElement[0].GetProperty("outcome").GetString() == "completed" &&
-            !Directory.Exists(Path.Combine(manual.Store.FactsRoot, "sync")), "now report and no writer");
+            !Directory.Exists(Path.Combine(manual.Store.FactsRoot, "sync")) &&
+            !manual.Store.FactStreams("browser").Contains(privateId) && !resident.Store.FactStreams("android").Contains(manualId),
+            "invalid reload keeps share disabled, and sync now honors its own share setting");
         await Until(() => Read("SELECT count(*) FROM session WHERE role='responder' AND outcome='completed'") == 1);
+        var listening = $$"""{"listen":"{{address}}"}""";
+        Config(listening);
+        await Reloaded();
+        Check(await SyncService.Now(manual, address, output, token) == 0 &&
+            manual.Store.FactStreams("browser").Contains(privateId) && !resident.Store.FactStreams("android").Contains(manualId),
+            "the same listener resumes sharing on reload, --peer still honors share");
+        await Until(() => Read("SELECT count(*) FROM session WHERE role='responder' AND outcome='completed'") == 2);
+        var (hidden, _) = Fixture(resident, CodexSchema.Schema, false);
+        var errors = Read("SELECT count(*) FROM _coverage WHERE scope='config'");
+        Config($$"""{"listen":"{{firstPeer.LocalEndpoint}}","share":false}""");
+        await Until(() => Read("SELECT count(*) FROM _coverage WHERE scope='config'") > errors);
+        new SyncConfig().Save(manual);
+        Check(await SyncService.Now(manual, address, output, token) == 0 &&
+            !manual.Store.FactStreams("codex").Contains(hidden) && resident.Store.FactStreams("android").Contains(manualId),
+            "a failed rebind keeps the old listener receiving without sharing");
+        await Until(() => Read("SELECT count(*) FROM session WHERE role='responder' AND outcome='completed'") == 3);
+        Config(listening);
+        await Reloaded();
+        Check(await SyncService.Now(manual, address, output, token) == 0 && manual.Store.FactStreams("codex").Contains(hidden),
+            "restoring the previous config re-enables sharing");
+        await Until(() => Read("SELECT count(*) FROM session WHERE role='responder' AND outcome='completed'") == 4);
         File.Delete(resident.Store.SyncConfig);
-        var confirmed = Read("SELECT confirmed_until_at FROM _runs");
-        await Until(() => Read("SELECT confirmed_until_at FROM _runs") > confirmed);
+        await Reloaded();
         using var failure = new StringWriter();
         Check(await SyncService.Now(manual, address, failure, token) == 1, "removing listener closes port");
         using var failed = JsonDocument.Parse(failure.ToString());
         Check(failed.RootElement[0].GetProperty("outcome").GetString() == "failed" &&
-            Read("SELECT count(*) FROM session WHERE role='initiator'") == 1, "no extra scheduled attempts");
-        Console.WriteLine("PASS: idle heartbeat, reload, scheduled dial, invalid config keeps listener, manual JSON and exit codes");
+            Read("SELECT count(*) FROM session WHERE role='initiator'") == 2, "no extra scheduled attempts");
+        Console.WriteLine("PASS: idle heartbeat, reload, scheduled dial, invalid config, failed rebind and recovery, manual JSON and exit codes");
     }
     finally
     {
@@ -350,6 +439,15 @@ async Task ResidentChecks()
     {
         File.WriteAllText(resident.Store.SyncConfig + ".tmp", content);
         AtomicFile.Replace(resident.Store.SyncConfig + ".tmp", resident.Store.SyncConfig);
+    }
+    async Task Reloaded()
+    {
+        // The first heartbeat may belong to a tick that read the old file.
+        for (var i = 0; i < 2; i++)
+        {
+            var before = Read("SELECT confirmed_until_at FROM _runs");
+            await Until(() => Read("SELECT confirmed_until_at FROM _runs") > before);
+        }
     }
     async Task Until(Func<bool> condition)
     {

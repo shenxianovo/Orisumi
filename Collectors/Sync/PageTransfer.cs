@@ -35,7 +35,8 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
 
     internal void Offer(string direction)
     {
-        var entries = Catalog.Read(Store);
+        // Both roles still complete the v2 catalog exchange. Only listed entries can be requested.
+        var entries = config.Share ? Catalog.Read(Store) : [];
         wire.Send(Tag.Catalog, entries, Json.EntryArray);
         var offered = entries.Index().ToDictionary(item => item.Index, item => item.Item);
         // Requests follow the order of the catalog, so what lies before one is done or not wanted.

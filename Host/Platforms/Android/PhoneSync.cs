@@ -12,7 +12,7 @@ public sealed partial class PhoneApplication
     {
         try
         {
-            return string.Join(",", SyncConfig.Read(instance.Value, out _).Peers ?? []);
+            return string.Join(",", SyncConfig.Read(instance.Value).Peers ?? []);
         }
         catch (Exception e) { Log.Error("Orisumi", e.ToString()); return null; }
     }
@@ -47,7 +47,7 @@ public sealed partial class PhoneApplication
             SyncConfig config;
             lock (syncLock)
             {
-                config = SyncConfig.Read(instance.Value, out _);
+                config = SyncConfig.Read(instance.Value);
                 syncing = stop;
             }
             var peers = PeerSync.Run(instance.Value, config, stop.Token,

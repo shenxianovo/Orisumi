@@ -1,17 +1,20 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Orisumi.Core;
 
 namespace Orisumi.Collectors.Sync;
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record SyncConfig(string? Listen = null, string[]? Peers = null, long BytesPerSecond = 2_000_000,
-    string[]? Sources = null, int? SinceDays = null)
+    string[]? Sources = null, int? SinceDays = null, bool Share = true)
 {
-    public static SyncConfig Read(Instance instance, out string? contents)
+    public static SyncConfig Read(Instance instance)
     {
+        string contents;
         try { contents = File.ReadAllText(instance.Store.SyncConfig); }
-        catch (FileNotFoundException) { contents = null; return new(); }
+        catch (FileNotFoundException) { return new(); }
         var config = JsonSerializer.Deserialize(contents, SyncJson.Default.SyncConfig) ?? throw new InvalidDataException("Empty config");
         config.Validate(instance);
         return config;
