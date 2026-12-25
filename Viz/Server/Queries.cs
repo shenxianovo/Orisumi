@@ -123,7 +123,7 @@ internal sealed class Queries(Store store, CancellationToken stopping, bool deve
         try
         {
             if (development && !Instance.IsStore(store.Root))
-                throw new InvalidDataException($"不是 Orisumi 存储（没有 instance.json 或 v6 数据目录）：{store.Root}");
+                throw new InvalidDataException($"不是 Orisumi 存储（没有 instance.json 或数据目录）：{store.Root}");
             QueryExecution.Run(timeout.Token, () =>
             {
                 if (!read.Raw) JsonSerializer.Serialize(bytes, read.Project(store), JsonSerializerOptions.Web);

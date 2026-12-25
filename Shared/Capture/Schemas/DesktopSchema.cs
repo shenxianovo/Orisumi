@@ -9,7 +9,7 @@ public static class DesktopSchema
 
     private static readonly KindSpec[] Kinds =
     [
-        new("process", KindShape.State, 1, true, "mixed", "进程实例的键",
+        new("process", KindShape.State, true, "mixed", "进程实例的键",
             "观测到的应用进程和平台属性", "进程身份取决于可读取的进程信息", [
                 new("pid", "INTEGER", "操作系统进程 ID"),
                 new("app_id", "TEXT", "应用的 Bundle ID 或 AUMID", EmptyMeaning: "没有应用 ID"),
@@ -19,16 +19,16 @@ public static class DesktopSchema
                 new("policy", "TEXT", "macOS 激活策略，取值为 regular、accessory 或 prohibited", Channel: "applications"),
                 new("on_taskbar", "INTEGER", "Windows 进程是否有任务栏窗口（0/1）", Channel: "applications"),
                 new("elevated", "INTEGER", "Windows 令牌是否已提升权限（0/1）")]),
-        new("window", KindShape.State, 1, true, "mixed", "聚焦窗口实例的键",
+        new("window", KindShape.State, true, "mixed", "聚焦窗口实例的键",
             "一次连续聚焦期间的窗口", "能否读取标题取决于窗口访问权限", [
                 new("process", "TEXT", "所属进程的键", Channel: "windows", EmptyMeaning: "无"),
                 new("hwnd", "INTEGER", "Windows 窗口句柄"),
                 new("title", "TEXT", "观测到的窗口标题", Channel: "window_title", EmptyMeaning: "窗口标题为空")]),
-        new("focus", KindShape.State, 1, true, "notify", "单例，键为空字符串 ''",
+        new("focus", KindShape.State, true, "notify", "单例，键为空字符串 ''",
             "前台应用和聚焦窗口", "应用和窗口的观测可能分开到达", [
                 new("process", "TEXT", "前台进程的键", Channel: "applications", EmptyMeaning: "没有前台应用"),
                 new("window", "TEXT", "聚焦窗口的键", Channel: "windows", EmptyMeaning: "没有聚焦窗口")]),
-        new("system", KindShape.State, 1, true, "mixed", "单例，键为空字符串 ''",
+        new("system", KindShape.State, true, "mixed", "单例，键为空字符串 ''",
             "桌面会话、电源、空闲状态和时区", "只在活动状态切换时采样空闲时长", [
                 new("locked", "INTEGER", "会话是否锁定（0/1）", Channel: "screen_lock"),
                 new("display_asleep", "INTEGER", "显示器是否休眠（0/1）", Channel: "display_sleep"),
@@ -38,7 +38,7 @@ public static class DesktopSchema
                 new("idle_ms", "INTEGER", "距上次输入的时间", Unit: "ms", Channel: "afk"),
                 new("time_zone", "TEXT", "系统时区标识", Channel: "time_zone"),
                 new("tz_kind", "TEXT", "时区标识体系，取值为 iana 或 windows", Channel: "time_zone")]),
-        new("audio_session", KindShape.State, 1, true, "poll", "音频进程或会话的键",
+        new("audio_session", KindShape.State, true, "poll", "音频进程或会话的键",
             "音频客户端的身份和活动", "首个样本之后才可能得知所属进程", [
                 new("direction", "TEXT", "音频方向，输入、输出或双向"),
                 new("endpoint", "TEXT", "Windows 音频端点 ID"),
@@ -55,14 +55,14 @@ public static class DesktopSchema
                 new("process", "TEXT", "归属的应用进程键", EmptyMeaning: "未能确定归属"),
                 new("input_active", "INTEGER", "麦克风是否活跃（0/1）", Channel: "microphone"),
                 new("output_active", "INTEGER", "音频输出是否活跃（0/1）", Channel: "audio_output")]),
-        new("camera", KindShape.State, 1, true, "poll", "规范化的摄像头设备键",
+        new("camera", KindShape.State, true, "poll", "规范化的摄像头设备键",
             "摄像头身份及观测到的运行状态", "Windows 通过枚举确认设备是否存在", [
                 new("uid", "TEXT", "设备 UID 或 Windows 接口 ID"),
                 new("instance_id", "TEXT", "Windows 设备实例 ID"),
                 new("object_id", "INTEGER", "macOS 设备对象 ID"),
                 new("name", "TEXT", "摄像头显示名"),
                 new("running", "INTEGER", "摄像头是否运行（0/1）", Channel: "camera")]),
-        new("capability_access", KindShape.State, 1, true, "poll", "<capability>/<pkg|nonpkg>/<canonical_entry_key>",
+        new("capability_access", KindShape.State, true, "poll", "<capability>/<pkg|nonpkg>/<canonical_entry_key>",
             "Windows 权限记录中的设备访问情况", "只能看到当前用户可读的注册表项", [
                 new("capability", "TEXT", "访问的设备，webcam 为摄像头，microphone 为麦克风"),
                 new("is_packaged", "INTEGER", "是否为打包应用（0/1）"),
@@ -70,16 +70,16 @@ public static class DesktopSchema
                 new("in_use", "INTEGER", "设备是否正在使用（0/1）"),
                 new("started_ft", "INTEGER", "上次开始使用时间，格式为 Windows FILETIME"),
                 new("stopped_ft", "INTEGER", "上次停止使用时间，格式为 Windows FILETIME")], HasCleared: true),
-        new("clock", KindShape.Event, 1, false, "notify", "", "系统时间和单调时钟的采样", "在启动和时钟变化时采样", [
+        new("clock", KindShape.Event, false, "notify", "", "系统时间和单调时钟的采样", "在启动和时钟变化时采样", [
             new("event_kind", "TEXT", "采样原因", NotNull: true),
             new("monotonic_ns", "INTEGER", "单调时钟读数", Unit: "ns", NotNull: true)], MinimalEnvelope: true),
-        new("key_press", KindShape.Event, 1, false, "notify", "", "一次按键，以观测到的按下时间为起点", "只有观测到松开时才有持续时间", [
+        new("key_press", KindShape.Event, false, "notify", "", "一次按键，以观测到的按下时间为起点", "只有观测到松开时才有持续时间", [
             new("code", "INTEGER", "平台按键码", NotNull: true),
             new("scan_code", "INTEGER", "Windows 扫描码"),
             new("is_extended", "INTEGER", "Windows 扩展键标志"),
             new("mods", "INTEGER", "按下时的修饰键组合，未记录时为 NULL"),
             new("held_ms", "INTEGER", "观测到的持续时间", Unit: "ms")], MinimalEnvelope: true),
-        new("mouse_press", KindShape.Event, 1, false, "notify", "", "一次鼠标按键，以观测到的按下时间为起点", "松开时间和光标位置可能未知", [
+        new("mouse_press", KindShape.Event, false, "notify", "", "一次鼠标按键，以观测到的按下时间为起点", "松开时间和光标位置可能未知", [
             new("button", "INTEGER", "平台鼠标按钮编号", NotNull: true),
             new("x", "REAL", "按下时的横坐标"), new("y", "REAL", "按下时的纵坐标"),
             new("held_ms", "INTEGER", "观测到的持续时间", Unit: "ms"),

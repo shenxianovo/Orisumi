@@ -136,7 +136,7 @@ try
     }
     using (var db = Open(hotPath)) Check(Sql(db, "SELECT value_json FROM _progress WHERE scope='in-wal'") is "789", "live hot segment kept");
 
-    Console.WriteLine("PASS: v6 hot WAL, sealed bytes, all categories, atomic refresh, backup, contract/symlink/live-store refusals");
+    Console.WriteLine("PASS: hot WAL, sealed bytes, all categories, atomic refresh, backup, contract/symlink/live-store refusals");
 
     JsonElement[] Export(int expected)
     {

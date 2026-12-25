@@ -5,7 +5,7 @@ namespace Orisumi.Capture.Schemas;
 public static class StatementsSchema
 {
     public static StreamSchema Schema { get; } = new("statements", "statements", [
-        new("statement", KindShape.State, 1, true, "manual", "statement_key",
+        new("statement", KindShape.State, true, "manual", "statement_key",
             "用户或 Agent 写下的声明，按用途标识，例如 rule/titles", "", [
                 new("kind", "TEXT", "声明类别，例如 title_rules、device_rules 或 note"),
                 new("body_json", "TEXT", "以 JSON 保存的声明内容"),

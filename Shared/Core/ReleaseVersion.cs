@@ -2,6 +2,8 @@ namespace Orisumi.Core;
 
 internal static class ReleaseVersion
 {
+    internal static Version? ParseTag(string? tag) => tag?.StartsWith('v') == true ? Parse(tag) : null;
+
     internal static Version? Parse(string value)
     {
         if (value.StartsWith('v')) value = value[1..];

@@ -5,7 +5,7 @@ namespace Orisumi.Capture.Schemas;
 public static class VRChatSchema
 {
     public static StreamSchema Schema { get; } = new("facts", "vrchat", [
-        new("launch", KindShape.State, 1, true, "replay", "log_name",
+        new("launch", KindShape.State, true, "replay", "log_name",
             "VRChat 的一次启动及观测到的配置", "", [
                 new("started_at", "INTEGER", "从日志文件名取得的启动时间", Unit: "utc_ms"),
                 new("utc_offset_min", "INTEGER", "启动时本地时间相对 UTC 的偏移（分钟）"),
@@ -16,7 +16,7 @@ public static class VRChatSchema
                 new("user_id", "TEXT", "登录账号 ID"),
                 new("user_name", "TEXT", "登录账号显示名"),
                 new("quit_at", "INTEGER", "首条应用退出记录", Unit: "utc_ms")]),
-        new("event", KindShape.Event, 1, false, "replay", "",
+        new("event", KindShape.Event, false, "replay", "",
             "VRChat 输出日志中的一次事件", "", [
                 new("launch", "TEXT", "去掉扩展名的日志文件名", NotNull: true),
                 new("line", "INTEGER", "条目首行的行号，从 1 开始", NotNull: true),
@@ -26,7 +26,7 @@ public static class VRChatSchema
                 new("player_name", "TEXT", "玩家显示名"),
                 new("location", "TEXT", "当前或目标实例"),
                 new("content", "TEXT", "各事件类型特有的字段，存为 JSON")], MinimalEnvelope: true),
-        new("source_file", KindShape.State, 1, true, "replay", "log_name",
+        new("source_file", KindShape.State, true, "replay", "log_name",
             "输出日志文件的生命周期", "", [
                 new("path", "TEXT", "观测到的源文件路径"),
                 new("kind", "TEXT", "文件状态变化类型"),

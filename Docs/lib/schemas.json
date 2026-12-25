@@ -43,7 +43,6 @@
     "_segment.seq_min": "段内最小写入序号",
     "_segment.seq_max": "段内最大写入序号",
     "_kinds.name": "业务表名",
-    "_kinds.version": "业务表版本",
     "_kinds.shape": "表的形态，state 为状态，event 为事件",
     "_kinds.carry": "跨段时是否继承状态（0/1）",
     "_kinds.mode": "取数方式",

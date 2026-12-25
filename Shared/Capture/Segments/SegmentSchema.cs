@@ -18,7 +18,7 @@ public sealed record FieldSpec(string Name, string SqlType, string Description, 
         SqlType.Contains("CLOB", StringComparison.OrdinalIgnoreCase);
 }
 
-public sealed record KindSpec(string Name, KindShape Shape, int Version, bool Carry, string Mode, string KeyMeaning,
+public sealed record KindSpec(string Name, KindShape Shape, bool Carry, string Mode, string KeyMeaning,
     string Description, string Limitations, IReadOnlyList<FieldSpec> Fields, bool HasCleared = false, bool MinimalEnvelope = false)
 {
     public IReadOnlyList<FieldSpec> Fields
@@ -114,7 +114,6 @@ public sealed record StreamSchema(string Category, string Source, IReadOnlyList<
             {
                 Add(k.Ddl);
                 Add(k.Name);
-                Add(k.Version.ToString(CultureInfo.InvariantCulture));
                 Add(k.ShapeText);
                 Add(k.Carry ? "1" : "0");
                 Add(k.Mode);
@@ -137,7 +136,9 @@ public sealed record StreamSchema(string Category, string Source, IReadOnlyList<
 internal static class SegmentSchema
 {
     internal static IEnumerable<string> Tables => SegmentDescriptions.Tables.Keys;
-    // SharedDdl participates in every v6 schema hash, including the reserved 'attr' literal.
+    internal const int ContractVersion = 2;
+
+    // SharedDdl participates in every schema hash, including the reserved 'attr' literal.
     internal const string SharedDdl = """
         CREATE TABLE _readme (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), text TEXT NOT NULL);
         CREATE TABLE _segment (
@@ -149,7 +150,7 @@ internal static class SegmentSchema
             created_at INTEGER NOT NULL, sealed_at INTEGER, event_time_min INTEGER, event_time_max INTEGER,
             observed_time_min INTEGER, observed_time_max INTEGER, seq_min INTEGER, seq_max INTEGER);
         CREATE TABLE _kinds (
-            name TEXT PRIMARY KEY, version INTEGER NOT NULL, shape TEXT NOT NULL CHECK(shape IN ('state','event','attr')),
+            name TEXT PRIMARY KEY, shape TEXT NOT NULL CHECK(shape IN ('state','event','attr')),
             carry INTEGER NOT NULL CHECK(carry IN (0,1)), mode TEXT NOT NULL, key_meaning TEXT NOT NULL,
             description TEXT NOT NULL, limitations TEXT NOT NULL);
         CREATE TABLE _fields (
@@ -177,7 +178,7 @@ internal static class SegmentSchema
         foreach (var k in schema.Kinds)
         {
             cmd.Execute(k.Ddl);
-            cmd.InsertRow("_kinds", k.Name, k.Version, k.ShapeText, k.Carry, k.Mode, k.KeyMeaning, k.Description, k.Limitations);
+            cmd.InsertRow("_kinds", k.Name, k.ShapeText, k.Carry, k.Mode, k.KeyMeaning, k.Description, k.Limitations);
             for (var i = 0; i < k.Fields.Count; i++)
             {
                 var f = k.Fields[i];
@@ -190,13 +191,13 @@ internal static class SegmentSchema
     {
         var kinds = new List<KindSpec>();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT name,version,shape,carry,mode,key_meaning,description,limitations FROM _kinds ORDER BY name";
+        cmd.CommandText = "SELECT name,shape,carry,mode,key_meaning,description,limitations FROM _kinds ORDER BY name";
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
             var name = r.GetString(0);
             var columns = SegmentDb.Columns(db, name);
-            var shape = r.GetString(2) switch
+            var shape = r.GetString(1) switch
             {
                 "state" => KindShape.State,
                 "event" => KindShape.Event,
@@ -214,8 +215,8 @@ internal static class SegmentSchema
                 list.Add(new(field, rows.GetString(2), rows.GetString(3), rows.GetString(4), rows.GetString(5),
                     rows.GetString(6), rows.GetString(7), shape == KindShape.Event && columns.TryGetValue(field, out var c) && c.NotNull));
             }
-            kinds.Add(new(name, shape, r.GetInt32(1), r.GetBoolean(3), r.GetString(4), r.GetString(5), r.GetString(6),
-                r.GetString(7), list, shape == KindShape.State && columns.ContainsKey("cleared"),
+            kinds.Add(new(name, shape, r.GetBoolean(2), r.GetString(3), r.GetString(4), r.GetString(5),
+                r.GetString(6), list, shape == KindShape.State && columns.ContainsKey("cleared"),
                 shape == KindShape.Event && !columns.ContainsKey("via")));
         }
         return new(category, source, kinds);

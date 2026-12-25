@@ -21,7 +21,7 @@ internal static class ReleasePlan
         {
             if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean()) continue;
             var tag = release.GetProperty("tag_name").GetString();
-            if (tag?.StartsWith("v6.", StringComparison.Ordinal) != true || ReleaseVersion.Parse(tag) is not { } version ||
+            if (ReleaseVersion.ParseTag(tag) is not { } version ||
                 before is not null && version >= before) continue;
             var files = release.GetProperty("assets").EnumerateArray().Where(Uploaded)
                 .Select(asset => asset.GetProperty("name").GetString()).ToHashSet();

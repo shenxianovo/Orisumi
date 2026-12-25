@@ -5,7 +5,7 @@ namespace Orisumi.Capture.Schemas;
 public static class AntigravitySchema
 {
     public static StreamSchema Schema { get; } = new("facts", "antigravity", [
-        new("conversation", KindShape.State, 1, true, "poll", "conversation_id",
+        new("conversation", KindShape.State, true, "poll", "conversation_id",
             "从本地数据库定期读取的对话摘要", "", [
                 new("parent_conversation", "TEXT", "父对话 ID", EmptyMeaning: "根节点"),
                 new("title", "TEXT", "标题", EmptyMeaning: "无标题"),
@@ -18,7 +18,7 @@ public static class AntigravitySchema
                 new("last_modified_at", "INTEGER", "最后修改时间", Unit: "utc_ms"),
                 new("last_user_input_at", "INTEGER", "最后一次用户输入时间", Unit: "utc_ms"),
                 new("killed", "INTEGER", "对话是否被强制结束（0/1）")]),
-        new("step", KindShape.State, 1, false, "replay", "<conversation_id>/<step_index>",
+        new("step", KindShape.State, false, "replay", "<conversation_id>/<step_index>",
             "对话记录中的步骤及后续修订", "", [
                 new("conversation", "TEXT", "对话 ID"),
                 new("step_index", "INTEGER", "步骤序号"),
@@ -34,7 +34,7 @@ public static class AntigravitySchema
                 new("tool_calls_json", "TEXT", "按原始顺序排列的工具名", EmptyMeaning: "未调用工具"),
                 new("error", "TEXT", "错误信息"),
                 new("raw_zstd", "BLOB", "用 Zstandard 压缩的对话 JSON")]),
-        new("source_file", KindShape.State, 1, true, "replay", "conversation_id",
+        new("source_file", KindShape.State, true, "replay", "conversation_id",
             "对话记录文件的生命周期", "", [
                 new("path", "TEXT", "观测到的源文件路径"),
                 new("kind", "TEXT", "文件状态变化类型"),

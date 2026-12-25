@@ -5,7 +5,7 @@ namespace Orisumi.Capture.Schemas;
 public static class SyncSchema
 {
     public static StreamSchema Schema { get; } = new("facts", "sync", [
-        new("session", KindShape.Event, 1, false, "notify", "", "与对端的一次同步会话", "", [
+        new("session", KindShape.Event, false, "notify", "", "与对端的一次同步会话", "", [
             new("session_id", "TEXT", "关联同步会话的 ID", NotNull: true),
             new("role", "TEXT", "本机角色，发起方或响应方", NotNull: true),
             new("peer_endpoint", "TEXT", "对端地址", NotNull: true),
@@ -18,14 +18,14 @@ public static class SyncSchema
             new("error", "TEXT", "错误信息"),
             new("bytes_sent", "INTEGER", "发送的字节数", NotNull: true),
             new("bytes_received", "INTEGER", "接收的字节数", NotNull: true)], MinimalEnvelope: true),
-        new("clock_sample", KindShape.Event, 1, false, "notify", "", "与对端一次时钟交换的四个时间戳", "", [
+        new("clock_sample", KindShape.Event, false, "notify", "", "与对端一次时钟交换的四个时间戳", "", [
             new("session_id", "TEXT", "关联同步会话的 ID", NotNull: true),
             new("sample_index", "INTEGER", "样本序号", NotNull: true),
             new("local_sent_us", "INTEGER", "发起方发送请求的时间", Unit: "utc_us", NotNull: true),
             new("peer_received_us", "INTEGER", "响应方收到请求的时间", Unit: "utc_us", NotNull: true),
             new("peer_sent_us", "INTEGER", "响应方发送响应的时间", Unit: "utc_us", NotNull: true),
             new("local_received_us", "INTEGER", "发起方收到响应的时间", Unit: "utc_us", NotNull: true)], MinimalEnvelope: true),
-        new("transfer", KindShape.Event, 1, false, "notify", "", "一次分段传输决策", "", [
+        new("transfer", KindShape.Event, false, "notify", "", "一次分段传输决策", "", [
             new("session_id", "TEXT", "关联同步会话的 ID", NotNull: true),
             new("direction", "TEXT", "传输方向，拉取或推送", NotNull: true),
             new("category", "TEXT", "数据类别", NotNull: true),

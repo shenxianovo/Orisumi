@@ -18,10 +18,12 @@ try
         new("window", "TEXT", "window title", Channel: "windows"),
         new("bytes", "INTEGER", "byte count", Unit: "B", Together: "size"),
         new("total", "INTEGER", "expected bytes", Unit: "B", Together: "size")];
-    var focus = new KindSpec("focus", KindShape.State, 1, true, "notify", "object ID", "focus changes", "", fields, HasCleared: true);
-    var eventKind = new KindSpec("visit", KindShape.Event, 1, false, "log", "", "visits", "",
+    var focus = new KindSpec("focus", KindShape.State, true, "notify", "object ID", "focus changes", "", fields, HasCleared: true);
+    var eventKind = new KindSpec("visit", KindShape.Event, false, "log", "", "visits", "",
         [new("url", "TEXT", "URL", NotNull: true)], MinimalEnvelope: true);
     var schema = new StreamSchema("facts", "browser", [focus, eventKind]);
+    Check(schema.SchemaHash != (schema with { Kinds = [focus with { KeyMeaning = "session ID" }, eventKind] }).SchemaHash,
+        "key semantics change the schema even if SQL types stay the same");
     {
         var phone = new Store(Path.Combine(temp.FullName, "resumable"));
         SegmentStreamWriter Resume(long at, string version = "1") => new(phone.Root, schema, version, clockUtcMs: () => at, resumable: true);
@@ -47,6 +49,7 @@ try
     }
     var store = new Store(Path.Combine(temp.FullName, "store"));
     var pointer = store.SegmentPointerFile(schema.Category, schema.Source);
+    Check(Path.GetFileName(pointer) == "facts.browser.json", "pointer names follow category and source");
     string old, hot, oldPointer;
     Check(SegmentFileName.Parse("000001-2026-11.r1.sqlite")?.SegmentNo == 1, "canonical name");
     foreach (var bad in new[] { "000000-2026-11.r1.sqlite", "000001-0000-11.r1.sqlite", "000001-2026-13.r1.sqlite",
@@ -353,7 +356,7 @@ try
 
         // 3. Multi-profile scoped ReconcileSnapshot, cross-run baseline & provenance, SnapshotState unknown/cleared,
         //    BLOB cloning, REAL float/double equality (P1 #4, #5, #6, #8, P2 #19)
-        var extraKind = new KindSpec("item", KindShape.State, 1, true, "snapshot", "id", "extra", "",
+        var extraKind = new KindSpec("item", KindShape.State, true, "snapshot", "id", "extra", "",
             [new("label", "TEXT", "label", Channel: "lbl"),
              new("count", "INTEGER", "count", Together: "pair"),
              new("cap", "INTEGER", "cap", Together: "pair"),
@@ -489,9 +492,9 @@ try
         var chEvolStore = new Store(Path.Combine(temp.FullName, "ch-evol"));
         var eNow = start;
         var sV1 = new StreamSchema("facts", "browser",
-            [new KindSpec("focus", KindShape.State, 1, true, "notify", "k", "v1", "", [new("f", "TEXT", "f", Channel: "")])]);
+            [new KindSpec("focus", KindShape.State, true, "notify", "k", "v1", "", [new("f", "TEXT", "f", Channel: "")])]);
         var sV2 = new StreamSchema("facts", "browser",
-            [new KindSpec("focus", KindShape.State, 1, true, "notify", "k", "v2", "", [new("f", "TEXT", "f", Channel: "Y")])]);
+            [new KindSpec("focus", KindShape.State, true, "notify", "k", "v2", "", [new("f", "TEXT", "f", Channel: "Y")])]);
         string eSeg1, eSeg2;
         using (var ew1 = new SegmentStreamWriter(chEvolStore.Root, sV1, "v1", clockUtcMs: () => eNow))
         {
@@ -595,7 +598,7 @@ try
         {
             // Mixed channels inside a together group must be rejected at schema declaration time.
             var badSchema = new StreamSchema("facts", "browser",
-                [new KindSpec("mixed", KindShape.State, 1, true, "notify", "k", "bad", "",
+                [new KindSpec("mixed", KindShape.State, true, "notify", "k", "bad", "",
                     [new("a", "INTEGER", "a", Channel: "X", Together: "g"), new("b", "INTEGER", "b", Channel: "", Together: "g")])]);
             Throws<ArgumentException>(() => _ = badSchema.SchemaHash);
 
@@ -603,7 +606,7 @@ try
             var ncStore = new Store(Path.Combine(temp.FullName, "nocarry-ch"));
             var ncNow = start;
             var ncSchema = new StreamSchema("facts", "browser",
-                [new KindSpec("ephemeral", KindShape.State, 1, false, "notify", "k", "nc", "", [new("v", "TEXT", "v", Channel: "X")])]);
+                [new KindSpec("ephemeral", KindShape.State, false, "notify", "k", "nc", "", [new("v", "TEXT", "v", Channel: "X")])]);
             using (var ncw = new SegmentStreamWriter(ncStore.Root, ncSchema, "nc", clockUtcMs: () => ncNow))
             {
                 ncw.Run(r => { r.WriteChannel(ncNow, "X", 0); return 0; });
@@ -821,7 +824,7 @@ try
 
             // GetState/GetStates must return defensive copies of BLOB fields so mutation + rollback cannot corrupt state.
             var blobSchema = new StreamSchema("facts", "blobtest", [
-                new("item", KindShape.State, 1, true, "poll", "id", "Blob state", "Test", [
+                new("item", KindShape.State, true, "poll", "id", "Blob state", "Test", [
                     new("raw", "BLOB", "Payload bytes")])]);
             var blobStore = new Store(Path.Combine(temp.FullName, "blob-copy"));
             var blNow = start;

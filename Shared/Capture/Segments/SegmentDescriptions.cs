@@ -51,7 +51,6 @@ internal static class SegmentDescriptions
         ["_segment.seq_min"] = "段内最小写入序号",
         ["_segment.seq_max"] = "段内最大写入序号",
         ["_kinds.name"] = "业务表名",
-        ["_kinds.version"] = "业务表版本",
         ["_kinds.shape"] = "表的形态，state 为状态，event 为事件",
         ["_kinds.carry"] = "跨段时是否继承状态（0/1）",
         ["_kinds.mode"] = "取数方式",
@@ -92,8 +91,8 @@ internal static class SegmentDescriptions
     internal static string Column(string table, string column) =>
         SharedFields.GetValueOrDefault($"{table}.{column}") ?? Columns.GetValueOrDefault(column, "");
 
-    internal static string Readme(StreamSchema schema) => """
-        Orisumi 分段契约 1。未另注单位的时间戳为 UTC Unix 毫秒。同一段号取最高修订。
+    internal static string Readme(StreamSchema schema) => $"""
+        Orisumi 分段契约 {SegmentSchema.ContractVersion}。未另注单位的时间戳为 UTC Unix 毫秒。同一段号取最高修订。
         封存段是独立且不可变的 SQLite 文件，热段可能有已提交的内容仍在 WAL 中。
         (stream_id, seq) 唯一定位一行业务、通道或覆盖记录。时钟回拨或补录历史事件时，seq 仍按写入顺序递增。
 

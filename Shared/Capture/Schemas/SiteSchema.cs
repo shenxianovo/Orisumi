@@ -5,7 +5,7 @@ namespace Orisumi.Capture.Schemas;
 internal static class SiteSchema
 {
     internal static KindSpec Sync(bool riskBlocked) =>
-        new("sync", KindShape.Event, 1, false, "mixed", "",
+        new("sync", KindShape.Event, false, "mixed", "",
             "一次后台列表刷新", "按运行时的浏览器配置、网址和含两端的时间区间匹配访问。跳过刷新时没有标签页", [
             new("sync_id", "TEXT", "刷新 UUID", NotNull: true),
             new("trigger", "TEXT", "触发方式，alarm 为定时，manual 为手动", NotNull: true),

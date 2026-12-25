@@ -30,8 +30,10 @@ internal static class UpdateCommand
         var requestedVersion = requested is null ? null : ReleaseVersion.Require(requested);
         using var client = from is null ? new HttpClient() : null;
         if (client is not null) client.DefaultRequestHeaders.UserAgent.ParseAdd("Orisumi");
-        var version = from is null ? await GitHubVersion(client!, requestedVersion, token) :
-            requestedVersion ?? LocalVersion(from);
+        var major = requestedVersion is null && ReleaseManifest.ReadInstalled(store)?.Version is { } installedVersion
+            ? ReleaseVersion.Require(installedVersion).Major : (int?)null;
+        var version = from is null ? await GitHubVersion(client!, requestedVersion, major, token) :
+            requestedVersion ?? LocalVersion(from, major);
 
         var temporary = Directory.CreateTempSubdirectory("orisumi-update-");
         try
@@ -94,7 +96,10 @@ internal static class UpdateCommand
 
         bool IsCurrent(ReleaseManifest release, ReleaseManifest? installed)
         {
-            if (!release.HasSameComponents(installed)) return false;
+            // Preserve local builds when the latest published package is older or has the same version.
+            var newerOrSame = requestedVersion is null && installed?.Version is { } current &&
+                ReleaseVersion.Require(current) >= version;
+            if (!newerOrSame && !release.HasSameComponents(installed)) return false;
             output.WriteLine($"Orisumi is up to date ({installed?.Version ?? version.ToString()}).");
             return true;
         }
@@ -110,14 +115,14 @@ internal static class UpdateCommand
         }
     }
 
-    private static async Task<Version> GitHubVersion(HttpClient client, Version? requested, CancellationToken token)
+    private static async Task<Version> GitHubVersion(HttpClient client, Version? requested, int? major, CancellationToken token)
     {
         var endpoint = requested is null ? "?per_page=100" : $"/tags/v{requested}";
         try
         {
             using var stream = await client.GetStreamAsync($"https://api.github.com/repos/shenxianovo/Orisumi/releases{endpoint}", token);
             using var json = await JsonDocument.ParseAsync(stream, cancellationToken: token);
-            return SelectGitHubVersion(json.RootElement, requested, Platforms.CurrentRid);
+            return SelectGitHubVersion(json.RootElement, requested, Platforms.CurrentRid, major);
         }
         catch (HttpRequestException error)
         {
@@ -125,7 +130,7 @@ internal static class UpdateCommand
         }
     }
 
-    internal static Version SelectGitHubVersion(JsonElement json, Version? requested, string rid)
+    internal static Version SelectGitHubVersion(JsonElement json, Version? requested, string rid, int? major = null)
     {
         if (requested is not null)
         {
@@ -140,10 +145,10 @@ internal static class UpdateCommand
         {
             if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean()) continue;
             var tag = release.GetProperty("tag_name").GetString();
-            if (tag?.StartsWith("v6.", StringComparison.Ordinal) == true && ReleaseVersion.Parse(tag) is { } version &&
+            if (ReleaseVersion.ParseTag(tag) is { } version && (major is null || version.Major == major) &&
                 version > latest && HasManifest(release, version)) latest = version;
         }
-        return latest ?? throw new InvalidDataException($"找不到含 {rid} 发布包的 v6 发布。");
+        return latest ?? throw new InvalidDataException($"找不到含 {rid} 发布包的正式版。");
 
         bool HasManifest(JsonElement release, Version version)
         {
@@ -152,13 +157,13 @@ internal static class UpdateCommand
         }
     }
 
-    private static Version LocalVersion(string directory)
+    private static Version LocalVersion(string directory, int? major)
     {
         const string prefix = "orisumi-";
         var suffix = "-" + Platforms.CurrentRid + ".json";
         return Directory.EnumerateFiles(directory, prefix + "*" + suffix)
             .Select(path => Path.GetFileName(path)[prefix.Length..^suffix.Length])
-            .Select(ReleaseVersion.Parse).Max() ??
+            .Select(ReleaseVersion.Parse).Where(v => major is null || v?.Major == major).Max() ??
             throw new FileNotFoundException($"找不到 {Platforms.CurrentRid} 发布清单：{directory}");
     }
 

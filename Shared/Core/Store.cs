@@ -51,7 +51,7 @@ public sealed partial class Store(string root)
     public string SegmentPointerFile(string category, string sourceOrPipeline)
     {
         ValidateSegmentSource(category, sourceOrPipeline);
-        return PointerFile($"v6.{category}.{sourceOrPipeline}");
+        return PointerFile($"{category}.{sourceOrPipeline}");
     }
 
     public string SegmentFile(string category, string sourceOrPipeline, string streamId, SegmentFileName file)
@@ -119,7 +119,7 @@ public sealed partial class Store(string root)
 
     public bool IsSegmentStreamPointedTo(string category, string sourceOrPipeline, string streamId) =>
         ReadSegmentStreamId(category, sourceOrPipeline) == streamId || Directory.Exists(CurrentDirectory) &&
-        Directory.EnumerateFiles(CurrentDirectory, "v6.*.json").Any(path => ReadSegmentPointer(path)?.StreamId == streamId);
+        Directory.EnumerateFiles(CurrentDirectory, "*.json").Any(path => ReadSegmentPointer(path)?.StreamId == streamId);
 
     public string SupersededSegmentFile(string category, string sourceOrPipeline, string streamId, SegmentFileName file) =>
         Path.Combine(ArchiveRoot, "superseded", Path.GetRelativePath(Root, SegmentFile(category, sourceOrPipeline, streamId, file)));

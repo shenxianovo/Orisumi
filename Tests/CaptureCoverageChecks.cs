@@ -99,7 +99,7 @@ try
     Check(desktopRows.All(r => r.GetProperty("stopped_at_utc_ms").ValueKind == JsonValueKind.Null ||
         r.GetProperty("stopped_at_utc_ms").GetInt64() >= r.GetProperty("started_at_utc_ms").GetInt64()),
         "clock rollback never emits inverted coverage interval");
-    Console.WriteLine("PASS: v6 coverage contract, bounds, rollover, host filter, mode propagation and rollback clamping");
+    Console.WriteLine("PASS: coverage contract, bounds, rollover, host filter, mode propagation and rollback clamping");
 
     JsonElement[] Sources()
     {

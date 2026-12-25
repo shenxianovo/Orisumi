@@ -112,9 +112,12 @@ void GitHubVersions()
         ]
         """);
     var releases = json.RootElement;
-    Check(UpdateCommand.SelectGitHubVersion(releases, null, "win-x64") == new Version(6, 10, 0) &&
+    Check(UpdateCommand.SelectGitHubVersion(releases, null, "win-x64", 6) == new Version(6, 10, 0) &&
+        UpdateCommand.SelectGitHubVersion(releases, null, "win-x64", 7) == new Version(7, 0, 0) &&
+        UpdateCommand.SelectGitHubVersion(releases, null, "win-x64") == new Version(7, 0, 0) &&
         UpdateCommand.SelectGitHubVersion(releases, null, "osx-arm64") == new Version(6, 15, 0),
-        "latest stable v6 release with an exact platform manifest uses numeric order");
+        "latest stable platform release follows the installed major when present");
+    Expect<InvalidDataException>(() => UpdateCommand.SelectGitHubVersion(releases, null, "win-x64", 8));
     var explicitVersion = new Version(6, 15, 0);
     Check(UpdateCommand.SelectGitHubVersion(releases[0], explicitVersion, "osx-arm64") == explicitVersion, "explicit platform release");
     Expect<InvalidDataException>(() => UpdateCommand.SelectGitHubVersion(releases, null, "other"));
@@ -1002,11 +1005,20 @@ async Task Update()
     platform.InstallCode = 0;
 
     Sql(writer, "INSERT INTO _progress VALUES ('third','123')");
+    await Assets("7.0.0", 'f', 'c');
     await Apply(null);
     Check(output.ToString().Contains("Updated 5.2.0 -> 5.10.0") &&
         Snapshot("5.2.0", "codex", databaseId) == "first,second,third" &&
         Directory.GetDirectories(store.Backups).Select(Path.GetFileName).Order().SequenceEqual(["5.0.1", "5.2.0"]),
-        "local latest uses numeric version order");
+        "local latest uses numeric version order within the installed major");
+
+    var localBuild = ReleaseManifest.Read(store.Manifest);
+    var localId = new string('e', 40);
+    localBuild.Components["host"] = localBuild.Components["host"] with { Identity = localId, Version = $"5.10.0+{localId}" };
+    localBuild.Write(store.Manifest);
+    await Apply(null);
+    Check(ReleaseManifest.Read(store.Manifest).Components["host"].Identity == localId,
+        "automatic update must preserve a local build with the same version");
 
     await Apply("5.0.1");
     Check(output.ToString().Contains("Updated 5.10.0 -> 5.0.1") &&

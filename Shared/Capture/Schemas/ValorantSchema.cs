@@ -5,7 +5,7 @@ namespace Orisumi.Capture.Schemas;
 public static class ValorantSchema
 {
     public static StreamSchema Schema { get; } = new("facts", "valorant", [
-        new("event", KindShape.Event, 1, false, "replay", "",
+        new("event", KindShape.Event, false, "replay", "",
             "客户端日志中的一次事件。一局可跨多次启动，选人后也可能未进入对局", "", [
                 new("edition", "TEXT", "客户端版本，cn 为国服（WeGame），global 为国际服（Riot）", NotNull: true),
                 new("launch", "TEXT", "版本和日志打开时间，轮转后的备份沿用这个标识", NotNull: true),
@@ -16,7 +16,7 @@ public static class ValorantSchema
                 new("party_id", "TEXT", "操作指向的队伍 ID，无法据此确认队伍成员"),
                 new("content", "TEXT", "提取的字段，存为 JSON。地图、模式和英雄用内部名，回合从 0 编号，队伍取自客户端的队伍频道")],
             MinimalEnvelope: true),
-        new("source_file", KindShape.State, 1, true, "replay", "launch",
+        new("source_file", KindShape.State, true, "replay", "launch",
             "ShooterGame 日志轮转前后的位置和生命周期", "", [
                 new("path", "TEXT", "观测到的源文件路径"),
                 new("kind", "TEXT", "文件状态变化类型"),

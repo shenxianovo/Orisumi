@@ -130,7 +130,7 @@ try
     var next = DateTimeOffset.Parse("2026-11-02T00:00:00-05:00").ToUnixTimeMilliseconds();
     var future = DateTimeOffset.Parse("2099-01-01T12:00:00Z").ToUnixTimeMilliseconds();
     using (var writer = Writer(new("facts", "sample",
-        [new("item", KindShape.Event, 1, false, "log", "", "samples", "",
+        [new("item", KindShape.Event, false, "log", "", "samples", "",
             [new("n", "INTEGER", ""), new("stamp", "INTEGER", "", "ns"), new("score", "REAL", ""),
              new("label", "TEXT", ""), new("data", "BLOB", ""), new("expires", "INTEGER", "", "utc_ms")])])))
         writer.Run(r =>

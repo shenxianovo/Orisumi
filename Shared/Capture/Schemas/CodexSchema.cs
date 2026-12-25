@@ -5,7 +5,7 @@ namespace Orisumi.Capture.Schemas;
 public static class CodexSchema
 {
     public static StreamSchema Schema { get; } = new("facts", "codex", [
-        new("thread", KindShape.State, 1, true, "mixed", "thread_id",
+        new("thread", KindShape.State, true, "mixed", "thread_id",
             "线程继承关系、rollout 元数据和采样得到的应用状态", "", [
                 new("created_at", "INTEGER", "创建时间", Unit: "utc_ms"),
                 new("cwd", "TEXT", "工作目录"),
@@ -18,14 +18,14 @@ public static class CodexSchema
                 new("name", "TEXT", "名称", EmptyMeaning: "未命名"),
                 new("archived", "INTEGER", "是否归档"),
                 new("pinned", "INTEGER", "是否置顶")]),
-        new("turn", KindShape.State, 1, false, "replay", "<thread_id>/<turn_id>",
+        new("turn", KindShape.State, false, "replay", "<thread_id>/<turn_id>",
             "轮次的生命周期和执行上下文", "", [
                 new("thread", "TEXT", "线程 ID"),
                 new("started_at", "INTEGER", "开始时间", Unit: "utc_ms"),
                 new("ended_at", "INTEGER", "结束时间", Unit: "utc_ms"),
                 new("status", "TEXT", "状态"),
                 new("context_json", "TEXT", "以 JSON 保存的部分轮次设置")]),
-        new("item", KindShape.Event, 1, false, "replay", "",
+        new("item", KindShape.Event, false, "replay", "",
             "rollout 事件及提取的条目内容", "", [
                 new("thread", "TEXT", "线程 ID", NotNull: true),
                 new("turn_id", "TEXT", "轮次 ID"),
@@ -39,7 +39,7 @@ public static class CodexSchema
                 new("content", "TEXT", "从原始记录中提取的内容"),
                 new("raw_zstd", "BLOB", "用 Zstandard 压缩的对话 JSON"),
                 new("src", "TEXT", "源文件和行号")], MinimalEnvelope: true),
-        new("usage", KindShape.Event, 1, false, "replay", "",
+        new("usage", KindShape.Event, false, "replay", "",
             "每个线程中各响应的用量", "同一响应的模型名补上或变化时会再记一行，汇总时每个响应只取最后一行", [
                 new("thread", "TEXT", "线程 ID", NotNull: true),
                 new("turn_id", "TEXT", "轮次 ID"),
@@ -52,7 +52,7 @@ public static class CodexSchema
                 new("output_tokens", "INTEGER", "输出 token 数"),
                 new("reasoning_tokens", "INTEGER", "推理 token 数"),
                 new("total_tokens", "INTEGER", "token 总数")], MinimalEnvelope: true),
-        new("source_file", KindShape.State, 1, true, "replay", "rollout_name",
+        new("source_file", KindShape.State, true, "replay", "rollout_name",
             "rollout 文件的生命周期", "", [
                 new("path", "TEXT", "观测到的源文件路径"),
                 new("kind", "TEXT", "文件状态变化类型"),

@@ -5,7 +5,7 @@ namespace Orisumi.Capture.Schemas;
 public static class XSchema
 {
     public static StreamSchema Schema { get; } = new("facts", "x", [
-        new("tweet", KindShape.State, 1, false, "mixed", "<post_id>",
+        new("tweet", KindShape.State, false, "mixed", "<post_id>",
             "相关帖子和直接引用的内容，多个账号共用",
             "帖子不可见时保留旧记录，截断的文本不覆盖完整文本", [
             new("post_id", "TEXT", "X 帖子 ID"),
@@ -24,36 +24,36 @@ public static class XSchema
             new("article_title", "TEXT", "关联的 X 文章标题"),
             new("client", "TEXT", "X 标注的发布客户端，只保留当前账号自己发布的帖子的客户端"),
             new("edit_ids", "TEXT", "按编辑顺序排列的帖子 ID 数组（JSON）")]),
-        new("user", KindShape.State, 1, false, "mixed", "<user_id>",
+        new("user", KindShape.State, false, "mixed", "<user_id>",
             "当前账号、作者或关注的用户", "名称和用户名均可能更改", [
             new("user_id", "TEXT", "X 用户 ID"), new("handle", "TEXT", "去掉 @ 的用户名"),
             new("name", "TEXT", "显示名")]),
-        new("engagement", KindShape.State, 1, true, "mixed", "<account>/<post_id>",
+        new("engagement", KindShape.State, true, "mixed", "<account>/<post_id>",
             "当前账号与帖子的关系", "各标记独立更新，列表缺项时保留原值", [
             new("account", "TEXT", "当前账号的用户 ID"), new("post_id", "TEXT", "X 帖子 ID"),
             new("liked", "INTEGER", "是否点赞（0/1）"), new("bookmarked", "INTEGER", "是否加入书签（0/1）"),
             new("reposted", "INTEGER", "是否转发（0/1）")]),
-        new("folder", KindShape.State, 1, true, "mixed", "<account>/<folder_id>",
+        new("folder", KindShape.State, true, "mixed", "<account>/<folder_id>",
             "书签文件夹", "删除操作得到确认时写入 gone", [
             new("account", "TEXT", "当前账号的用户 ID"), new("folder_id", "TEXT", "书签集合 ID"),
             new("name", "TEXT", "收藏夹名称")]),
-        new("folder_item", KindShape.State, 1, true, "mixed", "<account>/<folder_id>/<post_id>",
+        new("folder_item", KindShape.State, true, "mixed", "<account>/<folder_id>/<post_id>",
             "帖子与书签文件夹的归属关系", "只在明确移除时确认不再属于该收藏夹", [
             new("account", "TEXT", "当前账号的用户 ID"), new("folder_id", "TEXT", "书签集合 ID"),
             new("post_id", "TEXT", "X 帖子 ID"), new("present", "INTEGER", "是否属于该文件夹（0/1）")]),
-        new("inbox_message", KindShape.State, 1, false, "mixed", "<account>/<post_id>",
+        new("inbox_message", KindShape.State, false, "mixed", "<account>/<post_id>",
             "他人回复、引用或提及当前账号的帖子",
             "只能观测到用户已加载的通知，帖子内容见 tweet", [
             new("account", "TEXT", "当前账号的用户 ID"),
             new("kind", "TEXT", "互动类型，reply 为回复当前账号的帖子，quote 为引用该帖，mention 为提及"),
             new("post_id", "TEXT", "X 帖子 ID")]),
-        new("action", KindShape.Event, 1, false, "notify", "",
+        new("action", KindShape.Event, false, "notify", "",
             "本浏览器中经 X 确认的操作", "at 是观测到确认响应的时间", [
             new("account", "TEXT", "当前账号的用户 ID", NotNull: true),
             new("action", "TEXT", "操作类型，含 like/unlike、bookmark/unbookmark、repost/unrepost、post/reply/quote/delete、follow/unfollow 或 folder_add/remove/create/rename/delete", NotNull: true),
             new("post_id", "TEXT", "目标帖或新发布帖子的 ID"), new("user_id", "TEXT", "关注对象 ID"),
             new("folder_id", "TEXT", "书签集合 ID")]),
-        new("list_read", KindShape.Event, 1, false, "mixed", "",
+        new("list_read", KindShape.Event, false, "mixed", "",
             "当前账号列表的一页", "按响应顺序保留，排除置顶帖。缺失不能证明已移除", [
             new("account", "TEXT", "当前账号的用户 ID", NotNull: true),
             new("list", "TEXT", "列表类型，取值为 likes、bookmarks、folder、posts（本人的帖子和回复）或 reposts", NotNull: true),

@@ -341,7 +341,7 @@ async Task ResidentRunChecks()
             await process.WaitForExitAsync(timeout.Token);
             // Windows signals a killed process before its file objects are cleaned up (seen 1.7 ms later in ETW),
             // so the next writer starts only once the killed writer's lock can be opened exclusively.
-            if (run == 1) await Released(new Store(fixture.Store).LockFile("v6.facts.claude.writer"));
+            if (run == 1) await Released(new Store(fixture.Store).LockFile("facts.claude.writer"));
             if (run == 2) Check(process.ExitCode == 0, await error);
             Rows(db, "SELECT run,stop_reason,stopped_at IS NOT NULL,confirmed_until_at IS NOT NULL FROM _runs ORDER BY run",
                 run == 1 ? [[1, null, 0, 1]] : [[1, null, 0, 1], [2, "completed", 1, 1]]);

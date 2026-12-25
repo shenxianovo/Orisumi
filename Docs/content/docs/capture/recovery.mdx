@@ -15,7 +15,7 @@ orisumi capture coverage --from 2026-11-13T00:00:00+08:00 --to 2026-11-14T00:00:
 
 - **运行**：进程或浏览器连接的起止。结束未确认时 `evidence` 为 `unconfirmed`，`confirmed_until_utc_ms` 说明至少确认到了哪。
 - **读取失败**：`read_failed`，一个时点。这一轮的事实已回滚，下一轮重读。
-- **文件变化**：Claude、Codex 和 Antigravity 的 v6 分段在 `source_file` 记录日志移动、替换、截断、改写或缺失，在 `_coverage` 记录读取失败。
+- **文件变化**：Claude、Codex 和 Antigravity 的分段在 `source_file` 记录日志移动、替换、截断、改写或缺失，在 `_coverage` 记录读取失败。
 - **缺口**：浏览器快照和库对不上（`reconciliation_changed`）、连接还在但约两分钟没收到快照（`snapshot_timeout`）、投递被拒（`delivery_rejected`）、扩展版本和接收端不同（`extension_version_mismatch`）；macOS、Windows 通道不可用及原因。
 - **补读范围**：浏览器历史已读到的时间段（`range_read`）。
 - **结构漂移**：`mode` 为 `drift` 的 `schema_broken`、`unknown_variant`、`unknown_field`，含义和处理见[结构漂移](./index.mdx#结构漂移)，汇总用 `orisumi capture drift`。

@@ -107,7 +107,7 @@ internal static partial class StoreExport
                 info.Category != segment.Category || info.Source != segment.Source || info.StreamId != segment.StreamId ||
                 info.SegmentNo != segment.File.SegmentNo || info.Revision != segment.File.Revision ||
                 (info.SealedAt != null) != sealedSegment)
-                throw new InvalidDataException("分段未通过 v6 契约校验：" + string.Join("; ", verified.Errors));
+                throw new InvalidDataException("分段未通过契约校验：" + string.Join("; ", verified.Errors));
             using (var copy = SegmentDb.Open(partial))
             using (var check = copy.CreateCommand())
             {

@@ -249,7 +249,7 @@ try
     Check(Channel()[^1] == "1|100|" && !Stored("SELECT screen_width FROM system").Contains("640"),
         "a failed final read does not extend the new touch channel across revoked access");
     Check(SegmentChecker.Check(pressed.LatestSegments("facts", "android", pressed.ReadSegmentStreamId("facts", "android")!)[^1].Path).Valid, "contract with touches");
-    Console.WriteLine("PASS: Android replay, authorization, rollback, restart, clock changes, touches, timeline and v6 contract");
+    Console.WriteLine("PASS: Android replay, authorization, rollback, restart, clock changes, touches, timeline and contract");
 
     void SqlAt(Store target, string text)
     {

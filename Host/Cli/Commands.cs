@@ -29,7 +29,7 @@ internal static partial class Commands
         store.Validators.Add(result =>
         {
             if (result.GetValueOrDefault<string?>() is { } path && !Instance.IsStore(path))
-                result.AddError($"--store 不是 Orisumi 存储（没有 instance.json 或 v6 数据目录）：{path}");
+                result.AddError($"--store 不是 Orisumi 存储（没有 instance.json 或数据目录）：{path}");
         });
         var root = new RootCommand("Orisumi · 采集与查询") { store };
         root.HelpName = "orisumi";

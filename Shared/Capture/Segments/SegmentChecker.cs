@@ -70,7 +70,9 @@ public static class SegmentChecker
                     row.Read();
                     info = new(row.GetString(0), row.GetString(1), row.GetString(2), checked((int)row.GetInt64(3)),
                         checked((int)row.GetInt64(4)), row.GetString(5), row.Number(6), row.Number(7), row.Number(8));
-                    if (row.GetInt64(9) != 1 || row.GetInt64(10) != 1) errors.Add("Invalid _segment singleton or contract_version");
+                    if (row.GetInt64(9) != SegmentSchema.ContractVersion)
+                        throw new InvalidDataException($"Unsupported contract_version {row.GetInt64(9)}, expected {SegmentSchema.ContractVersion}");
+                    if (row.GetInt64(10) != 1) errors.Add("Invalid _segment singleton");
                     eventMin = row.Number(11);
                     eventMax = row.Number(12);
                     observedMin = row.Number(13);

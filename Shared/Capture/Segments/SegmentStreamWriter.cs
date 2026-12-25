@@ -48,7 +48,7 @@ public sealed class SegmentStreamWriter : IDisposable
         this.resumable = resumable;
         host = HostIdentity.Read();
         binding = new(host.Platform, host.HardwareUuid, host.MachineGuid);
-        var prefix = $"v6.{schema.Category}.{schema.Source}";
+        var prefix = $"{schema.Category}.{schema.Source}";
         pointerPath = this.store.SegmentPointerFile(schema.Category, schema.Source);
         gatePath = this.store.LockFile(prefix);
         if (lockIdentity != null && (lockIdentity.Length == 0 || lockIdentity.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-'))))
@@ -530,9 +530,9 @@ public sealed class SegmentStreamWriter : IDisposable
                 SegmentSchema.Create(write, schema);
                 write.Execute("""
                     INSERT INTO _segment(singleton,contract_version,category,stream_id,source,segment_no,revision,schema_hash,
-                      platform,hardware_uuid,machine_guid,created_at) VALUES(1,1,$p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9)
-                    """, schema.Category, StreamId, schema.Source, file.SegmentNo, file.Revision, schemaHash,
-                    binding.Platform, binding.HardwareUuid, binding.MachineGuid, now);
+                      platform,hardware_uuid,machine_guid,created_at) VALUES(1,$p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9,$p10)
+                    """, SegmentSchema.ContractVersion, schema.Category, StreamId, schema.Source, file.SegmentNo,
+                    file.Revision, schemaHash, binding.Platform, binding.HardwareUuid, binding.MachineGuid, now);
                 if (predecessor != null) Carry(write, predecessor, lastSeq);
             });
             if (predecessor != null) cmd.Execute("DETACH DATABASE old");

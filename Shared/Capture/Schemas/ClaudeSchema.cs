@@ -5,21 +5,21 @@ namespace Orisumi.Capture.Schemas;
 public static class ClaudeSchema
 {
     public static StreamSchema Schema { get; } = new("facts", "claude", [
-        new("session", KindShape.State, 1, true, "replay", "session_id",
+        new("session", KindShape.State, true, "replay", "session_id",
             "会话的继承关系、观测到的标题和客户端版本", "", [
                 new("parent_session", "TEXT", "父会话 ID", EmptyMeaning: "根会话"),
                 new("derived_from", "TEXT", "直接或间接延续的会话，存为无固定顺序的 {id, via} JSON 数组，via 取 clear、compact、fork 或 subprocess"),
                 new("client_version", "TEXT", "写入主对话记录的 Claude Code 版本"),
                 new("custom_title", "TEXT", "自定义标题", EmptyMeaning: "未设置"),
                 new("ai_title", "TEXT", "自动生成的会话标题", EmptyMeaning: "未设置")]),
-        new("pull_request", KindShape.State, 1, true, "replay", "<session_id>/<url>",
+        new("pull_request", KindShape.State, true, "replay", "<session_id>/<url>",
             "会话关联的拉取请求，每个请求在每个会话中只记一次", "", [
                 new("session", "TEXT", "会话 ID"),
                 new("url", "TEXT", "拉取请求网址"),
                 new("repository", "TEXT", "仓库名，格式为 owner/name"),
                 new("number", "INTEGER", "拉取请求编号"),
                 new("linked_at", "INTEGER", "首次关联时间", Unit: "utc_ms")]),
-        new("event", KindShape.Event, 1, false, "replay", "",
+        new("event", KindShape.Event, false, "replay", "",
             "对话事件及提取的消息或工具元数据", "", [
                 new("session", "TEXT", "会话 ID", NotNull: true),
                 new("uuid", "TEXT", "事件 UUID", NotNull: true),
@@ -39,7 +39,7 @@ public static class ClaudeSchema
                 new("content", "TEXT", "从原始记录中提取的内容"),
                 new("raw_zstd", "BLOB", "用 Zstandard 压缩的对话 JSON"),
                 new("src", "TEXT", "源文件和行号")], MinimalEnvelope: true),
-        new("usage", KindShape.Event, 1, false, "replay", "",
+        new("usage", KindShape.Event, false, "replay", "",
             "流式响应片段报告的 token 总量", "", [
                 new("session", "TEXT", "会话 ID", NotNull: true),
                 new("response_id", "TEXT", "模型响应 ID", NotNull: true),
@@ -50,7 +50,7 @@ public static class ClaudeSchema
                 new("cache_write_tokens", "INTEGER", "写入缓存的 token 数"),
                 new("output_tokens", "INTEGER", "输出 token 数"),
                 new("reasoning_tokens", "INTEGER", "推理 token 数")], MinimalEnvelope: true),
-        new("source_file", KindShape.State, 1, true, "replay", "source_id",
+        new("source_file", KindShape.State, true, "replay", "source_id",
             "对话记录文件的生命周期", "", [
                 new("path", "TEXT", "观测到的源文件路径"),
                 new("kind", "TEXT", "文件状态变化类型"),

@@ -63,9 +63,9 @@ orisumi-dev deploy [组件…]
 
 例如只改了 Windows 托盘，新版本就只发 Windows 包。macOS 和 Android 继续用各自的上一版。改了共享的 `Collectors/Sync`，三端都发。三端共用一份 `CHANGELOG.md` 和一条版本序列。
 
-1. 在 Mac 上运行 `orisumi-dev release --plan`。每个平台取 GitHub 上最近一次有完整产物的 v6 正式版，对比该标签与工作树的打包输入，含未提交的文件。首次发布或输入有变化显示 `BUILD`，其余显示 `SKIP`。全跳过就结束。
+1. 在 Mac 上运行 `orisumi-dev release --plan`。每个平台取 GitHub 上最近一次有完整产物的正式版，对比该标签与工作树的打包输入，含未提交的文件。首次发布或输入有变化显示 `BUILD`，其余显示 `SKIP`。全跳过就结束。
 2. 只运行 `BUILD` 行对应的验证命令。桌面端先[部署开发实例](#开发部署)再跑全套检查，Android 构建开发包并跑 `Android Schema Day Sync`，真机联调见 [Android](./index.mdx#android)。Windows 需配置[远端](./windows.mdx#开发循环)。
-3. 验证通过后，把 `CHANGELOG.md` 中 `## [Unreleased]` 下的条目移到新节 `## [6.x.y] - YYYY-MM-DD`，提交并推送到 `main`。
+3. 验证通过后，把 `CHANGELOG.md` 中 `## [Unreleased]` 下的条目移到新节 `## [主版本.次版本.修订号] - YYYY-MM-DD`，提交并推送到 `main`。
 4. 运行所选平台的发布命令，可并行。默认取第一个版本节，也可指定 `release <版本>`。先完成的一端创建 GitHub Release，说明取该节正文。其余端核对标签后追加自己的文件。验证和发布都会重新判断目标平台有无变化。
 
 | 平台 | 验证工作树 | 发布已推送的提交 |
@@ -82,7 +82,7 @@ Windows 的调试符号（`.pdb`）只留在构建目录，`release` 结束时�
 
 桌面端在 `bin/release/` 保留本平台当前版本的包和清单，先上传包，再上传清单。看到 `orisumi update <版本> --from '<绝对路径>'` 时即可在构建机另开终端更新，最后确认发布命令成功退出。网络中断后重跑同一命令，版本、平台、提交、组件标识和包的 SHA-256 校验通过就复用本地产物。远端只有包时，只补缺少或摘要不符的包和清单。已有清单时，全部文件摘要都与本地一致就跳过，否则拒绝覆盖。
 
-Android 在 Mac 上构建[正式签名](#android-签名)的 APK，保存到 `bin/release/` 并上传。重跑时，远端已上传完成的同版本 APK 会跳过。运行 `orisumi-dev dev android download [版本]` 下载到同一目录，覆盖本地同名文件。省略版本时取最新有 APK 的 v6 正式版。用 `adb install -r <APK>` 安装。
+Android 在 Mac 上构建[正式签名](#android-签名)的 APK，保存到 `bin/release/` 并上传。重跑时，远端已上传完成的同版本 APK 会跳过。运行 `orisumi-dev dev android download [版本]` 下载到同一目录，覆盖本地同名文件。省略版本时取最新有 APK 的正式版。用 `adb install -r <APK>` 安装。
 
 Mac 上传慢时，可另开终端运行 `ssh -N -L 127.0.0.1:17897:127.0.0.1:7897 windows-pc`，再用 `HTTPS_PROXY=http://127.0.0.1:17897 orisumi-dev release` 借用 Windows 代理。Mac 的签名证书和 `gh` 登录在登录钥匙串里，远程运行 Mac 的 `deploy`、`release` 要放进图形会话（如一次性的 LaunchAgent）。
 
@@ -92,9 +92,9 @@ Mac 上传慢时，可另开终端运行 `ssh -N -L 127.0.0.1:17897:127.0.0.1:78
 orisumi update [版本] [--from <目录>]
 ```
 
-只用于生产。`release` 只打印更新命令，由你手动执行。构建机用 `--from` 从本地目录读取清单和包。其他设备默认从 GitHub Release 读取，不给版本时取已有本平台清单的最新 v6 正式发布。
+只用于生产。`release` 只打印更新命令，由你手动执行。构建机用 `--from` 从本地目录读取清单和包。其他设备默认从 GitHub Release 读取。首次安装取有本平台清单的最新正式版。已有安装默认只更新到当前主版本内更高的正式版。跨主版本更新、降级或换用同版本的其他构建时显式指定版本。
 
-组件标识都相同就结束。否则核对包的 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），把生产分段备份到 `backups/<旧版本>/`（封存段原样复制，热段用 `VACUUM INTO`；第一次安装没有旧版本，不备份；保留最近两份），再运行解包出的新宿主的 `install`，按[安装](#安装与启停)只替换和重启变了的组件。安装逻辑总是随目标版本走，修好的安装问题在升到那一版时就生效。v6 结构变更通过封存旧段并开启新段演进，历史段始终可读。
+组件标识都相同就结束。否则核对包的 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），把生产分段备份到 `backups/<旧版本>/`（封存段原样复制，热段用 `VACUUM INTO`；第一次安装没有旧版本，不备份；保留最近两份），再运行解包出的新宿主的 `install`，按[安装](#安装与启停)只替换和重启变了的组件。安装逻辑总是随目标版本走，修好的安装问题在升到那一版时就生效。分段契约改变时，先按发布说明迁移数据，再启动采集和同步。
 
 没给 `--store`、而程序所在目录往上找不到 `instance.json` 时，`update` 在默认生产目录建 `prod` 实例，所以新机器直接运行解包出的宿主即可：
 
