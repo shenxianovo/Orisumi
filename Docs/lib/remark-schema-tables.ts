@@ -71,7 +71,7 @@ function render({ columns, shared, sharedFields, sources }: Schemas, of: string)
   }).join('\n\n');
   if (!sources[of]) throw new Error(`lib/schemas.json has no source "${of}"`);
   return [
-    '各表都有的列见[公共列](/docs/overview/storage#公共列)，每个分段都带的表见[内置表](/docs/overview/storage#内置表)。',
+    '各表都有的列见[公共列](/overview/storage#公共列)，每个分段都带的表见[内置表](/overview/storage#内置表)。',
     ...sources[of].map(renderKind),
   ].join('\n\n');
 }

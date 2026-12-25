@@ -6,10 +6,10 @@ const withMDX = createMDX();
 const config = {
   reactStrictMode: true,
   agentRules: false,
-  // The docs root has no page of its own; each tab is a root folder.
-  async redirects() {
-    return [{ source: '/docs', destination: '/docs/overview', permanent: false }];
-  },
+  output: 'export',
+  // GitHub Pages serves folders, and a tab like /overview has pages below it.
+  trailingSlash: true,
+  images: { unoptimized: true },
 };
 
 export default withMDX(config);

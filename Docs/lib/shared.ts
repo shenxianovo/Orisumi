@@ -1,8 +1,8 @@
 import { createGetUrl } from 'fumadocs-core/source';
 
 export const appName = 'Orisumi';
-export const docsRoute = '/docs';
-export const docsContentRoute = '/llms.mdx/docs';
+export const docsRoute = '/';
+export const docsContentRoute = '/llms.mdx';
 export const repositoryUrl = 'https://github.com/shenxianovo/Orisumi';
 
 const getContentUrl = createGetUrl(docsContentRoute);

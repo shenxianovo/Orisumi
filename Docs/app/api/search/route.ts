@@ -1,4 +1,7 @@
 import { source } from '@/lib/source';
 import { createFromSource } from 'fumadocs-core/search/server';
 
-export const { GET } = createFromSource(source);
+// The site is static: this is the whole index, and the browser searches it.
+export const revalidate = false;
+
+export const { staticGET: GET } = createFromSource(source);

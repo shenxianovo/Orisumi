@@ -15,7 +15,9 @@ export default function Layout({ children }: LayoutProps<'/'>) {
     <html lang="zh-CN" suppressHydrationWarning>
       <body className="flex min-h-screen flex-col">
         <SiteFavicon />
-        <RootProvider i18n={i18nProvider(translations)}>{children}</RootProvider>
+        <RootProvider i18n={i18nProvider(translations)} search={{ options: { type: 'static' } }}>
+          {children}
+        </RootProvider>
       </body>
     </html>
   );

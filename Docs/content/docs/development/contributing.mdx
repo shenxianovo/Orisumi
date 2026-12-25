@@ -5,9 +5,9 @@ description: 内容约定、预览、检查与页面历史。
 
 文档集中在 `Docs/content/docs`，使用 Markdown/MDX；frontmatter 声明 `title`、`description`，页面间用相对文件链接。
 
-顶层每个文件夹是一个标签（`meta.json` 里 `"root": true`）：`overview` 概览、`capture` 采集、`query` 查询、`development` 开发。新页面放进所属标签的文件夹，并加进该文件夹 `meta.json` 的 `pages`。`/docs` 跳到概览。
+顶层每个文件夹是一个标签（`meta.json` 里 `"root": true`）：`overview` 概览、`capture` 采集、`query` 查询、`development` 开发。新页面放进所属标签的文件夹，并加进该文件夹 `meta.json` 的 `pages`。站点首页跳到概览。
 
-流程和结构用 ` ```mermaid ` 代码块画，构建时转成图，跟随深浅色主题。图只画文字说不清的部分，同一件事不在多处画。
+流程和结构用 ` ```mermaid ` 代码块画，在浏览器里转成图，跟随深浅色主题。图只画文字说不清的部分，同一件事不在多处画。
 
 只写读代码看不出的东西：为什么这样做、外部来源和平台的行为、实测数据、会丢什么。参数、命令选项、检查清单这类代码里能查到的，链接到代码。
 
@@ -24,10 +24,13 @@ orisumi-dev dev docs install
 orisumi-dev dev docs
 orisumi-dev dev docs check
 orisumi-dev dev docs build
-orisumi-dev dev docs start
 ```
 
-预览地址为 [127.0.0.1:3020/docs](http://127.0.0.1:3020/docs)，Ctrl+C 停止。`start` 运行生产构建，先停止占用相同端口的开发服务。
+预览地址为 [127.0.0.1:3020](http://127.0.0.1:3020)，Ctrl+C 停止。`build` 把整站导出成静态文件，放在 `Docs/out`。
+
+## 发布
+
+`Docs` 的改动推到 `main` 后，GitHub Actions 构建并发布到 [docs.orisumi.dev](https://docs.orisumi.dev)。GitHub Pages 只能放静态文件：搜索在浏览器里查整份索引，页面不能用需要服务器的 Next.js 功能（重写、重定向、图片优化）。
 
 ## 页面历史
 
