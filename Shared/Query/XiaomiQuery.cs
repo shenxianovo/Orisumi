@@ -11,25 +11,44 @@ public static class XiaomiQuery
     public sealed record SampleSource(string Device, string Account, string? Sid);
     public sealed record HeartRateSample(SampleSource Source, long? Bpm, long? UpdatedAt);
     public sealed record StepSample(SampleSource Source, long? Steps, long? UpdatedAt);
-    public sealed record SleepEpisode(SampleSource Source, IReadOnlyList<Interval<string>> Stages, long? UpdatedAt);
+    public sealed record StressSample(SampleSource Source, long? Stress, long? UpdatedAt);
+    public sealed record Spo2Sample(SampleSource Source, long? Percent, long? UpdatedAt);
+    // Of the whole episode. Xiaomi leaves them out of a short one, and writes a variability of zero there.
+    public sealed record SleepVitals(long? AverageSpo2, long? LowestSpo2, long? AverageHrvMs, long? BreathsPerMinute);
+    public sealed record SleepEpisode(SampleSource Source, IReadOnlyList<Interval<string>> Stages, SleepVitals Vitals, long? UpdatedAt);
 
     internal readonly record struct Key(string Account, string Metric, string? Sid, long Start, string? SportKey);
     internal sealed record Reading(FactStamp Stamp, long Time, long? Updated, string? Zone, long? Offset, string Content);
 
     public static IEnumerable<Event<HeartRateSample>> HeartRate(Store store, QueryRange range) =>
-        Samples(store, range, "heart_rate").Select(s => new Event<HeartRateSample>(s.Reading.Time,
-            new(s.Source, Number(s.Value, "bpm"), s.Reading.Updated), s.Reading.Stamp)).OrderBy(e => e.At);
+        Readings(store, range, "heart_rate", "bpm", (source, value, updated) => new HeartRateSample(source, value, updated));
 
     public static IEnumerable<Event<StepSample>> Steps(Store store, QueryRange range) =>
-        Samples(store, range, "steps").Select(s => new Event<StepSample>(s.Reading.Time,
-            new(s.Source, Number(s.Value, "steps"), s.Reading.Updated), s.Reading.Stamp)).OrderBy(e => e.At);
+        Readings(store, range, "steps", "steps", (source, value, updated) => new StepSample(source, value, updated));
+
+    public static IEnumerable<Event<StressSample>> Stress(Store store, QueryRange range) =>
+        Readings(store, range, "stress", "stress", (source, value, updated) => new StressSample(source, value, updated));
+
+    public static IEnumerable<Event<Spo2Sample>> Spo2(Store store, QueryRange range) =>
+        Readings(store, range, "spo2", "spo2", (source, value, updated) => new Spo2Sample(source, value, updated));
+
+    private static IEnumerable<Event<T>> Readings<T>(Store store, QueryRange range, string metric, string field,
+        Func<SampleSource, long?, long?, T> read) =>
+        Samples(store, range, metric).Select(s => new Event<T>(s.Reading.Time,
+            read(s.Source, Number(s.Value, field), s.Reading.Updated), s.Reading.Stamp)).OrderBy(e => e.At);
 
     // Keep the reported boundaries and stages even if the window only intersects part of a sleep.
     public static IEnumerable<Interval<SleepEpisode>> Sleep(Store store, QueryRange range)
     {
         foreach (var sample in Samples(store, range, "sleep").OrderBy(s => Time(s.Value, "bedtime")))
             if (SleepBounds(sample.Value) is { } span && span.Start < range.To && span.End > range.From)
-                yield return new(span.Start, span.End, new(sample.Source, Stages(sample.Value).ToArray(), sample.Reading.Updated), sample.Reading.Stamp);
+                yield return new(span.Start, span.End, new(sample.Source, Stages(sample.Value).ToArray(), Vitals(sample.Value), sample.Reading.Updated), sample.Reading.Stamp);
+    }
+
+    private static SleepVitals Vitals(JsonNode? value)
+    {
+        return new(Known("avg_spo2"), Known("min_spo2"), Known("avg_hrv"), Known("avg_breath"));
+        long? Known(string field) => Number(value, field) is { } number and not 0 ? number : null;
     }
 
     private static IEnumerable<(SampleSource Source, Reading Reading, JsonNode? Value)> Samples(

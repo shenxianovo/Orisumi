@@ -38,7 +38,7 @@ foreach (var pc in DesktopQuery.Read(store, range))
 同一进程可以有许多段前台记录。显示名、PID 和证据行的地址都不能替代对象键。`Stamp.At` 是原始观测时间，`EffectiveAt` 是生效时间。分段缺失时，两者可能不同。`Stamp?.Ref` 可交给 `orisumi show` 回查，合成结果可能没有单条证据。两条区间相交时，`OverlapJoin` 的选择器可将双方的证据一起保留。
 
 - **桌面**　`DesktopQuery.Read` 按设备返回 macOS 和 Windows 数据，区间裁到查询范围。`States` 保留可能重叠的系统状态，`Presence` 按[在席优先级](./day.mdx#presence)处理。`Foreground` 记录焦点，睡眠时也可能保留。`Status` 为 `None` 表示没有前台进程，`Unknown` 表示读不到。`Processes` 是前台和音频引用的进程资料，允许用稍后补到的信息识别归属。`Audio` 保留远控客户端和归属未知的会话。`Active == false` 表示观测到停止输出，通道中断见 `Outages`，没有记录时不能断言静音。
-- **小米**　`XiaomiQuery.HeartRate` 和 `XiaomiQuery.Sleep` 取同一测量的最新修订，保留账号与传感器标识。睡眠返回与范围相交的完整报告和分期，跨日查询可能看到同一段。分设备分析时要区分拉取数据的电脑和测量设备。
+- **小米**　`XiaomiQuery` 取同一测量的最新修订，保留账号与传感器标识。`Sleep` 返回与范围相交的完整报告、分期和整段的血氧、心率变异性、呼吸率，跨日查询可能看到同一段；小米没给或写作 0 的指标为空。分设备分析时要区分拉取数据的电脑和测量设备。
 - **原始状态**　`RawQuery.ReadState` 对事实库中的状态表返回逐字段区间，区分已知值、未知和明确清空，保留原值及引用。还原规则见 [raw](./raw.mdx)。
 
 对两组各自有序且内部不重叠的区间，用 `Intervals.Align` 按双方端点切分，任一侧有值就保留。区间会重叠时，`Intervals.Overlay` 在每个时刻取优先级最高的一段，默认取开始最晚的一段。要保留所有重叠组合，用 `OverlapJoin`。
@@ -49,7 +49,7 @@ foreach (var pc in DesktopQuery.Read(store, range))
 | --- | --- |
 | `ActivityQuery.Read` | 桌面和 Android 的在席、窗口和标签页区间。传 `includeTabs: false` 可跳过标签页。`resolveRemote: true` 关联被远控设备，时间如何扣减由调用方决定 |
 | `InputQuery.Read` | 键盘、鼠标事件，保留平台键码和已知的按住时长、坐标 |
-| `XiaomiQuery.Steps` | 逐次步数记录 |
+| `XiaomiQuery.HeartRate`、`Stress`、`Spo2`、`Steps` | 逐次心率、压力、血氧、步数记录。步数按来源分别返回，手环和手机可能记了同一段路 |
 | `AgentQuery.Read`、`SaidQuery.Read` | 会话活动、工具调用、回合、发言和上下文。`Turns` 返回与范围相交的完整回合 |
 | `BrowserQuery` | 访问、下载、书签事件 |
 | `XQuery.Read`、`BilibiliQuery.Read` | 合并不同设备观测后的站点活动。`Watch.Key` 标识观看条目，`At` 区分同一条目的多次进度 |
