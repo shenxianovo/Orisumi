@@ -12,7 +12,7 @@ public static partial class CodexCollector
     internal static async Task Watch(string store, CancellationToken cancellation, TimeSpan reconcileInterval)
     {
         var source = SourceHome();
-        using var writer = new SegmentStreamWriter(store, CodexSchema.Schema, Collector.Version);
+        using var writer = new SegmentStreamWriter(store, CodexSchema.Schema, Collector.Identity);
         bool IsDatabase(string path) => Path.GetRelativePath(source, path) is "state_5.sqlite" or "state_5.sqlite-wal" or "state_5.sqlite-journal";
         bool IsSource(string path)
         {

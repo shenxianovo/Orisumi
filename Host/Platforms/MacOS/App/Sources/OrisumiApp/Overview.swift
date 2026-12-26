@@ -134,8 +134,7 @@ struct Overview: View {
 
     private var footer: some View {
         HStack(spacing: 6) {
-            Text([status.instance, status.hostVersion.map { "Orisumi \(shortVersion($0))" }, status.collectorVersionNote]
-                .compactMap { $0 }.joined(separator: " · "))
+            Text(status.versionText)
                 .textSelection(.enabled)
             Spacer()
             Button("Open Store Folder") {

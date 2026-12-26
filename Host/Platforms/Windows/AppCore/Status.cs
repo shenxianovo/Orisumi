@@ -16,7 +16,9 @@ internal sealed class CaptureStatus
 {
     public string Instance { get; init; } = "";
     public string Store { get; init; } = "";
-    public string? HostVersion { get; init; }
+    public string DisplayVersion { get; init; } = "";
+    /// The installed host build, for the tray to notice that an update replaced it; never shown.
+    public string? HostIdentity { get; init; }
     public long GeneratedAtUtcMs { get; init; }
     public string Health { get; init; } = "unavailable";
     public List<Collector> Collectors { get; init; } = [];
@@ -25,7 +27,6 @@ internal sealed class CaptureStatus
 internal sealed class Collector
 {
     public string Name { get; init; } = "";
-    public string? Version { get; init; }
     public string Health { get; init; } = "unavailable";
     public List<string> Problems { get; init; } = [];
     public Agent? Agent { get; init; }
@@ -174,7 +175,7 @@ internal static class Presentation
     /// Process and run facts for diagnosing, in one line.
     internal static string Diagnostics(Collector collector, long nowUtcMs)
     {
-        List<string> parts = [AgentText(collector), ShortVersion(collector.Version)];
+        List<string> parts = [AgentText(collector)];
         if (collector.Run is { } run)
         {
             if (run.StoppedAtUtcMs is { } stopped) parts.Add($"last run ended {TimeText(stopped, nowUtcMs)}");
@@ -212,22 +213,13 @@ internal static class Presentation
         return issues;
     }
 
-    /// The other version the collectors run, when it differs from the host's. Every component's version ends in its own
-    /// identity (`5.3.1+<tree>`), so only the part before it is compared. `orisumi-dev deploy` can release the host alone,
-    /// so this is information, not a problem.
-    internal static string? CollectorVersionNote(CaptureStatus status)
+    /// The installed version for the footer. A version that already opens with the instance's name ("dev · 1234abcd")
+    /// doesn't repeat it.
+    internal static string VersionText(CaptureStatus status)
     {
-        var host = status.HostVersion is { } version ? Release(version) : null;
-        var versions = status.Collectors.Select(collector => collector.Version).OfType<string>().Select(Release)
-            .Where(release => release != host).Distinct().ToList();
-        return versions.Count switch
-        {
-            0 => null,
-            1 => $"collectors {versions[0]}",
-            _ => $"collectors on {versions.Count} other versions",
-        };
-
-        static string Release(string version) => version.Split('+')[0];
+        var version = $"Orisumi {status.DisplayVersion}";
+        return status.DisplayVersion == status.Instance || status.DisplayVersion.StartsWith($"{status.Instance} · ", StringComparison.Ordinal)
+            ? version : $"{status.Instance} · {version}";
     }
 
     /// Whether capture is set up to run, judged from problems, not the process state: with the Windows supervisor
@@ -296,16 +288,6 @@ internal static class Presentation
         ? ClockText(utcMs) : Local(utcMs).ToString("MMM d HH:mm", CultureInfo.InvariantCulture);
 
     internal static string AbsoluteText(long utcMs) => Local(utcMs).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-
-    /// "5.3.1 (69953d2)" for a release with its revision.
-    internal static string ShortVersion(string? version)
-    {
-        if (version is null) return "—";
-        var separator = version.LastIndexOf('+');
-        if (separator < 0) return version;
-        var revision = version[(separator + 1)..];
-        return revision.Length > 0 && revision.All(Uri.IsHexDigit) ? $"{version[..separator]} ({revision[..Math.Min(7, revision.Length)]})" : version;
-    }
 
     /// Turns codes such as `permission_denied` into "Permission denied".
     internal static string Humanized(string code)

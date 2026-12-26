@@ -54,7 +54,7 @@ public static class MacOSForeground
         {
             var config = new CaptureConfig((afkThresholdSeconds ?? 300) * 1000L, captureWindows, captureInput,
                 captureMicrophone, captureAudioOutput, captureCamera);
-            using var writer = new SegmentStreamWriter(store, DesktopSchema.For("macos"), Collector.Version,
+            using var writer = new SegmentStreamWriter(store, DesktopSchema.For("macos"), Collector.Identity,
                 configJson: JsonSerializer.Serialize(config, CaptureJson.Default.CaptureConfig));
             try
             {

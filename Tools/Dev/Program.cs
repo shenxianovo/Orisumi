@@ -9,6 +9,13 @@ try
 {
     if (await SourceLauncher.TryRun(args) is int launched) return launched;
 
+    if (args is ["--version"])
+    {
+        var source = await ReleaseBuild.Source(Repository.Require(), default);
+        Console.WriteLine($"dev · {source.Commit[..8]}{(source.Clean ? "" : "*")}");
+        return 0;
+    }
+
     // The device ends local option parsing, including for --help and response files.
     if (args is ["on", .. var rest])
         return await RunProcess.WithCancellation(token => OnCommand.Run(rest, Console.Out, token));

@@ -247,10 +247,20 @@ try
     using (var wrong = await listener.AcceptTcpClientAsync(token))
     {
         var wire = new Wire(wrong, new Session("responder", endpoint));
-        wire.Send(Tag.Hello, new Hello(1, "dev", "other", "test"), SyncJson.Default.Hello);
-        _ = wire.Receive(Tag.Hello, SyncJson.Default.Hello);
+        wire.Send(Tag.Hello, new Hello(2, "dev", "other", "test"), SyncJson.Default.Hello);
+        Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Protocol == 3, "new handshake advertises protocol 3");
     }
-    Check((await wrongProtocol).Outcome == "refused", "protocol mismatch");
+    Check(await wrongProtocol is { Outcome: "refused", Error: "Protocol mismatch" }, "protocol mismatch");
+    foreach (var contract in new int?[] { 1, null })
+    {
+        var incompatible = client.Connect(endpoint, fast, token);
+        using var socket = await listener.AcceptTcpClientAsync(token);
+        var wire = new Wire(socket, new Session("responder", endpoint));
+        wire.Send(Tag.Hello, new Hello(3, "dev", "other", "test", contract), SyncJson.Default.Hello);
+        Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Contract == 2, "contract advertised");
+        Check(await incompatible is { Outcome: "refused", Error: "Segment contract mismatch", Samples.Count: 0, Transfers.Count: 0 },
+            "missing or wrong contract is refused before clock and catalog");
+    }
     var prod = Instance.Create(Path.Combine(temp.FullName, "prod"), "prod");
     var mismatch = await Pair(new SyncEngine(prod));
     Check(mismatch.Pull.Outcome == "refused" && mismatch.Offer.Outcome == "refused" &&
@@ -494,7 +504,7 @@ async Task<Session> Scripted(Action<Wire> action)
 Wire Greet(TcpClient socket)
 {
     var wire = new Wire(socket, new Session("responder", endpoint));
-    wire.Send(Tag.Hello, new Hello(2, "dev", "fixture", "test"), SyncJson.Default.Hello);
+    wire.Send(Tag.Hello, new Hello(3, "dev", "fixture", "test", 2), SyncJson.Default.Hello);
     _ = wire.Receive(Tag.Hello, SyncJson.Default.Hello);
     for (var i = 0; i < 5; i++)
     {

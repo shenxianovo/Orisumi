@@ -13,7 +13,11 @@ public sealed record SyncConfig(string? Listen = null, string[]? Peers = null, l
     public static SyncConfig Read(Instance instance)
     {
         string contents;
-        try { contents = File.ReadAllText(instance.Store.SyncConfig); }
+        try
+        {
+            using var reader = AtomicFile.OpenText(instance.Store.SyncConfig);
+            contents = reader.ReadToEnd();
+        }
         catch (FileNotFoundException) { return new(); }
         var config = JsonSerializer.Deserialize(contents, SyncJson.Default.SyncConfig) ?? throw new InvalidDataException("Empty config");
         config.Validate(instance);

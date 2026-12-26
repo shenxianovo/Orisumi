@@ -27,7 +27,7 @@ internal static class ReleaseBuild
                 foreach (var project in component.Projects(rid))
                 {
                     var directory = Path.Combine(temporary.FullName, Path.GetFileNameWithoutExtension(project));
-                    await PublishAot(checkout, directory, component.Name, project, $"dev+{identity}", rid, dotnet, token);
+                    await PublishAot(checkout, directory, component.Name, project, null, identity, rid, dotnet, token);
                 }
             }
         }
@@ -50,11 +50,14 @@ internal static class ReleaseBuild
     // Skips components with an installed identity match and writes a release directory only when there is work.
     internal static async Task<ReleaseManifest> Build(string checkout, string destination, string instance, string? version,
         string[] components, string rid, string dotnet, CancellationToken token, IHostBuilder host, ReleaseManifest? installed = null,
-        Inputs? inputs = null)
+        Inputs? inputs = null, bool official = false)
     {
         var source = await Source(checkout, token);
         var manifest = new ReleaseManifest(version, instance, rid, source,
-            new Dictionary<string, ReleaseComponent>(StringComparer.Ordinal));
+            new Dictionary<string, ReleaseComponent>(StringComparer.Ordinal))
+        {
+            Channel = version is null ? "dev" : official ? "release" : "local",
+        };
         var (selected, identities, projectReferences) = inputs ?? await ReadInputs(checkout, components, rid, dotnet, token);
         foreach (var item in selected)
         {
@@ -62,10 +65,9 @@ internal static class ReleaseBuild
             var directory = ReleaseManifest.ComponentDirectory(destination, component);
             var identity = identities[component];
             if (item.Matches(installed, rid, identity)) continue;
-            var informationalVersion = $"{version ?? "dev"}+{identity}";
-            await Publish(checkout, directory, component, project, instance, informationalVersion,
+            await Publish(checkout, directory, component, project, instance, version, identity,
                 rid, dotnet, host, token);
-            manifest.Components.Add(component, new(identity, informationalVersion, ReleaseManifest.HashFiles(directory)));
+            manifest.Components.Add(component, new(identity, ReleaseManifest.HashFiles(directory)));
         }
         // A file saved during the build would put the earlier identity on what was built from the newer content.
         foreach (var item in selected)
@@ -85,7 +87,7 @@ internal static class ReleaseBuild
                 Projects(rid), rid, dotnet, token, projectReferences);
 
         internal bool Matches(ReleaseManifest? installed, string rid, string identity) =>
-            installed?.Platform == rid && installed.Components.GetValueOrDefault(Name)?.Identity == identity;
+            installed is { Channel: "dev" } && installed.Platform == rid && installed.Components.GetValueOrDefault(Name)?.Identity == identity;
     }
 
     private static Component[] Select(string checkout, string[] components, string rid)
@@ -102,35 +104,32 @@ internal static class ReleaseBuild
     }
 
     private static async Task Publish(string checkout, string directory, string component, string project, string instance,
-        string version, string rid, string dotnet, IHostBuilder host, CancellationToken token)
+        string? version, string identity, string rid, string dotnet, IHostBuilder host, CancellationToken token)
     {
         var publish = component == "host" ? Path.GetDirectoryName(Store.HostExecutableIn(directory))! : directory;
 
-        await PublishAot(checkout, publish, component, project, version, rid, dotnet, token);
+        await PublishAot(checkout, publish, component, project, version, identity, rid, dotnet, token);
         if (component == "host")
-        {
-            var projectVersion = (await Repository.Query(dotnet, checkout, token,
-                ["msbuild", project, "-nologo", $"-p:RuntimeIdentifier={rid}", "-getProperty:Version"])).Trim();
-            await host.Complete(checkout, directory, instance, projectVersion, version, token);
-        }
+            await host.Complete(checkout, directory, instance, version, identity, token);
         if (component == "browser")
         {
             var extension = Path.Combine(checkout, DevCommand.ExtensionDirectory);
             if (await Development.Run("npm", extension, token, "ci") != 0 ||
-                await ExtensionBuild.Build(checkout, Path.Combine(directory, "extension"), version, rid, token) != 0)
+                await ExtensionBuild.Build(checkout, Path.Combine(directory, "extension"), version, identity, rid, token) != 0)
                 throw new IOException("browser: Chrome extension build failed");
         }
-        await Verify(directory, component, rid, version, host, token);
+        await Verify(directory, component, rid, identity, host, token);
     }
 
     internal static async Task PublishAot(string checkout, string publish, string component, string project,
-        string version, string rid, string dotnet, CancellationToken token)
+        string? version, string identity, string rid, string dotnet, CancellationToken token)
     {
         using var build = new StringWriter();
         using var errors = new StringWriter();
         var code = await RunProcess.Run(dotnet,
             ["publish", project, "-c", "Release", "-r", rid, "-p:PublishAot=true",
-                $"-p:InformationalVersion={version}", "-p:IncludeSourceRevisionInInformationalVersion=false", "-p:TreatWarningsAsErrors=true", "-warnaserror", "-tl:off", "-o", publish],
+                $"-p:Version={version ?? "0.0.0"}", $"-p:OrisumiIdentity={identity}",
+                "-p:IncludeSourceRevisionInInformationalVersion=false", "-p:TreatWarningsAsErrors=true", "-warnaserror", "-tl:off", "-o", publish],
             build, token, directory: checkout, errors: errors);
         var log = build.ToString() + errors;
         await Console.Out.WriteAsync(log);
@@ -138,14 +137,14 @@ internal static class ReleaseBuild
         if (code != 0) throw new IOException($"{component}: AOT publish exited with code {code}");
     }
 
-    private static async Task Verify(string directory, string component, string rid, string version, IHostBuilder host, CancellationToken token)
+    private static async Task Verify(string directory, string component, string rid, string identity, IHostBuilder host, CancellationToken token)
     {
         var executable = component == "host" ? Store.HostExecutableIn(directory) :
             Path.Combine(directory, ProgramDescription.ExecutableName(component, rid));
         if (!File.Exists(executable)) throw new FileNotFoundException($"找不到发布程序：{executable}");
         var description = await ProgramDescription.Read(executable, [], token, component == "host" ? host.Run : RunProcess.RunCommand);
-        if (description.Name != component || description.Version != version)
-            throw new InvalidDataException($"{directory}: expected {component} {version}, found {description.Name} {description.Version}");
+        if (description.Name != component || description.Identity != identity)
+            throw new InvalidDataException($"{directory}: expected {component} {identity}, found {description.Name} {description.Identity}");
     }
 
     internal static async Task<ReleaseSource> Source(string checkout, CancellationToken token)

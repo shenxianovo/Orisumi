@@ -87,7 +87,7 @@ internal static class ReleaseCommand
                 output.WriteLine($"Already published: {tag} {rid}");
                 return;
             }
-            var built = await AndroidBuild.Build(checkout, version, true, token);
+            var built = await AndroidBuild.Build(checkout, version, AndroidBuild.Channel.Release, token);
             if (await ReleaseBuild.Source(checkout, token) != source)
                 throw new InvalidDataException("构建改动了源码，请重新运行 release。");
             var apk = Path.Combine(Directory.CreateDirectory(local).FullName, name);
@@ -132,7 +132,7 @@ internal static class ReleaseCommand
             {
                 var directory = staging.CreateSubdirectory("release").FullName;
                 var built = await ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), [], rid, dotnet, token, host,
-                    inputs: inputs);
+                    inputs: inputs, official: true);
                 var archive = Path.Combine(staging.FullName, packageName);
                 var json = Path.Combine(staging.FullName, manifestName);
                 await Repository.Query("tar", checkout, token, ["-czf", archive, "-C", directory, "."],
@@ -268,7 +268,7 @@ internal static class ReleaseCommand
         }
         catch (Exception error) when (error is JsonException or InvalidDataException) { return null; }
 
-        if (release.Version != version.ToString() || !release.Components.ContainsKey("host") ||
+        if (release.Channel != "release" || release.Version != version.ToString() || !release.Components.ContainsKey("host") ||
             release.Source is not { Clean: true } || release.Source.Commit != source.Commit ||
             !installed.HasSameComponents(release) ||
             release.Package?.Name != Path.GetFileName(package)) return null;

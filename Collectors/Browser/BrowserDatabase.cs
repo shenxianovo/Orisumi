@@ -31,16 +31,16 @@ internal sealed class BrowserDatabase : IDisposable
         browserSession = hello.BrowserSession.ToString();
         var config = new Config("chrome", profile, browserSession, hello.ExtensionVersion);
         var configJson = JsonSerializer.Serialize(config, BrowserJson.Default.Config);
-        SegmentStreamWriter Open(StreamSchema schema) => new(store, schema, Collector.Version, lockIdentity: profile, configJson: configJson);
+        SegmentStreamWriter Open(StreamSchema schema) => new(store, schema, Collector.Identity, lockIdentity: profile, configJson: configJson);
         writer = Open(BrowserSchema.Schema);
         try
         {
             writer.Run(round =>
             {
                 HistoryDatabase.Initialize(round, profile, now);
-                if (hello.ExtensionVersion != null && hello.ExtensionVersion != Collector.Version)
+                if (hello.ExtensionVersion != null && hello.ExtensionVersion != Collector.Identity)
                     round.WriteCoverage("browser", "connection", now, now, "extension_version_mismatch",
-                        $"extension={hello.ExtensionVersion}, receiver={Collector.Version}");
+                        $"extension={hello.ExtensionVersion}, receiver={Collector.Identity}");
                 return 0;
             }, confirm: false);
             xWriter = Open(XSchema.Schema);

@@ -94,12 +94,12 @@ try
     Console.WriteLine($"PASS: all {schemas.Length} declared stream schemas pass drift, registration and segment contract checks");
     var host = Path.Combine(root, "Host/Cli/bin/Debug/net11.0/orisumi.dll");
     var hostDescription = await ProgramDescription.Read(RunProcess.Dotnet, [host], default);
-    Check(hostDescription is { Name: "host", Arguments: null }, "host describes only its name and version");
-    await DescriptionShape(host, "name", "version");
-    await InvalidDescription("""{"name":"host","version":"1","arguments":["capture"]}""");
-    await InvalidDescription("""{"name":"browser","version":"1"}""");
-    await InvalidDescription("""{"name":"browser","version":"1","arguments":[]}""");
-    await InvalidDescription("""{"name":"browser","version":"1","arguments":["capture",null]}""");
+    Check(hostDescription is { Name: "host", Arguments: null }, "host describes only its name and identity");
+    await DescriptionShape(host, "identity", "name");
+    await InvalidDescription("""{"name":"host","identity":"1","arguments":["capture"]}""");
+    await InvalidDescription("""{"name":"browser","identity":"1"}""");
+    await InvalidDescription("""{"name":"browser","identity":"1","arguments":[]}""");
+    await InvalidDescription("""{"name":"browser","identity":"1","arguments":["capture",null]}""");
     Console.WriteLine("PASS: host describe fields and invalid program descriptions");
     foreach (var project in projects)
     {
@@ -115,12 +115,12 @@ try
         Check(program.Description.Name == name && Path.GetFileName(program.Path) == $"orisumi-{name}.dll", project + " executable and describe name");
         if (expectedArguments.TryGetValue(name, out var arguments))
             Check(program.Description.Arguments!.SequenceEqual(arguments), project + " describe arguments");
-        await DescriptionShape(program.Path, "arguments", "name", "version");
+        await DescriptionShape(program.Path, "arguments", "identity", "name");
         var assembly = Assembly.LoadFrom(program.Path);
-        Check(program.Description.Version == assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion &&
-            System.Text.RegularExpressions.Regex.IsMatch(program.Description.Version, @"^0\.1\.0\+[0-9a-f]{40}$"),
-            source + " describe reports the informational version with commit");
-        Console.WriteLine($"PASS: describe {name} {program.Description.Version} [{string.Join(", ", program.Description.Arguments!)}]");
+        Check(program.Description.Identity == BuildIdentity.Read(assembly) &&
+            System.Text.RegularExpressions.Regex.IsMatch(program.Description.Identity, @"^[0-9a-f]{40}$"),
+            source + " describe reports the build identity");
+        Console.WriteLine($"PASS: describe {name} {program.Description.Identity} [{string.Join(", ", program.Description.Arguments!)}]");
         Check(assembly.GetReferencedAssemblies().Any(reference => reference.Name == "ZstdSharp") == (source is "Antigravity" or "Claude" or "Codex" or "Sync"),
             source + " Zstandard assembly dependency");
     }

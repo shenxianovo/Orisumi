@@ -7,5 +7,6 @@
   <ItemGroup>
     <None Include="Icon/AppIcon.png" Link="AppIcon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="../AppCore/Orisumi.AppCore.Windows.csproj" />
+    <ProjectReference Include="../../../../Shared/Core/Orisumi.Core.csproj" />
   </ItemGroup>
 </Project>

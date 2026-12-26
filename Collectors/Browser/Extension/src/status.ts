@@ -84,11 +84,11 @@ function render(status: Status) {
   const dev = renderHero(status);
   for (const code of document.querySelectorAll(".cli")) code.textContent = dev ? "orisumi-dev" : "orisumi";
 
-  // Extension and receiver are built together; show one version unless they differ.
+  // Compare the full build identities even though the summary only shows a short hash.
   const item = (name: string, value: string, bad = false) => el("div", "", "", ...entry(name, value, bad));
   const versions = !status.receiverVersion || status.receiverVersion === status.extensionVersion
-    ? [item("版本", status.extensionVersion ?? "未知")]
-    : [item("扩展版本", status.extensionVersion ?? "未知", true), item("接收端版本", status.receiverVersion, true)];
+    ? [item("构建", status.extensionVersion?.slice(0, 8) ?? "未知")]
+    : [item("扩展构建", status.extensionVersion ?? "未知", true), item("接收端构建", status.receiverVersion, true)];
   $("facts").replaceChildren(item("已送达", `${delivered(status).toLocaleString("zh-CN")} 条`), item("待发", `${status.pending.toLocaleString("zh-CN")} 条`, status.pending > 0),
     item("统计起点", time(status.activity.startedAt)), ...versions);
 

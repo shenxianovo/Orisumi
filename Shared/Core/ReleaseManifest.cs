@@ -13,6 +13,16 @@ internal sealed record ReleaseManifest(
 {
     internal const string FileName = "manifest.json";
 
+    // A previous installation without this field can be inspected and replaced.
+    public string? Channel { get; init; }
+
+    internal string DisplayVersion()
+    {
+        var revision = Source.Commit[..Math.Min(8, Source.Commit.Length)] + (Source.Clean ? "" : "*");
+        if (Version is null) return $"dev · {revision}";
+        return Channel == "release" ? Version : $"{Version} ({Channel ?? "legacy"} · {revision})";
+    }
+
     [JsonPropertyName("installed_at_utc_ms")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? InstalledAtUtcMs { get; init; }
@@ -23,9 +33,12 @@ internal sealed record ReleaseManifest(
     internal static string ComponentDirectory(string release, string name) =>
         name == "host" ? Path.Combine(release, "host") : Path.Combine(release, "collectors", name);
 
-    internal static ReleaseManifest Read(string path) =>
-        JsonSerializer.Deserialize(File.ReadAllText(path), ReleaseJson.Default.ReleaseManifest) ??
-        throw new InvalidDataException($"无效的发布清单：{path}");
+    internal static ReleaseManifest Read(string path)
+    {
+        using var reader = AtomicFile.OpenText(path);
+        return JsonSerializer.Deserialize(reader.ReadToEnd(), ReleaseJson.Default.ReleaseManifest) ??
+            throw new InvalidDataException($"无效的发布清单：{path}");
+    }
 
     internal static ReleaseManifest? ReadInstalled(Store store)
     {
@@ -46,14 +59,18 @@ internal sealed record ReleaseManifest(
     {
         if (Platform != rid) throw new InvalidDataException($"不支持的发布平台：{Platform}");
         if (Instance != instanceName) throw new InvalidDataException($"发布实例为 {Instance}，目标实例为 {instanceName}。");
-        if (Version is { Length: 0 } || Source is null || !IsTreeId(Source.Commit) ||
+        if (Channel is null) throw new InvalidDataException("旧版清单不能直接安装，请使用当前格式的发布包。");
+        if (Version is null ? Channel != "dev" :
+            Channel is not ("release" or "local") || ReleaseVersion.Parse(Version)?.ToString() != Version)
+            throw new InvalidDataException("无效的构建类型或发布版本。");
+        if (Source is null || !IsTreeId(Source.Commit) ||
             Source.Checkout is null || !Path.IsPathFullyQualified(Source.Checkout) ||
             Source.Branch is { Length: 0 } || Components is not { Count: > 0 })
             throw new InvalidDataException("发布清单缺少有效的版本、来源或组件。");
         foreach (var (name, component) in Components)
             if (!Orisumi.Core.Instance.IsName(name) || !Platforms.Runs(name, rid) ||
                 component is null || !IsTreeId(component.Identity) ||
-                component.Version != $"{Version ?? "dev"}+{component.Identity}" || component.Files is not { Count: > 0 })
+                component.Files is not { Count: > 0 })
                 throw new InvalidDataException($"发布清单的组件无效：{name}");
     }
 
@@ -105,7 +122,6 @@ internal sealed record ReleaseSource(
 
 internal sealed record ReleaseComponent(
     [property: JsonRequired] string Identity,
-    [property: JsonRequired] string Version,
     [property: JsonRequired] Dictionary<string, string> Files)
 {
     internal void VerifyFiles(string directory)

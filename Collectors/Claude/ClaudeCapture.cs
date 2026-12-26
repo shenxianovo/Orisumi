@@ -9,7 +9,7 @@ public static partial class ClaudeCollector
     // One capture round, for tests; the resident Watch holds the writer for its lifetime.
     public static string Capture(string store)
     {
-        using var writer = new SegmentStreamWriter(store, ClaudeSchema.Schema, Collector.Version);
+        using var writer = new SegmentStreamWriter(store, ClaudeSchema.Schema, Collector.Identity);
         return Capture(writer, null);
     }
 
@@ -28,7 +28,7 @@ public static partial class ClaudeCollector
     {
         var projects = Projects();
         var home = Path.GetDirectoryName(projects)!;
-        using var writer = new SegmentStreamWriter(store, ClaudeSchema.Schema, Collector.Version);
+        using var writer = new SegmentStreamWriter(store, ClaudeSchema.Schema, Collector.Identity);
         bool IsTranscript(string path) =>
             path.StartsWith(projects + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
             TranscriptReader.IsTranscript(projects, path);

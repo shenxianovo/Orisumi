@@ -18,7 +18,7 @@ internal static class ValorantCollector
 
     internal static async Task Watch(string store, CancellationToken stop)
     {
-        using var writer = new SegmentStreamWriter(store, ValorantSchema.Schema, Collector.Version);
+        using var writer = new SegmentStreamWriter(store, ValorantSchema.Schema, Collector.Identity);
         try
         {
             var global = Environment.GetEnvironmentVariable("VALORANT_GLOBAL_LOG_DIR") ??

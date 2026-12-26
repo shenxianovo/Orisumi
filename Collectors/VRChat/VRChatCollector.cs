@@ -22,7 +22,7 @@ internal static class VRChatCollector
             directory = Path.Combine(Path.GetDirectoryName(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))!,
                 "LocalLow", "VRChat", "VRChat");
         directory = Path.GetFullPath(directory);
-        using var writer = new SegmentStreamWriter(store, VRChatSchema.Schema, Collector.Version);
+        using var writer = new SegmentStreamWriter(store, VRChatSchema.Schema, Collector.Identity);
         // Check the committed prefix on startup and periodically. Normal active polls read only the append.
         var sinceReconcile = new Stopwatch();
         try

@@ -19,13 +19,14 @@ internal static class SetupCommand
         await CheckPrerequisites(root, token);
         var docs = Path.Combine(root, DevCommand.DocsDirectory);
         var extension = Path.Combine(root, DevCommand.ExtensionDirectory);
+        var packageVersion = ReleaseChangelog.Resolve(ReleaseChangelog.Read(root), null).Version.ToString();
         List<(string Executable, string Directory, string[] Arguments)> steps =
         [
             .. DevPlatform.BuildTargets(root).Select(target => ("dotnet", root, new[] { "build", target })),
             ("npm", docs, ["ci"]),
             ("npm", Path.Combine(root, DevCommand.VizDirectory), ["ci"]),
             ("npm", extension, ["ci"]),
-            ("dotnet", root, ["pack", "Tools/Dev", "--configuration", "Release", "--output", "bin/packages"]),
+            ("dotnet", root, ["pack", "Tools/Dev", "--configuration", "Release", "--output", "bin/packages", $"-p:PackageVersion={packageVersion}"]),
         ];
         foreach (var (executable, directory, arguments) in steps)
         {
@@ -39,7 +40,8 @@ internal static class SetupCommand
             var code = await Development.Run("dotnet", root, token, "tool", "uninstall", "--global", "Orisumi.Dev");
             if (code != 0) return code;
         }
-        return await Development.Run("dotnet", root, token, "tool", "install", "--global", "Orisumi.Dev", "--source", "bin/packages");
+        return await Development.Run("dotnet", root, token, "tool", "install", "--global", "Orisumi.Dev",
+            "--source", "bin/packages", "--version", packageVersion);
     }
 
     private static async Task CheckPrerequisites(string root, CancellationToken token)

@@ -54,7 +54,7 @@ public static class AndroidCollector
 
     // Android can kill the process between jobs, while the system keeps logging. One run therefore spans all
     // reads from the moment capture is on until it is paused, loses access or the clock is set back.
-    private static SegmentStreamWriter Open(Store store) => new(store.Root, AndroidSchema.Schema, Collector.Version, resumable: true);
+    private static SegmentStreamWriter Open(Store store) => new(store.Root, AndroidSchema.Schema, Collector.Identity, resumable: true);
 
     // touches returns the lines after an ID and forgets the ones before, or null when no reader is running.
     public static bool Capture(Store store, long end, bool allowed, bool? pause, DeviceClock clock, Func<long, long, UsageBatch> query,

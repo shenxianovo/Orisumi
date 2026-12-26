@@ -73,7 +73,7 @@
     "_runs.confirmed_until_at": "本次运行最近一次确认到的时间",
     "_runs.stop_reason": "结束原因，completed 为正常结束，failed 为失败",
     "_runs.error": "运行失败时的错误信息",
-    "_runs.collector_version": "采集器版本",
+    "_runs.collector_version": "采集器构建标识",
     "_runs.host_json": "运行时的主机、系统和用户信息（JSON）",
     "_runs.config_json": "本次运行的配置（JSON）",
     "_progress.scope": "读取进度的标识",

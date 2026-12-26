@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.ComponentModel;
 using Orisumi.Desktop;
+using Orisumi.Capture.Segments;
 using Orisumi.Core;
 
 namespace Orisumi.Cli;
@@ -19,8 +20,12 @@ internal static class InstallCommand
 
         var release = ReleaseManifest.Read(Path.Combine(source, ReleaseManifest.FileName));
         release.VerifyFor(instance, Platforms.CurrentRid);
-        platform.CleanRetired();
+        SegmentContract.RequireCurrent(store);
         var installed = ReleaseManifest.ReadInstalled(store);
+        var switchChannel = installed is not null && installed.Channel != release.Channel;
+        if (switchChannel && installed!.Components.Keys.Except(release.Components.Keys).Any())
+            throw new InvalidDataException("切换构建类型或升级旧清单时需要完整安装包。");
+        platform.CleanRetired();
         var components = new Dictionary<string, ReleaseComponent>(installed?.Components ?? [], StringComparer.Ordinal);
         var changes = new List<(string Name, string Staged, string Destination)>();
         var descriptions = new Dictionary<string, ProgramDescription>(StringComparer.Ordinal);
@@ -36,7 +41,8 @@ internal static class InstallCommand
                 if (DirectoryPaths.Resolve(from) != from)
                     throw new InvalidDataException($"发布目录内包含符号链接：{from}");
                 var previous = components.GetValueOrDefault(name);
-                var changed = previous?.Identity != component.Identity;
+                // A channel change alone does not change the build the supervisor and tray are running.
+                var changed = installed is { Channel: null } || previous?.Identity != component.Identity;
                 var candidate = from;
                 if (changed)
                 {
@@ -48,7 +54,7 @@ internal static class InstallCommand
                 component.VerifyFiles(candidate);
                 if (name == "host") await platform.VerifyHost(candidate, requireReleaseCertificate: false, token);
                 var status = !changed ? "unchanged" : previous is null ? "new" : "installed";
-                results.Add($"{name}: {status} {components[name].Version}");
+                results.Add($"{name}: {status} {components[name].Identity}");
             }
 
             foreach (var (name, staged, _) in changes)
@@ -56,7 +62,7 @@ internal static class InstallCommand
                 var executable = name == "host" ? platform.HostExecutable(staged) :
                     Path.Combine(staged, ProgramDescription.ExecutableName(name, Platforms.CurrentRid));
                 var description = await ProgramDescription.Read(executable, [], token, name == "host" ? platform.RunHost : RunProcess.RunCommand);
-                if (description.Name != name || description.Version != components[name].Version)
+                if (description.Name != name || description.Identity != components[name].Identity)
                     throw new InvalidDataException($"{executable} 的 describe 与发布清单不符。");
                 descriptions.Add(name, description);
                 if (name == "browser") ChromeExtension.Configure(Path.Combine(staged, "extension"), instance);

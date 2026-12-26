@@ -11,7 +11,7 @@ internal static class SyncService
     internal static async Task Watch(Instance instance, CancellationToken stop, TimeSpan? tickInterval = null)
     {
         var engine = new SyncEngine(instance);
-        using var writer = new SegmentStreamWriter(instance.Store.Root, SyncSchema.Schema, SyncEngine.Collector.Version);
+        using var writer = new SegmentStreamWriter(instance.Store.Root, SyncSchema.Schema, SyncEngine.Collector.Identity);
         var writeLock = new object();
         var work = new List<Task>();
         Task outbound = Task.CompletedTask;
@@ -127,6 +127,7 @@ internal static class SyncService
         try
         {
             var config = SyncConfig.Read(instance);
+            SegmentContract.RequireCurrent(instance.Store);
             var engine = new SyncEngine(instance);
             var sessions = new List<Session>();
             foreach (var endpoint in peer is null ? config.Peers ?? [] : [peer])

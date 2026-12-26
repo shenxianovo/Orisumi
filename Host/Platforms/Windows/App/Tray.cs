@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Reflection;
+using Orisumi.Core;
 using System.Runtime.InteropServices;
 
 namespace Orisumi.App;
@@ -19,8 +19,7 @@ internal sealed class Tray : IDisposable
     private readonly AppConfiguration configuration;
     private readonly Cli cli;
     private readonly string mascot = Path.Combine(AppContext.BaseDirectory, "AppIcon.png");
-    private readonly string version =
-        typeof(Tray).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+    private readonly string identity = BuildIdentity.Read(typeof(Tray).Assembly);
     private readonly ConcurrentQueue<Action> posted = new();
     private readonly uint taskbarCreated = Native.RegisterWindowMessageW("TaskbarCreated");
     private nint window;
@@ -181,7 +180,7 @@ internal sealed class Tray : IDisposable
     }
 
     /// An update installs a new host while this program keeps running from the old, moved-away directory.
-    private bool Updated() => configuration.Installed && status?.HostVersion is { } installed && installed != version &&
+    private bool Updated() => configuration.Installed && status?.HostIdentity is { } installed && installed != identity &&
         File.Exists(configuration.Executable);
 
     private bool ReplaceWhenIdle()

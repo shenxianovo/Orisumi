@@ -25,7 +25,7 @@ enum Health: String, Decodable {
 struct CaptureStatus: Decodable {
     let instance: String
     let store: String
-    let hostVersion: String?
+    let displayVersion: String
     let generatedAtUtcMs: Int64
     let health: Health
     let collectors: [Collector]
@@ -37,7 +37,6 @@ struct CaptureStatus: Decodable {
 
 struct Collector: Decodable, Identifiable {
     let name: String
-    let version: String?
     let health: Health
     let problems: [String]
     let agent: Agent?

@@ -51,7 +51,7 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(status.instance, "app_fixture")
         XCTAssertEqual(status.health, .attention)
         XCTAssertTrue(status.anyLoaded)
-        XCTAssertEqual(shortVersion(status.hostVersion), "0.1.0 (321c68f)")
+        XCTAssertEqual(status.versionText, "app_fixture · Orisumi 0.1.0")
         XCTAssertEqual(status.collectors.map(\.displayName), ["Browser", "Claude Code", "Codex", "macOS"])
         XCTAssertEqual(status.collectors[0].agent?.lastExitCode?.value, "terminated by signal")
         XCTAssertNil(status.collectors[2].agent?.lastExitCode)
@@ -62,7 +62,7 @@ final class AppTests: XCTestCase {
 
     func testStatusRequiresCurrentHealthAndHistoryFields() throws {
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: fixtureData("status")) as? [String: Any])
-        for key in ["health", "generated_at_utc_ms"] {
+        for key in ["display_version", "health", "generated_at_utc_ms"] {
             var status = json
             status.removeValue(forKey: key)
             XCTAssertThrowsError(try decodeStatus(status), key)
@@ -206,22 +206,20 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(exitText(try decodeExit("1")), "exited with code 1")
         XCTAssertEqual(humanized("permission_denied"), "Permission denied")
         XCTAssertEqual(humanized("some_new_code"), "Some new code")
-        XCTAssertNil(status.collectorVersionNote)
-        XCTAssertNil(try withVersions(host: "5.3.1+aaa", ["5.3.1+bbb", "5.3.1+ccc", "5.3.1+ddd", "5.3.1+eee"]).collectorVersionNote,
-                     "each component's own identity is not another version")
-        XCTAssertEqual(try withVersions(host: "5.3.1+aaa", ["5.3.0+bbb", "5.3.1+ccc", "5.3.1+ddd", "5.3.1+eee"]).collectorVersionNote,
-                       "collectors 5.3.0")
     }
 
-    private func withVersions(host: String, _ versions: [String]) throws -> CaptureStatus {
-        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: fixtureData("status")) as? [String: Any])
-        json["host_version"] = host
-        json["collectors"] = try XCTUnwrap(json["collectors"] as? [[String: Any]]).enumerated().map { index, collector in
-            var collector = collector
-            collector["version"] = versions[index]
-            return collector
+    func testVersionText() throws {
+        for (instance, version, text) in [
+            ("prod", "7.0.0", "prod · Orisumi 7.0.0"),
+            ("dev", "dev · 1234abcd", "Orisumi dev · 1234abcd"),
+            ("dev", "6.12.0 (local · 1234abcd)", "dev · Orisumi 6.12.0 (local · 1234abcd)"),
+            ("lab", "dev · 1234abcd", "lab · Orisumi dev · 1234abcd"),
+        ] {
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: fixtureData("status")) as? [String: Any])
+            json["instance"] = instance
+            json["display_version"] = version
+            XCTAssertEqual(try decodeStatus(json).versionText, text)
         }
-        return try decodeStatus(json)
     }
 
     private func withHealth(_ status: CaptureStatus, _ health: [String]) throws -> CaptureStatus {

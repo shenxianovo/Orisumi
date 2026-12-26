@@ -41,7 +41,7 @@ final class TimelineTests: XCTestCase {
         func collector(_ state: String, database: String, problems: [String] = []) -> Collector {
             let run = Run(database: database, runId: 1, startedAtUtcMs: 1, confirmedUntilUtcMs: nil,
                           stoppedAtUtcMs: nil, stopReason: nil, error: nil)
-            return Collector(name: "browser", version: nil, health: .ok, problems: problems,
+            return Collector(name: "browser", health: .ok, problems: problems,
                              agent: Agent(state: state, pid: nil, lastExitCode: nil), run: run,
                              readFailuresLastHour: nil, recentRuns: [run], recentReadFailures: [])
         }

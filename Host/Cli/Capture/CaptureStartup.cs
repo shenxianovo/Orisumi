@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Orisumi.Desktop;
 using Orisumi.Core;
+using Orisumi.Capture.Segments;
 
 namespace Orisumi.Cli.Capture;
 
@@ -11,6 +12,7 @@ internal static class CaptureStartup
     {
         var store = instance.Store;
         using var guard = Store.WaitLock(store.AppLock);
+        SegmentContract.RequireCurrent(store);
         var programs = await CollectorPrograms.Read(store.Root, token, baseDirectory);
         if (programs.Any(program => program.Description.Name == "browser"))
             ChromeExtension.CheckConfiguration(ChromeExtension.DirectoryFor(instance), instance);

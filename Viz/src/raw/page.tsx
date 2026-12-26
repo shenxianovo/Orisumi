@@ -234,13 +234,13 @@ function Figures({ beside, sources, whole, that, wanted, colors, search, devices
 
 // Which program and which store the numbers came from; they differ between a checkout and an installed release.
 function About() {
-  const about = useQuery({ queryKey: ["about"], queryFn: async () => JSON.parse(await read("/api/about")) as { version: string; viz: string; store: string | null } })
+  const about = useQuery({ queryKey: ["about"], queryFn: async () => JSON.parse(await read("/api/about")) as { version: string; store: string | null } })
   if (!about.data) return null
-  const [viz, commit] = about.data.viz.split("+") // the day and the hash of its commit, or "dev"
+  const [version, commit] = about.data.version.split("+") // the day and the hash of its commit, or "dev"
   return (
     <p className="max-w-60 text-[11px] wrap-anywhere text-muted">
-      Viz {viz} {commit && <a href={`https://github.com/shenxianovo/Orisumi/tree/${commit}`} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">{commit.slice(0, 8)}</a>}
-      <br />Query {about.data.version.replace(/(\+\w{8})\w+/, "$1")}<br />{about.data.store ?? "默认目录"}
+      Viz {version} {commit && <a href={`https://github.com/shenxianovo/Orisumi/tree/${commit}`} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">{commit.slice(0, 8)}</a>}
+      <br />{about.data.store ?? "默认目录"}
     </p>
   )
 }

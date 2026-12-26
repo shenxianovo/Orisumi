@@ -22,7 +22,10 @@ internal sealed record Entry(string Category, string Source, string StreamId, in
 internal sealed record Signal;
 // Refused is why the receiver left out something it was offered. The sender would otherwise take it for up to date.
 internal sealed record CatalogEnd(string? Refused = null);
-internal sealed record Hello(int Protocol, string Instance, string DeviceKey, string Version);
+internal sealed record Hello(int Protocol, string Instance, string DeviceKey, string Version, int? Contract = null)
+{
+    internal const int CurrentProtocol = 3;
+}
 internal sealed record Clock(long T1, long T2 = 0, long T3 = 0);
 internal sealed record Sample(long T1, long T2, long T3, long T4);
 // Have is the last sequence number the receiver holds of the stream. Senders use it to say how many records are new.

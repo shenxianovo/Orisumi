@@ -100,7 +100,7 @@ async Task Install()
     using var output = new StringWriter();
     var first = Package("first", instance, null, ("host", 'a', "unused"), ("browser", 'b', "capture"), ("codex", 'c', "capture"));
     await Apply(first);
-    Check(output.ToString().Contains("host: new dev+") && !Directory.Exists(locations.Commands) &&
+    Check(output.ToString().Contains("host: new aaaaaaaa") && !Directory.Exists(locations.Commands) &&
         LaunchEvents().SequenceEqual(["bootstrap dev.orisumi.dev.app"]), "new host loads only the GUI when capture is stopped");
     var gui = Path.Combine(locations.Agents, instance.AppAgentLabel + ".plist");
     var fields = PlistFields(gui);
@@ -115,11 +115,13 @@ async Task Install()
     ClearEvents();
     var sentinel = Path.Combine(store.Collector("browser"), "keep");
     File.WriteAllText(sentinel, "unchanged");
-    var same = Package("same", instance, "v5.0.0", ("host", 'a', "unused"), ("browser", 'b', "capture"));
+    var partialSwitch = Package("partial switch", instance, "5.0.0", ("host", 'a', "unused"), ("browser", 'b', "capture"));
+    await ExpectAsync<InvalidDataException>(() => Apply(partialSwitch), "完整安装包");
+    var same = Package("same", instance, null, ("host", 'a', "unused"), ("browser", 'b', "capture"));
     output.GetStringBuilder().Clear();
     await Apply(same);
-    Check(LaunchEvents().Length == 0 && File.Exists(sentinel) && output.ToString().Contains("browser: unchanged dev+") &&
-        ReleaseManifest.Read(store.Manifest).Components.ContainsKey("codex"), "identical and omitted components keep their installed versions and processes");
+    Check(LaunchEvents().Length == 0 && File.Exists(sentinel) && output.ToString().Contains("browser: unchanged bbbbbbbb") &&
+        ReleaseManifest.Read(store.Manifest).Components.ContainsKey("codex"), "identical and omitted components keep their builds and processes");
 
     var changed = Package("collectors changed", instance, null, ("browser", 'd', "new-args"), ("codex", 'e', "new-stopped"));
     await Apply(changed);
@@ -155,7 +157,7 @@ async Task Install()
     File.WriteAllText(Path.Combine(fixture, "killed-once"), instance.AppAgentLabel);
     await ExpectAsync<IOException>(() => Apply(Package("killed GUI", instance, null, ("host", '9', "unused"))), "OS_REASON_CODESIGNING");
     Check(File.ReadAllText(store.Manifest) == running && File.Exists(gui + ".loaded") && File.Exists(Agent("browser") + ".loaded") &&
-        (await ProgramDescription.Read(store.HostExecutable, [], default, FixtureTools(fixture).Run)).Version == "dev+" + new string('7', 40),
+        (await ProgramDescription.Read(store.HostExecutable, [], default, FixtureTools(fixture).Run)).Identity == new string('7', 40),
         "a GUI that macOS kills at launch fails the installation and restores the previous host");
 
     foreach (var (release, programs) in new[]
@@ -200,7 +202,7 @@ async Task Install()
     RehashHost();
     await ExpectAsync<InvalidDataException>(() => Apply(badHost), "strict signature verification failed");
     Check(File.ReadAllText(store.Manifest) == previous && LaunchEvents().Length == 0 &&
-        (await ProgramDescription.Read(store.HostExecutable, [], default, FixtureTools(fixture).Run)).Version == "dev+" + new string('7', 40),
+        (await ProgramDescription.Read(store.HostExecutable, [], default, FixtureTools(fixture).Run)).Identity == new string('7', 40),
         "invalid releases leave the installed components intact");
 
     var failedStart = Package("failed start", instance, null, ("browser", '6', "capture"));
@@ -218,7 +220,7 @@ async Task Install()
     Check(LaunchEvents().Length == 0 && !File.Exists(Agent("macos")) && File.Exists(gui + ".loaded"), "adding to a stopped instance leaves capture stopped");
 
     var prod = Instance.Create(Under("temporary prod"), "prod");
-    var prodRelease = Package("prod release", prod, "v5.0.0", ("host", '5', "unused"));
+    var prodRelease = Package("prod release", prod, "5.0.0", ("host", '5', "unused"));
     await InstallCommand.Run(prod, prodRelease, new MacCollectorJobs(prod, locations), new MacInstallation(prod, locations, FixtureTools(fixture)), output, default);
     Check(new FileInfo(Path.Combine(locations.Commands, "orisumi")).LinkTarget == prod.Store.HostExecutable, "only prod installs the command link");
     var certificateFile = Path.Combine(fixture, "certificate.der");
@@ -272,12 +274,12 @@ async Task BuildBundle()
     try
     {
         Environment.SetEnvironmentVariable("PATH", fixture + Path.PathSeparator + path);
-        await new MacHostBuilder(FixtureTools(fixture)).Complete(checkout, store.Host, instance.Name, "1.0", "dev+fixture", default);
+        await new MacHostBuilder(FixtureTools(fixture)).Complete(checkout, store.Host, instance.Name, null, "fixture", default);
         var hostFields = PlistFields(Path.Combine(store.Host, HostBundle.Name, "Contents", "Info.plist"));
         Check(hostFields["CFBundleIdentifier"].Value == instance.BundleIdentifier &&
             hostFields["CFBundleExecutable"].Value == "Orisumi Dev menu bar" &&
             hostFields["CFBundleIconFile"].Value == "AppIcon.icns" && hostFields["LSUIElement"].Name == "true" &&
-            hostFields["CFBundleVersion"].Value == "dev+fixture" &&
+            hostFields["CFBundleVersion"].Value == "0.0.0" && hostFields["CFBundleShortVersionString"].Value == "0.0.0" &&
             hostFields["CFBundleName"].Value == "Orisumi Dev" && SystemName(Path.Combine(store.Host, HostBundle.Name)) == "Orisumi Dev.app" &&
             Repository.CollectorProjects(checkout, Platforms.CurrentRid).All(item => ReleaseManifest.HashFile(HostBundle.CollectorLauncher(store.Host, "dev", item.Component)) ==
                 ReleaseManifest.HashFile(store.HostExecutable)) &&
@@ -295,8 +297,8 @@ string Package(string directory, Instance instance, string? release, params (str
     {
         var component = ReleaseManifest.ComponentDirectory(path, name);
         var identity = new string(id, 40);
-        var version = $"{release ?? "dev"}+{identity}";
-        var description = JsonSerializer.Serialize(new ProgramDescription(name, version, name == "host" ? null : [argument]));
+
+        var description = JsonSerializer.Serialize(new ProgramDescription(name, identity, name == "host" ? null : [argument]));
         var executable = name == "host" ? HostBundle.Executable(component) : Path.Combine(component, ProgramDescription.ExecutableName(name, Platforms.CurrentRid));
         Directory.CreateDirectory(Path.GetDirectoryName(executable)!);
         if (name == "host")
@@ -321,10 +323,10 @@ string Package(string directory, Instance instance, string? release, params (str
             var extension = Directory.CreateDirectory(Path.Combine(component, "extension"));
             File.WriteAllText(Path.Combine(extension.FullName, "manifest.json"), """{"name":"Browser"}""");
         }
-        components.Add(name, new(identity, version, ReleaseManifest.HashFiles(component)));
+        components.Add(name, new(identity, ReleaseManifest.HashFiles(component)));
     }
     new ReleaseManifest(release, instance.Name, Platforms.CurrentRid,
-        new("0123456789abcdef0123456789abcdef01234567", checkout, "work", false), components)
+        new("0123456789abcdef0123456789abcdef01234567", checkout, "work", false), components) { Channel = release is null ? "dev" : "local" }
         .Write(Path.Combine(path, ReleaseManifest.FileName));
     return path;
 }

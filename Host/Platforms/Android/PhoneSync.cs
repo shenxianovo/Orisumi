@@ -1,5 +1,6 @@
 using Android.Util;
 using Orisumi.Collectors.Sync;
+using Orisumi.Capture.Segments;
 
 namespace Orisumi.Phone;
 
@@ -56,6 +57,7 @@ public sealed partial class PhoneApplication
                 ReportPeer(p.Peer, p.Outcome, p.Reached, p.Error, p.Records ?? -1, p.Bytes, p.Milliseconds, p.SendingMilliseconds);
             return null;
         }
+        catch (MigrationRequiredException) { return "请先迁移手机上的旧数据，再开启同步。"; }
         catch (Exception e) { Log.Error("Orisumi", e.ToString()); return "请检查同步设置和手机的剩余空间。"; }
         finally { lock (syncLock) syncing = null; }
     }

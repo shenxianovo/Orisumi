@@ -2,6 +2,7 @@ using Orisumi.Desktop;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using Orisumi.Capture.Hosting;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Core;
@@ -21,16 +22,16 @@ internal static partial class CaptureStatus
     {
         var store = instance.Store;
         var manifest = ReleaseManifest.ReadInstalled(store);
-        var versions = manifest is null
+        var identities = manifest is null
             ? (await CollectorPrograms.Read(store.Root, token, baseDirectory)).ToDictionary(
-                program => program.Description.Name, program => program.Description.Version, StringComparer.Ordinal)
+                program => program.Description.Name, program => program.Description.Identity, StringComparer.Ordinal)
             : manifest.Components.Where(item => item.Key != "host" && Platforms.Runs(item.Key, Platforms.CurrentRid)).ToDictionary(
-                item => item.Key, item => item.Value.Version, StringComparer.Ordinal);
+                item => item.Key, item => item.Value.Identity, StringComparer.Ordinal);
         var host = HostIdentity.Read();
         // Sync brings other devices' sources; only those this host wrote are collectors here.
         var streams = store.FactSources().SelectMany(source => FactStream.Read(store, source)
             .Where(s => s.Host.IsThisHost(host)).Select(stream => (source, stream))).ToLookup(p => SourceCollectors.Of(p.source));
-        var snapshot = await jobs.Status(versions.Keys.Concat(streams.Select(group => group.Key)), token);
+        var snapshot = await jobs.Status(identities.Keys.Concat(streams.Select(group => group.Key)), token);
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var collectors = new List<CollectorStatus>();
         foreach (var (name, job) in snapshot.OrderBy(pair => pair.Key, StringComparer.Ordinal))
@@ -41,17 +42,18 @@ internal static partial class CaptureStatus
             var (runs, failures, recentFailures) = ReadHistory(streams[name], now - 3_600_000, now, drift);
             var counts = drift.OpenCounts();
             var run = runs.FirstOrDefault() is { } latest ? latest with { Database = null } : null;
-            var version = versions.GetValueOrDefault(name);
-            var (health, problems) = Assess(name, version, job, run, now, counts.Broken);
-            collectors.Add(new(name, version, agent, run, failures, health, problems, runs, recentFailures, counts));
+            var identity = identities.GetValueOrDefault(name);
+            var (health, problems) = Assess(name, identity, job, run, now, counts.Broken);
+            collectors.Add(new(name, identity, agent, run, failures, health, problems, runs, recentFailures, counts));
         }
 
         var overallHealth = collectors.Count > 0 && collectors.All(collector => collector.Health == Stopped) ? Stopped
             : collectors.Any(collector => collector.Health != Ok) ? Attention : Ok;
-        var source = manifest is { Version: null } ? manifest.Source : null;
-        var deployment = source is null ? null : new DeploymentSource(source.Branch, source.Commit[..Math.Min(7, source.Commit.Length)], source.Clean);
-        var hostVersion = manifest?.Components.GetValueOrDefault("host")?.Version ?? Commands.HostVersion;
-        var status = new Status(instance.Name, store.Root, hostVersion, collectors, now, overallHealth, manifest?.Version, deployment);
+        var source = manifest?.Source;
+        var deployment = source is null ? null : new DeploymentSource(source.Branch, source.Commit, source.Clean);
+        var hostIdentity = manifest?.Components.GetValueOrDefault("host")?.Identity ?? Commands.HostBuild;
+        var status = new Status(instance.Name, store.Root, hostIdentity, collectors, now, overallHealth,
+            manifest?.Version, manifest?.Channel, ShowVersion.Display(manifest, Commands.HostBuild), deployment);
         if (json)
             output.WriteLine(JsonSerializer.Serialize(status, StatusJson.Default.Status));
         else
@@ -59,11 +61,11 @@ internal static partial class CaptureStatus
     }
 
     // Read failures are evidence, not health: short AX timeouts happen every hour (see capture/index.mdx).
-    private static (string Health, List<string> Problems) Assess(string name, string? version, SavedJob job, RunStatus? run, long now, int broken)
+    private static (string Health, List<string> Problems) Assess(string name, string? identity, SavedJob job, RunStatus? run, long now, int broken)
     {
         var problems = new List<string>();
-        var stopped = version is not null && !job.Supervised;
-        if (version is null) problems.Add("not_installed");
+        var stopped = identity is not null && !job.Supervised;
+        if (identity is null) problems.Add("not_installed");
         if (stopped) problems.Add("not_loaded");
         if (job.Supervised && job.State != "running") problems.Add("not_running");
         // A process restarted after a failed exit that has not started a run yet, as when it fails at every start. The
@@ -130,9 +132,7 @@ internal static partial class CaptureStatus
 
     private static void WriteText(Status status, TextWriter output)
     {
-        var version = status.Version is { } release ? $" {release}" :
-            status.Source is { } source ? $" {source.Branch ?? "(detached)"} {source.Commit} {(source.Clean ? "clean" : "dirty")}" : "";
-        output.WriteLine($"{status.Instance} ({status.Store}){version} host {status.HostVersion}, health {status.Health}");
+        output.WriteLine($"{status.Instance} ({status.Store}) Orisumi {status.DisplayVersion}, health {status.Health}");
         foreach (var collector in status.Collectors)
         {
             var agent = collector.Agent;
@@ -143,7 +143,7 @@ internal static partial class CaptureStatus
                 $"started {DateTimeOffset.FromUnixTimeMilliseconds(run.StartedAtUtcMs):yyyy-MM-ddTHH:mm:ss'Z'}, confirmed {Confirmed(run.ConfirmedUntilUtcMs, status.GeneratedAtUtcMs)}");
             if (run?.StoppedAtUtcMs is not null) capture += $", stopped ({run.StopReason})";
             var problems = collector.Problems.Count > 0 ? $" [{string.Join(", ", collector.Problems)}]" : "";
-            output.WriteLine($"  {collector.Name} {collector.Version ?? "-"}: {agent.State}{process}, {capture}, failures (1h) {collector.ReadFailuresLastHour}{problems}");
+            output.WriteLine($"  {collector.Name}: {agent.State}{process}, {capture}, failures (1h) {collector.ReadFailuresLastHour}{problems}");
         }
     }
 
@@ -161,10 +161,10 @@ internal static partial class CaptureStatus
         };
     }
 
-    private sealed record Status(string Instance, string Store, string HostVersion, List<CollectorStatus> Collectors,
-        long GeneratedAtUtcMs, string Health, string? Version, DeploymentSource? Source);
+    private sealed record Status(string Instance, string Store, string HostIdentity, List<CollectorStatus> Collectors,
+        long GeneratedAtUtcMs, string Health, string? Version, string? Channel, string DisplayVersion, DeploymentSource? Source);
     private sealed record DeploymentSource(string? Branch, string Commit, bool Clean);
-    private sealed record CollectorStatus(string Name, string? Version, AgentStatus Agent, RunStatus? Run, long ReadFailuresLastHour,
+    private sealed record CollectorStatus(string Name, string? Identity, AgentStatus Agent, RunStatus? Run, long ReadFailuresLastHour,
         string Health, List<string> Problems, RunStatus[] RecentRuns, ReadFailure[] RecentReadFailures, CaptureDrift.Counts Drift);
     private sealed record AgentStatus(string State, int? Pid, JsonValue? LastExitCode);
     private sealed record RunStatus(long RunId, long StartedAtUtcMs, string? CollectorVersion, long? ConfirmedUntilUtcMs,

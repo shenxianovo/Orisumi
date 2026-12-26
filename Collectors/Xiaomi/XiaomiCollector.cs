@@ -24,7 +24,7 @@ internal static class XiaomiCollector
         if (settings == null || settings.From == default) throw new InvalidDataException("xiaomi.json 缺少 from。");
         var from = new DateTimeOffset(settings.From.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(8)).ToUnixTimeSeconds();
         using var client = Cloud.Client();
-        using var writer = new SegmentStreamWriter(store.Root, XiaomiSchema.Schema, Collector.Version);
+        using var writer = new SegmentStreamWriter(store.Root, XiaomiSchema.Schema, Collector.Identity);
         bool? available = null;
         try
         {

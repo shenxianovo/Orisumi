@@ -4,5 +4,9 @@ namespace Orisumi.Core;
 /// (with FileShare.Delete): readers keep the old content, later opens see the new one.
 public static partial class AtomicFile
 {
+    // Windows also needs deletion sharing when a reader overlaps a rename or removal.
+    public static StreamReader OpenText(string path) =>
+        new(path, new FileStreamOptions { Share = FileShare.Read | FileShare.Delete });
+
     public static partial void Replace(string source, string destination);
 }

@@ -262,7 +262,7 @@ internal sealed partial class MainWindow : Window
             .Append(coverageDay).Append('|').Append(coverage is not null).Append('|');
         if (status is null) return text.ToString();
         var now = status.GeneratedAtUtcMs;
-        text.Append(Timeline.Headline(status, Lanes)).Append('|').Append(Explanation(status)).Append('|').Append(Footer(status));
+        text.Append(Timeline.Headline(status, Lanes)).Append('|').Append(Explanation(status)).Append('|').Append(Presentation.VersionText(status));
         foreach (var collector in status.Collectors)
         {
             var lanes = Lanes(collector);
@@ -604,7 +604,6 @@ internal sealed partial class MainWindow : Window
         {
             if (this.status?.Collectors.Find(item => item.Name == collector.Name) is not { } current) return;
             diagnostics.Text = Presentation.Diagnostics(current, this.status.GeneratedAtUtcMs);
-            ToolTipService.SetToolTip(diagnostics, current.Version);
         }
         Facts();
         updates.Add(Facts);
@@ -633,17 +632,12 @@ internal sealed partial class MainWindow : Window
 
     // Footer
 
-    private static string Footer(CaptureStatus status) => string.Join(" · ", new[]
-    {
-        status.Instance, status.HostVersion is { } version ? $"Orisumi {Presentation.ShortVersion(version)}" : null, Presentation.CollectorVersionNote(status),
-    }.OfType<string>());
-
     private Grid FooterRow(CaptureStatus status)
     {
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var text = Selectable(Footer(status), Theme.Secondary, size: 12);
+        var text = Selectable(Presentation.VersionText(status), Theme.Secondary, size: 12);
         text.VerticalAlignment = VerticalAlignment.Center;
         Place(grid, text, 0);
         Place(grid, Link("Open Store Folder", "store", Directory.Exists(status.Store), () => Open(status.Store)), 1);

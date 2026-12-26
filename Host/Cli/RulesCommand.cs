@@ -63,7 +63,7 @@ internal static partial class RulesCommand
 
             // Outrank the latest row even when it is a deletion stamped by a device with a faster clock.
             var writeAt = latest.Row != null ? Math.Max(Now(), latest.Row.At + 1) : Now();
-            using var writer = new SegmentStreamWriter(location.Root, StatementsSchema.Schema, Commands.HostVersion);
+            using var writer = new SegmentStreamWriter(location.Root, StatementsSchema.Schema, Commands.HostBuild);
             writer.Run(round =>
             {
                 var old = round.GetState("statement", id);
@@ -91,7 +91,7 @@ internal static partial class RulesCommand
             var id = result.GetRequiredValue(deleteKey);
             if (!Active(location).TryGetValue(id, out var current)) { output.WriteLine("未修改。"); return; }
             var writeAt = Math.Max(Now(), current.At + 1);
-            using var writer = new SegmentStreamWriter(location.Root, StatementsSchema.Schema, Commands.HostVersion);
+            using var writer = new SegmentStreamWriter(location.Root, StatementsSchema.Schema, Commands.HostBuild);
             writer.Run(round => round.WriteState("statement", id, "gone", writeAt, "cli",
                 new Dictionary<string, object?> { ["note"] = result.GetValue(deleteNote) }));
             output.WriteLine($"已删除 {id}。");

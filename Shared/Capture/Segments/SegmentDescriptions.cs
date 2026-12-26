@@ -81,7 +81,7 @@ internal static class SegmentDescriptions
         ["_runs.confirmed_until_at"] = "本次运行最近一次确认到的时间",
         ["_runs.stop_reason"] = "结束原因，completed 为正常结束，failed 为失败",
         ["_runs.error"] = "运行失败时的错误信息",
-        ["_runs.collector_version"] = "采集器版本",
+        ["_runs.collector_version"] = "采集器构建标识",
         ["_runs.host_json"] = "运行时的主机、系统和用户信息（JSON）",
         ["_runs.config_json"] = "本次运行的配置（JSON）",
         ["_progress.scope"] = "读取进度的标识",
@@ -92,7 +92,7 @@ internal static class SegmentDescriptions
         SharedFields.GetValueOrDefault($"{table}.{column}") ?? Columns.GetValueOrDefault(column, "");
 
     internal static string Readme(StreamSchema schema) => $"""
-        Orisumi 分段契约 {SegmentSchema.ContractVersion}。未另注单位的时间戳为 UTC Unix 毫秒。同一段号取最高修订。
+        Orisumi 分段契约 {SegmentContract.Version}。未另注单位的时间戳为 UTC Unix 毫秒。同一段号取最高修订。
         封存段是独立且不可变的 SQLite 文件，热段可能有已提交的内容仍在 WAL 中。
         (stream_id, seq) 唯一定位一行业务、通道或覆盖记录。时钟回拨或补录历史事件时，seq 仍按写入顺序递增。
 

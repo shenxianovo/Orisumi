@@ -7,6 +7,9 @@ internal static class SegmentDb
 {
     internal static readonly AsyncLocal<CancellationToken> ReadCancellation = new();
 
+    // SQLite must roll back an interrupted VACUUM before it can read the committed metadata.
+    internal static SqliteConnection Inspect(string path) => Open(path, writable: File.Exists(path + "-journal"));
+
     internal static SqliteConnection Open(string path, bool writable = false, bool immutable = false)
     {
         var token = writable ? default : ReadCancellation.Value;

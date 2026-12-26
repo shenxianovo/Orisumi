@@ -136,7 +136,6 @@ public sealed record StreamSchema(string Category, string Source, IReadOnlyList<
 internal static class SegmentSchema
 {
     internal static IEnumerable<string> Tables => SegmentDescriptions.Tables.Keys;
-    internal const int ContractVersion = 2;
 
     // SharedDdl participates in every schema hash, including the reserved 'attr' literal.
     internal const string SharedDdl = """

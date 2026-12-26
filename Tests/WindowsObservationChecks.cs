@@ -18,7 +18,7 @@ using Orisumi.Core;
 var temp = Directory.CreateTempSubdirectory("orisumi-windows-check-");
 try
 {
-    using var writer = new SegmentStreamWriter(temp.FullName, DesktopSchema.For("windows"), WindowsForeground.Collector.Version);
+    using var writer = new SegmentStreamWriter(temp.FullName, DesktopSchema.For("windows"), WindowsForeground.Collector.Identity);
     var source = new Fixture();
     var observe = new WindowsObservations(source, true, 300000, input: true);
     observe.InputRegistered(true);
@@ -262,7 +262,7 @@ static void CheckMedia(string store)
 {
     var source = new Fixture { WithEditor = false, Handle = 0 };
     var media = new MediaFixture();
-    using var writer = new SegmentStreamWriter(store, DesktopSchema.For("windows"), WindowsForeground.Collector.Version);
+    using var writer = new SegmentStreamWriter(store, DesktopSchema.For("windows"), WindowsForeground.Collector.Identity);
     using var db = new SqliteConnection($"Data Source={writer.CurrentPath};Pooling=False");
     db.Open();
     var observe = new WindowsObservations(source, false, 300000, media: media, options: new(true, true, true));
@@ -314,7 +314,7 @@ static void CheckMediaBoundaries(string store)
 {
     var source = new Fixture { WithEditor = false, Handle = 0 };
     var media = new MediaFixture();
-    using var writer = new SegmentStreamWriter(store, DesktopSchema.For("windows"), WindowsForeground.Collector.Version);
+    using var writer = new SegmentStreamWriter(store, DesktopSchema.For("windows"), WindowsForeground.Collector.Identity);
     using var db = new SqliteConnection($"Data Source={writer.CurrentPath};Pooling=False");
     db.Open();
     media.Devices[0] = media.Devices[0] with { Interface = "intérface" };
@@ -391,7 +391,7 @@ static void CheckMediaBoundaries(string store)
     db.Close();
     writer.Dispose();
     var nextMonth = DateTimeOffset.UtcNow.AddMonths(2).ToUnixTimeMilliseconds();
-    using (var rollover = new SegmentStreamWriter(store, DesktopSchema.For("windows"), WindowsForeground.Collector.Version, clockUtcMs: () => nextMonth))
+    using (var rollover = new SegmentStreamWriter(store, DesktopSchema.For("windows"), WindowsForeground.Collector.Identity, clockUtcMs: () => nextMonth))
     {
         rollover.Run(r => 0, observedThrough: nextMonth);
         Expect(!SegmentFolder.FoldLatest([rollover.CurrentPath], "capability_access").Keys.Any(k => k.StartsWith("microphone/", StringComparison.Ordinal)),

@@ -11,7 +11,6 @@ namespace Orisumi.Viz;
 internal sealed class Queries(Store store, CancellationToken stopping, bool development = false)
 {
     internal static readonly string Version = typeof(Queries).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
-    private static readonly string QueryVersion = typeof(QueryRange).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
     private const int MaxNamesBytes = 1024 * 1024;
     private const int MaxBytes = 512 * 1024 * 1024;
     private readonly MemoryCache cache = new(new MemoryCacheOptions { SizeLimit = MaxBytes });
@@ -35,7 +34,7 @@ internal sealed class Queries(Store store, CancellationToken stopping, bool deve
             (name != "about" && !ReadRequest.Supports(name)))
             return Error(404, "没有这个读取命令");
         if (name == "about")
-            return Results.Json(new { version = QueryVersion, viz = development ? "dev" : Version, store = development ? store.Root : null });
+            return Results.Json(new { version = development ? "dev" : Version, store = development ? store.Root : null });
 
         try
         {

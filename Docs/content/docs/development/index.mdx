@@ -66,9 +66,9 @@ Gradle 负责原生界面和系统取数，.NET 把 AAR 和共享库打进同一
 | 版本 | 构建 | 包名和名称 | 实例 | 签名 |
 | --- | --- | --- | --- | --- |
 | 开发版 | 上面的命令 | `dev.orisumi.dev`，Orisumi Dev | `dev` | 有 `~/.android/debug.keystore` 时沿用它 |
-| 正式版 | 加 `--release` | `dev.orisumi`，Orisumi | `prod` | [固定的正式密钥](./release.mdx#android-签名) |
+| 本地生产构建 | 加 `--release` | `dev.orisumi`，Orisumi | `prod` | [固定的正式密钥](./release.mdx#android-签名) |
 
-`dev android` 只在本地打包，取 `CHANGELOG.md` 最新版本节，系统要求递增的 `versionCode` 由它换算（6.9.0 是 60900）。命令最后打印完整版本和 APK 路径，用 `adb install -r <APK>` 覆盖安装，数据保留。正式发布和下载见[按平台发布](./release.mdx#发布)。
+`dev android` 只在本地打包，取 `CHANGELOG.md` 最新版本节[换算安装版本](./release.mdx#组件与版本)。命令最后打印显示名称和 APK 路径。加 `--release` 的包与正式发布共用包名和签名，用 `adb install -r <APK>` 会覆盖已安装的生产应用并保留数据。正式发布和下载见[按平台发布](./release.mdx#发布)。
 
 `orisumi-dev check Android Schema Day Sync` 验证回放、事务、分段、查询和同步。在 `Host/Platforms/Android/App` 运行 `./gradlew connectedDebugAndroidTest lintDebug` 验证原生列表和界面代码。联调时在手机切换应用、锁屏、唤醒，再同步，核对桌面 `events --source android` 和手机时间线。
 

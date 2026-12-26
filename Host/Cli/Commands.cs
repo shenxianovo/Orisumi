@@ -1,6 +1,6 @@
 using System.CommandLine;
-using System.Reflection;
 using System.Text;
+using Orisumi.Capture.Hosting;
 using Orisumi.Core;
 using Orisumi.Query;
 
@@ -8,8 +8,7 @@ namespace Orisumi.Cli;
 
 internal static partial class Commands
 {
-    internal static string HostVersion { get; } =
-        typeof(Commands).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+    internal static string HostBuild { get; } = BuildIdentity.Read(typeof(Commands).Assembly);
 
     private static partial DesktopServices? CurrentDesktop();
     internal static partial Task<int?> Forward(RootCommand root, string[] arguments);
@@ -33,6 +32,7 @@ internal static partial class Commands
         });
         var root = new RootCommand("Orisumi · 采集与查询") { store };
         root.HelpName = "orisumi";
+        root.Options.OfType<VersionOption>().Single().Action = new ShowVersion(baseDirectory ?? AppContext.BaseDirectory, HostBuild, output);
 
         root.Add(Capture.CaptureCommand.Create(store, desktop, output, baseDirectory));
         root.Add(CheckCommand.Create(output));
@@ -51,8 +51,8 @@ internal static partial class Commands
         export.SetAction(result => StoreExport.Write(result.GetValue(store) ?? Instance.DefaultRoot(), result.GetRequiredValue(destination), output));
         root.Add(export);
 
-        var describe = new Command("describe", "输出宿主版本。");
-        describe.SetAction(_ => new ProgramDescription("host", HostVersion).Write(output));
+        var describe = new Command("describe", "输出宿主构建标识。");
+        describe.SetAction(_ => new ProgramDescription("host", HostBuild).Write(output));
         root.Add(describe);
 
         if (desktop is null) return root;

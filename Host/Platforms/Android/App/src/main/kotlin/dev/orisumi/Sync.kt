@@ -36,7 +36,9 @@ internal data class PeerResult(val peer: String, val outcome: String, val reache
         sent -> null
         outcome == "busy" -> "它正在和其他设备同步，过一会儿再试。"
         outcome == "refused" -> when {
-            error == "Protocol or instance mismatch" -> "两边的版本或实例名对不上。正式版只和正式版同步，开发版只和开发版同步。"
+            error == "Protocol mismatch" -> "同步协议不同，请先更新两边的程序。"
+            error == "Segment contract mismatch" -> "两边的分段格式不同，请先完成数据迁移。"
+            error == "Instance mismatch" -> "正式版只和正式版同步，开发版只和开发版同步。"
             error == "Not subscribed to android" -> "电脑 sync.json 的 sources 名单里没有 android。"
             else -> "电脑给出的原因：$error"
         }

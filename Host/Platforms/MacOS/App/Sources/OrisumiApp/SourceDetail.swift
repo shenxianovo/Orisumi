@@ -72,7 +72,6 @@ struct SourceDetail: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
-                    .help(collector.version ?? "")
                 Spacer(minLength: 12)
                 Button("Open Log", action: openLogs)
                     .disabled(logs.isEmpty)

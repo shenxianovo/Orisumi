@@ -37,6 +37,7 @@ public sealed class SegmentStreamWriter : IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxSegmentBytes, 1);
         this.store = new(store);
+        SegmentContract.RequireCurrent(this.store);
         this.schema = schema;
         this.collectorVersion = collectorVersion;
         schemaHash = schema.SchemaHash;
@@ -209,10 +210,10 @@ public sealed class SegmentStreamWriter : IDisposable
                 CurrentPath = latestSame.Path;
                 pointerBaseBytes = 0;
                 advancedRevision = true;
-                Point(CurrentPath);
             }
             if (!File.Exists(CurrentPath)) throw new InvalidDataException($"Missing pointed segment: {CurrentPath}");
             var info = Inspect(CurrentPath, file);
+            if (advancedRevision) Point(CurrentPath);
             if (info.Sealed != null || starting)
             {
                 foreach (var group in segments.Where(s => s.File.SegmentNo > file.SegmentNo)
@@ -290,15 +291,14 @@ public sealed class SegmentStreamWriter : IDisposable
 
     private (long? Sealed, string Hash) Inspect(string path, SegmentFileName file, bool staged = false)
     {
-        // An interrupted VACUUM may leave a hot rollback journal. SQLite needs a writable
-        // connection to recover it before reading the committed seal marker.
-        using var db = SegmentDb.Open(path, writable: !staged && File.Exists(path + "-journal"), immutable: staged);
+        using var db = staged ? SegmentDb.Open(path, immutable: true) : SegmentDb.Inspect(path);
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT sealed_at,schema_hash,segment_no,stream_id,category,source,revision FROM _segment";
+        cmd.CommandText = "SELECT sealed_at,schema_hash,segment_no,stream_id,category,source,revision,contract_version FROM _segment";
         using var row = cmd.ExecuteReader();
         if (!row.Read() || row.GetString(3) != StreamId || row.GetString(4) != schema.Category || row.GetString(5) != schema.Source ||
             row.GetInt64(2) != file.SegmentNo || row.GetInt64(6) != file.Revision)
             throw new InvalidDataException($"Segment identity mismatch: {path}");
+        SegmentContract.CheckVersion(row.GetInt64(7), path);
         return (row.Number(0), row.GetString(1));
     }
 
@@ -531,7 +531,7 @@ public sealed class SegmentStreamWriter : IDisposable
                 write.Execute("""
                     INSERT INTO _segment(singleton,contract_version,category,stream_id,source,segment_no,revision,schema_hash,
                       platform,hardware_uuid,machine_guid,created_at) VALUES(1,$p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9,$p10)
-                    """, SegmentSchema.ContractVersion, schema.Category, StreamId, schema.Source, file.SegmentNo,
+                    """, SegmentContract.Version, schema.Category, StreamId, schema.Source, file.SegmentNo,
                     file.Revision, schemaHash, binding.Platform, binding.HardwareUuid, binding.MachineGuid, now);
                 if (predecessor != null) Carry(write, predecessor, lastSeq);
             });

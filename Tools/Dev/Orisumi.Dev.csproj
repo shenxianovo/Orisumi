@@ -5,7 +5,6 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>orisumi-dev</ToolCommandName>
     <PackageId>Orisumi.Dev</PackageId>
-    <Version>0.1.0</Version>
     <Description>Develop and deploy Orisumi from a source checkout.</Description>
   </PropertyGroup>
 

@@ -15,6 +15,11 @@ try
 {
     var store = new Store(Path.Combine(temp.FullName, "source"));
     var target = new Store(Path.Combine(temp.FullName, "snapshot's 中文"));
+    var old = new Store(Path.Combine(temp.FullName, "old destination"));
+    Directory.CreateDirectory(Path.Combine(old.State, "current"));
+    File.WriteAllText(Path.Combine(old.State, "current", "v6.facts.browser.json"), "{}");
+    try { StoreExport.Write(store.Root, old.Root, TextWriter.Null); throw new Exception("unmigrated destination accepted"); }
+    catch (MigrationRequiredException) { Check(!Directory.Exists(old.FactsRoot), "old destination unchanged"); }
     long now = 0;
     string sealedPath, hotPath;
     using (var writer = new SegmentStreamWriter(store.Root, BrowserSchema.Schema, "fixture", clockUtcMs: () => now))
@@ -126,6 +131,9 @@ try
             "symlinked target directory pointing into source store is refused");
 
     // Exporting a snapshot back into a live store must not replace the streams that store is writing.
+    // Remove the unrelated corrupt fixtures so destination preflight succeeds and the per-stream guard is exercised.
+    File.Delete(corrupt);
+    File.Delete(mismatch);
     Sql(live, "UPDATE _progress SET value_json='789' WHERE scope='in-wal'");
     using (var back = new StringWriter())
     {

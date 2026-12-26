@@ -5,7 +5,7 @@ namespace Orisumi.Dev;
 
 internal static class ExtensionBuild
 {
-    internal static async Task<int> Build(string checkout, string target, string version, string rid, CancellationToken token)
+    internal static async Task<int> Build(string checkout, string target, string? version, string identity, string rid, CancellationToken token)
     {
         var source = Path.Combine(checkout, DevCommand.ExtensionDirectory);
         var code = await Development.Run("npm", source, token, "run", "build", "--", "--outDir", target);
@@ -21,11 +21,11 @@ internal static class ExtensionBuild
                 File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
             var manifest = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(source, "manifest.json"), token))!.AsObject();
             // A numeric version change alone can still start the cached script at the old URL.
-            var worker = $"worker-{version}.js";
+            var worker = $"worker-{identity}.js";
             File.Move(Path.Combine(target, "worker.js"), Path.Combine(target, worker));
             manifest["background"]!["service_worker"] = worker;
-            manifest["version"] = ChromeVersion(version);
-            manifest["version_name"] = version;
+            manifest["version"] = version ?? ChromeVersion(identity);
+            if (version is null) manifest["version_name"] = $"dev · {identity[..8]}";
             await File.WriteAllTextAsync(Path.Combine(target, "manifest.json"),
                 manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n", token);
         }
@@ -34,11 +34,8 @@ internal static class ExtensionBuild
 
     // Chrome reuses a registered service worker when the numeric version is unchanged.
     // Unpacked dev builds have no release number, so use 48 bits of the component identity.
-    private static string ChromeVersion(string version)
+    private static string ChromeVersion(string id)
     {
-        var parts = version.Split('+');
-        if (parts[0] != "dev") return parts[0];
-        var id = parts[1];
         return new Version(1, Convert.ToUInt16(id[..4], 16), Convert.ToUInt16(id[4..8], 16),
             Convert.ToUInt16(id[8..12], 16)).ToString();
     }

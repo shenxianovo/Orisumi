@@ -6,5 +6,5 @@ internal interface IHostBuilder
 {
     CommandProcess Run { get; }
 
-    Task Complete(string checkout, string directory, string instance, string projectVersion, string version, CancellationToken token);
+    Task Complete(string checkout, string directory, string instance, string? version, string identity, CancellationToken token);
 }

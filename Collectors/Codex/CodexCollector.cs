@@ -15,7 +15,7 @@ public static partial class CodexCollector
     // One capture round, for tests; the resident Watch holds the writer for its lifetime.
     public static string Capture(string store)
     {
-        using var writer = new SegmentStreamWriter(store, CodexSchema.Schema, Collector.Version);
+        using var writer = new SegmentStreamWriter(store, CodexSchema.Schema, Collector.Identity);
         return Capture(writer, SourceHome(), reconcile: true);
     }
 

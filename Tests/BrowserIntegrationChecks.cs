@@ -90,7 +90,7 @@ static void WriterCancellation()
 static async Task ExtensionVersion()
 {
     using var fixture = new Fixture();
-    var receiverVersion = BrowserDatabase.Collector.Version;
+    var receiverVersion = BrowserDatabase.Collector.Identity;
     const string oldVersion = "dev+old";
     foreach (var (version, reload) in new[] { (receiverVersion, false), (oldVersion, true), ((string?)null, false) })
     {

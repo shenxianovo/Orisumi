@@ -104,21 +104,21 @@ try
     var before = Entries(store.Root);
     Check(await Invoke("describe") == 0, "describe succeeds");
     using var description = JsonDocument.Parse(output.ToString());
-    var hostVersion = description.RootElement.GetProperty("version").GetString();
+    var hostIdentity = description.RootElement.GetProperty("identity").GetString()!;
 
     Check(await Invoke("capture", "status", "--store", store.Root) == 0, "text status succeeds for mixed collector states");
     var lines = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-    Check(lines.Length == 8 && lines[0] == $"test_status ({store.Root}) host {hostVersion}, health attention", "text header and one line per collector");
-    Check(lines[1].StartsWith("  archived -: not_loaded, started ") && Regex.IsMatch(lines[1], @"confirmed \d+[smhd] ago") &&
+    Check(lines.Length == 8 && lines[0] == $"test_status ({store.Root}) Orisumi dev · {hostIdentity[..8]}, health attention", "text header and one line per collector");
+    Check(lines[1].StartsWith("  archived: not_loaded, started ") && Regex.IsMatch(lines[1], @"confirmed \d+[smhd] ago") &&
         lines[1].EndsWith("stopped (failed), failures (1h) 2 [not_installed, run_failed]"),
         "text reports stopped run, freshness, failures and problem codes");
-    Check(lines[2].Contains("collecting 0.2.0+fixture: running (pid 4321), started") &&
-        lines[3].Contains("idle -: waiting (last exit 17), no run") &&
-        lines[4].Contains("queued -: spawn scheduled, no run") &&
-        lines[5].Contains("signaled -: waiting (last exit terminated by signal), started") &&
+    Check(lines[2].Contains("collecting: running (pid 4321), started") &&
+        lines[3].Contains("idle: waiting (last exit 17), no run") &&
+        lines[4].Contains("queued: spawn scheduled, no run") &&
+        lines[5].Contains("signaled: waiting (last exit terminated by signal), started") &&
         lines[2].EndsWith("failures (1h) 0"), "text reports agent details and omits empty problems");
-    Check(lines[6].Contains("source_only -: not_loaded, no run") &&
-        lines[7].Contains("unloaded 0.2.0+fixture: not_loaded, started"), "text reports observation-only and unloaded collectors");
+    Check(lines[6].Contains("source_only: not_loaded, no run") &&
+        lines[7].Contains("unloaded: not_loaded, started"), "text reports observation-only and unloaded collectors");
     Check(!lines.Any(line => line.StartsWith("  x ")), "sources written by another collector are not listed as collectors");
 
     var beforeJson = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -126,11 +126,11 @@ try
     using var report = JsonDocument.Parse(output.ToString());
     var status = report.RootElement;
     Check(status.GetProperty("instance").GetString() == instance.Name && status.GetProperty("store").GetString() == store.Root &&
-        status.GetProperty("host_version").GetString() == hostVersion, "JSON instance identity matches describe");
+        status.GetProperty("host_identity").GetString() == hostIdentity, "JSON instance identity matches describe");
     var generated = status.GetProperty("generated_at_utc_ms").GetInt64();
     Check(generated >= beforeJson && generated <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), "JSON reports its generation time in UTC milliseconds");
     Check(status.GetProperty("health").GetString() == "attention", "mixed collector health is attention");
-    CheckProperties(status, "instance", "store", "host_version", "collectors", "generated_at_utc_ms", "health", "version", "source");
+    CheckProperties(status, "instance", "store", "host_identity", "collectors", "generated_at_utc_ms", "health", "version", "channel", "display_version", "source");
     Check(status.GetProperty("version").ValueKind == JsonValueKind.Null && status.GetProperty("source").ValueKind == JsonValueKind.Null,
         "status without an installed manifest has no release version or deployment source");
     var collectors = status.GetProperty("collectors").EnumerateArray().ToArray();
@@ -149,11 +149,11 @@ try
     Check(Agent(2).GetProperty("state").GetString() == "waiting" && Agent(2).GetProperty("last_exit_code").GetInt32() == 17 &&
         Agent(3).GetProperty("state").GetString() == "spawn scheduled" && Agent(3).GetProperty("last_exit_code").ValueKind == JsonValueKind.Null &&
         Agent(4).GetProperty("last_exit_code").GetString() == "terminated by signal", "raw states and numeric, null and text exit codes");
-    Check(Agent(5).GetProperty("state").GetString() == "not_loaded" && collectors[5].GetProperty("version").ValueKind == JsonValueKind.Null &&
+    Check(Agent(5).GetProperty("state").GetString() == "not_loaded" && collectors[5].GetProperty("identity").ValueKind == JsonValueKind.Null &&
         collectors[5].GetProperty("run").ValueKind == JsonValueKind.Null && Agent(6).GetProperty("state").GetString() == "not_loaded" &&
-        collectors[6].GetProperty("version").GetString() == "0.2.0+fixture", "unloaded agents and absent versions and runs");
+        collectors[6].GetProperty("identity").GetString() == "0.2.0+fixture", "unloaded agents and absent versions and runs");
 
-    CheckProperties(collectors[0], "name", "version", "agent", "run", "read_failures_last_hour", "health", "problems",
+    CheckProperties(collectors[0], "name", "identity", "agent", "run", "read_failures_last_hour", "health", "problems",
         "recent_runs", "recent_read_failures", "drift");
     CheckProperties(collectors[0].GetProperty("drift"), "broken", "additive", "silent");
     CheckProperties(Agent(0), "state", "pid", "last_exit_code");

@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Orisumi.Core;
 
-public sealed record ProgramDescription(string Name, string Version,
+public sealed record ProgramDescription(string Name, string Identity,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Arguments = null)
 {
     public static Task<ProgramDescription> Read(string executable, string[] prefix, CancellationToken token) =>
@@ -16,7 +16,7 @@ public sealed record ProgramDescription(string Name, string Version,
         token.ThrowIfCancellationRequested();
         if (code != 0) throw new IOException($"{executable} {string.Join(' ', prefix)}: describe exited with code {code}");
         var description = JsonSerializer.Deserialize(output.ToString(), DescriptionJson.Default.ProgramDescription);
-        if (description is not { Name: { } name, Version.Length: > 0 } || !Instance.IsName(name) ||
+        if (description is not { Name: { } name, Identity.Length: > 0 } || !Instance.IsName(name) ||
             (name == "host" ? description.Arguments is not null :
                 description.Arguments is not [{ Length: > 0 }, ..] arguments || arguments.Any(argument => argument is null)))
             throw new InvalidDataException($"{executable} {string.Join(' ', prefix)}: invalid program description");

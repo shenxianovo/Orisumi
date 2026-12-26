@@ -19,7 +19,7 @@ public static partial class AntigravityCollector
 
     public static string Capture(string store)
     {
-        using var writer = new SegmentStreamWriter(store, AntigravitySchema.Schema, Collector.Version);
+        using var writer = new SegmentStreamWriter(store, AntigravitySchema.Schema, Collector.Identity);
         return Capture(writer, SourceHome(), true, null, default);
     }
 
@@ -136,7 +136,7 @@ public static partial class AntigravityCollector
     internal static async Task Watch(string store, CancellationToken cancellation, TimeSpan reconcileInterval)
     {
         var home = SourceHome();
-        using var writer = new SegmentStreamWriter(store, AntigravitySchema.Schema, Collector.Version);
+        using var writer = new SegmentStreamWriter(store, AntigravitySchema.Schema, Collector.Identity);
         bool IsDatabase(string path) => Path.GetRelativePath(home, path) is Summaries or Summaries + "-wal" or Summaries + "-journal";
         string[] Parts(string path) => Path.GetRelativePath(home, path).Split(Path.DirectorySeparatorChar);
         bool IsTranscript(string path) => Parts(path) is ["brain", _, ".system_generated", "logs", Transcript];

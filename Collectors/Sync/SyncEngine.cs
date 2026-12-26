@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using Orisumi.Capture.Hosting;
+using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
 
@@ -84,13 +85,14 @@ internal sealed class SyncEngine(Instance instance)
         var database = instance.Store.ReadSegmentStreamId("facts", "sync") ?? "sync";
         var key = new DatabaseHost(host.Platform, host.HardwareUuid, host.MachineGuid)
             .DeviceKey(database);
-        var hello = new Hello(2, instance.Name, key, Collector.Version);
+        var hello = new Hello(Hello.CurrentProtocol, instance.Name, key, Collector.Identity, SegmentContract.Version);
         // The responder speaks first so a busy reply can close without unread client data.
         if (!initiator) wire.Send(Tag.Hello, hello, json.Hello);
         result.Peer = wire.Receive(Tag.Hello, json.Hello);
         if (initiator) wire.Send(Tag.Hello, hello, json.Hello);
-        if (result.Peer.Protocol != 2 || result.Peer.Instance != instance.Name)
-            throw new Refusal("Protocol or instance mismatch");
+        if (result.Peer.Protocol != hello.Protocol) throw new Refusal("Protocol mismatch");
+        if (result.Peer.Contract != hello.Contract) throw new Refusal("Segment contract mismatch");
+        if (result.Peer.Instance != hello.Instance) throw new Refusal("Instance mismatch");
         result.Stage = SyncStage.Comparing;
 
         for (var i = 0; i < 5; i++)

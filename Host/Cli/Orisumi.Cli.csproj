@@ -2,7 +2,6 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <AssemblyName>orisumi</AssemblyName>
-    <Version>0.1.0</Version>
     <IsAotCompatible>true</IsAotCompatible>
     <PublishAot Condition="'$(_IsPublishing)' == 'true'">true</PublishAot>
     <StripSymbols Condition="'$(PublishAot)' == 'true'">false</StripSymbols>

@@ -8,6 +8,20 @@ using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
 
+if (args is ["--leave-journal", var journalPath])
+{
+    using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = journalPath, Pooling = false }.ToString());
+    connection.Open();
+    using var command = connection.CreateCommand();
+    command.CommandText = """
+        PRAGMA journal_mode=DELETE; PRAGMA cache_size=4; BEGIN IMMEDIATE;
+        UPDATE _segment SET contract_version=1;
+        CREATE TABLE unfinished AS SELECT zeroblob(500000) AS value;
+        """;
+    command.ExecuteNonQuery();
+    Environment.Exit(0); // Do not close the connection. Recovery must roll back uncommitted pages.
+}
+
 var temp = Directory.CreateTempSubdirectory("orisumi-segment-");
 try
 {
@@ -22,6 +36,46 @@ try
     var eventKind = new KindSpec("visit", KindShape.Event, false, "log", "", "visits", "",
         [new("url", "TEXT", "URL", NotNull: true)], MinimalEnvelope: true);
     var schema = new StreamSchema("facts", "browser", [focus, eventKind]);
+    {
+        var recovery = new Store(Path.Combine(temp.FullName, "hot journal"));
+        string current;
+        using (var writer = new SegmentStreamWriter(recovery.Root, schema, "fixture")) current = writer.CurrentPath;
+        Check(await RunProcess.Run(RunProcess.Dotnet, [typeof(Program).Assembly.Location, "--leave-journal", current],
+            TextWriter.Null, default) == 0 && File.Exists(current + "-journal"), "fixture left a rollback journal");
+        SegmentContract.RequireCurrent(recovery);
+        Check((long)Sql(current, "SELECT contract_version FROM _segment")! == SegmentContract.Version &&
+            !File.Exists(current + "-journal"), "preflight recovers a hot rollback journal before reading the contract");
+    }
+    {
+        var legacyStore = new Store(Path.Combine(temp.FullName, "legacy"));
+        string segment;
+        using (var writer = new SegmentStreamWriter(legacyStore.Root, schema, "fixture")) segment = writer.CurrentPath;
+        var currentPointer = legacyStore.SegmentPointerFile("facts", "browser");
+        var legacy = Path.Combine(Path.GetDirectoryName(currentPointer)!, "v6." + Path.GetFileName(currentPointer));
+        File.Move(currentPointer, legacy);
+        RejectOldStore();
+        Check(!File.Exists(currentPointer) && legacyStore.FactStreams("browser").Count() == 1, "no fork on an unmigrated pointer");
+        File.Move(legacy, currentPointer);
+        var other = legacyStore.SegmentFile("facts", "browser", new string('e', 32), SegmentFileName.Parse(Path.GetFileName(segment))!.Value);
+        Directory.CreateDirectory(Path.GetDirectoryName(other)!);
+        File.Copy(segment, other);
+        Sql(other, "UPDATE _segment SET contract_version=1", write: true);
+        RejectOldStore();
+        File.Delete(other);
+        Sql(segment, "UPDATE _segment SET contract_version=1", write: true);
+        RejectOldStore();
+        File.Delete(currentPointer);
+        RejectOldStore();
+        Check(!File.Exists(currentPointer), "an old export without pointers cannot start a new stream");
+        Check((long)Sql(segment, "SELECT count(*) FROM _runs")! == 1, "an old contract cannot start another run");
+
+        void RejectOldStore()
+        {
+            try { using var unexpected = new SegmentStreamWriter(legacyStore.Root, schema, "fixture"); }
+            catch (MigrationRequiredException e) when (e.Message.Contains("迁移")) { return; }
+            throw new Exception("unmigrated store accepted");
+        }
+    }
     Check(schema.SchemaHash != (schema with { Kinds = [focus with { KeyMeaning = "session ID" }, eventKind] }).SchemaHash,
         "key semantics change the schema even if SQL types stay the same");
     {

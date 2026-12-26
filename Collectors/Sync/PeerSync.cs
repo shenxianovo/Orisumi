@@ -21,7 +21,7 @@ public static class PeerSync
     {
         if (config.Peers is not { Length: > 0 }) return [];
         var engine = new SyncEngine(instance);
-        using var writer = new SegmentStreamWriter(instance.Store.Root, SyncSchema.Schema, SyncEngine.Collector.Version);
+        using var writer = new SegmentStreamWriter(instance.Store.Root, SyncSchema.Schema, SyncEngine.Collector.Identity);
         var results = new List<PeerResult>();
         foreach (var peer in config.Peers)
         {

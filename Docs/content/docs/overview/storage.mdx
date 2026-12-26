@@ -19,7 +19,7 @@ description: 存储目录的位置与结构，以及每个来源写哪个流。
 | `sync.json` | 本机的同步监听地址和对端，见[同步](./devices.mdx#配置与拓扑) | 重新配置 | 不 |
 | `xiaomi.json` | [小米运动健康](../capture/sources/xiaomi.mdx)的启用标记和补读起始日 | 需重新启用 | 不 |
 | `instance.json` | 实例名，见[实例](../development/release.mdx#实例) | 程序找不到所属实例 | 不 |
-| `app/` | 装好的宿主和采集器，`manifest.json` 记各组件的标识和版本 | 重新安装 | 不 |
+| `app/` | 装好的宿主和采集器，`manifest.json` 记实例的产品版本、来源和各组件的构建标识 | 重新安装 | 不 |
 | `backups/` | 生产 `update` 前的库快照，保留最近两份，见[更新](../development/release.mdx#更新) | 无影响 | 不 |
 | `state/` | 本机运行状态：`current/<类别>.<来源或管线>.json`、`locks/` | 下次采集从新库开始 | 不 |
 | `logs/` | 采集器日志 | 无影响 | 不 |

@@ -11,8 +11,7 @@ var name = Path.GetFileNameWithoutExtension(Environment.ProcessPath);
 var remote = Path.Combine(directory, "remote");
 switch (name, args)
 {
-    case ("publish-fixture", ["msbuild", var projectFile, .., var query])
-        when query is "-getItem:ProjectReference" or "-getProperty:Version":
+    case ("publish-fixture", ["msbuild", var projectFile, .., "-getItem:ProjectReference"]):
         // Release creates a fresh worktree on each invocation. Only project contents and options matter here.
         var root = Environment.CurrentDirectory;
         var request = new StringBuilder(Path.GetRelativePath(root, projectFile)).Append('\0').AppendJoin('\0', args[2..]);
@@ -31,25 +30,15 @@ switch (name, args)
                 Console.Write(msbuild.StandardOutput);
                 return msbuild.ExitStatus.ExitCode;
             }
-            if (query == "-getProperty:Version")
-                File.WriteAllText(cache, msbuild.StandardOutput);
-            else
-            {
-                using var json = JsonDocument.Parse(msbuild.StandardOutput);
-                var references = json.RootElement.GetProperty("Items").GetProperty("ProjectReference").EnumerateArray();
-                File.WriteAllLines(cache, references.Select(item => Path.GetRelativePath(root, item.GetProperty("FullPath").GetString()!)));
-            }
+            using var json = JsonDocument.Parse(msbuild.StandardOutput);
+            var items = json.RootElement.GetProperty("Items").GetProperty("ProjectReference").EnumerateArray();
+            File.WriteAllLines(cache, items.Select(item => Path.GetRelativePath(root, item.GetProperty("FullPath").GetString()!)));
         }
-        if (query == "-getProperty:Version")
-            Console.Write(File.ReadAllText(cache));
-        else
-        {
-            var references = File.ReadLines(cache).Select(path => new { FullPath = Path.GetFullPath(path, root) });
-            Console.Write(JsonSerializer.Serialize(new { Items = new { ProjectReference = references } }));
-        }
+        var references = File.ReadLines(cache).Select(path => new { FullPath = Path.GetFullPath(path, root) });
+        Console.Write(JsonSerializer.Serialize(new { Items = new { ProjectReference = references } }));
         return 0;
     case ("publish-fixture", ["publish", var project, "-c", "Release", "-r", var rid, "-p:PublishAot=true",
-        var informational, "-p:IncludeSourceRevisionInInformationalVersion=false", "-p:TreatWarningsAsErrors=true", "-warnaserror", "-tl:off", "-o", var target]):
+        var numeric, var build, "-p:IncludeSourceRevisionInInformationalVersion=false", "-p:TreatWarningsAsErrors=true", "-warnaserror", "-tl:off", "-o", var target]):
         var component = Path.GetFileNameWithoutExtension(project).Split('.')[^1].ToLowerInvariant();
         if (component == "cli") component = "host";
         File.AppendAllText(Path.Combine(directory, "publishes"), target + "\n");
@@ -61,10 +50,12 @@ switch (name, args)
         File.Copy(Environment.ProcessPath!, Path.Combine(target, executable + (rid == "win-x64" ? ".exe" : "")));
         foreach (var file in Directory.GetFiles(directory, "FixtureTool.*"))
             File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
-        var version = informational["-p:InformationalVersion=".Length..];
+        if (!numeric.StartsWith("-p:Version=") || !Version.TryParse(numeric["-p:Version=".Length..], out _)
+            || !build.StartsWith("-p:OrisumiIdentity=")) return 1;
+        var identity = build["-p:OrisumiIdentity=".Length..];
         File.WriteAllText(Path.Combine(target, "describe.json"), JsonSerializer.Serialize(new
         {
-            name = component, version, arguments = component == "host" ? null : new[] { "capture" },
+            name = component, identity, arguments = component == "host" ? null : new[] { "capture" },
         }));
         return 0;
     case ("npm", ["ci"]) when File.Exists("manifest.json"):

@@ -83,12 +83,17 @@ try
     // A reader holding the file (as `capture status` holds status.json) must not stop the writer replacing it.
     var state = Path.Combine(temp.FullName, "status.json");
     File.WriteAllText(state, "old");
-    using (var held = File.Open(state, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+    using (var held = AtomicFile.OpenText(state))
     {
         File.WriteAllText(state + ".new", "new");
         AtomicFile.Replace(state + ".new", state);
-        Check(new StreamReader(held).ReadToEnd() == "old" && File.ReadAllText(state) == "new" && !File.Exists(state + ".new"),
+        Check(held.ReadToEnd() == "old" && File.ReadAllText(state) == "new" && !File.Exists(state + ".new"),
             "replacing a file that is open keeps the reader on the old content");
+    }
+    using (var held = AtomicFile.OpenText(state))
+    {
+        File.Delete(state);
+        Check(held.ReadToEnd() == "new", "removing sync configuration during a read does not interrupt either operation");
     }
     Console.WriteLine("PASS: atomic replace while read");
 }

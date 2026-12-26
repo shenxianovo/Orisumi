@@ -18,7 +18,7 @@ internal static class WindowsForeground
         if (seconds is { } duration) stop.CancelAfter(TimeSpan.FromSeconds(duration));
         var config = new CaptureConfig(threshold * 1000L, windows, input,
             options.Microphone, options.AudioOutput, options.Camera, Environment.IsPrivilegedProcess);
-        using var writer = new SegmentStreamWriter(store, DesktopSchema.For("windows"), Collector.Version,
+        using var writer = new SegmentStreamWriter(store, DesktopSchema.For("windows"), Collector.Identity,
             configJson: JsonSerializer.Serialize(config, CaptureJson.Default.CaptureConfig));
         var batches = Channel.CreateUnbounded<Batch>(new() { SingleReader = true, SingleWriter = true });
         var thread = new Thread(() =>

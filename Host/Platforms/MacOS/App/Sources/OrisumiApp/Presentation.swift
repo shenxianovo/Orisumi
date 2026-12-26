@@ -69,14 +69,11 @@ extension CaptureStatus {
         return unhealthy.count == 1 ? "\(unhealthy[0].displayName) needs attention" : "\(unhealthy.count) sources need attention"
     }
 
-    /// The other version the collectors run, when it differs from the host's. Every component's version ends in its
-    /// own identity (`5.3.1+<tree>`), so only the part before it is compared. `orisumi-dev deploy` can release the host
-    /// alone, so this is information, not a problem.
-    var collectorVersionNote: String? {
-        let release = { (version: String) in String(version.split(separator: "+", omittingEmptySubsequences: false)[0]) }
-        let versions = Set(collectors.compactMap(\.version).map(release)).subtracting([hostVersion.map(release)].compactMap { $0 })
-        guard !versions.isEmpty else { return nil }
-        return versions.count == 1 ? "collectors \(versions.first!)" : "collectors on \(versions.count) other versions"
+    /// The installed version for the footer. A version that already opens with the instance's name ("dev · 1234abcd")
+    /// doesn't repeat it.
+    var versionText: String {
+        let version = "Orisumi \(displayVersion)"
+        return displayVersion == instance || displayVersion.hasPrefix("\(instance) · ") ? version : "\(instance) · \(version)"
     }
 }
 
@@ -138,7 +135,6 @@ extension Collector {
     /// Process and run facts for diagnosing, in one line.
     func diagnostics(now: Date) -> String {
         var parts = [agentText]
-        parts.append(shortVersion(version))
         if let run {
             if run.isOpen {
                 parts.append("run \(run.runId) since \(timeText(run.started, now: now))")
@@ -288,12 +284,4 @@ func clockText(_ date: Date) -> String {
 
 func absoluteDate(_ date: Date?) -> String {
     date?.formatted(.dateTime.year().month(.abbreviated).day().hour().minute().second().locale(appLocale)) ?? "—"
-}
-
-func shortVersion(_ version: String?) -> String {
-    guard let version else { return "—" }
-    guard let separator = version.lastIndex(of: "+") else { return version }
-    let revision = version[version.index(after: separator)...]
-    guard revision.allSatisfy(\.isHexDigit) else { return version }
-    return "\(version[..<separator]) (\(revision.prefix(7)))"
 }

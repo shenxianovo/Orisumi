@@ -99,6 +99,12 @@ void TaskDefinition()
 
 void GitHubVersions()
 {
+    var identity = new string('a', 40);
+    Check(AndroidBuild.PackageVersion(new(7, 0, 0), AndroidBuild.Channel.Release, identity) == ("7.0.0", 70000) &&
+        AndroidBuild.PackageVersion(new(7, 0, 0), AndroidBuild.Channel.Local, identity) == ("7.0.0-local.aaaaaaaa", 70000) &&
+        AndroidBuild.PackageVersion(new(7, 1, 2), AndroidBuild.Channel.Dev, identity) == ("dev-aaaaaaaa", 70102),
+        "Android labels distinguish build channels and only the product version determines versionCode");
+    Expect<InvalidDataException>(() => AndroidBuild.PackageVersion(new(6, 100, 0), AndroidBuild.Channel.Release, identity));
     using var json = JsonDocument.Parse("""
         [
           {"tag_name":"v6.15.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-6.15.0-osx-arm64.json"}]},
@@ -374,6 +380,16 @@ async Task Install()
     var platform = new FixtureInstallation();
     Task Apply(string package) => InstallCommand.Run(instance, package, jobs, platform, TextWriter.Null, default);
     var first = Package("initial", instance, null, ("host", 'a', ""), ("browser", 'b', "capture"), ("codex", 'c', "capture"));
+    using var unpacked = new StringWriter();
+    var standalone = Store.HostExecutableIn(ReleaseManifest.ComponentDirectory(first, "host"));
+    Check(await Commands.Create(unpacked, Path.GetDirectoryName(standalone)).Parse(["--version"]).InvokeAsync() == 0 &&
+        unpacked.ToString().Trim() == "dev · 01234567*", "an unpacked host reports the package manifest");
+    var legacy = Path.Combine(instance.Store.State, "current", "v6.facts.browser.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(legacy)!);
+    File.WriteAllText(legacy, "{}");
+    await ExpectAsync<MigrationRequiredException>(() => Apply(first), "迁移");
+    Check(!File.Exists(instance.Store.Manifest) && jobs.Changes.Count == 0, "migration guard precedes installation");
+    File.Delete(legacy);
     await Apply(first);
     Check(jobs.Changes.Count == 0, "first install leaves capture stopped");
     var extension = ChromeExtension.DirectoryFor(instance);
@@ -395,6 +411,13 @@ async Task Install()
     var invalid = Package("invalid release", instance, null, ("host", '1', ""));
     var path = Path.Combine(invalid, ReleaseManifest.FileName);
     var manifest = ReleaseManifest.Read(path);
+    (ReleaseManifest.Read(instance.Store.Manifest) with { Channel = null }).Write(instance.Store.Manifest);
+    Check(!(manifest with { Channel = null, Version = "6.12.0" }).DisplayVersion().Contains("local"),
+        "old manifests do not identify whether an installed build was local");
+    await ExpectAsync<InvalidDataException>(() => Apply(invalid), "完整");
+    File.WriteAllText(instance.Store.Manifest, previous);
+    (manifest with { Channel = null }).Write(path);
+    await ExpectAsync<InvalidDataException>(() => Apply(invalid), "旧版清单");
     (manifest with { Platform = "other" }).Write(path);
     await ExpectAsync<InvalidDataException>(() => Apply(invalid), "发布平台");
     (manifest with { Instance = "prod" }).Write(path);
@@ -408,7 +431,12 @@ async Task Install()
         "invalid releases preserve the manifest and registrations");
     using var status = new StringWriter();
     await CaptureStatus.Write(instance, jobs, false, status, default);
-    Check(status.ToString().Contains("work 0123456 dirty"), "text status reports the installed dev source");
+    Check(status.ToString().Contains("dev · 01234567*") && !status.ToString().Contains(new string('a', 40)),
+        "text status shows the dev checkout, not component identifiers");
+    File.WriteAllText(legacy, "{}");
+    await ExpectAsync<MigrationRequiredException>(() => CaptureStartup.Start(instance, jobs, output: TextWriter.Null, default), "迁移");
+    Check(jobs.Changes.Count == 0, "migration guard preserves active registrations");
+    File.Delete(legacy);
     if (OperatingSystem.IsMacOS())
     {
         await Apply(Package("optional", instance, null, ("xiaomi", '1', "capture")));
@@ -462,11 +490,11 @@ async Task Deployment(string source)
             "the extension carries this platform's icons and top-level HTML and CSS files");
         var extensionManifest = Path.Combine(ChromeExtension.DirectoryFor(instance), "manifest.json");
         using var builtExtension = JsonDocument.Parse(File.ReadAllText(extensionManifest));
-        Check(builtExtension.RootElement.GetProperty("version_name").GetString() == manifest.Components["browser"].Version,
+        Check(builtExtension.RootElement.GetProperty("version_name").GetString() == "dev · " + manifest.Components["browser"].Identity[..8],
             "the deployed extension reports the browser component version");
         var firstVersion = builtExtension.RootElement.GetProperty("version").GetString();
         var firstWorker = builtExtension.RootElement.GetProperty("background").GetProperty("service_worker").GetString()!;
-        Check(firstWorker == $"worker-{manifest.Components["browser"].Version}.js" && File.Exists(Path.Combine(extension, firstWorker)),
+        Check(firstWorker == $"worker-{manifest.Components["browser"].Identity}.js" && File.Exists(Path.Combine(extension, firstWorker)),
             "the registered worker URL identifies the running browser build");
         using var sourceExtension = JsonDocument.Parse(File.ReadAllText(Path.Combine(source, DevCommand.ExtensionDirectory, "manifest.json")));
         Check(!sourceExtension.RootElement.TryGetProperty("version_name", out _), "the source extension manifest stays unlabelled");
@@ -509,7 +537,7 @@ async Task Deployment(string source)
             File.ReadAllLines(Path.Combine(fixture, "host-events")).Length == 1 &&
             refreshed.HasSameComponents(updated) && refreshed.InstalledAtUtcMs == updated.InstalledAtUtcMs &&
             refreshed.Source.Commit == updated.Source.Commit && statusSource.GetProperty("branch").GetString() == "review" &&
-            statusSource.GetProperty("commit").GetString() == updated.Source.Commit[..7] &&
+            statusSource.GetProperty("commit").GetString() == updated.Source.Commit &&
             !statusSource.GetProperty("clean").GetBoolean(), "unchanged deploy refreshes status source without building or installing");
 
         var previous = File.ReadAllText(store.Manifest);
@@ -678,12 +706,16 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Check(Events().SequenceEqual(["create v6.0.0", $"upload v6.0.0 {package}", $"upload v6.0.0 {manifest}"]),
         "create an empty release, then upload the package before the manifest without clobber on first upload");
     var first = ReadAssets("v6.0.0");
-    Check(first.Version == "6.0.0" && first.Instance == "prod" && first.Source.Branch is null && first.HasSameComponents(installed) &&
+    Check(first.Version == "6.0.0" && first.Channel == "release" && first.DisplayVersion() == "6.0.0" &&
+        first.Instance == "prod" && first.Source.Branch is null && first.HasSameComponents(installed) &&
         File.ReadAllText(Path.Combine(published, "notes")) == "- 首个受控正式发布。",
         "detached HEAD publishes prod with only the selected changelog notes");
     var prod = Instance.Create(Under("offline prod"), "prod");
     await UpdateCommand.Run(prod, "6.0.0", local, new FixtureInstallation(new MemoryJobs()), TextWriter.Null, default);
     Check(ReleaseManifest.Read(prod.Store.Manifest).Version == "6.0.0", "offline update installs the local package");
+    using var displayed = new StringWriter();
+    Check(await Commands.Create(displayed, prod.Store.Host).Parse(["--version"]).InvokeAsync() == 0 &&
+        displayed.ToString().Trim() == "6.0.0", "CLI displays the official release installed on this instance");
     builds = Builds();
     var before = Events().Length;
     await Run("6.0.0");
@@ -817,7 +849,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         File.Exists(Path.Combine(existing, $"orisumi-6.13.0-{rid}.json")),
         "adding the second platform preserves the original notes and assets");
     Check(cachedQueries > 0 && Directory.GetFiles(fixture, "msbuild-*").Length == cachedQueries,
-        "fresh worktrees reuse MSBuild references and versions when project inputs are unchanged");
+        "fresh worktrees reuse MSBuild references when project inputs are unchanged");
     File.WriteAllText(Path.Combine(published, $"orisumi-6.0.0-{otherRid}.tar.gz"), "package");
     File.WriteAllText(Path.Combine(published, $"orisumi-6.0.0-{otherRid}.json"), "manifest");
     File.WriteAllText(Path.Combine(remote, "v6.1.0", "orisumi-6.1.0-android-arm64.apk"), "apk");
@@ -919,7 +951,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
                 case "collectors/browser/extension/manifest.json":
                     using (var extension = JsonDocument.Parse(entry.DataStream!))
                     {
-                        extensionVersion = extension.RootElement.GetProperty("version_name").GetString();
+                        extensionVersion = extension.RootElement.GetProperty("background").GetProperty("service_worker").GetString();
                         Check(extension.RootElement.GetProperty("version").GetString() == release.Version,
                             "Chrome registers the packaged service worker under the release version");
                     }
@@ -927,7 +959,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
             }
         }
         Check(packaged is not null && packaged.Package is null && packaged.HasSameComponents(release), "package includes the release directory manifest");
-        Check(extensionVersion == release.Components["browser"].Version, "the packaged extension reports the browser component version");
+        Check(extensionVersion == $"worker-{release.Components["browser"].Identity}.js", "the packaged extension reports the browser component identity");
         return release;
     }
 }
@@ -990,8 +1022,15 @@ async Task Update()
 
     Sql(writer, "INSERT INTO _progress VALUES ('second','123')");
     await Apply("5.2.0");
+    using var localVersion = new StringWriter();
+    Check(await Commands.Create(localVersion, store.Host).Parse(["--version"]).InvokeAsync() == 0 &&
+        localVersion.ToString().Trim() == "5.2.0 (local · 01234567*)",
+        "a collector-only update changes the local product version even when the host is retained");
+    using var recorded = JsonDocument.Parse(File.ReadAllText(store.Manifest));
+    Check(!recorded.RootElement.GetProperty("components").GetProperty("host").TryGetProperty("version", out _),
+        "the component stores only identity and hashes");
     Check(Snapshot("5.0.1", "codex", databaseId) == "first,second" &&
-        ReleaseManifest.Read(store.Manifest).Components["host"].Version.StartsWith("5.0.1+") &&
+        ReleaseManifest.Read(store.Manifest).Components["host"].Identity == new string('a', 40) &&
         jobs.Changes.SequenceEqual(["set codex"]),
         "updating a collector snapshots current observations, including WAL contents, and restarts only the changed collector");
     Check(Snapshot("5.0.1", "claude", secondId) == "first", "backup includes the second source");
@@ -1014,7 +1053,7 @@ async Task Update()
 
     var localBuild = ReleaseManifest.Read(store.Manifest);
     var localId = new string('e', 40);
-    localBuild.Components["host"] = localBuild.Components["host"] with { Identity = localId, Version = $"5.10.0+{localId}" };
+    localBuild.Components["host"] = localBuild.Components["host"] with { Identity = localId };
     localBuild.Write(store.Manifest);
     await Apply(null);
     Check(ReleaseManifest.Read(store.Manifest).Components["host"].Identity == localId,
@@ -1026,6 +1065,14 @@ async Task Update()
         Directory.GetDirectories(store.Backups).Select(Path.GetFileName).Order().SequenceEqual(["5.10.0", "5.2.0"]),
         "an explicit downgrade updates normally and prunes all but the two most recent snapshots");
     Check(Snapshot("5.10.0", "claude", secondId) == "first", "a copied database is still present in the newest backup");
+    (ReleaseManifest.Read(store.Manifest) with { Channel = "release" }).Write(store.Manifest);
+    jobs.Changes.Clear();
+    await Apply("5.0.1");
+    Check(ReleaseManifest.Read(store.Manifest).Channel == "local" && jobs.Changes.Count == 0,
+        "changing the channel of the same build updates the manifest without moving running binaries");
+    await Assets("6.0.0", 'a', 'b');
+    await Apply("6.0.0");
+    Check(ReleaseManifest.Read(store.Manifest).Version == "6.0.0", "identical inputs must not prevent a major upgrade");
     File.Delete(otherStream);
     using var exported = new StringWriter();
     Check(StoreExport.Write(store.Root, Under("export after update"), exported) == 0, "export after update");
@@ -1169,19 +1216,19 @@ string Package(string directory, Instance instance, string? release, params (str
     {
         var component = ReleaseManifest.ComponentDirectory(path, name);
         var identity = new string(id, 40);
-        var version = $"{release ?? "dev"}+{identity}";
+
         var executable = name == "host" ? Store.HostExecutableIn(component)
             : Path.Combine(component, ProgramDescription.ExecutableName(name, Platforms.CurrentRid));
-        program.Describe(executable, name, version, name == "host" ? null : [argument]);
+        program.Describe(executable, name, identity, name == "host" ? null : [argument]);
         if (name == "browser")
         {
             var extension = Directory.CreateDirectory(Path.Combine(component, "extension"));
             File.WriteAllText(Path.Combine(extension.FullName, "manifest.json"), """{"name":"Browser"}""");
         }
-        components.Add(name, new(identity, version, ReleaseManifest.HashFiles(component)));
+        components.Add(name, new(identity, ReleaseManifest.HashFiles(component)));
     }
     new ReleaseManifest(release, instance.Name, Platforms.CurrentRid,
-        new("0123456789abcdef0123456789abcdef01234567", checkout, "work", false), components)
+        new("0123456789abcdef0123456789abcdef01234567", checkout, "work", false), components) { Channel = release is null ? "dev" : "local" }
         .Write(Path.Combine(path, ReleaseManifest.FileName));
     return path;
 }
@@ -1210,7 +1257,7 @@ static void Check(bool condition, string message)
 sealed class FixtureHost(CommandProcess run) : IHostBuilder
 {
     public CommandProcess Run => run;
-    public Task Complete(string checkout, string directory, string instance, string projectVersion, string version,
+    public Task Complete(string checkout, string directory, string instance, string? version, string identity,
         CancellationToken token) => Task.CompletedTask;
 }
 

@@ -13,7 +13,7 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
 
     public CommandProcess Run => tools.Run;
 
-    public async Task Complete(string checkout, string directory, string instance, string projectVersion, string version,
+    public async Task Complete(string checkout, string directory, string instance, string? version, string identity,
         CancellationToken token)
     {
         var scratch = Directory.CreateTempSubdirectory("orisumi-build-");
@@ -22,7 +22,7 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
             var app = await BuildApp(checkout, directory, instance, scratch.FullName, token);
             await BuildAppIcon(checkout, directory, scratch.FullName, app, instance, token);
             var publish = Path.GetDirectoryName(HostBundle.Executable(directory))!;
-            await SignHost(checkout, directory, publish, instance, projectVersion, version, tools.Codesign, token);
+            await SignHost(checkout, directory, publish, instance, version ?? "0.0.0", tools.Codesign, token);
             await HostBundle.Verify(directory, instance, token, tools);
         }
         finally { scratch.Delete(recursive: true); }
@@ -80,7 +80,7 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
             "-o", Path.Combine(resources.FullName, "AppIcon.icns")]);
     }
 
-    private static async Task SignHost(string checkout, string directory, string publish, string instance, string projectVersion, string version,
+    private static async Task SignHost(string checkout, string directory, string publish, string instance, string version,
         string codesign, CancellationToken token)
     {
         var bundle = Path.Combine(directory, HostBundle.Name);
@@ -94,7 +94,7 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
                 new XElement("key", "CFBundleExecutable"), new XElement("string", Path.GetFileName(HostBundle.AppExecutable(directory, instance))),
                 new XElement("key", "CFBundleIconFile"), new XElement("string", "AppIcon.icns"),
                 new XElement("key", "CFBundlePackageType"), new XElement("string", "APPL"),
-                new XElement("key", "CFBundleShortVersionString"), new XElement("string", projectVersion),
+                new XElement("key", "CFBundleShortVersionString"), new XElement("string", version),
                 new XElement("key", "CFBundleVersion"), new XElement("string", version),
                 new XElement("key", "LSMinimumSystemVersion"), new XElement("string", "14.0"),
                 new XElement("key", "LSUIElement"), new XElement("true"))));

@@ -134,6 +134,15 @@ try
         clock += 60_000;
     }
     var queries = new Queries(store, default);
+    foreach (var dev in new[] { true, false })
+    {
+        var req = new DefaultHttpContext().Request;
+        req.Method = "GET";
+        var response = (IValueHttpResult)await new Queries(store, default, dev).Handle("about", req);
+        var about = JsonSerializer.SerializeToElement(response.Value);
+        Check(about.EnumerateObject().Count() == 2 && about.GetProperty("version").GetString() == (dev ? "dev" : Queries.Version) &&
+            about.GetProperty("store").GetString() == (dev ? store.Root : null), "one Viz build, store path only in development");
+    }
     async Task<IResult> Get(string name, string query, string? body = null)
     {
         var req = new DefaultHttpContext().Request;

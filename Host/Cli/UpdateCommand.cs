@@ -2,6 +2,7 @@ using System.CommandLine;
 using Orisumi.Desktop;
 using System.Text.Json;
 using Orisumi.Core;
+using Orisumi.Capture.Segments;
 
 namespace Orisumi.Cli;
 
@@ -27,6 +28,7 @@ internal static class UpdateCommand
     {
         if (instance.Name != "prod") throw new ArgumentException("update 只用于 prod 实例。请用 orisumi-dev deploy 更新开发实例。");
         var store = instance.Store;
+        SegmentContract.RequireCurrent(store);
         var requestedVersion = requested is null ? null : ReleaseVersion.Require(requested);
         using var client = from is null ? new HttpClient() : null;
         if (client is not null) client.DefaultRequestHeaders.UserAgent.ParseAdd("Orisumi");
@@ -99,7 +101,9 @@ internal static class UpdateCommand
             // Preserve local builds when the latest published package is older or has the same version.
             var newerOrSame = requestedVersion is null && installed?.Version is { } current &&
                 ReleaseVersion.Require(current) >= version;
-            if (!newerOrSame && !release.HasSameComponents(installed)) return false;
+            var sameBuild = installed?.Version is { } previous && installed.Channel == release.Channel &&
+                ReleaseVersion.Require(previous).Major == version.Major && release.HasSameComponents(installed);
+            if (!newerOrSame && !sameBuild) return false;
             output.WriteLine($"Orisumi is up to date ({installed?.Version ?? version.ToString()}).");
             return true;
         }

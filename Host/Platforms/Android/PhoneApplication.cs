@@ -4,6 +4,7 @@ using Android.OS;
 using Android.Runtime;
 using Android.Util;
 using Orisumi.Collectors.Android;
+using Orisumi.Capture.Segments;
 using Orisumi.Core;
 
 namespace Orisumi.Phone;
@@ -13,6 +14,14 @@ public sealed partial class PhoneApplication(IntPtr handle, JniHandleOwnership o
 {
     private readonly Lazy<Instance> instance = new(() => Context.PackageName == "dev.orisumi"
         ? Instance.Create(Instance.ProductionRoot(), "prod") : Instance.Create(Instance.DevelopmentRoot(), "dev"));
+
+    protected override bool RequiresMigration()
+    {
+        try { SegmentContract.RequireCurrent(instance.Value.Store); }
+        catch (MigrationRequiredException) { return true; }
+        catch (Exception e) { Log.Error("Orisumi", e.ToString()); }
+        return false;
+    }
 
     protected override string Capture(long end, bool allowed, string action)
     {
@@ -24,6 +33,7 @@ public sealed partial class PhoneApplication(IntPtr handle, JniHandleOwnership o
                 after => FetchTouches(after) is { } lines ? AndroidCollector.DecodeTouches(lines) : null);
             return paused ? "paused" : "active";
         }
+        catch (MigrationRequiredException) { return "migration"; }
         catch (Exception e)
         {
             Log.Error("Orisumi", e.ToString());

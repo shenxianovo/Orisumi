@@ -335,7 +335,7 @@ async Task ResidentRunChecks()
             using var db = Open(fixture.Database("claude"));
             Rows(db, "SELECT run,confirmed_until_at IS NOT NULL FROM _runs WHERE run=(SELECT MAX(run) FROM _runs) AND stopped_at IS NULL", [run, 1]);
             Rows(db, "SELECT collector_version FROM _runs WHERE run=(SELECT MAX(run) FROM _runs)",
-                [typeof(ClaudeCollector).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion]);
+                [BuildIdentity.Read(typeof(ClaudeCollector).Assembly)]);
             if (run == 1) process.Kill();
             else if (!OperatingSystem.IsWindows()) process.Signal(PosixSignal.SIGTERM);
             await process.WaitForExitAsync(timeout.Token);

@@ -37,7 +37,10 @@ abstract class Orisumi : Application() {
         super.onCreate()
         // A force-stop can drop scheduled work while leaving the saved peers intact.
         worker.execute {
-            if (!readConfig().isNullOrBlank()) scheduleSync(true)
+            if (requiresMigration()) {
+                schedule(false)
+                scheduleSync(false)
+            } else if (!readConfig().isNullOrBlank()) scheduleSync(true)
         }
         // A grant or revocation can happen while Settings is still in front.
         // Snapshot denial now, even if access returns before the worker runs.
@@ -72,6 +75,7 @@ abstract class Orisumi : Application() {
 
     // Implemented by the .NET host. A worker call completes before the next one starts.
     protected abstract fun capture(end: Long, allowed: Boolean, action: String): String
+    protected abstract fun requiresMigration(): Boolean
     protected abstract fun queryTimeline(begin: Long, end: Long): String?
     protected abstract fun readConfig(): String?
     protected abstract fun writeConfig(peers: String): String?
@@ -130,7 +134,11 @@ abstract class Orisumi : Application() {
     fun saveSync(peers: String, done: (saved: Boolean, problem: String?) -> Unit) {
         worker.execute {
             val error = writeConfig(peers)
-            val problem = error ?: if (scheduleSync(peers.isNotBlank())) null else "地址已保存，但系统没有安排后台同步，只能手动同步。"
+            val problem = error ?: when {
+                peers.isNotBlank() && requiresMigration() -> "地址已保存，请先迁移手机上的旧数据，再开启同步。"
+                scheduleSync(peers.isNotBlank()) -> null
+                else -> "地址已保存，但系统没有安排后台同步，只能手动同步。"
+            }
             main.post {
                 if (error == null && peers.isBlank()) lastRound = null
                 done(error == null, problem)
@@ -184,6 +192,12 @@ abstract class Orisumi : Application() {
         val allowed = !denied && hasAccess()
         closing = !allowed || pause == true
         val result = capture(cutoff, allowed, action)
+        if (result == "migration") {
+            touch.stop(0)
+            schedule(false)
+            scheduleSync(false)
+            return "请先迁移手机上的旧数据，再开启采集和同步。"
+        }
         // A revocation during query invalidates the entire batch.
         val revoked = allowed && !hasAccess()
         if (revoked) {

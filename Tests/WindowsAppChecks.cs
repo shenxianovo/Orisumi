@@ -28,14 +28,14 @@ Check(Presentation.Elapsed(0, 42_000) == "42s" && Presentation.Elapsed(0, 5 * 60
     Presentation.Elapsed(0, 65 * 60_000) == "1h 5m" && Presentation.Elapsed(0, (51 * 60 + 7) * 60_000) == "2d 3h", "elapsed");
 
 var status = Presentation.Parse("""
-    {"instance":"dev","host_version":"dev+abc","generated_at_utc_ms":1000000,"health":"attention","collectors":[
+    {"instance":"dev","display_version":"dev · 1234abcd","host_identity":"1234abcd5678","generated_at_utc_ms":1000000,"health":"attention","collectors":[
       {"name":"browser","health":"ok","problems":[],"agent":{"state":"running","pid":1,"last_exit_code":null},"run":null},
       {"name":"claude","health":"ok","problems":[],"agent":{"state":"running"},"run":{"run_id":3,"started_at_utc_ms":1,"stopped_at_utc_ms":null}},
       {"name":"codex","health":"attention","problems":["stale"],"agent":{"state":"running","last_exit_code":"terminated"},
        "run":{"run_id":4,"started_at_utc_ms":1,"confirmed_until_utc_ms":700000,"stopped_at_utc_ms":null},"read_failures_last_hour":0},
       {"name":"windows","health":"stopped","problems":["not_loaded"],"agent":{"state":"not_loaded"},"run":null}]}
     """);
-Check(status.HostVersion == "dev+abc" && Presentation.HealthOf(status.Health) == Health.Attention, "parses the status");
+Check(status.HostIdentity == "1234abcd5678" && status.DisplayVersion == "dev · 1234abcd" && Presentation.HealthOf(status.Health) == Health.Attention, "parses the status");
 Check(Presentation.Summary(status.Collectors[0], status.GeneratedAtUtcMs) == "Waiting for Chrome", "browser without a run waits");
 Check(Presentation.Summary(status.Collectors[1], status.GeneratedAtUtcMs) == "Capturing", "open run captures");
 Check(Presentation.Summary(status.Collectors[2], status.GeneratedAtUtcMs) == "No confirmation for 5m", "stale says for how long");
@@ -61,13 +61,13 @@ Check(Presentation.AnyLoaded(orphaned), "a wanted source counts as loaded while 
 
 // What the window adds: the full status, words for problems, and the day's lanes from coverage.
 var full = Presentation.Parse("""
-    {"instance":"dev","store":"C:\\s","host_version":"5.3.1+abcdef0123","generated_at_utc_ms":1000000,"health":"attention","collectors":[
-      {"name":"claude","version":"5.3.1+abcdef0123","health":"attention","problems":["not_running"],
+    {"instance":"dev","store":"C:\\s","display_version":"5.3.1","host_identity":"abcdef0123","generated_at_utc_ms":1000000,"health":"attention","collectors":[
+      {"name":"claude","identity":"abcdef0123","health":"attention","problems":["not_running"],
        "agent":{"state":"exited","pid":null,"last_exit_code":3},"run":null,
        "recent_runs":[{"run_id":2,"started_at_utc_ms":1,"stopped_at_utc_ms":500000,"stop_reason":"failed","error":"disk full"},
                       {"run_id":1,"started_at_utc_ms":1,"stopped_at_utc_ms":400000,"stop_reason":"failed","error":"disk full"}],
        "recent_read_failures":[{"observed_at_utc_ms":600000,"run_id":2,"scope":"window_title","error":"denied"}]},
-      {"name":"codex","version":"5.3.0+1234567890","health":"ok","problems":[],
+      {"name":"codex","identity":"1234567890","health":"ok","problems":[],
        "agent":{"state":"running","pid":42,"last_exit_code":"terminated"},
        "run":{"run_id":7,"started_at_utc_ms":1,"confirmed_until_utc_ms":940000,"stopped_at_utc_ms":null}}]}
     """);
@@ -81,11 +81,14 @@ var issues = Presentation.RecentIssues(claude);
 Check(issues.Count == 2 && issues[0].Title == "Window titles" && issues[1] is { Title: "Run failed", Text: "disk full", Count: 2, AtUtcMs: 500000 },
     "issues are newest first and a repeat is counted");
 Check(Presentation.Diagnostics(full.Collectors[1], 1000000).EndsWith("· confirmed 1m ago", StringComparison.Ordinal), "diagnostics say when the run was confirmed");
-Check(Presentation.ShortVersion("5.3.1+abcdef0123") == "5.3.1 (abcdef0)" && Presentation.ShortVersion("dev") == "dev", "short versions");
-Check(Presentation.CollectorVersionNote(full) == "collectors 5.3.0", "collectors on another release are noted");
-Check(Presentation.CollectorVersionNote(Presentation.Parse("""
-    {"host_version":"5.3.1+aaa","collectors":[{"name":"a","version":"5.3.1+bbb"},{"name":"b","version":"5.3.1+ccc"}]}
-    """)) is null, "each component's own identity is not another version");
+foreach (var (instance, version, text) in new[]
+{
+    ("prod", "7.0.0", "prod · Orisumi 7.0.0"),
+    ("dev", "dev · 1234abcd", "Orisumi dev · 1234abcd"),
+    ("dev", "6.12.0 (local · 1234abcd)", "dev · Orisumi 6.12.0 (local · 1234abcd)"),
+    ("lab", "dev · 1234abcd", "lab · Orisumi dev · 1234abcd"),
+})
+    Check(Presentation.VersionText(new() { Instance = instance, DisplayVersion = version }) == text, $"the footer reads {text}");
 
 var (dayStart, dayEnd) = Timeline.Day(1796000000000);
 Check(Presentation.Local(dayStart).TimeOfDay == TimeSpan.Zero && dayStart <= 1796000000000 && 1796000000000 < dayEnd &&

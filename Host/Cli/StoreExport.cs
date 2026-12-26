@@ -15,6 +15,7 @@ internal static partial class StoreExport
         var target = new Store(destination);
         if (DirectoryPaths.Contains(DirectoryPaths.Resolve(source.Root), DirectoryPaths.Resolve(target.Root)))
             throw new ArgumentException("导出目标必须位于存储目录之外。");
+        SegmentContract.RequireCurrent(target, recoverJournals: false);
         var results = new List<SegmentResult>();
         foreach (var item in Segments(source, target))
         {

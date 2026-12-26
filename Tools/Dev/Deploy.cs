@@ -26,6 +26,8 @@ internal static class Deploy
         {
             // Only components that differ from what the dev instance runs are built; the rest stay as installed.
             var installed = ReleaseManifest.ReadInstalled(store);
+            // The old describe format cannot be mixed with current executables.
+            if (installed is { Channel: not "dev" }) components = [];
             var release = await ReleaseBuild.Build(checkout, temporary.FullName, instance.Name, null, components, rid, dotnet, token, host, installed);
             if (release.Components.Count > 0)
             {
