@@ -99,13 +99,8 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
                 new XElement("key", "LSMinimumSystemVersion"), new XElement("string", "14.0"),
                 new XElement("key", "LSUIElement"), new XElement("true"))));
 
-        foreach (var symbols in Directory.GetDirectories(publish, "*.dSYM", SearchOption.AllDirectories))
-            Directory.Delete(symbols, recursive: true);
         foreach (var file in Directory.EnumerateFiles(publish, "*", SearchOption.AllDirectories))
-        {
-            if (Path.GetExtension(file) == ".pdb") File.Delete(file);
-            else if (IsMachO(file)) await Sign(file);
-        }
+            if (IsMachO(file)) await Sign(file);
         // Signed once and linked, so every launcher is the CLI under another name.
         foreach (var (source, _) in Repository.CollectorProjects(checkout, Platforms.CurrentRid))
             File.CreateHardLink(HostBundle.CollectorLauncher(directory, instance, source), HostBundle.Executable(directory));

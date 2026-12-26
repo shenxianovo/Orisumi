@@ -8,11 +8,6 @@
     <PublishAot Condition="'$(_IsPublishing)' == 'true'">true</PublishAot>
   </PropertyGroup>
 
-  <!-- Skip dsymutil: the SDK native archives reference unavailable Swift module files. -->
-  <PropertyGroup Condition="'$(PublishAot)' == 'true'">
-    <StripSymbols>false</StripSymbols>
-  </PropertyGroup>
-
   <ItemGroup>
     <ProjectReference Include="$(MSBuildThisFileDirectory)../Shared/Capture/Orisumi.Capture.csproj" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)../Shared/Core/Orisumi.Core.csproj" />

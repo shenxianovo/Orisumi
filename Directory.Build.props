@@ -28,11 +28,21 @@
     <AssemblyMetadata Include="OrisumiIdentity" Value="$(OrisumiIdentity)" />
   </ItemGroup>
 
-  <!-- Keep both NativeAOT and referenced project PDBs in the build tree, outside the Windows package. -->
-  <PropertyGroup Condition="'$(OrisumiPlatform)' == 'Windows'">
+  <!-- Keep native and referenced project symbols in the build tree. -->
+  <PropertyGroup Condition="'$(OrisumiPlatform)' == 'Windows' or '$(OrisumiPlatform)' == 'MacOS'">
     <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
     <PublishReferencesSymbols>false</PublishReferencesSymbols>
   </PropertyGroup>
+
+  <!-- The SDK's strip step also runs dsymutil against unavailable Swift modules.
+       Strip only the published copy, before the host is signed and linked. -->
+  <PropertyGroup Condition="'$(OrisumiPlatform)' == 'MacOS'">
+    <StripSymbols>false</StripSymbols>
+  </PropertyGroup>
+  <Target Name="StripMacExecutable" AfterTargets="Publish"
+          Condition="'$(OrisumiPlatform)' == 'MacOS' and '$(PublishAot)' == 'true' and '$(OutputType)' == 'Exe'">
+    <Exec Command="/usr/bin/strip -S -x &quot;$(PublishDir)/$(AssemblyName)&quot;" />
+  </Target>
 
   <ItemGroup Condition="'$(OrisumiPlatform)' != '' and '$(OrisumiPlatform)' != 'Android' and '$(MSBuildProjectExtension)' == '.csproj'">
     <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">

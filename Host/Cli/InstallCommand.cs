@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.ComponentModel;
 using Orisumi.Desktop;
 using Orisumi.Capture.Segments;
+using Orisumi.Capture.Storage;
 using Orisumi.Core;
 
 namespace Orisumi.Cli;
@@ -28,6 +29,7 @@ internal static class InstallCommand
         platform.CleanRetired();
         var components = new Dictionary<string, ReleaseComponent>(installed?.Components ?? [], StringComparer.Ordinal);
         var changes = new List<(string Name, string Staged, string Destination)>();
+        var copies = new Dictionary<string, string>(StringComparer.Ordinal);
         var descriptions = new Dictionary<string, ProgramDescription>(StringComparer.Ordinal);
         var results = new List<string>();
         var staging = Path.Combine(store.App, ".install-" + Guid.NewGuid().ToString("N"));
@@ -47,7 +49,7 @@ internal static class InstallCommand
                 if (changed)
                 {
                     candidate = ReleaseManifest.ComponentDirectory(staging, name);
-                    Copy(from, candidate);
+                    Copy(from, candidate, copies);
                     changes.Add((name, candidate, ReleaseManifest.ComponentDirectory(store.App, name)));
                     components[name] = component;
                 }
@@ -156,15 +158,27 @@ internal static class InstallCommand
         }
     }
 
-    private static void Copy(string source, string destination)
+    private static void Copy(string source, string destination, Dictionary<string, string> copies)
     {
         Directory.CreateDirectory(destination);
         foreach (var entry in new DirectoryInfo(source).EnumerateFileSystemInfos())
         {
             var path = Path.Combine(destination, entry.Name);
             if (entry.LinkTarget is not null) throw new InvalidDataException($"发布目录内包含符号链接：{entry.FullName}");
-            if (entry is DirectoryInfo) Copy(entry.FullName, path);
-            else File.Copy(entry.FullName, path);
+            if (entry is DirectoryInfo)
+            {
+                Copy(entry.FullName, path, copies);
+                continue;
+            }
+            // Preserve aliases across components, but never link the installation to its source.
+            using var file = File.OpenRead(entry.FullName);
+            var id = FileIdentity.Of(file);
+            if (copies.TryGetValue(id, out var existing)) File.CreateHardLink(path, existing);
+            else
+            {
+                File.Copy(entry.FullName, path);
+                copies.Add(id, path);
+            }
         }
     }
 }

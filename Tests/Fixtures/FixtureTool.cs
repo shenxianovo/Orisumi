@@ -46,6 +46,7 @@ switch (name, args)
         if (component == "codex" && File.Exists(Path.Combine(directory, "edit-during-publish")))
             File.AppendAllText(Path.Combine(Path.GetDirectoryName(project)!, "edited-during-publish.txt"), "saved while building\n");
         Directory.CreateDirectory(target);
+        File.WriteAllText(Path.Combine(target, rid == "win-x64" ? "e_sqlite3.dll" : "libe_sqlite3.dylib"), "sqlite");
         var executable = component == "host" ? "orisumi" : "orisumi-" + component;
         File.Copy(Environment.ProcessPath!, Path.Combine(target, executable + (rid == "win-x64" ? ".exe" : "")));
         foreach (var file in Directory.GetFiles(directory, "FixtureTool.*"))

@@ -135,20 +135,20 @@ finally
     DirectoryPaths.DeleteTreeWithSegments(temp);
 }
 
-// windows-pc's %TEMP% sits under a directory symlink, and tar.exe refuses to extract through one.
+// windows-pc's %TEMP% sits under a directory symlink.
 async Task CheckExtractThroughSymlink()
 {
     var real = temp.CreateSubdirectory("extract real").FullName;
     var link = Path.Combine(temp.FullName, "extract link");
     Directory.CreateSymbolicLink(link, real);
-    var archive = Path.Combine(temp.FullName, "package.tar.gz");
+    var archive = Path.Combine(temp.FullName, "package.tar.zst");
     var source = temp.CreateSubdirectory("package source");
     File.WriteAllText(Path.Combine(source.FullName, "manifest.json"), "{}");
     await using (var file = File.Create(archive))
-    await using (var gzip = new System.IO.Compression.GZipStream(file, System.IO.Compression.CompressionLevel.Fastest))
-        await System.Formats.Tar.TarFile.CreateFromDirectoryAsync(source.FullName, gzip, includeBaseDirectory: false);
+    await using (var compressed = new ZstdSharp.CompressionStream(file))
+        await System.Formats.Tar.TarFile.CreateFromDirectoryAsync(source.FullName, compressed, includeBaseDirectory: false);
     var destination = Directory.CreateDirectory(Path.Combine(link, "release")).FullName;
-    await new WindowsInstallation(instance).ExtractPackage(archive, destination, default);
+    await ReleaseArchive.Extract(archive, destination, default);
     Check(File.ReadAllText(Path.Combine(real, "release", "manifest.json")) == "{}", "extracts a package through a directory symlink");
 }
 

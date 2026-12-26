@@ -4,7 +4,6 @@
     <AssemblyName>orisumi</AssemblyName>
     <IsAotCompatible>true</IsAotCompatible>
     <PublishAot Condition="'$(_IsPublishing)' == 'true'">true</PublishAot>
-    <StripSymbols Condition="'$(PublishAot)' == 'true'">false</StripSymbols>
   </PropertyGroup>
 
   <ItemGroup>

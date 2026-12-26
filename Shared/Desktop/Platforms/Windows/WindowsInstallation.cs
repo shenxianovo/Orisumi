@@ -26,15 +26,6 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
             throw new InvalidDataException($"无效的宿主：{directory}");
     }
 
-    public async Task ExtractPackage(string archive, string directory, CancellationToken token)
-    {
-        using var errors = new StringWriter();
-        var exit = await RunProcess.Run(Path.Combine(Environment.SystemDirectory, "tar.exe"),
-            ["-xf", archive, "-C", DirectoryPaths.Resolve(directory)], TextWriter.Null, token, errors: errors); // tar.exe refuses to extract through a symlink.
-        token.ThrowIfCancellationRequested();
-        if (exit != 0) throw new InvalidDataException($"{archive}: {errors}");
-    }
-
     public void CleanRetired()
     {
         if (!Directory.Exists(Retired)) return;

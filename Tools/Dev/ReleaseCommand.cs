@@ -2,9 +2,10 @@ using System.CommandLine;
 using System.ComponentModel;
 using System.Formats.Tar;
 using System.Globalization;
-using System.IO.Compression;
 using System.Text.Json;
 using Orisumi.Core;
+using Orisumi.Desktop;
+using ZstdSharp;
 
 namespace Orisumi.Dev;
 
@@ -104,7 +105,7 @@ internal static class ReleaseCommand
 
         var inputs = await ReleaseBuild.ReadInputs(checkout, [], rid, dotnet, token);
         var (dev, installed) = VerifyDev(inputs.Identities);
-        var packageName = prefix + ".tar.gz";
+        var packageName = prefix + ReleaseArchive.Extension;
         var manifestName = prefix + ".json";
         var package = Path.Combine(local, packageName);
         var manifest = Path.Combine(local, manifestName);
@@ -135,8 +136,7 @@ internal static class ReleaseCommand
                     inputs: inputs, official: true);
                 var archive = Path.Combine(staging.FullName, packageName);
                 var json = Path.Combine(staging.FullName, manifestName);
-                await Repository.Query("tar", checkout, token, ["-czf", archive, "-C", directory, "."],
-                    environment: new Dictionary<string, string> { ["COPYFILE_DISABLE"] = "1" });
+                ReleaseBuild.Pack(directory, archive, token);
                 built = built with { Package = new(packageName, ReleaseManifest.HashFile(archive)) };
                 built.Write(json);
 
@@ -213,7 +213,7 @@ internal static class ReleaseCommand
             using var json = JsonDocument.Parse(response);
             return json.RootElement.GetProperty("assets").EnumerateArray().ToDictionary(
                 asset => asset.GetProperty("name").GetString()!,
-                asset => new Asset(ReleasePlan.Uploaded(asset), asset.TryGetProperty("digest", out var digest) ? digest.GetString() : null),
+                asset => new Asset(ReleaseArchive.Uploaded(asset), asset.TryGetProperty("digest", out var digest) ? digest.GetString() : null),
                 StringComparer.Ordinal);
         }
 
@@ -249,7 +249,7 @@ internal static class ReleaseCommand
         const string prefix = "orisumi-";
         if (!filename.StartsWith(prefix, StringComparison.Ordinal)) return null;
         string rest;
-        if (filename.EndsWith(".tar.gz", StringComparison.Ordinal)) rest = filename[prefix.Length..^".tar.gz".Length];
+        if (filename.EndsWith(ReleaseArchive.Extension, StringComparison.Ordinal)) rest = filename[prefix.Length..^ReleaseArchive.Extension.Length];
         else if (filename.EndsWith(".json", StringComparison.Ordinal)) rest = filename[prefix.Length..^".json".Length];
         else return null;
         var dash = rest.IndexOf('-');
@@ -287,8 +287,8 @@ internal static class ReleaseCommand
         try
         {
             using var file = File.OpenRead(package);
-            using var gzip = new GZipStream(file, CompressionMode.Decompress);
-            using var tar = new TarReader(gzip);
+            using var input = new DecompressionStream(file);
+            using var tar = new TarReader(input);
             while (tar.GetNextEntry() is { } entry)
             {
                 if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile)) continue;
@@ -299,7 +299,7 @@ internal static class ReleaseCommand
             }
             return null;
         }
-        catch (Exception error) when (error is IOException or InvalidDataException or JsonException)
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or ZstdException)
         {
             return null;
         }

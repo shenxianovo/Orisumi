@@ -90,7 +90,9 @@ orisumi-dev deploy [组件…]
 
 `HEAD` 必须等于拉取后的 `origin/main`，已有的版本标签也必须指向这个提交。允许 detached HEAD。`release` 在临时目录检出这个提交再构建，工作树里没提交的改动不会进包，也不会被动到；只有 `Tools/Dev` 不能有未提交的改动，它决定怎么构建和打包。每个桌面组件的标识必须与本机开发实例一致。
 
-Windows 的调试符号（`.pdb`）只留在构建目录，`release` 结束时随临时检出一起清理。
+桌面包为 `.tar.zst`。macOS 在签名前剥离 NativeAOT 符号。调试符号只留在构建目录，正式发布结束后随临时检出一起清理。
+
+解包和安装需要支持硬链接的文件系统。同一批换入的组件用硬链接共享内容相同的 SQLite 库和 Windows 图标。单独更新一个组件时，它会得到自己的副本。统计解包大小时，同一文件的多个入口只计一次。
 
 桌面端在 `bin/release/` 保留本平台当前版本的包和清单，先上传包，再上传清单。支持当前清单格式的宿主可在构建机另开终端执行打印的更新命令，最后确认发布命令成功退出。网络中断后重跑同一命令，版本、平台、提交、组件标识和包的 SHA-256 校验通过就复用本地产物。远端只有包时，只补缺少或摘要不符的包和清单。已有清单时，全部文件摘要都与本地一致就跳过，否则拒绝覆盖。
 
@@ -112,16 +114,28 @@ orisumi update [版本] [--from <目录>]
 
 ### 首次安装
 
-没给 `--store`、而程序所在目录往上找不到 `instance.json` 时，`update` 在默认生产目录建 `prod` 实例。以下以 Windows 的 `8.0.0` 为例。
+首次安装或从旧格式升级时，下载本平台的清单和压缩包，解包后用包里的宿主运行 `update`。之后宿主内置解压。没给 `--store`、而程序所在目录往上找不到 `instance.json` 时，`update` 在默认生产目录建 `prod` 实例。
+
+Windows 用支持 Zstd 的系统 `tar.exe`，在 PowerShell 里运行
 
 ```powershell
-$v = "8.0.0"; $rid = "win-x64"
-foreach ($ext in "json", "tar.gz") { curl.exe -LO "https://github.com/shenxianovo/Orisumi/releases/download/v$v/orisumi-$v-$rid.$ext" }
-mkdir pkg; tar -xf "orisumi-$v-$rid.tar.gz" -C pkg
-pkg\host\orisumi.exe update $v --from .
+$v = "8.0.0"
+$base = "orisumi-$v-win-x64"
+foreach ($ext in "json", "tar.zst") { curl.exe -fLO "https://github.com/shenxianovo/Orisumi/releases/download/v$v/$base.$ext" }
+New-Item -ItemType Directory pkg
+tar.exe -xf "$base.tar.zst" -C pkg
+.\pkg\host\orisumi.exe update $v --from .
 ```
 
-macOS 同样准备 `osx-arm64` 对应的两个发布文件并解包，用 `pkg/host/Orisumi.app/Contents/MacOS/orisumi update 8.0.0 --from .`。装好后运行 `orisumi capture start`。
+macOS 需要 `zstd`（可用 `brew install zstd` 安装）。在下载目录运行
+
+```sh
+mkdir pkg
+zstd -dc orisumi-8.0.0-osx-arm64.tar.zst | tar -xf - -C pkg
+pkg/host/Orisumi.app/Contents/MacOS/orisumi update 8.0.0 --from .
+```
+
+装好后运行 `orisumi capture start`。
 
 ## 安装与启停
 
@@ -161,7 +175,7 @@ flowchart LR
 | 日志 | 托管进程追加写 `logs\supervisor.out.log`（启动、退出原因，子进程的启动、退出码、重启和强杀）和 `supervisor.err.log`（启动失败、未处理的异常），只在有变化时写 |
 | 任务操作 | 用 Task Scheduler COM，按 HRESULT 判断，不解析 `schtasks` 的输出：它按界面语言输出（桌面会话是中文，SSH 是英文）。任务和文件夹给当前用户完全控制，不提权也能删 |
 
-安装与 macOS 的差别：Windows 没有原子交换目录，运行中的程序所在目录可以改名，程序文件删不掉。但开着的窗口在 `host\window` 里还开着文件，目录就改不了名，所以替换宿主前先结束本实例的窗口（只显示状态，结束了不丢东西，从托盘再打开）。换入组件时旧目录移到 `app\.retired\`，下次安装删掉已没有程序在运行的；宿主更新后托管进程继续运行旧程序，直到它下次重启。解包用系统的 `tar.exe`，不校验签名；它拒绝经过符号链接解包，所以目标路径先解析掉链接。
+Windows 没有原子交换目录，运行中的程序所在目录可以改名，程序文件删不掉。但开着的窗口在 `host\window` 里还开着文件，目录就改不了名，所以替换宿主前先结束本实例的窗口（只显示状态，结束了不丢东西，从托盘再打开）。换入组件时旧目录移到 `app\.retired\`，下次安装删掉已没有程序在运行的。宿主更新后托管进程继续运行旧程序，直到它下次重启。
 
 ## 签名与权限
 

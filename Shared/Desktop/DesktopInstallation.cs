@@ -17,7 +17,6 @@ internal interface IDesktopInstallation
     string HostExecutable(string directory);
     CommandProcess RunHost { get; }
     Task VerifyHost(string directory, bool requireReleaseCertificate, CancellationToken token);
-    Task ExtractPackage(string archive, string directory, CancellationToken token);
     Action ActivateDirectory(string staged, string destination);
     Task<ILoginRegistration> PrepareLogin(CancellationToken token);
     void LinkCommand();

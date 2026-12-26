@@ -12,14 +12,6 @@ internal sealed class MacInstallation(Instance instance, SystemLocations locatio
         requireReleaseCertificate ? HostBundle.VerifyCertificate(directory, instance.Name, certificate, token, host)
             : HostBundle.Verify(directory, instance.Name, token, host);
 
-    public async Task ExtractPackage(string archive, string directory, CancellationToken token)
-    {
-        using var errors = new StringWriter();
-        var exit = await RunProcess.Run("/usr/bin/tar", ["-xf", archive, "-C", directory], TextWriter.Null, token, errors: errors);
-        token.ThrowIfCancellationRequested();
-        if (exit != 0) throw new InvalidDataException($"{Path.GetFileName(archive)}: 无法解包：{errors.ToString().Trim()}");
-    }
-
     public Action ActivateDirectory(string staged, string destination)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);

@@ -105,19 +105,21 @@ void GitHubVersions()
         AndroidBuild.PackageVersion(new(7, 1, 2), AndroidBuild.Channel.Dev, identity) == ("dev-aaaaaaaa", 70102),
         "Android labels distinguish build channels and only the product version determines versionCode");
     Expect<InvalidDataException>(() => AndroidBuild.PackageVersion(new(6, 100, 0), AndroidBuild.Channel.Release, identity));
-    using var json = JsonDocument.Parse("""
-        [
-          {"tag_name":"v6.15.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-6.15.0-osx-arm64.json"}]},
-          {"tag_name":"v6.14.0","draft":true,"prerelease":false,"assets":[{"name":"orisumi-6.14.0-win-x64.json"}]},
-          {"tag_name":"v6.13.0","draft":false,"prerelease":true,"assets":[{"name":"orisumi-6.13.0-win-x64.json"}]},
-          {"tag_name":"v7.0.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-7.0.0-win-x64.json"}]},
-          {"tag_name":"6.12.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-6.12.0-win-x64.json"}]},
-          {"tag_name":"v6.11.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-6.10.0-win-x64.json"}]},
-          {"tag_name":"v6.10.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-6.10.0-win-x64.json"}]},
-          {"tag_name":"v6.9.0","draft":false,"prerelease":false,"assets":[{"name":"orisumi-6.9.0-win-x64.json"}]}
-        ]
-        """);
-    var releases = json.RootElement;
+    static object Release(string tag, string rid = "win-x64", bool draft = false, bool prerelease = false,
+        string? version = null, string format = "tar.zst", string state = "uploaded")
+    {
+        var prefix = $"orisumi-{version ?? tag.TrimStart('v')}-{rid}";
+        return new { tag_name = tag, draft, prerelease, assets = new[]
+        {
+            new { name = prefix + ".json", state = "uploaded" }, new { name = prefix + "." + format, state },
+        } };
+    }
+    var releases = JsonSerializer.SerializeToElement(new[]
+    {
+        Release("v6.15.0", "osx-arm64"), Release("v6.14.0", draft: true), Release("v6.13.0", prerelease: true),
+        Release("v7.0.0"), Release("6.12.0"), Release("v6.11.0", version: "6.10.0"), Release("v6.10.0"), Release("v6.9.0"),
+        Release("v7.1.0", format: "tar.gz"), Release("v7.2.0", state: "starter"),
+    });
     Check(UpdateCommand.SelectGitHubVersion(releases, null, "win-x64", 6) == new Version(6, 10, 0) &&
         UpdateCommand.SelectGitHubVersion(releases, null, "win-x64", 7) == new Version(7, 0, 0) &&
         UpdateCommand.SelectGitHubVersion(releases, null, "win-x64") == new Version(7, 0, 0) &&
@@ -382,6 +384,14 @@ async Task Install()
     var first = Package("initial", instance, null, ("host", 'a', ""), ("browser", 'b', "capture"), ("codex", 'c', "capture"));
     using var unpacked = new StringWriter();
     var standalone = Store.HostExecutableIn(ReleaseManifest.ComponentDirectory(first, "host"));
+    var binaries = Path.GetDirectoryName(standalone)!;
+    var original = Path.Combine(binaries, "shared");
+    File.WriteAllText(original, "original");
+    File.CreateHardLink(Path.Combine(binaries, "launcher"), original);
+    var firstManifest = ReleaseManifest.Read(Path.Combine(first, ReleaseManifest.FileName));
+    firstManifest.Components["host"] = firstManifest.Components["host"] with
+        { Files = ReleaseManifest.HashFiles(ReleaseManifest.ComponentDirectory(first, "host")) };
+    firstManifest.Write(Path.Combine(first, ReleaseManifest.FileName));
     Check(await Commands.Create(unpacked, Path.GetDirectoryName(standalone)).Parse(["--version"]).InvokeAsync() == 0 &&
         unpacked.ToString().Trim() == "dev · 01234567*", "an unpacked host reports the package manifest");
     string segment;
@@ -402,6 +412,10 @@ async Task Install()
     ChangeContract(SegmentContract.Version);
     await Apply(first);
     Check(jobs.Changes.Count == 0, "first install leaves capture stopped");
+    var installedBinaries = Path.GetDirectoryName(instance.Store.HostExecutable)!;
+    File.WriteAllText(Path.Combine(installedBinaries, "launcher"), "changed");
+    Check(File.ReadAllText(Path.Combine(installedBinaries, "shared")) == "changed" && File.ReadAllText(original) == "original",
+        "install preserves hard links within the staged copy without linking back to the source");
     var extension = ChromeExtension.DirectoryFor(instance);
     ChromeExtension.CheckConfiguration(extension, instance);
     Check(File.ReadAllText(Path.Combine(extension, "manifest.json")).Contains("\"Orisumi Dev\"") &&
@@ -682,7 +696,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
 
     var publishLog = Path.Combine(fixture, "publishes");
     var local = Path.Combine(source, "bin", "release");
-    var package = $"orisumi-6.0.0-{rid}.tar.gz";
+    var package = $"orisumi-6.0.0-{rid}.tar.zst";
     var manifest = $"orisumi-6.0.0-{rid}.json";
     var published = Path.Combine(remote, "v6.0.0");
     var remotePackage = Path.Combine(published, package);
@@ -778,10 +792,10 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
 
         - 首个受控正式发布。
         """);
-    var nextPackage = $"orisumi-6.1.0-{rid}.tar.gz";
+    var nextPackage = $"orisumi-6.1.0-{rid}.tar.zst";
     var nextManifest = $"orisumi-6.1.0-{rid}.json";
     var otherRid = rid == "win-x64" ? "osx-arm64" : "win-x64";
-    var otherPackage = Path.Combine(local, $"orisumi-6.0.0-{otherRid}.tar.gz");
+    var otherPackage = Path.Combine(local, $"orisumi-6.0.0-{otherRid}.tar.zst");
     var unrelatedNote = Path.Combine(local, "orisumi-notes.txt");
     File.WriteAllText(otherPackage, "other platform");
     File.WriteAllText(unrelatedNote, "keep me");
@@ -855,7 +869,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         "adding the second platform preserves the original notes and assets");
     Check(cachedQueries > 0 && Directory.GetFiles(fixture, "msbuild-*").Length == cachedQueries,
         "fresh worktrees reuse MSBuild references when project inputs are unchanged");
-    File.WriteAllText(Path.Combine(published, $"orisumi-6.0.0-{otherRid}.tar.gz"), "package");
+    File.WriteAllText(Path.Combine(published, $"orisumi-6.0.0-{otherRid}.tar.zst"), "package");
     File.WriteAllText(Path.Combine(published, $"orisumi-6.0.0-{otherRid}.json"), "manifest");
     File.WriteAllText(Path.Combine(remote, "v6.1.0", "orisumi-6.1.0-android-arm64.apk"), "apk");
     File.WriteAllText(Path.Combine(existing, "orisumi-6.13.0-android-arm64.apk"), "");
@@ -935,24 +949,30 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     {
         var directory = Path.Combine(remote, tag);
         var prefix = $"orisumi-{tag[1..]}-{Platforms.CurrentRid}";
-        var expected = new List<string> { "notes", prefix + ".json", prefix + ".tar.gz" };
+        var expected = new List<string> { "notes", prefix + ".json", prefix + ".tar.zst" };
         Check(Directory.GetFiles(directory).Select(Path.GetFileName).Order().SequenceEqual(expected.Order()),
             "release uploads exactly the platform packages and manifest");
         var manifestPath = Path.Combine(directory, prefix + ".json");
         var release = ReleaseManifest.Read(manifestPath);
         using var json = JsonDocument.Parse(File.ReadAllText(manifestPath));
         Check(!json.RootElement.GetProperty("source").TryGetProperty("checkout", out _), "published source omits the checkout path");
-        var archive = Path.Combine(directory, prefix + ".tar.gz");
+        var archive = Path.Combine(directory, prefix + ".tar.zst");
         using var compressed = File.OpenRead(archive);
-        Check(release.Package == new ReleasePackage(prefix + ".tar.gz", Convert.ToHexStringLower(SHA256.HashData(compressed))),
+        Check(release.Package == new ReleasePackage(prefix + ".tar.zst", Convert.ToHexStringLower(SHA256.HashData(compressed))),
             "published manifest gives the package name and SHA-256");
         compressed.Position = 0;
-        using var decompressed = new System.IO.Compression.GZipStream(compressed, System.IO.Compression.CompressionMode.Decompress);
+        using var decompressed = new ZstdSharp.DecompressionStream(compressed);
         using var tar = new System.Formats.Tar.TarReader(decompressed);
         ReleaseManifest? packaged = null;
         string? extensionVersion = null;
+        int sqliteCopies = 0, sqliteLinks = 0;
         while (tar.GetNextEntry() is { } entry)
         {
+            if (Path.GetFileName(entry.Name) is "e_sqlite3.dll" or "libe_sqlite3.dylib")
+            {
+                if (entry.EntryType == System.Formats.Tar.TarEntryType.HardLink) sqliteLinks++;
+                else sqliteCopies++;
+            }
             switch (entry.Name.TrimStart('.', '/'))
             {
                 case ReleaseManifest.FileName:
@@ -969,6 +989,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
             }
         }
         Check(packaged is not null && packaged.Package is null && packaged.HasSameComponents(release), "package includes the release directory manifest");
+        Check(sqliteCopies == 1 && sqliteLinks == release.Components.Count - 1, "package stores identical SQLite binaries once");
         Check(extensionVersion == $"worker-{release.Components["browser"].Identity}.js", "the packaged extension reports the browser component identity");
         return release;
     }
@@ -996,14 +1017,14 @@ async Task Update()
     Sql(writer, "INSERT INTO _progress VALUES ('first','123')");
     Check(DatabaseHash(observation) == baseline, "fixture row is in WAL");
 
-    await Assets("5.0.1", 'a', 'b');
-    await Assets("5.1.0", 'a', 'b');
-    await Assets("5.2.0", 'a', 'c');
-    await Assets("5.10.0", 'd', 'c');
+    Assets("5.0.1", 'a', 'b');
+    Assets("5.1.0", 'a', 'b');
+    Assets("5.2.0", 'a', 'c');
+    Assets("5.10.0", 'd', 'c');
     await FirstUpdate();
     using var output = new StringWriter();
     await ExpectAsync<ArgumentException>(() => UpdateCommand.Run(dev, null, assets, platform, output, default), "prod");
-    var archive = Asset("5.0.1", "tar.gz");
+    var archive = Asset("5.0.1", "tar.zst");
     File.Move(archive, archive + ".original");
     File.WriteAllText(archive, "tampered");
     await ExpectAsync<InvalidDataException>(() => Apply("5.0.1"), "安装包 SHA-256");
@@ -1022,7 +1043,7 @@ async Task Update()
     await CaptureStartup.Start(prod, jobs, output, default);
     jobs.Changes.Clear();
 
-    File.Delete(Asset("5.1.0", "tar.gz"));
+    File.Delete(Asset("5.1.0", "tar.zst"));
     var before = File.ReadAllText(store.Manifest);
     using var cliOutput = new StringWriter();
     var command = Commands.Create(new DesktopServices(_ => jobs, _ => platform), cliOutput);
@@ -1054,7 +1075,7 @@ async Task Update()
     platform.InstallCode = 0;
 
     Sql(writer, "INSERT INTO _progress VALUES ('third','123')");
-    await Assets("7.0.0", 'f', 'c');
+    Assets("7.0.0", 'f', 'c');
     await Apply(null);
     Check(output.ToString().Contains("Updated 5.2.0 -> 5.10.0") &&
         Snapshot("5.2.0", "codex", databaseId) == "first,second,third" &&
@@ -1080,7 +1101,7 @@ async Task Update()
     await Apply("5.0.1");
     Check(ReleaseManifest.Read(store.Manifest).Channel == "local" && jobs.Changes.Count == 0,
         "changing the channel of the same build updates the manifest without moving running binaries");
-    await Assets("6.0.0", 'a', 'b');
+    Assets("6.0.0", 'a', 'b');
     await Apply("6.0.0");
     Check(ReleaseManifest.Read(store.Manifest).Version == "6.0.0", "identical inputs must not prevent a major upgrade");
     File.Delete(otherStream);
@@ -1094,14 +1115,13 @@ async Task Update()
     Task Apply(string? version) => UpdateCommand.Run(prod, version, assets, platform, output, default);
     string Asset(string version, string extension) => Path.Combine(assets, $"orisumi-{version}-{Platforms.CurrentRid}.{extension}");
 
-    async Task Assets(string version, char hostId, char collectorId)
+    void Assets(string version, char hostId, char collectorId)
     {
         var directory = Package("update-release-" + version, prod, version,
             ("host", hostId, ""), ("codex", collectorId, "capture"), ("browser", 'e', "capture"));
         var release = ReleaseManifest.Read(Path.Combine(directory, ReleaseManifest.FileName));
-        var path = Asset(version, "tar.gz");
-        await Repository.Query("tar", checkout, default, ["-czf", path, "-C", directory, "."],
-            environment: new Dictionary<string, string> { ["COPYFILE_DISABLE"] = "1" });
+        var path = Asset(version, "tar.zst");
+        ReleaseBuild.Pack(directory, path, default);
         (release with { Package = new(Path.GetFileName(path), ReleaseManifest.HashFile(path)) }).Write(Asset(version, "json"));
     }
 
@@ -1300,12 +1320,6 @@ sealed class FixtureInstallation(ICollectorJobs? jobs = null, TextWriter? consol
         return InstallCode;
     };
     public Task VerifyHost(string directory, bool requireReleaseCertificate, CancellationToken token) => Task.CompletedTask;
-    public async Task ExtractPackage(string archive, string directory, CancellationToken token)
-    {
-        using var file = File.OpenRead(archive);
-        using var gzip = new System.IO.Compression.GZipStream(file, System.IO.Compression.CompressionMode.Decompress);
-        await System.Formats.Tar.TarFile.ExtractToDirectoryAsync(gzip, directory, overwriteFiles: false, token);
-    }
     public Task<ILoginRegistration> PrepareLogin(CancellationToken token) => Task.FromResult<ILoginRegistration>(this);
     public Task Apply(CancellationToken token) => Task.CompletedTask;
     public Task Restore(CancellationToken token) => Task.CompletedTask;

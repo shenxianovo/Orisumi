@@ -1,4 +1,8 @@
+using System.Formats.Tar;
+using Orisumi.Capture.Storage;
 using Orisumi.Core;
+using ZstdSharp;
+using ZstdSharp.Unsafe;
 
 namespace Orisumi.Dev;
 
@@ -73,8 +77,51 @@ internal static class ReleaseBuild
         foreach (var item in selected)
             if (await item.Identity(checkout, rid, dotnet, token, projectReferences) != identities[item.Name])
                 throw new InvalidDataException($"{item.Name}: 构建期间源码有改动，请重新运行。");
-        if (manifest.Components.Count > 0) manifest.Write(Path.Combine(destination, ReleaseManifest.FileName));
+        if (manifest.Components.Count > 0)
+        {
+            LinkSharedFiles(destination, manifest);
+            manifest.Write(Path.Combine(destination, ReleaseManifest.FileName));
+        }
         return manifest;
+    }
+
+    // Limit sharing to immutable runtime files. In particular, the extension manifest is edited on install.
+    private static void LinkSharedFiles(string directory, ReleaseManifest manifest)
+    {
+        var shared = new Dictionary<(string Name, string Hash), string>();
+        foreach (var (name, component) in manifest.Components)
+        foreach (var (relative, hash) in component.Files)
+        {
+            var file = Path.GetFileName(relative);
+            if (file is not ("e_sqlite3.dll" or "libe_sqlite3.dylib" or "AppIcon.png")) continue;
+            var path = Path.Combine(ReleaseManifest.ComponentDirectory(directory, name), relative);
+            if (shared.TryAdd((file, hash), path)) continue;
+            File.Delete(path);
+            File.CreateHardLink(path, shared[(file, hash)]);
+        }
+    }
+
+    internal static void Pack(string directory, string archive, CancellationToken token)
+    {
+        using var file = File.Create(archive);
+        using var compressed = new CompressionStream(file, level: 15);
+        // Match common NativeAOT code even when other executables separate two collectors.
+        compressed.SetParameter(ZSTD_cParameter.ZSTD_c_windowLog, 27);
+        compressed.SetParameter(ZSTD_cParameter.ZSTD_c_enableLongDistanceMatching, 1);
+        using var tar = new TarWriter(compressed, TarEntryFormat.Pax, leaveOpen: true);
+        var manifest = Path.Combine(directory, ReleaseManifest.FileName);
+        tar.WriteEntry(manifest, ReleaseManifest.FileName);
+        var files = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var path in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+        {
+            token.ThrowIfCancellationRequested();
+            if (path == manifest) continue;
+            var name = Path.GetRelativePath(directory, path).Replace('\\', '/');
+            using var input = File.OpenRead(path);
+            var id = FileIdentity.Of(input);
+            if (files.TryAdd(id, name)) tar.WriteEntry(path, name);
+            else tar.WriteEntry(new PaxTarEntry(TarEntryType.HardLink, name) { LinkName = files[id] });
+        }
     }
 
     internal sealed record Component(string Name, string Project)

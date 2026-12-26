@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Orisumi.Core;
+using Orisumi.Desktop;
 
 namespace Orisumi.Dev;
 
@@ -7,7 +8,6 @@ internal static class ReleasePlan
 {
     internal const string Android = "android-arm64";
     internal static readonly string[] PlatformsToCheck = ["osx-arm64", "win-x64", Android];
-    internal static bool Uploaded(JsonElement asset) => asset.GetProperty("state").GetString() == "uploaded";
 
     // A tag alone doesn't mean a platform finished uploading. The desktop manifest is uploaded last.
     internal static async Task<Dictionary<string, Version>> Latest(string checkout, CancellationToken token, Version? before = null)
@@ -23,14 +23,13 @@ internal static class ReleasePlan
             var tag = release.GetProperty("tag_name").GetString();
             if (ReleaseVersion.ParseTag(tag) is not { } version ||
                 before is not null && version >= before) continue;
-            var files = release.GetProperty("assets").EnumerateArray().Where(Uploaded)
-                .Select(asset => asset.GetProperty("name").GetString()).ToHashSet();
+            var files = ReleaseArchive.UploadedNames(release);
             foreach (var rid in PlatformsToCheck)
             {
                 var prefix = ReleaseVersion.AssetPrefix(version, rid);
                 if (version > latest.GetValueOrDefault(rid) && (rid == Android
                     ? files.Contains(prefix + ".apk")
-                    : files.Contains(prefix + ".json") && files.Contains(prefix + ".tar.gz")))
+                    : ReleaseArchive.Complete(files, prefix)))
                     latest[rid] = version;
             }
         }

@@ -1,3 +1,7 @@
+import java.awt.Image
+import java.awt.image.BufferedImage
+import javax.imageio.ImageIO
+
 plugins {
     id("com.android.library") version "9.5.3"
 }
@@ -6,8 +10,21 @@ abstract class LauncherIcon : DefaultTask() {
     @get:InputFile abstract val png: RegularFileProperty
     @get:OutputDirectory abstract val resources: DirectoryProperty
 
-    @TaskAction fun copyIcon() {
-        png.get().asFile.copyTo(resources.file("mipmap-xxxhdpi/android.png").get().asFile, overwrite = true)
+    @TaskAction fun generateIcons() {
+        val master = ImageIO.read(png.get().asFile)
+        // Legacy launcher icons are 48 dp at each display density.
+        for ((density, pixels) in mapOf("mdpi" to 48, "hdpi" to 72, "xhdpi" to 96, "xxhdpi" to 144, "xxxhdpi" to 192)) {
+            val icon = BufferedImage(pixels, pixels, BufferedImage.TYPE_INT_ARGB)
+            val graphics = icon.createGraphics()
+            try {
+                graphics.drawImage(master.getScaledInstance(pixels, pixels, Image.SCALE_AREA_AVERAGING), 0, 0, null)
+            } finally {
+                graphics.dispose()
+            }
+            val output = resources.file("mipmap-$density/android.png").get().asFile
+            output.parentFile.mkdirs()
+            ImageIO.write(icon, "png", output)
+        }
     }
 }
 

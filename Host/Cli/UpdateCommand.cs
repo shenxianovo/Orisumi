@@ -49,14 +49,14 @@ internal static class UpdateCommand
 
             if (IsCurrent(release, ReleaseManifest.ReadInstalled(store))) return;
 
-            var packageName = prefix + ".tar.gz";
+            var packageName = prefix + ReleaseArchive.Extension;
             if (release.Package is not { } package || package.Name != packageName || !package.HasDigest)
                 throw new InvalidDataException("发布清单缺少有效的安装包名称或 SHA-256。");
             var archive = await GetAsset(packageName);
             package.Verify(archive);
 
             var extracted = Directory.CreateDirectory(Path.Combine(temporary.FullName, "release")).FullName;
-            await platform.ExtractPackage(archive, extracted, token);
+            await ReleaseArchive.Extract(archive, extracted, token);
             var packaged = ReleaseManifest.Read(Path.Combine(extracted, ReleaseManifest.FileName));
             if (!JsonElement.DeepEquals(JsonSerializer.SerializeToElement(packaged, ReleaseJson.Default.ReleaseManifest),
                     JsonSerializer.SerializeToElement(release with { Package = null }, ReleaseJson.Default.ReleaseManifest)))
@@ -140,7 +140,7 @@ internal static class UpdateCommand
         {
             if (json.GetProperty("tag_name").GetString() != $"v{requested}")
                 throw new InvalidDataException($"GitHub Release 的标签与 v{requested} 不符。");
-            if (!HasManifest(json, requested)) throw new InvalidDataException($"v{requested} 没有 {rid} 的发布包");
+            if (!HasPackage(json, requested)) throw new InvalidDataException($"v{requested} 没有 {rid} 的发布包");
             return requested;
         }
 
@@ -150,15 +150,12 @@ internal static class UpdateCommand
             if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean()) continue;
             var tag = release.GetProperty("tag_name").GetString();
             if (ReleaseVersion.ParseTag(tag) is { } version && (major is null || version.Major == major) &&
-                version > latest && HasManifest(release, version)) latest = version;
+                version > latest && HasPackage(release, version)) latest = version;
         }
         return latest ?? throw new InvalidDataException($"找不到含 {rid} 发布包的正式版。");
 
-        bool HasManifest(JsonElement release, Version version)
-        {
-            var name = ReleaseVersion.AssetPrefix(version, rid) + ".json";
-            return release.GetProperty("assets").EnumerateArray().Any(asset => asset.GetProperty("name").GetString() == name);
-        }
+        bool HasPackage(JsonElement release, Version version) =>
+            ReleaseArchive.Complete(ReleaseArchive.UploadedNames(release), ReleaseVersion.AssetPrefix(version, rid));
     }
 
     private static Version LocalVersion(string directory, int? major)
@@ -166,9 +163,10 @@ internal static class UpdateCommand
         const string prefix = "orisumi-";
         var suffix = "-" + Platforms.CurrentRid + ".json";
         return Directory.EnumerateFiles(directory, prefix + "*" + suffix)
+            .Where(path => File.Exists(Path.ChangeExtension(path, ReleaseArchive.Extension)))
             .Select(path => Path.GetFileName(path)[prefix.Length..^suffix.Length])
             .Select(ReleaseVersion.Parse).Where(v => major is null || v?.Major == major).Max() ??
-            throw new FileNotFoundException($"找不到 {Platforms.CurrentRid} 发布清单：{directory}");
+            throw new FileNotFoundException($"找不到 {Platforms.CurrentRid} 发布包和清单：{directory}");
     }
 
     private static void Backup(Store store, string version, IDesktopInstallation platform, CancellationToken token)
