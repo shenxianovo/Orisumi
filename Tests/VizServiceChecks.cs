@@ -2,6 +2,7 @@
 #:property AssemblyName=VizServiceChecks
 #:property PublishAot=false
 
+using System.Net;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
@@ -16,6 +17,29 @@ using Orisumi.Query;
 using Orisumi.Viz;
 
 var site = new Site(new Uri("https://viz.example.test"), new Uri("https://identity.example.test"), "client", "test", 8390);
+await CheckDeployment();
+
+static async Task CheckDeployment()
+{
+    static async Task Reject(Func<Task> verify, string reason)
+    {
+        try { await verify(); }
+        catch (IOException e) when (e.Message.Contains(reason)) { return; }
+        throw new Exception("Expected " + reason);
+    }
+
+    var probe = new Probe();
+    using var client = new HttpClient(probe) { BaseAddress = new Uri("http://127.0.0.1/") };
+    Task Verify() => SiteCheck.Check(client, new Uri("https://login.example.org"), default);
+    await Verify();
+    probe.Login = new Uri("https://other.example.org/");
+    await Reject(Verify, "跳转");
+    probe.Api = HttpStatusCode.OK;
+    await Reject(Verify, "401");
+    probe.Health = "bad";
+    await Reject(Verify, "健康");
+}
+
 var options = new OpenIdConnectOptions();
 site.Configure(options);
 Check(options.UsePkce && !options.MapInboundClaims && options.CallbackPath == "/auth/callback", "authorization code callback");
@@ -291,4 +315,20 @@ static ReadRequest Read(string name, string query = "")
 static void Check(bool condition, string name)
 {
     if (!condition) throw new Exception(name);
+}
+
+sealed class Probe : HttpMessageHandler
+{
+    internal HttpStatusCode Api = HttpStatusCode.Unauthorized;
+    internal Uri Login = new("https://login.example.org/authorize");
+    internal string Health = "ok";
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
+        Task.FromResult(request.RequestUri!.AbsolutePath switch
+        {
+            "/healthz" => new HttpResponseMessage { Content = new StringContent(Health) },
+            "/api/inventory" => new HttpResponseMessage(Api),
+            "/" => new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = Login } },
+            _ => throw new Exception(request.RequestUri.ToString())
+        });
 }

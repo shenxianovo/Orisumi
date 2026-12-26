@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
-    <Compile Condition="'$(OrisumiPlatform)' == 'Android'" Remove="RunProcess.cs;ProgramDescription.cs;ChromeExtension.cs" />
+    <Compile Condition="'$(OrisumiPlatform)' == 'Linux'" Remove="ChromeExtension.cs" />
+    <Compile Condition="'$(OrisumiPlatform)' == 'Android'" Remove="RunProcess.cs;Platforms/Unix/RunProcess.cs;ProgramDescription.cs;ChromeExtension.cs" />
   </ItemGroup>
 
   <ItemGroup>

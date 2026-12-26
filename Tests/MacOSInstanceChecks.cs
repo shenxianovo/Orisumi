@@ -4,7 +4,6 @@
 #:property PublishAot=false
 
 using System.Runtime.Versioning;
-using System.Net;
 using System.Text.Json;
 using System.Xml.Linq;
 using Orisumi.Cli;
@@ -29,48 +28,12 @@ finally { temp.Delete(recursive: true); }
 async Task Viz()
 {
     var root = DirectoryPaths.Resolve(Directory.CreateDirectory(Under("site")).FullName);
-    var site = new VizSite(root, Locations(root), "");
-    File.WriteAllText(Path.Combine(root, "Orisumi.Viz"), "old");
-    File.WriteAllText(Path.Combine(root, "viz.log"), "before");
-    site.Require();
-    void Stage(params string[] files)
-    {
-        Directory.CreateDirectory(Path.Combine(site.Staged, "wwwroot"));
-        foreach (var file in files) File.WriteAllText(Path.Combine(site.Staged, file), "new");
-    }
-    string Live() => File.ReadAllText(Path.Combine(root, "Orisumi.Viz"));
-    var restarts = new List<string>();
-    Task Restart(CancellationToken token) { restarts.Add(Live()); return Task.CompletedTask; }
-
-    Stage("Orisumi.Viz", "Orisumi.Query.dll");
-    await ExpectAsync<IOException>(() => site.Replace(Restart, _ => Task.CompletedTask, default), "index.html");
-    Check(Live() == "old" && restarts.Count == 0, "an incomplete build never goes live");
-    Stage("wwwroot/index.html");
-    await ExpectAsync<IOException>(() => site.Replace(Restart, _ => throw new IOException("login failed"), default), "login failed");
-    Check(Live() == "old" && restarts.SequenceEqual(["new", "old"]), "a failed check brings the old site back and starts it");
-    Directory.Delete(site.Staged, recursive: true);
-    Stage("Orisumi.Viz", "Orisumi.Query.dll", "wwwroot/index.html");
-    using (var log = File.AppendText(Path.Combine(root, "viz.log")))
-    {
-        await site.Replace(Restart, _ => Task.CompletedTask, default);
-        log.Write(" after");
-    }
-    Check(!Directory.Exists(site.Staged), "the old site goes once the new one has passed");
-    Check(Live() == "new" && File.ReadAllText(Path.Combine(root, "viz.log")) == "before after", "the log goes on across the exchange");
-
+    Check(PublishCommand.ValidHost("viz-test.example") && !PublishCommand.ValidHost("-oProxyCommand") &&
+        !PublishCommand.ValidHost("viz:unexpected") && !PublishCommand.ValidHost("host other"), "only an SSH alias");
+    Check(PublishCommand.VizArguments("stage", "test").Contains("linux-arm64"), "build Viz for Linux ARM64");
+    await ExpectAsync<IOException>(() => PublishCommand.Upload(root, "unreachable", default), "Orisumi.Viz");
     Check(PublishCommand.VizInputs.Contains("Shared/Query") && !PublishCommand.VizInputs.Contains("Host/Cli"),
         "publish the site's own query library independently of the desktop");
-
-    var probe = new Probe();
-    using var client = new HttpClient(probe) { BaseAddress = new Uri("http://127.0.0.1/") };
-    Task Verify() => VizSite.Check(client, new Uri("https://login.example.org"), default);
-    await Verify();
-    probe.Login = new Uri("https://other.example.org/");
-    await ExpectAsync<IOException>(Verify, "跳转");
-    probe.Api = HttpStatusCode.OK;
-    await ExpectAsync<IOException>(Verify, "401");
-    probe.Health = "bad";
-    await ExpectAsync<IOException>(Verify, "健康");
 }
 
 void Resolution()
@@ -420,20 +383,4 @@ static async Task ExpectAsync<T>(Func<Task> action, string? message = null) wher
 static void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
-}
-
-sealed class Probe : HttpMessageHandler
-{
-    internal HttpStatusCode Api = HttpStatusCode.Unauthorized;
-    internal Uri Login = new("https://login.example.org/authorize");
-    internal string Health = "ok";
-
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
-        Task.FromResult(request.RequestUri!.AbsolutePath switch
-        {
-            "/healthz" => new HttpResponseMessage { Content = new StringContent(Health) },
-            "/api/overview" => new HttpResponseMessage(Api),
-            "/" => new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = Login } },
-            _ => throw new Exception(request.RequestUri.ToString())
-        });
 }

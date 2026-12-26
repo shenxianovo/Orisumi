@@ -16,6 +16,8 @@
     <OrisumiRuntimeIdentifier Condition="'$(OrisumiRuntimeIdentifier)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</OrisumiRuntimeIdentifier>
     <OrisumiPlatform Condition="'$(OrisumiRuntimeIdentifier)' == 'osx-arm64'">MacOS</OrisumiPlatform>
     <OrisumiPlatform Condition="'$(OrisumiRuntimeIdentifier)' == 'win-x64'">Windows</OrisumiPlatform>
+    <OrisumiPlatform Condition="'$(OrisumiRuntimeIdentifier)' == 'linux-arm64'">Linux</OrisumiPlatform>
+    <DefaultItemExcludes Condition="'$(OrisumiPlatform)' != 'Linux'">$(DefaultItemExcludes);**/Platforms/Linux/**</DefaultItemExcludes>
     <DefaultItemExcludes Condition="'$(OrisumiPlatform)' != 'MacOS'">$(DefaultItemExcludes);**/Platforms/MacOS/**</DefaultItemExcludes>
     <DefaultItemExcludes Condition="'$(OrisumiPlatform)' != 'Windows'">$(DefaultItemExcludes);**/Platforms/Windows/**</DefaultItemExcludes>
     <DefaultItemExcludes Condition="'$(OrisumiPlatform)' != 'Android'">$(DefaultItemExcludes);**/Platforms/Android/**</DefaultItemExcludes>
@@ -39,6 +41,6 @@
   </ItemGroup>
 
   <Target Name="CheckOrisumiPlatform" BeforeTargets="PrepareForBuild" Condition="'$(OrisumiPlatform)' == ''">
-    <Error Text="Unsupported Orisumi target '$(OrisumiRuntimeIdentifier)'. Choose osx-arm64 or win-x64." />
+    <Error Text="Unsupported Orisumi target '$(OrisumiRuntimeIdentifier)'. Choose osx-arm64, win-x64 or linux-arm64 (Viz and sync only)." />
   </Target>
 </Project>

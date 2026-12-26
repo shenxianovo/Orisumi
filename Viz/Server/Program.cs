@@ -22,6 +22,16 @@ if (args is ["--dev"])
 
 var config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "orisumi-viz");
 var site = JsonSerializer.Deserialize<Site>(File.ReadAllBytes(Path.Combine(config, "oidc.json")), JsonSerializerOptions.Web)!;
+if (args is ["--check"])
+{
+    try { await SiteCheck.Run(site); }
+    catch (IOException error)
+    {
+        Console.Error.WriteLine(error.Message);
+        Environment.ExitCode = 1;
+    }
+    return;
+}
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, site.Port));

@@ -863,6 +863,8 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     await Targets("Collectors/Sync/Peer.cs", "win-x64", "osx-arm64", ReleasePlan.Android);
     await Targets("Host/Cli/New.cs", "win-x64", "osx-arm64");
     await Targets("Viz/Server/Page.cs");
+    await Targets("Collectors/Sync/Platforms/Linux/Program.cs");
+    await Targets("Shared/Core/Platforms/Linux/Platforms.cs");
     await Targets("Shared/Core/Tests/New.cs");
     Console.WriteLine("PASS: local release reuse, offline update, parallel creation and resumable uploads");
 

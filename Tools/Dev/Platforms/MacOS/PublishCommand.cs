@@ -12,21 +12,21 @@ internal static class PublishCommand
     internal static Command Create()
     {
         var viz = new Command("viz", "把当前提交的可视化站点换到线上。");
-        viz.SetAction((_, token) => Viz(Repository.Require(), VizSite.Current(),
-            RunProcess.Dotnet, Console.Out, token));
+        viz.SetAction((_, token) => Viz(Repository.Require(), RunProcess.Dotnet, Console.Out, token));
         return new Command("publish", "更新线上站点，不经过版本发布。") { viz };
     }
 
     internal static string[] VizArguments(string destination, string version) =>
-        ["publish", "Viz/Server/Orisumi.Viz.csproj", "-c", "Release", "-r", "osx-arm64", "--self-contained",
+        ["publish", "Viz/Server/Orisumi.Viz.csproj", "-c", "Release", "-r", "linux-arm64", "--self-contained",
             "-p:RuntimeFrameworkVersion=11.0.1", $"-p:InformationalVersion={version}",
             "-p:IncludeSourceRevisionInInformationalVersion=false", "-warnaserror", "-o", destination];
 
-    // The site runs only on the Mac that builds it, so nothing is packaged or uploaded.
-    private static async Task Viz(string checkout, VizSite site, string dotnet, TextWriter output, CancellationToken token)
+    private static async Task Viz(string checkout, string dotnet, TextWriter output, CancellationToken token)
     {
-        site.Require();
-        using var alone = new FileStream(site.Root + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "orisumi-viz");
+        var host = File.ReadAllText(Path.Combine(config, "host")).Trim();
+        if (!ValidHost(host)) throw new InvalidDataException("请在 ~/.config/orisumi-viz/host 填写 SSH 主机别名。");
+        using var alone = new FileStream(Path.Combine(config, "publish.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         await Git("fetch", "origin");
         var commit = (await Git("rev-parse", "HEAD")).Trim();
         if ((await Git("rev-list", "--count", $"refs/remotes/origin/main..{commit}")).Trim() is not "0" and var ahead)
@@ -44,13 +44,39 @@ internal static class PublishCommand
             ZipFile.ExtractToDirectory(snapshot, source.FullName);
             if (await Development.Run("npm", Path.Combine(source.FullName, DevCommand.VizDirectory), token, "ci") != 0)
                 throw new IOException("Viz: npm ci 失败。");
-            if (Directory.Exists(site.Staged)) Directory.Delete(site.Staged, recursive: true);
-            output.Write(await Repository.Query(dotnet, source.FullName, token, VizArguments(site.Staged, version)));
-            await site.Replace(site.Restart, site.Check, token);
+            var stage = Path.Combine(source.FullName, "site");
+            output.Write(await Repository.Query(dotnet, source.FullName, token, VizArguments(stage, version)));
+            await Upload(stage, host, token);
             output.WriteLine($"站点已更新到 {version}。");
         }
         finally { source.Delete(recursive: true); }
 
         Task<string> Git(params string[] arguments) => Repository.Query("git", checkout, token, arguments);
+    }
+
+    internal static bool ValidHost(string host) => host.Length > 0 && char.IsAsciiLetterOrDigit(host[0]) &&
+        host.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_');
+
+    internal static async Task Upload(string stage, string host, CancellationToken token)
+    {
+        foreach (var file in new[] { "Orisumi.Viz", "Orisumi.Query.dll", "wwwroot/index.html" })
+            if (!File.Exists(Path.Combine(stage, file))) throw new IOException($"站点构建缺少 {file}。");
+
+        var id = Guid.NewGuid().ToString("N");
+        var remote = "/opt/orisumi/.viz-" + id;
+        try
+        {
+            await Repository.Query("rsync", stage, token, ["-rpt", "-e", "ssh -o BatchMode=yes",
+                "--rsync-path=sudo -n rsync", "./", $"{host}:{remote}/"]);
+        }
+        catch
+        {
+            // Only an incomplete upload is safe to remove here. After activation it could hold the previous site.
+            await RunProcess.Run("ssh", ["-o", "BatchMode=yes", host, "sudo", "-n", "rm", "-rf", "--", remote],
+                null, CancellationToken.None);
+            throw;
+        }
+        await Repository.Query("ssh", stage, token, ["-o", "BatchMode=yes", host,
+            "sudo", "-n", "/usr/local/libexec/orisumi-publish", id]);
     }
 }

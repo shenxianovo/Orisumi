@@ -20,11 +20,15 @@ internal static partial class Platforms
     {
         "osx-arm64" => "macos",
         "win-x64" => "windows",
+        "linux-arm64" => "linux",
         "android-arm64" => "android",
         _ => throw new ArgumentException($"未知的目标 RID：{rid}。", nameof(rid)),
     };
 
-    internal static bool Runs(string component, string rid) =>
-        Name(rid) == "android" ? component is "android" or "sync" or "host" :
-            !Bound.TryGetValue(component, out var platform) || platform == Name(rid);
+    internal static bool Runs(string component, string rid) => Name(rid) switch
+    {
+        "linux" => component == "sync",
+        "android" => component is "android" or "sync" or "host",
+        var current => !Bound.TryGetValue(component, out var platform) || platform == current,
+    };
 }

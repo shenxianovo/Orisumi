@@ -14,6 +14,7 @@ internal static class AndroidBuild
         ":(top,literal)Shared/Core", ":(top,literal)Shared/Capture", ":(top,literal)Collectors/Android", ":(top,literal)Collectors/Sync",
         ":(top,literal)Host/Platforms/Android",
         ":(top,exclude,glob)**/Platforms/MacOS/**", ":(top,exclude,glob)**/Platforms/Windows/**",
+        ":(top,exclude,glob)**/Platforms/Linux/**",
         ":(top,exclude,glob)**/Tests/**", ":(top,exclude,glob)**/androidTest/**", ":(top,exclude,glob)**/test/**",
     ];
 

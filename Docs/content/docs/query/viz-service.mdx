@@ -1,32 +1,29 @@
 ---
 title: 可视化常驻服务
-description: 在 Mac mini 上运行，需要 Casdoor 登录。
+description: 在 Linux ARM64 上运行只读站点，由 Mac 单向推送正式库的副本。
 ---
 
-[可视化页面](./viz.mdx)的常驻版由 `Viz/Server` 提供。Catnet 在 Mac mini 终止 HTTPS，保留原域名转给回环端口。登录页可选 Catnet 管理员和 QQ空间，两个组织看到同一份完整数据，包括对话和原始记录。匿名访问只能检查健康状态和发起登录。
+[可视化页面](./viz.mdx)由 `Viz/Server` 提供。公网入口在 HTTPS 终止后保留原域名，把请求转到服务器回环端口。Casdoor 的管理员和 QQ空间两个组织看到同一份完整数据，包括对话和原始记录。匿名访问只能检查健康状态和发起登录。
 
-服务用随站点发布的 `Orisumi.Query` 读取正式库。「原始数据」左栏底部显示站点的构建日期和提交号，点提交号可以看源码。更新桌面版不会改变站点使用的查询代码。要让站点采用新的读取规则或支持新的表结构，需重新发布站点。
+## 同步
+
+Mac 保留原来的监听地址，把服务器的 Tailnet IPv4 加入生产实例 `sync.json` 的 `peers`。Mac 每 30 分钟推送一次，包含已经收到的其他设备副本。手动更新用 `orisumi sync now --peer <服务器的 Tailnet IPv4>`。Mac 离线时，站点仍可查询上一次收到的数据。
+
+Linux 只运行接收端和站点。接收端读取启动时的 [同步配置](../overview/devices.mdx#配置与拓扑)，必须指定 `listen`、设置 `"share":false` 并留空 `peers`。它不启动采集，不生成本机的同步分段。只允许 Mac 通过 Tailnet 连接同步端口。站点只读打开副本。
 
 ## 首次安装
 
-1. 在 Catnet 配好源站、证书和共享的 Casdoor 应用。回调路径为 `/auth/callback`，健康检查用 `/healthz`。配置文件为 `~/.config/orisumi-viz/oidc.json`（0600），含 `publicUrl`、`issuer`、`clientId`、`clientSecret` 和数字 `port`。前两项都是 HTTPS 站点根地址。
-2. 在仓库根目录构建站点。
+1. 在 Catnet 配好 HTTPS 入口、Casdoor 应用、Tailnet 权限和服务账号。登录回调用 `/auth/callback`，健康检查用 `/healthz`。服务账号的 `~/.config/orisumi-viz/oidc.json`（0600）包含 `publicUrl`、`issuer`、`clientId`、`clientSecret` 和数字 `port`。前两项都是 HTTPS 站点根地址。
+2. 在 Mac 的仓库根目录构建两个自包含程序。服务器无需安装 .NET SDK 或 Node.js。
 
 ```sh
-site="$HOME/Library/Application Support/Orisumi-Viz"
-agent="$HOME/Library/LaunchAgents/local.orisumi.viz.plist"
-mkdir -m 700 "$site" && npm --prefix Viz ci
-dotnet publish Viz/Server/Orisumi.Viz.csproj -c Release -r osx-arm64 --self-contained -o "$site"
+npm --prefix Viz ci
+dotnet publish Collectors/Sync -c Release -r linux-arm64 --self-contained -p:PublishAot=false -p:RuntimeFrameworkVersion=11.0.1 -o bin/server/sync
+dotnet publish Viz/Server -c Release -r linux-arm64 --self-contained -p:RuntimeFrameworkVersion=11.0.1 -o bin/server/viz
 ```
 
-3. 加载登录项，再按[更新](#更新)上线一次。
-
-```sh
-sed "s|@SITE@|$site|g" Viz/Server/local.orisumi.viz.plist.in > "$agent"
-plutil -lint "$agent" && launchctl bootstrap "gui/$(id -u)" "$agent"
-```
-
-登录 macOS 后自动启动，日志在安装目录的 `viz.log`。
+3. 按 Catnet 的 Orisumi 部署说明安装到 `/opt/orisumi/{sync,viz}`，部署 systemd 单元，完成首轮同步后再切换入口。
+4. 在 Mac 的 `~/.config/orisumi-viz/host` 写入服务器的 SSH 主机别名。按下节更新一次，验证登录、三维场景和原始数据。
 
 ## 更新
 
@@ -34,11 +31,8 @@ plutil -lint "$agent" && launchctl bootstrap "gui/$(id -u)" "$agent"
 orisumi-dev publish viz
 ```
 
-把当前提交的站点换到线上，不用发版。提交要先推送到 `origin/main`；要退回旧版，撤销那次改动的提交再上线一次。
+1. 从已推送到 `origin/main` 的当前提交构建页面、后端和 `Orisumi.Query`，经 SSH 上传到独立目录。工作树里未提交的改动不会上线。
+2. 服务器的 `orisumi-publish` 原子交换站点目录，重启站点，检查健康状态、匿名 API 的 401 和首页的登录跳转。失败时换回原目录并重启。
+3. 在「原始数据」左栏底部核对提交号。要退回旧版，撤销那次改动的提交再上线一次。
 
-1. 只从提交构建，工作树里没提交的改动不会上线。
-2. 用同一个提交里的页面、后端和共享库构建，在暂存目录检查服务程序、查询库和首页。
-3. 原子交换站点目录并重启服务，日志接着写。
-4. 从回环端口检查 `/healthz`、匿名 API 返回 401、首页跳到配置的登录服务。没通过就换回原来的站点并重启。首次跳转需要服务能连到 Casdoor。
-
-上线后登录看一遍三维场景和原始数据页。
+更新桌面版或站点都不会更新服务器的接收端。同步协议或分段契约变化时，按[发布与升级](../development/release.mdx)同步升级各端，重新构建接收端并按 Catnet 部署说明更换。
