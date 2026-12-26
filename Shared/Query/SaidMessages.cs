@@ -79,7 +79,8 @@ internal static class SaidMessages
         foreach (var r in SegmentRows.Read(stream.Paths, $"""
             SELECT session,uuid,created_at,seq,row_type,prompt_source,is_sidechain,
                 json_extract(content,'$.parts'),{AgentEvents.ClaudePromptSql},at,
-                coalesce(entrypoint='sdk-cli',0) OR json_extract(content,'$.not_typed') IS 1
+                coalesce(entrypoint='sdk-cli',0) OR json_extract(content,'$.not_typed') IS 1,
+                coalesce({AgentEvents.ClaudeInputSql},0)
             FROM event WHERE created_at >= $from AND created_at < $to
                 AND row_type IN ('user','assistant') AND json_type(content,'$.parts')='array'
             ORDER BY seq
@@ -90,7 +91,7 @@ internal static class SaidMessages
             var sidechain = r.GetBoolean(6);
             if (sidechain && !agents) continue;
             var reply = r.GetString(4) == "assistant";
-            if (reply ? !replies : !r.GetBoolean(8) && !(agents && (sidechain || metadata.Root(session) != session))) continue;
+            if (reply ? !replies : !r.GetBoolean(11) || !r.GetBoolean(8) && !(agents && (sidechain || metadata.Root(session) != session))) continue;
             var address = new FactRef("claude", stream.Id, r.GetInt64(3));
             yield return new(session, r.GetString(1), r.GetInt64(2), reply, r.Text(5), PartsText(r.GetString(7)),
                 address, r.GetInt64(9), address == anchor, Sidechain: sidechain, Dispatched: r.GetBoolean(10));
@@ -101,7 +102,7 @@ internal static class SaidMessages
     {
         var types = replies ? "('UserMessage','AgentMessage')" : "('UserMessage')";
         foreach (var r in SegmentRows.Read(stream.Paths, $"""
-            SELECT thread,item_id,src,turn_id,coalesce(completed_at,recorded_at,started_at) AS activity,seq,item_type,content,at
+            SELECT thread,item_id,src,turn_id,coalesce(completed_at,recorded_at,started_at) AS activity,seq,item_type,json_extract(content,'$.parts'),at
             FROM item WHERE item_type IN {types} AND activity >= $from AND activity < $to ORDER BY seq
             """, range.From, range.To))
         {
@@ -112,7 +113,7 @@ internal static class SaidMessages
             var address = new FactRef("codex", stream.Id, r.GetInt64(5));
             var via = metadata.Get(session).ThreadSource;
             var reply = r.GetString(6) == "AgentMessage";
-            var text = CodexText(r.Text(7));
+            var text = r.Text(7) is { } parts ? PartsText(parts) : "";
             var automation = false;
             if (!reply) text = CodexInput(text, out automation);
             yield return new(session, key, at, reply, via, text, address, r.GetInt64(8), address == anchor,
@@ -207,28 +208,5 @@ internal static class SaidMessages
     {
         using var doc = JsonDocument.Parse(json);
         return MessageParts.Text(doc.RootElement);
-    }
-
-    private static string CodexText(string? content)
-    {
-        if (content == null) return "";
-        try
-        {
-            using var doc = JsonDocument.Parse(content);
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return content;
-            if (!root.TryGetProperty("content", out var parts) || parts.ValueKind != JsonValueKind.Array) return content;
-            return string.Join('\n', parts.EnumerateArray().Select(part => String(part, "type")?.ToLowerInvariant() switch
-            {
-                "text" => String(part, "text") ?? part.GetRawText(),
-                "image" or "local_image" => "[image]",
-                "document" => "[document]",
-                _ => part.GetRawText()
-            }));
-        }
-        catch (JsonException) { return content; }
-
-        static string? String(JsonElement obj, string name) => obj.ValueKind == JsonValueKind.Object &&
-            obj.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String ? field.GetString() : null;
     }
 }

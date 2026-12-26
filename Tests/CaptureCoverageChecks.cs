@@ -92,6 +92,7 @@ try
     output.GetStringBuilder().Clear();
     CaptureCoverage.Write(store.Root, from, from.AddMilliseconds(20), [], output, thisHost: true);
     var desktopRows = Sources().Single(s => Text(s, "source") == Platforms.Current).GetProperty("evidence").EnumerateArray().ToArray();
+    Check(Text(desktopRows.Single(r => Text(r, "mode") == "run"), "scope") == Platforms.Current, "run scope is the source");
     Check(desktopRows.Any(r => Text(r, "scope") == "window_title" && Text(r, "evidence") == "method_selected" && Text(r, "mode") == "ax"),
         "mode-only channel row emits method_selected");
     Check(desktopRows.Any(r => Text(r, "scope") == "window_title" && Text(r, "evidence") == "available" && Text(r, "mode") == "ax"),

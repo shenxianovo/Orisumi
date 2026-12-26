@@ -101,7 +101,8 @@ try
             long Message(string type, long time, string text) => r.WriteEvent("item", at, new Dictionary<string, object?>
             {
                 ["thread"] = "@file", ["kind"] = "item_completed", ["item_id"] = type, ["item_type"] = type,
-                ["recorded_at"] = time, ["completed_at"] = time, ["content"] = text
+                ["recorded_at"] = time, ["completed_at"] = time,
+                ["content"] = JsonSerializer.Serialize(new { parts = new[] { new { type = "text", text } } })
             });
             Message("UserMessage", at - 1, "question");
             return Message("AgentMessage", at, "answer");

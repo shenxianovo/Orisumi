@@ -4,9 +4,11 @@
 
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
+using Orisumi.Query;
 
 if (args is ["--leave-journal", var journalPath])
 {
@@ -57,7 +59,11 @@ try
         Sql(other, "UPDATE _segment SET contract_version=2", write: true);
         RejectOldStore();
         File.Delete(other);
-        Sql(segment, "UPDATE _segment SET contract_version=1", write: true);
+        Sql(segment, $"UPDATE _segment SET contract_version={SegmentContract.Version - 1}", write: true);
+        var report = SegmentChecker.Check(segment);
+        Check(!report.Valid && report.Errors.Any(e => e.Contains("contract_version")), "old contract reported by check");
+        await Cli(segment, true, 1);
+        Throws<MigrationRequiredException>(() => ActivityQuery.Read(otherStore, new(TimeZoneInfo.Utc, start, december)).ToArray());
         RejectOldStore();
         File.Delete(currentPointer);
         RejectOldStore();
@@ -71,11 +77,31 @@ try
             throw new Exception("unmigrated store accepted");
         }
     }
+    {
+        var statements = new Store(Path.Combine(temp.FullName, "old-statements"));
+        string segment;
+        using (var writer = new SegmentStreamWriter(statements.Root, StatementsSchema.Schema, "fixture")) segment = writer.CurrentPath;
+        Sql(segment, $"UPDATE _segment SET contract_version={SegmentContract.Version - 1}", write: true);
+        Throws<MigrationRequiredException>(() => Rules.Latest(statements));
+    }
+    {
+        var physical = new Store(Path.Combine(temp.FullName, "physical"));
+        string segment;
+        using (var writer = new SegmentStreamWriter(physical.Root, schema, "fixture")) segment = writer.CurrentPath;
+        Sql(segment, """
+            PRAGMA writable_schema=ON;
+            UPDATE sqlite_schema SET sql=replace(sql, quote('event'), quote('event') || ',' || quote('attr'))
+            WHERE name='_kinds';
+            PRAGMA writable_schema=OFF;
+            """, write: true);
+        var report = SegmentChecker.Check(segment);
+        Check(!report.Valid && report.Errors.Any(e => e.Contains("_kinds")), "old shape constraint with current metadata");
+    }
     Check(schema.SchemaHash != (schema with { Kinds = [focus with { KeyMeaning = "session ID" }, eventKind] }).SchemaHash,
         "key semantics change the schema even if SQL types stay the same");
     {
         var phone = new Store(Path.Combine(temp.FullName, "resumable"));
-        SegmentStreamWriter Resume(long at, string version = "1") => new(phone.Root, schema, version, clockUtcMs: () => at, resumable: true);
+        SegmentStreamWriter Resume(long at, string identity = "1") => new(phone.Root, schema, identity, clockUtcMs: () => at, resumable: true);
         long first;
         using (var writer = Resume(start))
         {
@@ -90,7 +116,7 @@ try
             Check(writer.Resumed && writer.RunId == first && SegmentFileName.Parse(Path.GetFileName(resumed))!.Value.SegmentNo == 2, "run resumes across a month rollover");
             writer.Run(r => r.GetState("focus", "front") is { Run: var run } && run == first ? 0 : throw new Exception("lost baseline"), observedThrough: december + 1);
         }
-        using (var writer = Resume(december + 2, "2")) Check(!writer.Resumed && writer.RunId == first + 1, "a new version starts another run");
+        using (var writer = Resume(december + 2, "2")) Check(!writer.Resumed && writer.RunId == first + 1, "a new identity starts another run");
         Check(Convert.ToInt64(Sql(resumed, $"SELECT stopped_at FROM _runs WHERE run={first}")) == december + 1, "the earlier run ends where it was last confirmed");
         using (var writer = Resume(december + 3, "2")) { writer.Stop(); }
         using (var writer = Resume(december + 4, "2")) Check(!writer.Resumed && writer.RunId == first + 2, "a stopped run is not resumed");

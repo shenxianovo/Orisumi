@@ -9,17 +9,11 @@ internal static class WindowsTaskDefinition
 
     // Collectors run elevated: without it Windows withholds input while an elevated window is in the foreground.
     // Registering an elevated task needs an administrator; a limited token can still run and end it.
-    internal const string CaptureRunLevel = "HighestAvailable";
-
     internal static XDocument Capture(string user, string executable, string store) =>
-        Create(user, executable, CaptureRunLevel, Element("Arguments", $"--store \"{store}\""),
+        Create(user, executable, "HighestAvailable", Element("Arguments", $"--store \"{store}\""),
             Element("RestartOnFailure", Element("Interval", "PT1M"), Element("Count", 999)));
 
     internal static XDocument App(string user, string executable) => Create(user, executable, "LeastPrivilege", null, null);
-
-    // A task registered before collectors ran elevated has to be registered again.
-    internal static bool RunsElevated(string xml) =>
-        XDocument.Parse(xml).Descendants(Namespace + "RunLevel").SingleOrDefault()?.Value == CaptureRunLevel;
 
     private static XDocument Create(string user, string executable, string runLevel, XElement? arguments, XElement? restart)
     {

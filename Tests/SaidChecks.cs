@@ -8,6 +8,7 @@ using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Cli;
 using Orisumi.Core;
+using Orisumi.Query;
 using ZstdSharp;
 
 var temp = Directory.CreateTempSubdirectory("orisumi-said-");
@@ -82,10 +83,11 @@ try
         });
     }
 
-    const string user = """{"content":[{"type":"text","text":"hello"},{"type":"local_image","path":"x"}]}""";
+    const string user = """{"parts":[{"type":"text","text":"hello"},{"type":"image","ref":"x"}]}""";
     long Item(SegmentRound r, string id, string thread, string type, long at, string content) =>
         r.WriteEvent("item", now, Fields(("thread", thread), ("item_type", type), ("kind", "item_completed"),
             ("item_id", id), ("recorded_at", at - 50), ("completed_at", at), ("content", content)));
+    string TextPart(string text) => JsonSerializer.Serialize(new { parts = new[] { new { type = "text", text } } });
     string codexRef = "";
     using (var cx = Writer(CodexSchema.Schema))
         cx.Run(r =>
@@ -94,22 +96,22 @@ try
             Set(r, "thread", "child", ("parent_thread", "root"), ("source", """{"subagent":{}}"""));
             Set(r, "thread", "exec", ("source", "exec"));
             Set(r, "thread", "guardian", ("source", """{"subagent":{"other":"guardian"}}"""));
-            Item(r, "review", "guardian", "UserMessage", midnight + 1, "review this");
-            Item(r, "voice", "root", "UserMessage", midnight + 7, """{"content":[{"type":"text","text":"<realtime_delegation>\n  <input>keep going</input>\n  <transcript_delta>user: <source>transcript_tail_flush</source>\nuser: keep going</transcript_delta>\n</realtime_delegation>"}]}""");
-            Item(r, "browser", "root", "UserMessage", midnight + 8, """{"content":[{"type":"text","text":"\n# Files mentioned by the user:\n\n## notes.txt: /tmp/notes.txt\n<in-app-browser-context source=\"ambient-ui-state\">\n- Current URL: x\n</in-app-browser-context>\n\n## My request:\nfix the width"}]}""");
-            Item(r, "flush", "root", "UserMessage", midnight + 10, """{"content":[{"type":"text","text":"  <realtime_delegation>\n  <source>transcript_tail_flush</source>\n  <input>The user just ended their realtime session...</input>\n</realtime_delegation>"}]}""");
+            Item(r, "review", "guardian", "UserMessage", midnight + 1, TextPart("review this"));
+            Item(r, "voice", "root", "UserMessage", midnight + 7, """{"parts":[{"type":"text","text":"<realtime_delegation>\n  <input>keep going</input>\n  <transcript_delta>user: <source>transcript_tail_flush</source>\nuser: keep going</transcript_delta>\n</realtime_delegation>"}]}""");
+            Item(r, "browser", "root", "UserMessage", midnight + 8, """{"parts":[{"type":"text","text":"\n# Files mentioned by the user:\n\n## notes.txt: /tmp/notes.txt\n<in-app-browser-context source=\"ambient-ui-state\">\n- Current URL: x\n</in-app-browser-context>\n\n## My request:\nfix the width"}]}""");
+            Item(r, "flush", "root", "UserMessage", midnight + 10, """{"parts":[{"type":"text","text":"  <realtime_delegation>\n  <source>transcript_tail_flush</source>\n  <input>The user just ended their realtime session...</input>\n</realtime_delegation>"}]}""");
             r.WriteEvent("item", now, Fields(("thread", "root"), ("kind", "realtime_item"), ("item_type", "transcript_segment"),
                 ("item_id", "segment"), ("recorded_at", midnight + 11), ("content", """{"realtime_session_id":"s","role":"user","text":"voice transcript"}""")));
-            Item(r, "wake", "root", "UserMessage", midnight + 9, """{"content":[{"type":"text","text":"<heartbeat>\n  <instructions>keep working</instructions>\n</heartbeat>"}]}""");
+            Item(r, "wake", "root", "UserMessage", midnight + 9, """{"parts":[{"type":"text","text":"<heartbeat>\n  <instructions>keep working</instructions>\n</heartbeat>"}]}""");
             Item(r, "center", "child", "UserMessage", midnight + 6, user);
-            Item(r, "before", "root", "UserMessage", midnight - 1, "before");
-            Item(r, "reply", "root", "AgentMessage", midnight, """{"content":[{"type":"Text","text":"reply"}]}""");
+            Item(r, "before", "root", "UserMessage", midnight - 1, TextPart("before"));
+            Item(r, "reply", "root", "AgentMessage", midnight, """{"parts":[{"type":"text","text":"reply"}]}""");
             Item(r, "delegated", "exec", "UserMessage", midnight + 1, user);
             Item(r, "task", "child", "UserMessage", midnight + 2, user);
             var seq = Item(r, "center", "root", "UserMessage", midnight + 3, user);
             codexRef = $"codex/{cx.StreamId}/{seq}";
-            Item(r, "after", "root", "UserMessage", midnight + 4, "after");
-            return Item(r, "tail", "root", "UserMessage", midnight + 5, "tail");
+            Item(r, "after", "root", "UserMessage", midnight + 4, TextPart("after"));
+            return Item(r, "tail", "root", "UserMessage", midnight + 5, TextPart("tail"));
         });
     File.Delete(store.SegmentPointerFile("facts", "codex"));
     using (var replay = Writer(CodexSchema.Schema))
@@ -211,8 +213,8 @@ try
                 ("session", "claude-root"), ("uuid", type), ("created_at", midnight + ms), ("row_type", role),
                 ("block_type", type), ("tool_use_id", "use"), ("parent_uuid", role == "user" ? "tool_use" : ""),
                 ("is_sidechain", 1), ("content", content)));
-            Tool("assistant", "tool_use", 1, """{"name":"Bash","input":{"command":"echo ok"}}""");
-            return Tool("user", "tool_result", 5, null);
+            Tool("assistant", "tool_use", 1, """{"tools":[{"type":"tool_use","index":0,"id":"use","name":"Bash","input":{"command":"echo ok"}}]}""");
+            return Tool("user", "tool_result", 5, """{"tools":[{"type":"tool_result","index":0,"id":"use"}]}""");
         });
     using (var ag = Writer(AntigravitySchema.Schema))
         ag.Run(r =>
@@ -275,7 +277,7 @@ try
     Check(shown[1].TryGetProperty("error", out _) && Str(shown[1], "ref") == missing, "missing ref reports error and continues");
     var item = shown[2].GetProperty("row");
     Check(Str(shown[2], "kind") == "item" && DateTimeOffset.Parse(Str(item, "completed_at_local")!).ToUnixTimeMilliseconds() == midnight + 3 &&
-        item.GetProperty("content").GetProperty("content").GetArrayLength() == 2, "show Codex JSON and local timestamp");
+        item.GetProperty("content").GetProperty("parts").GetArrayLength() == 2, "show Codex JSON and local timestamp");
     Check(Str(shown[3], "kind") == "process" && Str(shown[3].GetProperty("row"), "app_name") == "B" &&
         !shown[3].GetProperty("row").TryGetProperty("app_id", out _) && !shown[3].TryGetProperty("raw", out _), "show non-agent sparse patch");
     Check(Str(shown[4], "segment")!.StartsWith("000002-") && !shown[4].GetProperty("row").TryGetProperty("created_at", out _), "show later segment by seq");
@@ -287,8 +289,8 @@ try
     using (var more = Writer(CodexSchema.Schema))
         more.Run(r =>
         {
-            Item(r, "late", "root", "UserMessage", midnight, "a\nb" + new string('x', 220) + "Needle");
-            return Item(r, "exact", "root", "UserMessage", midnight + 1, "Exactly five minutes");
+            Item(r, "late", "root", "UserMessage", midnight, TextPart("a\nb" + new string('x', 220) + "Needle"));
+            return Item(r, "exact", "root", "UserMessage", midnight + 1, TextPart("Exactly five minutes"));
         });
     var late = (await Run(0, ["events", .. dates, "--kind", "message", "--match", "NEEDLE"])).Single();
     Check(Str(late, "observed_at") == "2026-07-01T00:05:00.001+09:00" &&
@@ -303,13 +305,13 @@ try
     using (var cx = Writer(CodexSchema.Schema))
         cx.Run(r =>
         {
-            Item(r, "answers", "root", "UserMessage", now, """
+            Item(r, "answers", "root", "UserMessage", now, TextPart("""
                 <send_user_message_question_reply>
                 [{"answer":"A","question":"one","questionItemId":"1"},{"answer":null},{"answer":"B"}]
                 </send_user_message_question_reply>
-                """);
-            Item(r, "broken", "root", "UserMessage", now + 1, broken);
-            return Item(r, "empty", "root", "UserMessage", now + 2, empty);
+                """));
+            Item(r, "broken", "root", "UserMessage", now + 1, TextPart(broken));
+            return Item(r, "empty", "root", "UserMessage", now + 2, TextPart(empty));
         });
     using (var claude = Writer(ClaudeSchema.Schema))
         claude.Run(r =>
@@ -357,19 +359,22 @@ try
         using (var claude = Writer(ClaudeSchema.Schema))
             claude.Run(r =>
             {
-                long Event(string session, string uuid, int ms, string? id, string? parent = null, int side = 0, byte[]? rawLine = null) =>
+                long Event(string session, string uuid, int ms, string? id, string? parent = null, int side = 0, string? mixed = null) =>
                     r.WriteEvent("event", now, Fields(("session", session), ("uuid", uuid), ("created_at", start + ms),
                         ("row_type", parent == null ? "assistant" : "user"), ("parent_uuid", parent), ("is_sidechain", side),
-                        ("block_type", parent != null ? "tool_result" : rawLine != null ? "text" : "tool_use"),
-                        ("tool_use_id", id), ("raw_zstd", rawLine), ("content", rawLine != null ? """{"parts":[{"type":"text","text":"start"}]}"""
-                            : """{"name":"Bash","input":{"command":"test"}}""")));
-                var seq = Event("main", "multi", 2, null, rawLine: Raw("""
-                    {"message":{"content":[{"type":"text","text":"start"},
-                      {"type":"tool_use","id":"one","name":"Write","input":{"path":"hidden-path"}},
-                      {"type":"tool_use","id":"two","name":"Bash","input":{"command":"hidden-cmd"}}]}}
-                    """));
+                        ("block_type", mixed != null ? "text" : parent != null ? "tool_result" : "tool_use"),
+                        ("tool_use_id", id), ("content", mixed ?? (parent == null
+                            ? $$$"""{"tools":[{"type":"tool_use","index":0,"id":"{{{id}}}","name":"Bash","input":{"command":"test"}}]}"""
+                            : $$"""{"tools":[{"type":"tool_result","index":0,"id":"{{id}}"}]}"""))));
+                var seq = Event("main", "multi", 2, "one", mixed: """
+                    {"parts":[{"type":"text","text":"start"}],"tools":[
+                      {"type":"tool_use","index":1,"id":"one","name":"Write","input":{"path":"hidden-path"}},
+                      {"type":"tool_use","index":2,"id":"two","name":"Bash","input":{"command":"hidden-cmd"}}]}
+                    """);
                 multiRef = $"claude/{claude.StreamId}/{seq}";
-                Event("main", "result1", 3, "one", "multi");
+                Event("main", "result1", 3, "one", "multi", mixed: """
+                    {"parts":[{"type":"text","text":"note"}],"tools":[{"type":"tool_result","index":1,"id":"one"}]}
+                    """);
                 Event("main", "result2", 4, "two", "result1");
                 Event("other", "same", 8, "duplicate");
                 Event("main", "same", 5, "duplicate");
@@ -379,7 +384,8 @@ try
                 Event("main", "side-result", 11, "delegated", "side", 1);
                 Event("main", "other-branch", 12, "delegated", "unrelated");
                 r.WriteEvent("event", now, Fields(("session", "main"), ("uuid", "unlinked"), ("created_at", start + 12),
-                    ("row_type", "user"), ("block_type", "tool_result"), ("tool_use_id", "delegated"), ("is_sidechain", 0)));
+                    ("row_type", "user"), ("block_type", "tool_result"), ("tool_use_id", "delegated"), ("is_sidechain", 0),
+                    ("content", """{"tools":[{"type":"tool_result","index":0,"id":"delegated"}]}""")));
                 return Event("main", "main-result", 13, "delegated", "original");
             });
         string argsRef = "", completedRef = "";
@@ -434,11 +440,37 @@ try
         {
             Block(r, "parts", "user", "text", null, """{"parts":[{"type":"text","text":"typed"},{"type":"image"},{"type":"text","text":"tail"}]}""",
                 session: "parts", line: Raw("""{"message":{"content":"wrong fallback"}}"""));
+            Block(r, "image", "user", "image", null, """{"parts":[{"type":"image"},{"type":"text","text":""},{"type":"text","text":"look"}]}""",
+                session: "parts", entrypoint: "claude-vscode");
+            Block(r, "mixed", "user", "text", null, """{"parts":[{"type":"text","text":"note"}],"tools":[{"type":"tool_result","index":1,"id":"t"}]}""", session: "parts");
+            Block(r, "output", "user", "tool_result", "typed", """{"parts":[{"type":"text","text":"output"}],"tools":[{"type":"tool_result","index":0,"id":"t"}]}""", session: "parts");
+            Block(r, "slash", "user", "image", null, """{"parts":[{"type":"image"},{"type":"text","text":"<local-command-stdout>ok"},{"type":"text","text":"ignore"}]}""", session: "parts");
             return Block(r, "multi", "assistant", "text", null, """{"parts":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}""", session: "parts");
         });
     string[] dialogueDates = ["--from", "2026-07-16", "--to", "2026-08-17", "--time-zone", "Asia/Tokyo"];
     var parts = await Run(0, ["said", .. dialogueDates, "--session", "parts", "--replies"]);
-    Check(parts.Select(m => Str(m, "text")).SequenceEqual(["typed\n[image]\ntail", "a\nb"]), "Claude ordered parts without raw recovery, and interactive entrypoint");
+    Check(parts.Select(m => Str(m, "text")).SequenceEqual(["typed\n[image]\ntail", "[image]\n\nlook", "a\nb"]), "Claude ordered parts without raw recovery, and interactive entrypoint");
+
+    // A migrated message needs only structured blocks, even when every call shares one event ref.
+    var indices = Enumerable.Range(1, 10);
+    using (var claude = Writer(ClaudeSchema.Schema))
+        claude.Run(r =>
+        {
+            Block(r, "batch", "assistant", "text", null, JsonSerializer.Serialize(new
+            {
+                parts = new[] { new { type = "text", text = "start" } },
+                tools = indices.Select(index => new { type = "tool_use", index, id = $"batch-{index}", name = "Read", input = new { index } })
+            }));
+            return r.WriteEvent("event", now + 1, Fields(("session", "claude-root"), ("uuid", "batch-results"),
+                ("parent_uuid", "batch"), ("created_at", now + 1), ("row_type", "user"), ("block_type", "tool_result"),
+                ("is_sidechain", 0), ("content", JsonSerializer.Serialize(new
+                {
+                    tools = indices.Select(i => new { type = "tool_result", index = i - 1, id = $"batch-{i}" })
+                }))));
+        });
+    var batch = AgentQuery.Read(store, new(TimeZoneInfo.Utc, now, now + 2)).Single(a => a.Source == "claude").Tools.ToArray();
+    Check(batch.Select(e => e.Value.Index).SequenceEqual(indices.Cast<int?>()) &&
+        batch.All(e => e.Value.End == now + 1 && e.Value.Input == $"index={e.Value.Index}"), "Ten calls and results without raw data");
 
     string original = "", revision = "", otherBranch = "";
     using (var chat = Writer(ChatGptSchema.Schema))
@@ -491,11 +523,17 @@ try
         copy.Run(r =>
         {
             Set(r, "conversation", "cloud", ("detail_at", now), ("current_message", "a"));
-            return Set(r, "message", "cloud/a", ("role", "assistant"), ("created_at", midnight+15*86_400_000L+2),
-                ("content", """{"parts":[{"type":"text","text":"newer answer"}]}"""));
+            Set(r, "message", "cloud/a", ("role", "assistant"), ("created_at", midnight+15*86_400_000L+2),
+                ("updated_at", now - 1500), ("content", """{"parts":[{"type":"text","text":"newer answer"}]}"""));
+            return Set(r, "message", "cloud/a", ("updated_at", now));
         });
+    File.Delete(store.SegmentPointerFile("facts", "chatgpt"));
+    now += 1000;
+    using (var stale = Writer(ChatGptSchema.Schema))
+        stale.Run(r => Set(r, "message", "cloud/a", ("role", "assistant"), ("created_at", midnight+15*86_400_000L+2),
+            ("updated_at", now - 2000), ("content", """{"parts":[{"type":"text","text":"older cache"}]}""")));
     var merged = await Run(0, "said", "--around", original, "--replies");
-    Check(merged.Select(m => Str(m, "text")).SequenceEqual(["voice\n[document]", "newer answer"]), "A partial stream cannot erase earlier links");
+    Check(merged.Select(m => Str(m, "text")).SequenceEqual(["voice\n[document]", "newer answer"]), "A rebuilt stream cannot overwrite newer content or erase earlier links");
     var rootSession = chatEvents.First(e => Str(e, "kind") == "session");
     Check(Str(rootSession.GetProperty("data"), "last_ref") == revision, "Session and dialogue must point to the same revision");
     Console.WriteLine("PASS: said transcripts, root sessions, context and raw fact addresses");

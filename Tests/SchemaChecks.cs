@@ -89,8 +89,8 @@ try
             foreach (var column in SegmentDb.Columns(db, table).Keys)
                 Check(SegmentDescriptions.Column(table, column).Length > 0, $"missing description for {table}.{column}");
         Check(Number(db, "SELECT count(*) FROM _kinds") == count, $"{schema.Source} kinds");
-        Check(Number(db, "SELECT contract_version FROM _segment") == 3 &&
-            !SegmentDb.Columns(db, "_kinds").ContainsKey("version"), "contract 3 stores no per-kind version");
+        Check(Number(db, "SELECT contract_version FROM _segment") == SegmentContract.Version &&
+            !SegmentDb.Columns(db, "_kinds").ContainsKey("version"), "current contract stores no per-kind version");
     }
     Console.WriteLine($"PASS: all {schemas.Length} declared stream schemas pass drift, registration and segment contract checks");
     var host = Path.Combine(root, "Host/Cli/bin/Debug/net11.0/orisumi.dll");
@@ -108,7 +108,6 @@ try
         Check(solution.Count(path => path == $"Collectors/{project}/{prefix}{project}.csproj") == 1,
             project + " appears in Orisumi.slnx once");
         var name = source.ToLowerInvariant();
-        Check(!Directory.Exists(Path.Combine(root, "Collectors", project, "Schema")), project + " legacy schema directory");
         Check(DeclaredSchemas.For("facts", name) != null, $"missing declared schema for {name}");
         if (!Platforms.Runs(name, Platforms.CurrentRid)) continue;
         var projectDirectory = Path.Combine(root, "Collectors", project) + Path.DirectorySeparatorChar;

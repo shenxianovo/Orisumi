@@ -1,7 +1,7 @@
 import { readHistory, type Range } from "./history.js";
 import { openOutbox, type Playback, type Scope } from "./outbox.js";
 
-type Reply = { ok: boolean; sequence?: number; rejected?: boolean; history?: Range; error?: string; receiverVersion?: string; reload?: boolean };
+type Reply = { ok: boolean; sequence?: number; rejected?: boolean; history?: Range; error?: string; receiverIdentity?: string; reload?: boolean };
 
 export const report = (error: unknown) => console.error("Orisumi browser capture", error);
 
@@ -29,7 +29,7 @@ export async function readConfig() {
 
 export type Delivered = (scope: Scope, kind: string, rejected: boolean, data: unknown) => void;
 
-export function browserConnection(extensionVersion: string | null, onReady: () => void,
+export function browserConnection(extensionIdentity: string | null, onReady: () => void,
   onConnection: (connected: boolean) => void, onDelivered: Delivered = () => {}) {
   let identity: ReturnType<typeof initialize> | undefined;
   const loadIdentity = () => identity ??= initialize().catch(error => {
@@ -125,9 +125,12 @@ export function browserConnection(extensionVersion: string | null, onReady: () =
     }
     try {
       await ready;
-      const { receiverVersion, reload } = await request({ type: "open", browserSession, profileId, queueId, extensionVersion });
-      receiver = typeof receiverVersion === "string" ? receiverVersion : undefined;
-      if (reload === true && receiver) {
+      if (!extensionIdentity?.trim()) throw new Error("Missing Orisumi extension identity");
+      const { receiverIdentity, reload } = await request({ type: "open", browserSession, profileId, queueId, extensionIdentity });
+      if (typeof receiverIdentity !== "string" || !receiverIdentity.trim())
+        throw new Error("Missing Orisumi receiver identity");
+      receiver = receiverIdentity;
+      if (reload === true) {
         const { reloadTarget } = await chrome.storage.local.get("reloadTarget");
         if (reloadTarget !== receiver) {
           await chrome.storage.local.set({ reloadTarget: receiver });
@@ -136,7 +139,7 @@ export function browserConnection(extensionVersion: string | null, onReady: () =
           reloading = true;
           return;
         }
-      } else if (receiver === extensionVersion) {
+      } else if (receiver === extensionIdentity) {
         // A later rollback or redeploy can legitimately request the same build again.
         await chrome.storage.local.remove("reloadTarget");
       }
@@ -180,7 +183,7 @@ export function browserConnection(extensionVersion: string | null, onReady: () =
   }
   async function status() {
     const { outbox } = await loadIdentity();
-    return { connected, pending: await outbox.count(), receiverVersion: receiver };
+    return { connected, pending: await outbox.count(), receiverIdentity: receiver };
   }
   // An open popup should not wait out the backoff after the user starts Orisumi.
   function retryNow() {

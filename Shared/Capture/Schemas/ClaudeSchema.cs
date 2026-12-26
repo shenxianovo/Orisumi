@@ -25,7 +25,7 @@ public static class ClaudeSchema
                 new("uuid", "TEXT", "事件 UUID", NotNull: true),
                 new("parent_uuid", "TEXT", "上一事件的 UUID", EmptyMeaning: "链首"),
                 new("row_type", "TEXT", "记录类型"),
-                new("block_type", "TEXT", "内容块类型"),
+                new("block_type", "TEXT", "系统子类型、附件类型或消息首个非思考块类型，只有思考块时取首块"),
                 new("created_at", "INTEGER", "创建时间", Unit: "utc_ms"),
                 new("cwd", "TEXT", "工作目录"),
                 new("git_branch", "TEXT", "Git 分支"),
@@ -33,11 +33,13 @@ public static class ClaudeSchema
                 new("response_id", "TEXT", "模型响应 ID"),
                 new("prompt_source", "TEXT", "提示词来源"),
                 new("permission_mode", "TEXT", "权限模式"),
-                new("tool_use_id", "TEXT", "工具调用 ID"),
+                new("tool_use_id", "TEXT", "首个工具块关联的调用 ID，全部工具块见 content.tools"),
                 new("is_sidechain", "INTEGER", "是否为支链或子 Agent 事件（0/1）", NotNull: true),
                 new("agent_id", "TEXT", "子 Agent ID"),
-                new("content", "TEXT", "从原始记录中提取的内容。可见对话的 parts 按原顺序列出全部可见块 {type, text, ref}，type 取 text、image 或 document，ref 是媒体的文件 ID，媒体本身在 raw_zstd"),
-                new("raw_zstd", "BLOB", "用 Zstandard 压缩的对话 JSON"),
+                new("content", "TEXT", "可见对话的 parts 按原顺序列出 text、image、document 块，text 为正文，ref 为文件 ID，文档可带 title、context、citations。" +
+                    "tools 按原顺序列出全部工具块，index 为原始消息中从 0 起的块序号，id 为调用 ID。" +
+                    "type 为 tool_use 时记 name、input，为 tool_result 时记 is_error、content_length、permission_decision、permission_source、denial_kind，出错时可带 error_text"),
+                new("raw_zstd", "BLOB", "用 Zstandard 压缩的可见对话 JSON，去掉思考块，含工具结果或纯工具行不存"),
                 new("src", "TEXT", "源文件和行号")], MinimalEnvelope: true),
         new("usage", KindShape.Event, false, "replay", "",
             "流式响应片段报告的 token 总量", "", [

@@ -355,14 +355,23 @@ try
         var firstPath = writer.CurrentPath;
         clock = clock.AddDays(1);
         File.AppendAllText(rolloverPath, Usage("across-month", 1) + "\n" + """
-            {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":"hello"}}}
-            {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":"world"}}}
+            {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"hello"},{"type":"local_image","path":"a.png"},{"type":"image","url":"data:image/png;base64,QUJD"},{"type":"image","url":"https://example.test/signed"},{"type":"document","file_id":"file_1"},{"type":"document","ref":"data:application/pdf;base64,QUJD"},{"type":"future_block","secret":"hidden"}]}}}
+            {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"Text","text":"world"},{"type":"text","text":"!"}]}}}
             {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","exit_code":0}}}
             """ + "\n");
         CodexCollector.Capture(writer, rolloverHome, true);
         Check(writer.CurrentPath != firstPath, "Month boundary did not roll the segment");
         using var next = Open(writer.CurrentPath);
         Check(Text(next, "SELECT model FROM usage WHERE response_id='across-month'") == "model-a", "Rollover lost turn model");
+        Check(Text(next, "SELECT content FROM item WHERE item_type='UserMessage'") ==
+            """{"parts":[{"type":"text","text":"hello"},{"type":"image","ref":"a.png"},{"type":"image"},{"type":"image"},{"type":"document","ref":"file_1"},{"type":"document"}]}""",
+            "Local references survive and inline images and links stay in the raw record");
+        Check(Text(next, "SELECT content FROM item WHERE item_type='AgentMessage'") ==
+            """{"parts":[{"type":"text","text":"world"},{"type":"text","text":"!"}]}""", "Agent text blocks stay ordered");
+        Check(Scalar(next, """
+            SELECT count(*) FROM _coverage WHERE evidence='unknown_variant'
+                AND json_extract(detail,'$.fp')='codex:variant:item.content.type=future_block' AND detail NOT LIKE '%hidden%'
+            """) == 1, "Unknown Codex block records drift without its values");
         foreach (var type in new[] { "UserMessage", "AgentMessage" })
         {
             var raw = TranscriptSegments.Raw(next, $"SELECT raw_zstd FROM item WHERE item_type='{type}'");
@@ -382,7 +391,7 @@ try
     {
         Check(Scalar(check, "SELECT count(DISTINCT thread) FROM usage WHERE response_id='same-id'") == 2,
             "Response deduplication must use the owning thread even for identical JSONL");
-        Check(Scalar(check, "SELECT count(DISTINCT thread) FROM item WHERE content='{\"content\":\"identical\"}'") == 2,
+        Check(Scalar(check, "SELECT count(DISTINCT thread) FROM item WHERE json_extract(content,'$.parts[0].text')='identical'") == 2,
             "Item deduplication must use the owning thread even for identical JSONL");
     }
 

@@ -84,8 +84,7 @@ void TaskDefinition()
         Check(ns.NamespaceName == "http://schemas.microsoft.com/windows/2004/02/mit/task" &&
             Value("Triggers", "LogonTrigger", "UserId") == user && Value("Principals", "Principal", "UserId") == user &&
             Value("Principals", "Principal", "LogonType") == "InteractiveToken" &&
-            Value("Principals", "Principal", "RunLevel") == (capture ? "HighestAvailable" : "LeastPrivilege") &&
-            WindowsTaskDefinition.RunsElevated(xml.ToString()) == capture,
+            Value("Principals", "Principal", "RunLevel") == (capture ? "HighestAvailable" : "LeastPrivilege"),
             "interactive logon for the specified user; only capture runs elevated");
         Check(Value("Settings", "MultipleInstancesPolicy") == "IgnoreNew" && Value("Settings", "ExecutionTimeLimit") == "PT0S" &&
             Value("Settings", "DisallowStartIfOnBatteries") == "false" && Value("Settings", "StopIfGoingOnBatteries") == "false",
@@ -964,7 +963,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         using var decompressed = new ZstdSharp.DecompressionStream(compressed);
         using var tar = new System.Formats.Tar.TarReader(decompressed);
         ReleaseManifest? packaged = null;
-        string? extensionVersion = null;
+        string? extensionWorker = null;
         int sqliteCopies = 0, sqliteLinks = 0;
         while (tar.GetNextEntry() is { } entry)
         {
@@ -981,7 +980,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
                 case "collectors/browser/extension/manifest.json":
                     using (var extension = JsonDocument.Parse(entry.DataStream!))
                     {
-                        extensionVersion = extension.RootElement.GetProperty("background").GetProperty("service_worker").GetString();
+                        extensionWorker = extension.RootElement.GetProperty("background").GetProperty("service_worker").GetString();
                         Check(extension.RootElement.GetProperty("version").GetString() == release.Version,
                             "Chrome registers the packaged service worker under the release version");
                     }
@@ -990,7 +989,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         }
         Check(packaged is not null && packaged.Package is null && packaged.HasSameComponents(release), "package includes the release directory manifest");
         Check(sqliteCopies == 1 && sqliteLinks == release.Components.Count - 1, "package stores identical SQLite binaries once");
-        Check(extensionVersion == $"worker-{release.Components["browser"].Identity}.js", "the packaged extension reports the browser component identity");
+        Check(extensionWorker == $"worker-{release.Components["browser"].Identity}.js", "the packaged extension reports the browser component identity");
         return release;
     }
 }

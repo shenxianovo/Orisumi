@@ -94,7 +94,6 @@ final class AppTests: XCTestCase {
         let status: CaptureStatus = try fixture("status")
         XCTAssertEqual(status.collectors[0].severity, .failure)
         XCTAssertEqual(status.severity, .failure)
-        XCTAssertEqual(status.collectors[2].readFailuresLastHour, 1)
         XCTAssertEqual(status.collectors[2].health, .ok)
         XCTAssertEqual(status.collectors[2].severity, .ok)
         XCTAssertEqual(try withHealth(status, ["stopped", "stopped", "stopped", "stopped"]).severity, .stopped)

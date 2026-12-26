@@ -163,7 +163,7 @@ public sealed class SegmentStreamWriter : IDisposable
     {
         Directory.CreateDirectory(Path.GetDirectoryName(pointerPath)!);
         File.WriteAllText(pointerPath + ".tmp", JsonSerializer.Serialize(new SegmentPointer(StreamId, Path.GetFileName(path),
-            binding.Platform!, binding.HardwareUuid, binding.MachineGuid, baseBytes), StoreJson.Default.SegmentPointer));
+            binding.Platform, binding.HardwareUuid, binding.MachineGuid, baseBytes), StoreJson.Default.SegmentPointer));
         AtomicFile.Replace(pointerPath + ".tmp", pointerPath);
     }
 

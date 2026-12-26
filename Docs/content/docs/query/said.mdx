@@ -25,8 +25,8 @@ orisumi show <ref>…
 `--agents` 把子 Agent、子线程和派发任务里的输入也列出来，`via` 标成 `agent:sidechain`、`agent:subagent`、`agent:exec`、`agent:automation`（Codex Desktop 的定时唤醒和语音结束时的自动交接）；子线程复制来的父线程消息不重复列。`--replies` 加上助手的非空回复。`day`、`overview` 和 `events` 的 `prompts` 都按默认 `said` 计数。
 
 - **旧版 Claude Code 没有 `promptSource`**：2.1.132 等版本的日志里，人打的字、斜杠命令和中断提示长得一样。这类日志只把交互入口（`cli`、`claude-vscode`）写下的可见文本算作人说的，去掉 `<command-`、`<local-command-`、`[Request interrupted` 开头的包装，`via` 为 `null`。
-- Claude 和 ChatGPT 按 `parts` 顺序显示文字和语音转写，图片、文档分别显示为 `[image]`、`[document]`。重复消息取文本更全的一份。
-- `orisumi said --source chatgpt --replies` 包含助手可见的过程消息、最终回复和定时任务回复。`ref` 指向最近一次写入正文的行。`--around` 按分支顺序读，给出旧分支的 `ref` 就看那条分支，向后遇到分叉处停止。
+- Claude、Codex 和 ChatGPT 按 `parts` 顺序显示文字和语音转写，图片、文档分别显示为 `[image]`、`[document]`。重复消息取文本更全的一份。
+- `orisumi said --source chatgpt --replies` 包含助手可见的过程消息、最终回复和定时任务回复。同一消息有多个版本时优先取来源更新时间较新的正文，`ref` 指向写入该正文的行。`--around` 按分支顺序读，给出旧分支的 `ref` 就看那条分支，向后遇到分叉处停止。
 - **Codex Desktop 的包装**：语音交给 Agent 的一轮是 `<realtime_delegation>`，人说的话在 `<input>` 里，旁边是整段转写。带 `<source>transcript_tail_flush</source>` 的是自动交接说明。提到的文件、内置浏览器状态等上下文写在 `## My request:` 之前。`said` 只输出 `<input>` 和 `## My request:` 之后的部分。
 - **回答助手的提问**：Codex 把人在界面上选的或填的答案包在 `<send_user_message_question_reply>` 里，`said` 只输出答案。
 - **Claude 注入的提醒**：去掉 `<system-reminder>` 段，整条都是提醒的不算人说的；以 `Background (from the session that started this one):` 开头的是别的会话派来的任务，同样不算。两种都在 `--agents` 下列出。

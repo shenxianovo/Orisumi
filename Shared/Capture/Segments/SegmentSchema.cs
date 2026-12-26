@@ -137,7 +137,6 @@ internal static class SegmentSchema
 {
     internal static IEnumerable<string> Tables => SegmentDescriptions.Tables.Keys;
 
-    // SharedDdl participates in every schema hash, including the reserved 'attr' literal.
     internal const string SharedDdl = """
         CREATE TABLE _readme (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), text TEXT NOT NULL);
         CREATE TABLE _segment (
@@ -149,7 +148,7 @@ internal static class SegmentSchema
             created_at INTEGER NOT NULL, sealed_at INTEGER, event_time_min INTEGER, event_time_max INTEGER,
             observed_time_min INTEGER, observed_time_max INTEGER, seq_min INTEGER, seq_max INTEGER);
         CREATE TABLE _kinds (
-            name TEXT PRIMARY KEY, shape TEXT NOT NULL CHECK(shape IN ('state','event','attr')),
+            name TEXT PRIMARY KEY, shape TEXT NOT NULL CHECK(shape IN ('state','event')),
             carry INTEGER NOT NULL CHECK(carry IN (0,1)), mode TEXT NOT NULL, key_meaning TEXT NOT NULL,
             description TEXT NOT NULL, limitations TEXT NOT NULL);
         CREATE TABLE _fields (

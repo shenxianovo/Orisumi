@@ -114,51 +114,30 @@ internal static class AgentTools
         var results = new Dictionary<(Chain, string), List<(string Parent, long At)>>();
         foreach (var stream in streams)
         foreach (var r in SegmentRows.Read(stream.Paths, """
-            SELECT session,uuid,parent_uuid,is_sidechain,agent_id,row_type,block_type,tool_use_id,created_at,at,seq,content,raw_zstd
-            FROM event WHERE parent_uuid IS NOT NULL OR block_type IN ('tool_use','tool_result') OR raw_zstd IS NOT NULL
-            ORDER BY seq
+            SELECT e.session,e.uuid,e.parent_uuid,e.is_sidechain,e.agent_id,e.row_type,e.created_at,e.at,e.seq,
+                   tool.value->>'type',tool.value->>'id',tool.value->>'index',tool.value
+            FROM event e LEFT JOIN json_each(e.content,'$.tools') tool
+            WHERE e.parent_uuid IS NOT NULL OR tool.value IS NOT NULL
+            ORDER BY e.seq,tool.key
             """))
         {
             var chain = new Chain(r.GetString(0), r.GetBoolean(3), r.Text(4));
             var uuid = r.GetString(1);
             var parent = r.Text(2);
             if (!string.IsNullOrEmpty(parent)) parents[(chain, uuid)] = parent;
-            var role = r.Text(5);
-            if (role is not ("assistant" or "user")) continue;
-            var time = r.Number(8);
-            void Block(string? type, string? id, string? content, int? index)
+            var time = r.Number(6);
+            var id = r.Text(10);
+            if (r.Text(5) == "assistant" && r.Text(9) == "tool_use")
             {
-                if (role == "assistant" && type == "tool_use")
-                {
-                    var stamp = new FactStamp(r.GetInt64(9), new("claude", stream.Id, r.GetInt64(10)));
-                    calls.Add(new(chain.Session, uuid, id, time, stamp, type, content, Chain: chain, Index: index));
-                }
-                if (role == "user" && type == "tool_result" && id != null && time is long at && parent is { Length: > 0 })
-                {
-                    if (!results.TryGetValue((chain, id), out var ends)) results.Add((chain, id), ends = []);
-                    ends.Add((parent, at));
-                }
+                var stamp = new FactStamp(r.GetInt64(7), new("claude", stream.Id, r.GetInt64(8)));
+                calls.Add(new(chain.Session, uuid, id, time, stamp, "tool_use",
+                    range.Contains(time ?? stamp.At) ? r.Text(12) : null, Chain: chain, Index: r.GetInt32(11)));
             }
-
-            // The indexed block may be text followed by several tool uses or results in the raw message.
-            if (!r.IsDBNull(12))
+            if (r.Text(5) == "user" && r.Text(9) == "tool_result" && id != null && time is long at && parent is { Length: > 0 })
             {
-                using var doc = JsonDocument.Parse(RawJson.Read((byte[])r.GetValue(12)));
-                var blocks = Field(Field(doc.RootElement, "message"), "content");
-                if (blocks.ValueKind == JsonValueKind.Array)
-                {
-                    var index = 0;
-                    foreach (var block in blocks.EnumerateArray())
-                    {
-                        var type = Field(block, "type").GetStringOrNull();
-                        if (type == "tool_use") Block(type, Field(block, "id").GetStringOrNull(), block.GetRawText(), index);
-                        if (type == "tool_result") Block(type, Field(block, "tool_use_id").GetStringOrNull(), null, index);
-                        index++;
-                    }
-                    continue;
-                }
+                if (!results.TryGetValue((chain, id), out var ends)) results.Add((chain, id), ends = []);
+                ends.Add((parent, at));
             }
-            if (r.Text(6) is "tool_use" or "tool_result") Block(r.Text(6), r.Text(7), r.Text(11), null);
         }
 
         foreach (var call in Originals(calls, range))

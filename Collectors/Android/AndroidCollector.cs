@@ -97,7 +97,9 @@ public static class AndroidCollector
     private static bool? IsIdle(Store store, bool allowed, bool? pause)
     {
         if (store.ReadSegmentStreamId("facts", "android") is not string stream) return null;
-        using var db = DatabaseSnapshot.Open(store.LatestSegments("facts", "android", stream)[^1].Path, SqliteOpenMode.ReadOnly);
+        var latest = store.LatestSegments("facts", "android", stream)[^1].Path;
+        using var db = DatabaseSnapshot.Open(latest, SqliteOpenMode.ReadOnly);
+        SegmentContract.Check(db, latest);
         var state = Read(db);
         var paused = pause ?? state.Paused;
         return state.EnabledFrom == null && (paused || !allowed) && (state.Paused, state.Allowed) == (paused, allowed) ? paused : null;

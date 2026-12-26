@@ -41,7 +41,6 @@ struct Collector: Decodable, Identifiable {
     let problems: [String]
     let agent: Agent?
     let run: Run?
-    let readFailuresLastHour: Int?
     let recentRuns: [Run]
     let recentReadFailures: [ReadFailure]
 

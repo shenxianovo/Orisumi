@@ -32,7 +32,7 @@ async function eventually(check) {
   assert.fail("extension did not reach the expected state");
 }
 
-async function harness(t, { session = {}, worker = "worker-dev+test.js" } = {}) {
+async function harness(t, { worker = "worker-dev+test.js" } = {}) {
   t.mock.method(console, "error", () => {});
   globalThis.location = new URL("chrome-extension://fixture/" + worker);
   t.after(() => { delete globalThis.location; });
@@ -50,7 +50,7 @@ async function harness(t, { session = {}, worker = "worker-dev+test.js" } = {}) 
     webNavigation: { onCommitted: event(), getFrame: async () => null },
     storage: {
       local: storage(),
-      session: storage(session),
+      session: storage(),
     },
     alarms: { onAlarm: event(), get: async () => undefined, create: t.mock.fn(async () => {}), clear: t.mock.fn(async () => true) },
     action: { badge: undefined, setBadgeText: async ({ text }) => { base.action.badge = text; }, setBadgeBackgroundColor: async () => {},
@@ -69,7 +69,7 @@ async function harness(t, { session = {}, worker = "worker-dev+test.js" } = {}) 
     history: { onVisitRemoved: event(), search: async () => [], getVisits: async () => [] },
   };
   const harness = { ...base, ports: [], retries,
-    controls: { hold: () => false, history: undefined, acceptOpen: true, manifest: {}, openReply: { ok: true } } };
+    controls: { hold: () => false, history: undefined, acceptOpen: true, manifest: {}, openReply: { ok: true, receiverIdentity: "dev+test" } } };
   t.mock.method(globalThis, "fetch", async url => {
     if (url.startsWith("chrome-extension://fixture/icons/")) return new Response("png");
     assert.equal(url, "chrome-extension://fixture/config.json");
@@ -140,16 +140,16 @@ const deliveries = port => port.messages.filter(message => message.type === "del
 test("a cached worker reports its own build even when Chrome has read the new manifest", async t => {
   const h = await harness(t);
   h.controls.manifest = { version_name: "dev+new" };
-  h.controls.openReply = { ok: true, receiverVersion: "dev+new", reload: false };
+  h.controls.openReply = { ok: true, receiverIdentity: "dev+new", reload: false };
   const port = await h.ready();
-  assert.equal(port.messages[0].extensionVersion, "dev+test");
+  assert.equal(port.messages[0].extensionIdentity, "dev+test");
   assert.equal(h.reload.mock.callCount(), 0);
 });
 
 test("a requested reload closes the socket and preserves the pending outbox for the next worker", async t => {
   const h = await harness(t);
   h.controls.manifest = { version_name: "dev+new" };
-  h.controls.openReply = { ok: true, receiverVersion: "dev+new", reload: true };
+  h.controls.openReply = { ok: true, receiverIdentity: "dev+new", reload: true };
   const outbox = await openOutbox();
   await outbox.add({ scope: "tabs", kind: "tab_updated", data: { tabId: 7, change: { title: "Still pending" } },
     observedAtUtcMs: 1000, browserSession: crypto.randomUUID() });
@@ -170,13 +170,13 @@ test("a requested reload closes the socket and preserves the pending outbox for 
 
 test("returning to a previous dev build can reload again after a matching connection", async t => {
   const h = await harness(t);
-  h.controls.openReply = { ok: true, receiverVersion: "dev+new", reload: true };
+  h.controls.openReply = { ok: true, receiverIdentity: "dev+new", reload: true };
   await h.worker();
   await eventually(() => h.reload.mock.callCount() === 1);
-  h.controls.openReply = { ok: true, receiverVersion: "dev+test", reload: false };
+  h.controls.openReply = { ok: true, receiverIdentity: "dev+test", reload: false };
   await h.worker();
   await eventually(() => h.ports[1]?.messages.some(m => m.type === "history_poll"));
-  h.controls.openReply = { ok: true, receiverVersion: "dev+new", reload: true };
+  h.controls.openReply = { ok: true, receiverIdentity: "dev+new", reload: true };
   await h.worker();
   await eventually(() => h.reload.mock.callCount() === 2 || h.ports[2]?.messages.some(m => m.type === "history_poll"));
   assert.equal(h.reload.mock.callCount(), 2);
@@ -208,10 +208,10 @@ test("retryable delivery replies back off without dropping or skipping the queue
 });
 
 test("startup creates installation identity and forwards full snapshots and absolute events", async t => {
-  const h = await harness(t, { worker: "worker.js" });
+  const h = await harness(t);
   const port = await h.ready();
-  const { profileId, extensionVersion } = port.messages[0];
-  assert.equal(extensionVersion, null);
+  const { profileId, extensionIdentity } = port.messages[0];
+  assert.equal(extensionIdentity, "dev+test");
   assert.match(profileId, /^[0-9a-f-]{36}$/);
   assert.deepEqual(h.storage.local.saved, { profileId });
   assert.equal(h.storage.session.saved.browserSession, port.messages[0].browserSession);
@@ -516,7 +516,6 @@ test("X runs one background sync, reads folders in order, stops at anchors or fi
   assert.deepEqual(h.navigated, urls.slice(1).map(url => ({ id: 23, url })));
   assert.deepEqual(h.scrolled, Array(5).fill(23));
   assert.deepEqual(h.closed, [23]);
-  assert.equal(h.storage.session.saved.xSyncTab, undefined);
   assert.equal(sync.trigger, "manual");
   assert.equal(sync.result, "anchor_missing");
   assert.equal(sync.tabId, 23);
@@ -590,16 +589,6 @@ test("X rejects an oversized folder itinerary before visiting it", async t => {
   assert.deepEqual(h.messages("diagnostic"), [{ evidence: "delivery_rejected", operation: "sync", field: "urls" }]);
   assert.deepEqual(h.navigated, []);
   assert.deepEqual(h.closed, [23]);
-});
-
-test("X closes a sync tab left behind by a stopped worker", async t => {
-  const h = await harness(t, { session: { xSyncTab: 41 } });
-  const closed = [];
-  h.tabs.remove = async id => { closed.push(id); };
-  await h.ready();
-  await eventually(() => closed.length);
-  assert.deepEqual(closed, [41]);
-  assert.equal(h.storage.session.saved.xSyncTab, undefined);
 });
 
 test("the popup reads connection and X sync status, toggles automatic sync and the worker marks dev builds", async t => {
@@ -729,7 +718,7 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
 test("status reports per-channel deliveries, rejections, read failures and open counts to both extension pages", async t => {
   const h = await harness(t);
   h.controls.manifest = { version_name: "dev+receiver" };
-  h.controls.openReply = { ok: true, receiverVersion: "dev+receiver" };
+  h.controls.openReply = { ok: true, receiverIdentity: "dev+receiver" };
   const port = await h.ready();
   const ask = (url, sender = {}) => new Promise(resolve =>
     chrome.runtime.onMessage.emit({ type: "status" }, { url, ...sender }, resolve));
@@ -737,8 +726,8 @@ test("status reports per-channel deliveries, rejections, read failures and open 
     const value = await ask("chrome-extension://fixture/status.html#x");
     return value?.activity.channels.bookmarks?.confirmed && value;
   });
-  assert.equal(status.extensionVersion, "dev+test");
-  assert.equal(status.receiverVersion, "dev+receiver");
+  assert.equal(status.extensionIdentity, "dev+test");
+  assert.equal(status.receiverIdentity, "dev+receiver");
   assert.deepEqual(status.open, { windows: 1, tabs: 1, downloads: 1, bookmarks: 0 });
   assert.equal(status.bilibili.auto, false);
   assert.equal(status.bilibili.running, false);

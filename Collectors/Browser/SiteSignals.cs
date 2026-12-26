@@ -39,7 +39,7 @@ internal static class SiteSignals
             error is InvalidDataException && DriftProbe.IsName(error.Message) ? error.Message : "envelope", "");
     }
 
-    // Run problems are evidence over time: record each once per browser session, not once per collector version.
+    // Run problems are evidence over time: record each once per browser session, not once per collector identity.
     internal static void Coverage(SegmentRound round, string scope, string profile, string session, long at, string evidence,
         string operation, string? field, string extra)
     {

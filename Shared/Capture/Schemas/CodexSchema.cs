@@ -36,7 +36,7 @@ public static class CodexSchema
                 new("recorded_at", "INTEGER", "记录时间", Unit: "utc_ms"),
                 new("started_at", "INTEGER", "开始时间", Unit: "utc_ms"),
                 new("completed_at", "INTEGER", "完成时间", Unit: "utc_ms"),
-                new("content", "TEXT", "从原始记录中提取的内容"),
+                new("content", "TEXT", "从原始记录提取的 JSON。UserMessage、AgentMessage 的 parts 按原顺序列出 text、image、document 块，text 为正文，ref 为本地路径或文件 ID，媒体和链接保留在 raw_zstd"),
                 new("raw_zstd", "BLOB", "用 Zstandard 压缩的对话 JSON"),
                 new("src", "TEXT", "源文件和行号")], MinimalEnvelope: true),
         new("usage", KindShape.Event, false, "replay", "",

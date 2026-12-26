@@ -77,7 +77,10 @@ try
     await Until(() => Count("confirmed_until_at IS NOT NULL AND stop_reason IS NULL AND stopped_at IS NULL") == 2, "unconfirmed killed run");
     Set("claude", null);
     await Until(() => !files.Status().ContainsKey("claude") && Count("stop_reason='completed' AND stopped_at IS NOT NULL") == 1, "graceful Claude stop");
-    var changed = fixture with { Command = [.. fixture.Command[..^1], "two"] };
+    var changed = fixture with { Command = [.. fixture.Command[..^1], "two"], Identity = "build-two" };
+    var json = JsonSerializer.Serialize(changed, JobJson.Default.JobSpec);
+    Check(json.Contains("\"identity\":\"build-two\"") && JsonSerializer.Deserialize(json, JobJson.Default.JobSpec)?.Identity == "build-two",
+        "job identity round trip");
     Set("fixture", changed);
     var replacement = await Running("fixture", first.Pid);
     await Until(() => Log(fixture.StandardOutput).Contains("stopped one") && Log(fixture.StandardOutput).Contains("two"), "append logs across desired changes");
@@ -259,8 +262,7 @@ async Task CheckCaptureTask()
     Check(task.Edits.SequenceEqual(["Register", "Start", "Start"]),
         "the task stays registered after the last collector stops, so a limited token can start capture again");
 
-    // A task from before collectors ran elevated is registered again; a limited token is refused before anything changes.
-    task.Xml = WindowsTaskDefinition.Capture("S-1-5-21-100", "supervisor.exe", store.Root).ToString().Replace("HighestAvailable", "LeastPrivilege");
+    task.Xml = null;
     task.FailCreate = true;
     task.Edits.Clear();
     try { await jobs.Set("fixture", fixture, default); throw new Exception("Expected denied registration"); }
@@ -269,8 +271,8 @@ async Task CheckCaptureTask()
     task.FailCreate = false;
     await jobs.Set("fixture", fixture, default);
     await jobs.StopAll(default);
-    Check(task.Edits.SequenceEqual(["Register", "Register", "Start"]) && WindowsTaskDefinition.RunsElevated(task.Xml!),
-        "an administrator registers the outdated task again");
+    Check(task.Edits.SequenceEqual(["Register", "Register", "Start"]),
+        "an administrator registers the missing task");
 }
 
 JobSpec Spec(string name, string[] command) => new(command, store.Root, Path.Combine(store.Logs, name + ".out.log"),

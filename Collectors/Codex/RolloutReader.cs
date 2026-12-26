@@ -196,7 +196,7 @@ public static partial class CodexCollector
                         }
                         if (!dedup.Observe(threadId, utf8)) return;
 
-                        var content = EventContent(kind, payload, item, itemType);
+                        var content = EventContent(kind, payload, item, itemType, drift);
                         if (turnId != null && (lifecycle || kind == "turn_context"))
                             WriteTurn(threadId, turnId, kind, content, start, end, recorded);
                         round.WriteEvent("item", now, new Dictionary<string, object?>

@@ -165,28 +165,35 @@ public static partial class ClaudeCollector
             drift.Fields($"{kind}.message", message);
             if (kind == "user") drift.Fields("user.permissionDecision", ReadValue(row, "permissionDecision"));
         }
-        JsonElement firstBlock = default, primaryBlock = default;
+        string? firstType = null, primaryType = null;
+        var text = MessageParts.String(message, "content");
+        var tools = new List<ToolBlock>();
         var hasVisibleBlock = content.ValueKind == JsonValueKind.String;
         if (content.ValueKind == JsonValueKind.Array)
         {
+            var index = 0;
             foreach (var item in content.EnumerateArray())
             {
-                if (firstBlock.ValueKind == JsonValueKind.Undefined) firstBlock = item;
                 var itemType = ReadString(item, "type");
-                if (kind is "user" or "assistant") drift.Variant("message.content.type", itemType, item);
-                if (primaryBlock.ValueKind == JsonValueKind.Undefined && itemType is not ("thinking" or "redacted_thinking" or "signature"))
-                    primaryBlock = item;
-                if (itemType is "text" or "image" or "document") hasVisibleBlock = true;
+                firstType ??= itemType;
+                if (itemType is not ("thinking" or "redacted_thinking" or "signature")) primaryType ??= itemType;
+                if (kind is "user" or "assistant")
+                {
+                    drift.Variant("message.content.type", itemType, item);
+                    if (itemType is "text" or "image" or "document") hasVisibleBlock = true;
+                    if (itemType == "text" && string.IsNullOrWhiteSpace(text)) text = MessageParts.String(item, "text");
+                    if (itemType is "tool_use" or "tool_result")
+                        tools.Add(new(index, itemType, ReadString(item, itemType == "tool_use" ? "id" : "tool_use_id"), item));
+                }
+                index++;
             }
-            if (primaryBlock.ValueKind == JsonValueKind.Undefined) primaryBlock = firstBlock;
         }
-        var block = primaryBlock;
         var blockType = kind switch
         {
             "attachment" => ReadString(ReadValue(row, "attachment"), "type"),
             "system" => ReadString(row, "subtype"),
-            "user" or "assistant" => content.ValueKind == JsonValueKind.String ? "text" : ReadString(block, "type"),
-            _ => ReadString(block, "type"),
+            "user" or "assistant" when content.ValueKind == JsonValueKind.String => "text",
+            _ => primaryType ?? firstType,
         };
         if (kind == "system") drift.Variant("system.subtype", blockType, row, key: "subtype");
         if (kind == "attachment") drift.Variant("attachment.type", blockType, ReadValue(row, "attachment"));
@@ -195,48 +202,41 @@ public static partial class ClaudeCollector
             return usage is null ? null : new(sessionId, parentSession, Usage: usage);
         var visible = !IsTrue(row, "isMeta") && (kind == "assistant" ||
             kind == "user" && !IsTrue(row, "isCompactSummary") && originKind is null or "human");
-        var humanPrompt = kind == "user" && visible && blockType is "text" or "image" or "document";
-        var text = MessageParts.String(message, "content") ?? MessageParts.String(block, "text");
+        var dialogue = visible && hasVisibleBlock;
+        var hasToolResult = tools.Any(t => t.Type == "tool_result");
+        var humanPrompt = kind == "user" && dialogue && !hasToolResult;
         var slashCommand = text?.StartsWith("<command-name>", StringComparison.Ordinal) == true ||
             text?.StartsWith("<local-command-", StringComparison.Ordinal) == true;
 
-        var toolUseId = (kind, blockType) switch
-        {
-            ("assistant", "tool_use") => ReadString(block, "id"),
-            ("user", "tool_result") => ReadString(block, "tool_use_id"),
-            _ => null,
-        };
         var apiError = kind == "assistant" && ReadValue(row, "apiError").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null)
             ? drift.Variant("assistant.apiError", ReadString(row, "apiError"), row, checkFields: false, key: "apiError") : null;
         // Another session supplied this prompt through the host app, or a program started inside the app sent it:
         // such a program inherits the app's entrypoint, so its sdk prompts look like ones typed there.
         var notTyped = kind == "user" && (IsTrue(row, "hostSaysNotTyped") ||
             IsTrue(row, "entrypointInherited") && ReadString(row, "promptSource") == "sdk");
-        // A tool event keeps only its metadata, even when the row also carries visible text.
-        var dialogue = visible && hasVisibleBlock && blockType is not ("tool_use" or "tool_result");
-        var payload = (kind, blockType) switch
-        {
-            ("assistant", "tool_use") => Pick(block, "name", "input"),
-            ("user", "tool_result") => ToolResult(block, ReadValue(row, "permissionDecision"), ReadString(row, "toolDenialKind")),
-            _ when dialogue => Payload(writer =>
+        string? payload = null;
+        if (dialogue || tools.Count > 0)
+            payload = Payload(writer =>
             {
-                WriteParts(writer, message);
-                if (blockType == "document") Copy(writer, block, "title", "context", "citations");
-                if (ReadString(row, "interruptedMessageId") is { } interrupted) writer.WriteString("interrupted_message_id", interrupted);
-                if (IsTrue(row, "interruptedByCancel")) writer.WriteBoolean("interrupted_by_cancel", true);
-                if (apiError?.IsIgnored == false) writer.WriteString("api_error", apiError.Value);
-                if (notTyped) writer.WriteBoolean("not_typed", true);
-            }),
-            ("user", "text") when ReadString(row, "usageLimitNote") is { } note => Payload(writer => writer.WriteString("usage_limit_note", note)),
-            _ => null,
-        };
+                if (dialogue)
+                {
+                    WriteParts(writer, message);
+                    if (ReadString(row, "interruptedMessageId") is { } interrupted) writer.WriteString("interrupted_message_id", interrupted);
+                    if (IsTrue(row, "interruptedByCancel")) writer.WriteBoolean("interrupted_by_cancel", true);
+                    if (apiError?.IsIgnored == false) writer.WriteString("api_error", apiError.Value);
+                    if (notTyped) writer.WriteBoolean("not_typed", true);
+                }
+                if (tools.Count > 0) WriteTools(writer, tools, row);
+            });
+        else if (kind == "user" && blockType == "text" && ReadString(row, "usageLimitNote") is { } note)
+            payload = Payload(writer => writer.WriteString("usage_limit_note", note));
         var parentUuid = ReadValue(row, "parentUuid").ValueKind == JsonValueKind.Null ? "" : ReadString(row, "parentUuid");
         var entry = new TranscriptEvent(uuid, parentUuid, kind, blockType, createdAt, ReadString(row, "cwd"),
             ReadString(row, "gitBranch"), ReadString(row, "entrypoint"), kind == "assistant" ? ReadString(message, "id") : null,
             humanPrompt && !slashCommand ? ReadString(row, "promptSource") : null,
-            humanPrompt ? ReadString(row, "permissionMode") : null, toolUseId,
+            humanPrompt ? ReadString(row, "permissionMode") : null, tools.FirstOrDefault()?.Id,
             IsTrue(row, "isSidechain") || agentSource.AgentId is not null, ReadString(row, "agentId") ?? agentSource.AgentId, payload,
-            dialogue, ReadString(row, "version"));
+            dialogue && !hasToolResult, ReadString(row, "version"));
         return new(sessionId, parentSession, Event: entry, Usage: usage);
     }
 
@@ -287,13 +287,39 @@ public static partial class ClaudeCollector
                 var type = MessageParts.String(item, "type");
                 if (type == "text") MessageParts.Write(writer, type, MessageParts.String(item, "text"));
                 else if (type is "image" or "document")
-                    MessageParts.Write(writer, type, reference: item.TryGetProperty("source", out var source)
-                        ? MessageParts.String(source, "file_id") : null);
+                {
+                    var reference = MessageParts.String(ReadValue(item, "source"), "file_id");
+                    if (type == "image") MessageParts.Write(writer, type, reference: reference);
+                    else
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("type", type);
+                        if (reference != null) writer.WriteString("ref", reference);
+                        Copy(writer, item, "title", "context", "citations");
+                        writer.WriteEndObject();
+                    }
+                }
             }
         writer.WriteEndArray();
     }
 
-    private static string Pick(JsonElement value, params string[] keys) => Payload(writer => Copy(writer, value, keys));
+    private sealed record ToolBlock(int Index, string Type, string? Id, JsonElement Block);
+
+    private static void WriteTools(Utf8JsonWriter writer, List<ToolBlock> tools, JsonElement row)
+    {
+        writer.WriteStartArray("tools");
+        foreach (var tool in tools)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", tool.Type);
+            writer.WriteNumber("index", tool.Index);
+            writer.WriteString("id", tool.Id);
+            if (tool.Type == "tool_use") Copy(writer, tool.Block, "name", "input");
+            else WriteResult(writer, tool.Block, ReadValue(row, "permissionDecision"), ReadString(row, "toolDenialKind"));
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+    }
 
     private static void Copy(Utf8JsonWriter writer, JsonElement value, params string[] keys)
     {
@@ -305,7 +331,7 @@ public static partial class ClaudeCollector
             }
     }
 
-    private static string ToolResult(JsonElement block, JsonElement permission, string? denial) => Payload(writer =>
+    private static void WriteResult(Utf8JsonWriter writer, JsonElement block, JsonElement permission, string? denial)
     {
         var isError = ReadValue(block, "is_error").ValueKind switch
         {
@@ -329,7 +355,7 @@ public static partial class ClaudeCollector
                     .Select(part => ReadString(part, "text")));
             if (text is not null) writer.WriteString("error_text", text);
         }
-    });
+    }
 
     private static Usage? ReadUsage(JsonElement message, long? recordedAt, DriftProbe drift)
     {

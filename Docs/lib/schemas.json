@@ -2679,7 +2679,7 @@
           {
             "name": "block_type",
             "sqlType": "TEXT",
-            "description": "内容块类型",
+            "description": "系统子类型、附件类型或消息首个非思考块类型，只有思考块时取首块",
             "unit": "",
             "channel": "",
             "together": "",
@@ -2759,7 +2759,7 @@
           {
             "name": "tool_use_id",
             "sqlType": "TEXT",
-            "description": "工具调用 ID",
+            "description": "首个工具块关联的调用 ID，全部工具块见 content.tools",
             "unit": "",
             "channel": "",
             "together": "",
@@ -2789,7 +2789,7 @@
           {
             "name": "content",
             "sqlType": "TEXT",
-            "description": "从原始记录中提取的内容。可见对话的 parts 按原顺序列出全部可见块 {type, text, ref}，type 取 text、image 或 document，ref 是媒体的文件 ID，媒体本身在 raw_zstd",
+            "description": "可见对话的 parts 按原顺序列出 text、image、document 块，text 为正文，ref 为文件 ID，文档可带 title、context、citations。tools 按原顺序列出全部工具块，index 为原始消息中从 0 起的块序号，id 为调用 ID。type 为 tool_use 时记 name、input，为 tool_result 时记 is_error、content_length、permission_decision、permission_source、denial_kind，出错时可带 error_text",
             "unit": "",
             "channel": "",
             "together": "",
@@ -2799,7 +2799,7 @@
           {
             "name": "raw_zstd",
             "sqlType": "BLOB",
-            "description": "用 Zstandard 压缩的对话 JSON",
+            "description": "用 Zstandard 压缩的可见对话 JSON，去掉思考块，含工具结果或纯工具行不存",
             "unit": "",
             "channel": "",
             "together": "",
@@ -3196,7 +3196,7 @@
           {
             "name": "content",
             "sqlType": "TEXT",
-            "description": "从原始记录中提取的内容",
+            "description": "从原始记录提取的 JSON。UserMessage、AgentMessage 的 parts 按原顺序列出 text、image、document 块，text 为正文，ref 为本地路径或文件 ID，媒体和链接保留在 raw_zstd",
             "unit": "",
             "channel": "",
             "together": "",

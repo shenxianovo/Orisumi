@@ -96,14 +96,15 @@ Check(Presentation.Local(dayStart).TimeOfDay == TimeSpan.Zero && dayStart <= 179
 const long Minute = 60_000;
 var noon = dayStart + 12 * 60 * Minute;
 long Clock(int minutes) => dayStart + minutes * Minute;
+string Mode(string evidence) => evidence is "completed" or "failed" or "unconfirmed" ? "run" : "channel";
 string Row(string scope, string evidence, long started, long? stopped, long? run, long? confirmed = null, string? detail = null, string? profile = null) =>
-    $$"""{"scope":"{{scope}}","mode":"m","started_at_utc_ms":{{started}},"stopped_at_utc_ms":{{stopped?.ToString() ?? "null"}},"evidence":"{{evidence}}","detail":{{(detail is null ? "null" : $"\"{detail}\"")}},"run_id":{{run?.ToString() ?? "null"}},"confirmed_until_utc_ms":{{confirmed?.ToString() ?? "null"}},"profile_id":{{(profile is null ? "null" : $"\"{profile}\"")}}}""";
+    $$"""{"scope":"{{scope}}","mode":"{{Mode(evidence)}}","started_at_utc_ms":{{started}},"stopped_at_utc_ms":{{stopped?.ToString() ?? "null"}},"evidence":"{{evidence}}","detail":{{(detail is null ? "null" : $"\"{detail}\"")}},"run_id":{{run?.ToString() ?? "null"}},"confirmed_until_utc_ms":{{confirmed?.ToString() ?? "null"}},"profile_id":{{(profile is null ? "null" : $"\"{profile}\"")}}}""";
 var coverage = Timeline.Parse($$"""
     {"sources":[
       {"source":"windows","database":"a","this_host":true,"evidence":[
-        {{Row("foreground", "completed", dayStart - 60 * Minute, Clock(300), 1)}},
-        {{Row("foreground", "failed", Clock(300) + 30_000, Clock(360), 2, detail: "crashed")}},
-        {{Row("foreground", "unconfirmed", Clock(600), null, 3, confirmed: noon - Minute)}},
+        {{Row("windows", "completed", dayStart - 60 * Minute, Clock(300), 1)}},
+        {{Row("windows", "failed", Clock(300) + 30_000, Clock(360), 2, detail: "crashed")}},
+        {{Row("windows", "unconfirmed", Clock(600), null, 3, confirmed: noon - Minute)}},
         {{Row("window_title", "available", Clock(600), null, 3)}},
         {{Row("window_title", "unavailable", Clock(650), Clock(660), 3, detail: "elevated_window")}},
         {{Row("input", "unavailable", Clock(700), null, 3, detail: "listener_unavailable")}},
@@ -113,9 +114,9 @@ var coverage = Timeline.Parse($$"""
         {{Row("window_title", "unavailable", Clock(670), Clock(671), 3, detail: "no_focused_window")}},
         {{Row("foreground", "read_failed", Clock(400), Clock(400), 2, detail: "denied")}}]},
       {"source":"windows","database":"b","this_host":false,"evidence":[
-        {{Row("foreground", "completed", Clock(0), Clock(700), 9)}}]},
+        {{Row("windows", "completed", Clock(0), Clock(700), 9)}}]},
       {"source":"codex","database":"c","this_host":true,"evidence":[
-        {{Row("import", "unconfirmed", Clock(100), null, 4, confirmed: Clock(200))}},
+        {{Row("codex", "unconfirmed", Clock(100), null, 4, confirmed: Clock(200))}},
         {{Row("current_state", "observed", Clock(100), null, 4)}}]},
       {"source":"browser","database":"d","this_host":true,"evidence":[
         {{Row("tabs", "available", Clock(500), null, null, profile: "98e194ef-42e9-4ef7-a50f-99fec435383f")}}]}]}
@@ -154,7 +155,7 @@ void Expect(bool holds, string message) { if (!holds) failures.Add(message); }
 SourceEvidence Source(string database, params EvidenceRow[] rows) =>
     new() { Source = "browser", ThisHost = true, Database = database, Evidence = [.. rows] };
 EvidenceRow Event(string scope, string kind, long at, long? end = null, long? confirmed = null) =>
-    new() { Scope = scope, Kind = kind, RunId = 1, StartedAtUtcMs = at, StoppedAtUtcMs = end, ConfirmedUntilUtcMs = confirmed };
+    new() { Scope = scope, Mode = Mode(kind), Kind = kind, RunId = 1, StartedAtUtcMs = at, StoppedAtUtcMs = end, ConfirmedUntilUtcMs = confirmed };
 List<Lane> EdgeLanes(params SourceEvidence[] sources) =>
     Timeline.ChannelLanes(new() { Sources = [.. sources] }, sources[0].Source, 0, 1000000);
 var open = Event("browser", "unconfirmed", 1, confirmed: 999999);
@@ -162,7 +163,7 @@ var available = Event("input", "available", 20, 20);
 var down = Event("input", "unavailable", 20);
 foreach (var pair in new[] { new[] { available, down }, new[] { down, available } })
     Expect(EdgeLanes(new SourceEvidence { Source = "windows", Database = "a", ThisHost = true,
-        Evidence = [Event("foreground", "unconfirmed", 1, confirmed: 999999), .. pair] }).Single().CurrentProblem is not null, "same-millisecond disconnect");
+        Evidence = [Event("windows", "unconfirmed", 1, confirmed: 999999), .. pair] }).Single().CurrentProblem is not null, "same-millisecond disconnect");
 var timeout = Event("tabs", "snapshot_timeout", 20);
 Expect(EdgeLanes(Source("a", open, timeout, Event("tabs", "delivery_rejected", 30, 30))).Single().CurrentProblem is not null,
     "open timeout followed by closed event");

@@ -50,6 +50,12 @@ public static partial class DriftSchemas
 
             new("item_type", "UserMessage", "Retains user dialogue.", [.. item, "content"], ["client_id"]),
             new("item_type", "AgentMessage", "Retains agent dialogue.", [.. item, "content"], ["delivery", "phase", "questions"]),
+            new("item.content.type", "text", "Retains message text.", ["type", "text"], ["text_elements"]),
+            new("item.content.type", "Text", "Retains agent text.", ["type", "text"], ["text_elements"]),
+            new("item.content.type", "local_image", "Retains a local image path.", ["type", "path"], ["detail"]),
+            new("item.content.type", "image", "Retains the image position.", ["type"], ["url", "image_url", "detail", "data"]),
+            new("item.content.type", "document", "Retains the document position and file reference.",
+                ["type", "file_id", "path", "ref", "source"], ["url", "data"]),
             new("item_type", "CommandExecution", "Records command execution and failure output.",
                 [.. item, "command", "cwd", "exit_code", "duration", "aggregated_output"],
                 ["parsed_cmd", "plugin_id", "process_id", "script_path", "source", "status"]),

@@ -18,18 +18,19 @@ internal sealed class BrowserDatabase : IDisposable
     private string DeliveryKey => $"delivery:{profile}:{queue}";
     private long? timeoutStarted;
 
-    internal sealed record Config(string Browser, string ProfileId, string BrowserSession, string? ExtensionVersion);
+    internal sealed record Config(string Browser, string ProfileId, string BrowserSession, string ExtensionIdentity);
     internal sealed record DeliveryProgress(long Sequence, HashSet<long> Rejected);
     internal sealed record SnapshotProgress(string BrowserSession, long Run, long At);
 
     internal BrowserDatabase(string store, Hello hello, long now)
     {
-        if (hello.ProfileId == Guid.Empty || hello.QueueId == Guid.Empty || hello.BrowserSession == Guid.Empty)
+        if (hello.ProfileId == Guid.Empty || hello.QueueId == Guid.Empty || hello.BrowserSession == Guid.Empty ||
+            string.IsNullOrWhiteSpace(hello.ExtensionIdentity))
             throw new InvalidDataException("invalid browser connection identity");
         profile = hello.ProfileId.ToString();
         queue = hello.QueueId.ToString();
         browserSession = hello.BrowserSession.ToString();
-        var config = new Config("chrome", profile, browserSession, hello.ExtensionVersion);
+        var config = new Config("chrome", profile, browserSession, hello.ExtensionIdentity);
         var configJson = JsonSerializer.Serialize(config, BrowserJson.Default.Config);
         SegmentStreamWriter Open(StreamSchema schema) => new(store, schema, Collector.Identity, lockIdentity: profile, configJson: configJson);
         writer = Open(BrowserSchema.Schema);
@@ -38,9 +39,9 @@ internal sealed class BrowserDatabase : IDisposable
             writer.Run(round =>
             {
                 HistoryDatabase.Initialize(round, profile, now);
-                if (hello.ExtensionVersion != null && hello.ExtensionVersion != Collector.Identity)
-                    round.WriteCoverage("browser", "connection", now, now, "extension_version_mismatch",
-                        $"extension={hello.ExtensionVersion}, receiver={Collector.Identity}");
+                if (hello.ExtensionIdentity != Collector.Identity)
+                    round.WriteCoverage("browser", "connection", now, now, "extension_identity_mismatch",
+                        $"extension={hello.ExtensionIdentity}, receiver={Collector.Identity}");
                 return 0;
             }, confirm: false);
             xWriter = Open(XSchema.Schema);
@@ -50,12 +51,12 @@ internal sealed class BrowserDatabase : IDisposable
         catch (Exception error) { writer.Stop(error); throw; }
     }
 
-    internal sealed record Hello(Guid ProfileId, Guid QueueId, Guid BrowserSession, string? ExtensionVersion);
+    internal sealed record Hello(Guid ProfileId, Guid QueueId, Guid BrowserSession, string ExtensionIdentity);
     internal sealed record Delivery(long Sequence, long ObservedAtUtcMs, Guid BrowserSession,
         string Scope, string Kind, JsonElement Data);
     internal sealed record Reply(bool Ok = true, long? Sequence = null, HistoryDatabase.Range? History = null, string? Error = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Rejected = false,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReceiverVersion = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReceiverIdentity = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Reload = null);
 
     private DeliveryProgress Progress(SegmentRound r) => r.GetProgress(DeliveryKey) is string json

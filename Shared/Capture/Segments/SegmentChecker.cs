@@ -70,8 +70,8 @@ public static class SegmentChecker
                     row.Read();
                     info = new(row.GetString(0), row.GetString(1), row.GetString(2), checked((int)row.GetInt64(3)),
                         checked((int)row.GetInt64(4)), row.GetString(5), row.Number(6), row.Number(7), row.Number(8));
-                    if (row.GetInt64(9) != SegmentContract.Version)
-                        throw new InvalidDataException($"Unsupported contract_version {row.GetInt64(9)}, expected {SegmentContract.Version}");
+                    if (row.GetValue(9) is not long contract || contract != SegmentContract.Version)
+                        throw new InvalidDataException($"Unsupported contract_version {row.GetValue(9)}, expected {SegmentContract.Version}");
                     if (row.GetInt64(10) != 1) errors.Add("Invalid _segment singleton");
                     eventMin = row.Number(11);
                     eventMax = row.Number(12);
@@ -135,6 +135,10 @@ public static class SegmentChecker
         }
         using (var domain = db.CreateCommand())
         {
+            const string kindsSql = "SELECT sql FROM sqlite_schema WHERE type='table' AND name='_kinds'";
+            if (domain.Scalar(kindsSql) is not string actual || create.Scalar(kindsSql) is not string expectedSql ||
+                actual.ReplaceLineEndings() != expectedSql.ReplaceLineEndings())
+                errors.Add("Table declaration mismatch: _kinds");
             if (!mismatches.Contains("channel") &&
                 domain.Scalar("SELECT 1 FROM channel WHERE available IS NOT NULL AND available NOT IN (0,1) LIMIT 1") != null)
                 errors.Add("Invalid channel.available value");

@@ -22,7 +22,7 @@ try
     var clock = now - 34 * day;
     var output = new StringWriter();
     var cli = Commands.Create(null, output, temp.FullName);
-    SegmentStreamWriter Writer(string version) => new(store.Root, ClaudeSchema.Schema, version, clockUtcMs: () => clock);
+    SegmentStreamWriter Writer(string identity) => new(store.Root, ClaudeSchema.Schema, identity, clockUtcMs: () => clock);
     using (var writer = Writer("old"))
     {
         try
@@ -84,7 +84,7 @@ try
         next.GetProperty("first_seen_utc_ms").GetInt64() == now - 32 * day && next.GetProperty("last_seen_utc_ms").GetInt64() == clock &&
         next.GetProperty("streams")[0].GetProperty("collector_identities").GetArrayLength() == 2 &&
         next.GetProperty("shape").GetProperty("e").GetString() == "obj" && !next.ToString().Contains("SECRET") && !next.ToString().Contains("/secret"),
-        "latest shape, versioned dedup, filtering and no silent alert while stopped");
+        "latest shape, dedup by identity, filtering and no silent alert while stopped");
 
     clock = now - day - 60_000;
     current.Run(r =>
@@ -185,8 +185,8 @@ try
         Check(combined.Single(i => i.GetProperty("fp").GetString() == fp).GetProperty("streams").GetArrayLength() == 2,
             "one current break on a replica reopens the group, and additive reports fold across hosts");
     Check((await Items("--this-host")).All(i => i.GetProperty("fp").GetString() != "claude:broken:event.uuid"),
-        "version comparison stays per stream");
-    Console.WriteLine("PASS: transactional drift, privacy, folding, version changes, declarations, confirmed silence and synced streams");
+        "identity comparison stays per stream");
+    Console.WriteLine("PASS: transactional drift, privacy, folding, identity changes, declarations, confirmed silence and synced streams");
 
     void Event(SegmentRound r, string type) => r.WriteEvent("event", clock, new Dictionary<string, object?>
     {

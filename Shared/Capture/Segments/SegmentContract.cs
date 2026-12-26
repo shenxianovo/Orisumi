@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
 
@@ -8,12 +9,20 @@ public sealed class MigrationRequiredException(string reason) :
 
 public static class SegmentContract
 {
-    public const int Version = 3;
+    public const int Version = 4;
 
     internal static void CheckVersion(long version, string path)
     {
         if (version != Version)
             throw new MigrationRequiredException($"分段契约不匹配（需要 {Version}，实际 {version}）：{path}");
+    }
+
+    public static void Check(SqliteConnection db, string path)
+    {
+        using var cmd = db.CreateCommand();
+        if (cmd.Scalar("SELECT contract_version FROM _segment") is not long version)
+            throw new InvalidDataException($"缺少分段契约：{path}");
+        CheckVersion(version, path);
     }
 
     // A restored export may have no current pointers. Only the newest revision of each segment is live.
@@ -23,10 +32,7 @@ public static class SegmentContract
         foreach (var (path, _) in store.LatestSegments(category, source, stream))
         {
             using var db = recoverJournals ? SegmentDb.Inspect(path) : SegmentDb.Open(path);
-            using var cmd = db.CreateCommand();
-            if (cmd.Scalar("SELECT contract_version FROM _segment") is not long version)
-                throw new InvalidDataException($"缺少分段契约：{path}");
-            CheckVersion(version, path);
+            Check(db, path);
         }
     }
 }

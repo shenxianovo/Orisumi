@@ -249,6 +249,11 @@ try
     Check(Channel()[^1] == "1|100|" && !Stored("SELECT screen_width FROM system").Contains("640"),
         "a failed final read does not extend the new touch channel across revoked access");
     Check(SegmentChecker.Check(pressed.LatestSegments("facts", "android", pressed.ReadSegmentStreamId("facts", "android")!)[^1].Path).Valid, "contract with touches");
+    SqlAt(pressed, $"UPDATE _segment SET contract_version={SegmentContract.Version - 1}");
+    try { UsageTimeline.Read(pressed, midnight, midnight + 86_400_000); throw new Exception("old contract accepted by timeline"); }
+    catch (MigrationRequiredException) { }
+    try { Touches(105, allowed: false); throw new Exception("old contract accepted while idle"); }
+    catch (MigrationRequiredException) { }
     Console.WriteLine("PASS: Android replay, authorization, rollback, restart, clock changes, touches, timeline and contract");
 
     void SqlAt(Store target, string text)

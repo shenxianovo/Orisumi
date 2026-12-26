@@ -44,7 +44,7 @@ static async Task CheckVRChat(Store store)
     var t = day.From;
     var observed = t + 600_000;
     var schema = VRChatSchema.Schema;
-    var old = schema with
+    var withoutUser = schema with
     {
         Kinds = schema.Kinds.Select(k => k.Name != "launch" ? k : k with
         {
@@ -55,7 +55,7 @@ static async Task CheckVRChat(Store store)
     var tied = new List<string>();
     string Write(bool replay)
     {
-        using var writer = new SegmentStreamWriter(store.Root, replay ? old : schema, "fixture", clockUtcMs: () => observed);
+        using var writer = new SegmentStreamWriter(store.Root, replay ? withoutUser : schema, "fixture", clockUtcMs: () => observed);
         void Remember(string label, long seq)
         {
             if (!replay || label == "last") refs[label] = $"vrchat/{writer.StreamId}/{seq}";
@@ -94,7 +94,7 @@ static async Task CheckVRChat(Store store)
             Remember("quit", r.WriteState("launch", key, "set", observed, "replay", Fields(("quit_at", t + 10000))));
             if (replay)
             {
-                key = "legacy";
+                key = "anonymousLaunch";
                 r.WriteState("launch", key, "set", observed, "replay", Fields(("started_at", t + 12000)));
                 Line(1, 13000, "joining", a);
                 Line(2, 14000, "player_joined", a, "Me", "me");
@@ -149,10 +149,10 @@ static async Task CheckVRChat(Store store)
     Equal(tied.Order(StringComparer.Ordinal).First(), Text(players[3], "ref"), "same observation time uses smaller stream ID");
     foreach (var entry in new[] { launch, rooms[2], players[3] })
         Check(At(entry, "end") == t + 10000 && Text(Data(entry), "end_ref") == refs["quit"], "quit ends final spans");
-    var legacy = all.Where(e => Text(Data(e), "launch") == "legacy").ToArray();
-    Check(legacy.Length == 4 && Text(legacy[3], "summary") == "future_kind Me" &&
-        Text(Data(legacy[2]), "player_id") == "me", "old schema retains self, unknown points emitted");
-    foreach (var entry in legacy.Take(3))
+    var anonymousLaunch = all.Where(e => Text(Data(e), "launch") == "anonymousLaunch").ToArray();
+    Check(anonymousLaunch.Length == 4 && Text(anonymousLaunch[3], "summary") == "future_kind Me" &&
+        Text(Data(anonymousLaunch[2]), "player_id") == "me", "launch without user ID retains self, unknown points emitted");
+    foreach (var entry in anonymousLaunch.Take(3))
         Check(At(entry, "end") == t + 16000 && Text(Data(entry), "end_ref") == refs["last"] &&
             (Text(entry, "kind") == "player" || Data(entry).GetProperty("end_estimated").GetBoolean()), "estimated end from final line");
     var future = await Lines(store, "events", "--from", day.Format(t + 16000), "--to", day.Format(t + 16001), "--kind", "future_kind");
@@ -183,16 +183,16 @@ static async Task CheckVRChat(Store store)
         Check(!(device.TryGetProperty("rows", out var rest) && rest.GetProperty("vrchat").EnumerateObject()
                 .Any(p => p.Name.StartsWith("launch.") || p.Name.StartsWith("event."))) && sameDay.Length == dayRooms.Length,
             "day and events room count; tables the reader reads are not counted as rows");
-        Equal(refs["a"], Text(dayRooms[0], "ref"), "room ref across midnight");
+        var firstRoom = dayRooms.Single(r => Text(r, "ref") == refs["a"]);
         var gameSpan = Rows(vr, "launches").Single(l => Text(l, "ref") == refs["start"]);
-        Equal(2000L, Rows(dayRooms[0], "players").Single().GetProperty("together_ms").GetInt64(), "split together time");
+        Equal(2000L, Rows(firstRoom, "players").Single().GetProperty("together_ms").GetInt64(), "split together time");
         var first = date == "2026-06-14";
         Check(At(gameSpan, "start") == (first ? t - 5000 : t) && At(gameSpan, "end") == (first ? t : t + 10000),
             "launch split at local midnight");
-        Check(At(dayRooms[0], "start") == (first ? t - 4000 : t) && At(dayRooms[0], "end") == (first ? t : t + 2000),
+        Check(At(firstRoom, "start") == (first ? t - 4000 : t) && At(firstRoom, "end") == (first ? t : t + 2000),
             "room split at local midnight");
         if (!first)
-            Check(Rows(dayRooms[1], "players").Single().GetProperty("together_ms").GetInt64() == 3000 &&
+            Check(Rows(dayRooms.Single(r => Text(r, "ref") == refs["b"]), "players").Single().GetProperty("together_ms").GetInt64() == 3000 &&
                 vr.GetProperty("events").GetProperty("notification").GetInt32() == 1, "sum reentries and count points");
         var totals = row.GetProperty("vrchat");
         Check(totals.GetProperty("launches").GetInt32() == (first ? 1 : 3) && totals.GetProperty("game_ms").GetInt64() == (first ? 5000 : 14000) &&

@@ -4,12 +4,17 @@ namespace Orisumi.Query;
 
 internal static class ChatGptMessages
 {
+    private record struct Revision(long? Updated, long Observed, FactRef? Address, string? Parts)
+    {
+        internal readonly (long?, long) Priority => (Updated, Observed);
+    }
+
     private sealed class Message
     {
-        internal string? Previous, Parent, Role, Parts, Automation;
+        internal string? Previous, Parent, Role, Automation;
         internal long? Created;
-        internal long Observed, PreviousAt, ParentAt, AutomationAt;
-        internal FactRef? Address;
+        internal long PreviousAt, ParentAt, AutomationAt;
+        internal Revision Body;
         internal bool Anchor;
     }
 
@@ -40,9 +45,12 @@ internal static class ChatGptMessages
                 if (!heads.TryGetValue(id, out var previous) || (updated, observed).CompareTo((previous.Updated, previous.Observed)) >= 0)
                     heads[id] = (updated, observed, tail);
             }
+            // Source timestamps and bodies can arrive in separate patches. Fold within a stream before
+            // comparing revisions across streams, keeping the address of the row that supplied the body.
+            var revisions = new Dictionary<Message, Revision>();
             foreach (var row in SegmentRows.Read(stream.Paths, $"""
                 SELECT key,previous_message,role,created_at,at,seq,automation_id,parent_id,
-                    {(includeText ? "json_extract(content,'$.parts')" : "CASE WHEN content IS NOT NULL THEN 1 END")}
+                    {(includeText ? "json_extract(content,'$.parts')" : "CASE WHEN content IS NOT NULL THEN 1 END")},updated_at
                 FROM message ORDER BY seq
                 """))
             {
@@ -66,11 +74,13 @@ internal static class ChatGptMessages
                     (item.Parent, item.ParentAt) = (parent, at);
                 if (at >= item.AutomationAt && row.Text(6) is { } automation)
                     (item.Automation, item.AutomationAt) = (automation, at);
-                if (at >= item.Observed && !row.IsDBNull(8))
-                {
-                    if (includeText) item.Parts = row.Text(8);
-                    (item.Address, item.Observed) = (address, at);
-                }
+                var revision = revisions.GetValueOrDefault(item);
+                revision.Updated = row.Number(9) ?? revision.Updated ?? row.Number(3);
+                if (!row.IsDBNull(8))
+                    revision = new(revision.Updated, at, address, includeText ? row.Text(8) : null);
+                revisions[item] = revision;
+                if (revision.Address != null && (item.Body.Address == null || revision.Priority.CompareTo(item.Body.Priority) >= 0))
+                    item.Body = revision;
             }
         }
 
@@ -107,11 +117,12 @@ internal static class ChatGptMessages
             {
                 var item = messages[id];
                 var reply = item.Role == "assistant";
-                if (item.Address != null && item.Created is long at && range.Contains(at) && (item.Role == "user" || reply && replies))
+                var body = item.Body;
+                if (body.Address != null && item.Created is long at && range.Contains(at) && (item.Role == "user" || reply && replies))
                 {
-                    var text = item.Parts == null ? "" : SaidMessages.PartsText(item.Parts);
+                    var text = body.Parts == null ? "" : SaidMessages.PartsText(body.Parts);
                     if (!includeText || !string.IsNullOrWhiteSpace(text))
-                        yield return new(session, id, at, reply, null, text, item.Address, item.Observed, item.Anchor,
+                        yield return new(session, id, at, reply, null, text, body.Address, body.Observed, item.Anchor,
                             Automation: !reply && !string.IsNullOrEmpty(item.Automation));
                 }
             }

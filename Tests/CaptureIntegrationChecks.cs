@@ -147,12 +147,12 @@ void CodexChecks()
         [fork + "/fork-turn", "started", 1767225604000L, null], [fork + "/fork-turn", "aborted", null, 1767225605000L],
         [agent + "/agent-turn", "started", 1767225605000L, null]);
     var rolloutName = Path.GetFileNameWithoutExtension(rollout);
-    Rows(db, "SELECT item_type,json_extract(content,'$.content[0].text'),started_at,completed_at,src FROM item WHERE turn_id='turn' AND raw_zstd IS NOT NULL ORDER BY seq",
+    Rows(db, "SELECT item_type,json_extract(content,'$.parts[0].text'),started_at,completed_at,src FROM item WHERE turn_id='turn' AND raw_zstd IS NOT NULL ORDER BY seq",
         ["UserMessage", "Check the file.", 1767225600123L, 1767225600124L, rolloutName + ":5"],
         ["AgentMessage", "Checked.", null, null, rolloutName + ":13"]);
     Rows(db, "SELECT count(*) FROM item WHERE raw_zstd IS NOT NULL AND turn_id='resumed-turn'", [1]);
     Rows(db, "SELECT turn_id,json_extract(content,'$.reason') FROM item WHERE kind='turn_aborted'", ["fork-turn", "interrupted"]);
-    Rows(db, "SELECT thread,json_extract(content,'$.content[0].text') FROM item WHERE item_id='agent-a'", [agent, "Done."]);
+    Rows(db, "SELECT thread,json_extract(content,'$.parts[0].text') FROM item WHERE item_id='agent-a'", [agent, "Done."]);
     Rows(db, """
         SELECT item_id,json_extract(content,'$.output_length'),json_extract(content,'$.aggregated_output'),
             json_extract(content,'$.duration.secs') FROM item
@@ -282,17 +282,17 @@ void ClaudeChecks()
         ["slash", "system", "<command-name>/status</command-name>"], ["branch", "system", null],
         ["side", "slash", "Side task."], ["document", "future-block", null]);
     Rows(db, """
-        SELECT uuid,json_extract(content,'$.source.data'),json_type(content,'$.extra'),json_extract(content,'$.title')
+        SELECT uuid,json_extract(content,'$.source.data'),json_type(content,'$.extra'),json_extract(content,'$.parts[0].title')
         FROM event WHERE block_type IN ('image','document') ORDER BY uuid
         """, ["branch", null, null, null], ["document", null, null, "Example"]);
     Check(TranscriptSegments.Raw(db, "SELECT raw_zstd FROM event WHERE uuid='branch'").Contains("AA==") &&
         TranscriptSegments.Raw(db, "SELECT raw_zstd FROM event WHERE uuid='document'").Contains("sample"),
         "Media bytes must still be recoverable from the original line");
     Rows(db, """
-        SELECT call.uuid,result.uuid,json_extract(call.content,'$.name'),json_extract(call.content,'$.input.range.first'),
-               json_type(result.content,'$.is_error'),json_extract(result.content,'$.content_length'),
-               json_extract(result.content,'$.permission_decision'),json_extract(result.content,'$.permission_source'),
-               json_type(result.content,'$.content'),json_extract(result.content,'$.error_text')
+        SELECT call.uuid,result.uuid,json_extract(call.content,'$.tools[0].name'),json_extract(call.content,'$.tools[0].input.range.first'),
+               json_type(result.content,'$.tools[0].is_error'),json_extract(result.content,'$.tools[0].content_length'),
+               json_extract(result.content,'$.tools[0].permission_decision'),json_extract(result.content,'$.tools[0].permission_source'),
+               json_type(result.content,'$.tools[0].content'),json_extract(result.content,'$.tools[0].error_text')
         FROM event call JOIN event result USING(session,tool_use_id)
         WHERE call.block_type='tool_use' AND result.block_type='tool_result' ORDER BY call.uuid
         """, ["call", "result", "Read", 1, "null", 14, "allow", "rule", null, null],

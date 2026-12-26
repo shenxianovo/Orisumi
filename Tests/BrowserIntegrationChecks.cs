@@ -22,7 +22,7 @@ if (args.Length == 1) Fixture.Executable = Path.GetFullPath(args[0]);
 
 WriterFailure();
 WriterCancellation();
-await ExtensionVersion();
+await ExtensionIdentity();
 await RejectedDelivery();
 await TabFocus();
 await Tabs();
@@ -87,27 +87,35 @@ static void WriterCancellation()
     Equal("completed", Value(db, "SELECT stop_reason FROM _runs"), "shutdown closes the run");
 }
 
-static async Task ExtensionVersion()
+static async Task ExtensionIdentity()
 {
     using var fixture = new Fixture();
-    var receiverVersion = BrowserDatabase.Collector.Identity;
-    const string oldVersion = "dev+old";
-    foreach (var (version, reload) in new[] { (receiverVersion, false), (oldVersion, true), ((string?)null, false) })
+    var receiverIdentity = BrowserDatabase.Collector.Identity;
+    const string oldIdentity = "dev+old";
+    foreach (var invalid in new string?[] { null, "", " " })
     {
-        await using var port = await fixture.Connect(profile: Guid.NewGuid(), extensionVersion: version);
-        Equal(receiverVersion, port.OpenReply["receiverVersion"]?.GetValue<string>(), "open reports the receiver version");
+        await using var rejected = await fixture.Connect(expectedOk: false, configureOpen: open =>
+        {
+            if (invalid == null) open.Remove("extensionIdentity");
+            else open["extensionIdentity"] = invalid;
+        });
+    }
+    foreach (var (identity, reload) in new[] { (receiverIdentity, false), (oldIdentity, true) })
+    {
+        await using var port = await fixture.Connect(profile: Guid.NewGuid(), configureOpen: open => open["extensionIdentity"] = identity);
+        Equal(receiverIdentity, port.OpenReply["receiverIdentity"]?.GetValue<string>(), "open reports the receiver identity");
         Equal(reload, port.OpenReply["reload"]?.GetValue<bool>(), "open requests reload only for a known mismatch");
     }
     using var db = fixture.Database();
-    Equal(receiverVersion, Value(db, "SELECT json_extract(config_json,'$.extensionVersion') FROM _runs WHERE run=1"), "matching version is recorded");
-    Equal(oldVersion, Value(db, "SELECT json_extract(config_json,'$.extensionVersion') FROM _runs WHERE run=2"), "mismatched version is recorded");
-    Equal(null, Value(db, "SELECT json_extract(config_json,'$.extensionVersion') FROM _runs WHERE run=3"), "unlabelled extension is recorded as unknown");
-    Equal(1L, Value(db, "SELECT COUNT(*) FROM _coverage WHERE evidence='extension_version_mismatch'"),
+    Equal(receiverIdentity, Value(db, "SELECT json_extract(config_json,'$.extensionIdentity') FROM _runs WHERE run=1"), "matching identity is recorded");
+    Equal(oldIdentity, Value(db, "SELECT json_extract(config_json,'$.extensionIdentity') FROM _runs WHERE run=2"), "mismatched identity is recorded");
+    Equal(2L, Value(db, "SELECT count(*) FROM _runs"), "invalid identities do not open a run");
+    Equal(1L, Value(db, "SELECT COUNT(*) FROM _coverage WHERE evidence='extension_identity_mismatch'"),
         "only the mismatched run has a coverage gap");
-    Equal(2L, Value(db, "SELECT run FROM _coverage WHERE evidence='extension_version_mismatch'"), "gap identifies the run");
-    Equal($"extension={oldVersion}, receiver={receiverVersion}",
-        Value(db, "SELECT detail FROM _coverage WHERE evidence='extension_version_mismatch'"), "gap explains both versions");
-    Console.WriteLine("PASS: extension version negotiation, run identity and mismatch coverage");
+    Equal(2L, Value(db, "SELECT run FROM _coverage WHERE evidence='extension_identity_mismatch'"), "gap identifies the run");
+    Equal($"extension={oldIdentity}, receiver={receiverIdentity}",
+        Value(db, "SELECT detail FROM _coverage WHERE evidence='extension_identity_mismatch'"), "gap explains both identities");
+    Console.WriteLine("PASS: extension identity negotiation, run identity and mismatch coverage");
 }
 
 static async Task RejectedDelivery()
@@ -926,9 +934,9 @@ static void XDriftTransaction()
         """);
     var capture = XDatabase.Prepare("page", document.RootElement);
     var delivery = new BrowserDatabase.Delivery(1, 500, Guid.NewGuid(), "x", "page", document.RootElement);
-    foreach (var version in new[] { "v1", "v1", "v2" })
+    foreach (var identity in new[] { "v1", "v1", "v2" })
     {
-        using var writer = new SegmentStreamWriter(fixture.Store, XSchema.Schema, version);
+        using var writer = new SegmentStreamWriter(fixture.Store, XSchema.Schema, identity);
         using var db = fixture.Database(writer.CurrentPath);
         int Apply(SegmentRound round)
         {
@@ -945,8 +953,8 @@ static void XDriftTransaction()
         }
         writer.Run(Apply);
         Equal(1L, Value(db, "SELECT count(*) FROM engagement"), "unchanged facts do not repeat");
-        Equal(version == "v1" ? 2L : 4L, Value(db, "SELECT count(*) FROM _coverage WHERE mode='drift' AND start_at=500"),
-            "new versions may report the same operation and parser failure again");
+        Equal(identity == "v1" ? 2L : 4L, Value(db, "SELECT count(*) FROM _coverage WHERE mode='drift' AND start_at=500"),
+            "new identities may report the same operation and parser failure again");
     }
 }
 
@@ -1228,7 +1236,7 @@ sealed class Fixture(bool instancePort = false) : IDisposable
 
 
     private bool UseProcess => instancePort || Executable != null;
-    internal BrowserDatabase.Hello Hello => new(profileId, queueId, browserSession, null);
+    internal BrowserDatabase.Hello Hello => new(profileId, queueId, browserSession, BrowserDatabase.Collector.Identity);
     internal string SessionKey => $"{profileId}/{browserSession}";
     internal string Tab(int id) => $"{SessionKey}/t/{id}";
     internal string Item(string id) => $"chrome/{profileId}/{id}";
@@ -1298,7 +1306,7 @@ sealed class Fixture(bool instancePort = false) : IDisposable
     }
 
     internal async Task<Connection> Connect(TimeSpan? interval = null, bool expectedOk = true, Guid? profile = null,
-        string? extensionVersion = null, Guid? sessionId = null)
+        Action<JsonObject>? configureOpen = null, Guid? sessionId = null)
     {
         var address = Start(interval);
         if (server?.IsCompleted == true) await server;
@@ -1322,10 +1330,13 @@ sealed class Fixture(bool instancePort = false) : IDisposable
         var connection = new Connection(socket, session);
         try
         {
-            connection.OpenReply = await connection.Exchange(new JsonObject
+            var open = new JsonObject
             {
-                ["type"] = "open", ["profileId"] = profile ?? profileId, ["queueId"] = queue, ["browserSession"] = session, ["extensionVersion"] = extensionVersion,
-            }, expectedOk);
+                ["type"] = "open", ["profileId"] = profile ?? profileId, ["queueId"] = queue, ["browserSession"] = session,
+                ["extensionIdentity"] = BrowserDatabase.Collector.Identity,
+            };
+            configureOpen?.Invoke(open);
+            connection.OpenReply = await connection.Exchange(open, expectedOk);
             return connection;
         }
         catch

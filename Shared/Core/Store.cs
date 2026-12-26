@@ -70,22 +70,17 @@ public sealed partial class Store(string root)
 
     public IEnumerable<string> StatementStreams() => Subdirectories(StatementsRoot).Where(IsStreamId);
 
-    public IEnumerable<(string Category, string Source, string StreamId)> AllSegmentStreams(Action<string>? checkDirectory = null)
+    public IEnumerable<(string Category, string Source, string StreamId)> AllSegmentStreams()
     {
         foreach (var category in new[] { "facts", "statements", "readings" })
         {
             var root = Path.Combine(Root, category);
-            checkDirectory?.Invoke(root);
             var sources = category == "statements" ? ["statements"] : Subdirectories(root).Where(Instance.IsName);
             foreach (var source in sources)
             {
                 var directory = category == "statements" ? root : Path.Combine(root, source);
-                checkDirectory?.Invoke(directory);
                 foreach (var stream in Subdirectories(directory).Where(IsStreamId))
-                {
-                    checkDirectory?.Invoke(Path.Combine(directory, stream));
                     yield return (category, source, stream);
-                }
             }
         }
     }

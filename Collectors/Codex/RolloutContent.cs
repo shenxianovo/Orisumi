@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Orisumi.Capture.Segments;
+using Orisumi.Capture.Storage;
 
 namespace Orisumi.Collectors.Codex;
 
@@ -31,7 +32,7 @@ public static partial class CodexCollector
         return type;
     }
 
-    private static string? EventContent(string kind, JsonElement payload, JsonElement item, string? itemType)
+    private static string? EventContent(string kind, JsonElement payload, JsonElement item, string? itemType, DriftProbe drift)
     {
         var fields = kind == "turn_context" ? ["model", "cwd", "approval_policy", "sandbox_policy"]
             : kind == "turn_aborted" ? ["reason"]
@@ -40,7 +41,7 @@ public static partial class CodexCollector
                 "realtime_session_started" => ["realtime_session_id"],
                 "transcript_segment" => ["realtime_session_id", "role", "text"],
                 "realtime_session_closed" => ["realtime_session_id", "outcome"],
-                "UserMessage" or "AgentMessage" => ["content"],
+                "UserMessage" or "AgentMessage" => [],
                 "CommandExecution" => ["command", "cwd", "exit_code", "duration"],
                 "FileChange" => [],
                 "McpToolCall" => ["server", "tool", "arguments", "status"],
@@ -55,6 +56,7 @@ public static partial class CodexCollector
         {
             writer.WriteStartObject();
             Copy(writer, kind is "turn_context" or "turn_aborted" ? payload : item, fields);
+            if (itemType is "UserMessage" or "AgentMessage") WriteParts(writer, item, drift);
             if (itemType == "WebSearch")
             {
                 var action = Field(item, "action");
@@ -88,6 +90,59 @@ public static partial class CodexCollector
             writer.WriteEndObject();
         }
         return stream.Length == 2 ? null : Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
+    }
+
+    private static void WriteParts(Utf8JsonWriter writer, JsonElement item, DriftProbe drift)
+    {
+        writer.WriteStartArray("parts");
+        var content = Field(item, "content");
+        if (content.ValueKind == JsonValueKind.String)
+            MessageParts.Write(writer, "text", MessageParts.String(item, "content"));
+        else if (content.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var block in content.EnumerateArray())
+            {
+                var type = MessageParts.String(block, "type");
+                drift.Variant("item.content.type", type, block);
+                switch (type)
+                {
+                    case "text" or "Text":
+                        var textField = Field(block, "text");
+                        var text = MessageParts.String(block, "text");
+                        if (text is null && textField.ValueKind != JsonValueKind.Null) drift.Broken("item.content.text", block);
+                        MessageParts.Write(writer, "text", text);
+                        break;
+                    case "local_image":
+                        MessageParts.Write(writer, "image", reference: LocalPath(MessageParts.String(block, "path")));
+                        break;
+                    case "image":
+                        MessageParts.Write(writer, "image");
+                        break;
+                    case "document":
+                        var reference = SafeId(MessageParts.String(block, "file_id") ?? MessageParts.String(Field(block, "source"), "file_id") ??
+                            MessageParts.String(block, "ref")) ?? LocalPath(MessageParts.String(block, "path"));
+                        MessageParts.Write(writer, "document", reference: reference);
+                        break;
+                }
+            }
+        }
+        else if (content.ValueKind != JsonValueKind.Null) drift.Broken("item.content", item);
+        writer.WriteEndArray();
+
+        // Keep local paths and safe file IDs; URLs, data URIs and raw base64 payloads belong in raw_zstd.
+        static string? LocalPath(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Contains("://", StringComparison.Ordinal) ||
+                value.StartsWith("//", StringComparison.Ordinal) || value.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ||
+                value.Any(char.IsControl))
+                return null;
+            var drive = value.Length >= 3 && char.IsAsciiLetter(value[0]) && value[1] == ':' && value[2] is '/' or '\\';
+            if (value.Contains(':') && !drive) return null;
+            return value.StartsWith('/') || drive || value.Contains('/') || value.Contains('\\') ? value : SafeId(value);
+        }
+
+        static string? SafeId(string? value) => value is { Length: > 0 and <= 256 } &&
+            value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.') ? value : null;
     }
 
     private static void Copy(Utf8JsonWriter writer, JsonElement source, string[] fields)

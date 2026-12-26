@@ -1,14 +1,13 @@
 using System.Text.Json;
 using Orisumi.Capture.Segments;
-using Orisumi.Capture.Storage;
 using Orisumi.Core;
 
 namespace Orisumi.Query;
 
-internal sealed class FactDevice(string key, string? name, FactStream first, string source)
+internal sealed class FactDevice(string key, string? name, FactStream first)
 {
     internal string Key { get; } = key;
-    internal string Platform { get; } = first.Host.Platform ?? source;
+    internal string Platform { get; } = first.Host.Platform;
     internal bool IsPhone => Platform == "android";
     internal string? Name { get; private set; } = name;
     internal Dictionary<string, List<FactStream>> Sources { get; } = [];
@@ -27,25 +26,20 @@ internal sealed class FactDevice(string key, string? name, FactStream first, str
             var host = stream.Host.DeviceKey(stream.Id);
             var rule = rules.For(host);
             var key = rule?.Id ?? host;
-            if (!devices.TryGetValue(key, out var device)) devices.Add(key, device = new(key, rule?.Name, stream, source));
+            if (!devices.TryGetValue(key, out var device)) devices.Add(key, device = new(key, rule?.Name, stream));
             if (!device.Sources.TryGetValue(source, out var streams)) device.Sources.Add(source, streams = []);
             streams.Add(stream);
             foreach (var r in SegmentRows.Read(stream.Paths, "SELECT started_at,host_json FROM _runs WHERE host_json IS NOT NULL"))
-                if (ObservedHostName(r.Text(1), r.GetInt64(0)) is { } observation && observation.At > device.nameAt)
-                    (device.nameAt, device.Name) = observation;
+                if (r.GetInt64(0) > device.nameAt && ObservedHostName(r.GetString(1)) is { } observed)
+                    (device.nameAt, device.Name) = (r.GetInt64(0), observed);
         }
         return devices.Values;
     }
 
-    private static (long At, string Name)? ObservedHostName(string? json, long startedAt)
+    private static string? ObservedHostName(string json)
     {
-        if (json == null) return null;
         using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
-        if (!root.TryGetProperty("hostName", out var name) ||
-            name.GetString() is not { Length: > 0 } text) return null;
-        var at = root.TryGetProperty("observedAtUtcMs", out var timestamp) && timestamp.ValueKind == JsonValueKind.Number
-            ? timestamp.GetInt64() : startedAt;
-        return (at, text);
+        return doc.RootElement.TryGetProperty("hostName", out var name) &&
+            name.GetString() is { Length: > 0 } text ? text : null;
     }
 }

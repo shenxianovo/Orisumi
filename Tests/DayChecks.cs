@@ -847,7 +847,7 @@ try
         const string bookmarks = "https://x.com/i/bookmarks", likes = "https://x.com/me/likes", home = "https://x.com/home";
         var start = from + 1_000;
         var end = start + 20_000;
-        var config = $$"""{"browser":"chrome","profileId":"{{profile}}","browserSession":"{{session}}","extensionVersion":"fixture"}""";
+        var config = $$"""{"browser":"chrome","profileId":"{{profile}}","browserSession":"{{session}}","extensionIdentity":"fixture"}""";
         using (var x = new SegmentStreamWriter(target.Root, XSchema.Schema, "fixture", profile, config, clockUtcMs: () => end))
             x.Run(r => r.WriteEvent("sync", end, Fields(("sync_id", Guid.NewGuid().ToString()), ("trigger", "alarm"),
                 ("browser_session", session), ("tab_id", 17), ("started_at", start), ("ended_at", end),
@@ -899,7 +899,7 @@ try
     {
         // Only the middle 40 ms are reciprocal. The last 30 ms are a one-way connection from B.
         DaySummary Desktop(string key, params (int Start, int End, string Id)[] apps) =>
-            new(new FactDevice(key, null, new("fixture", [], new(platform, key), []), platform),
+            new(new FactDevice(key, null, new("fixture", [], new(platform, key), [])),
                 [new(0, 100, new("active", key == "A"))], apps.Select(a => new AttentionSpan(a.Start, a.End,
                     new(new(null, a.Id), null, null), a.End - a.Start)).ToList(), []);
         var a = Desktop("A", (0, 70, "com.apple.ScreenSharing"));
@@ -942,6 +942,9 @@ try
                 Block(25, "system", "turn_duration");
                 Block(35, "assistant", "text");
                 Block(40, "user", "text", "typed");
+                r.WriteEvent("event", now, Fields(("session", "s"), ("uuid", "mixed"), ("created_at", t + 43),
+                    ("row_type", "user"), ("block_type", "text"), ("is_sidechain", 0),
+                    ("content", """{"parts":[{"type":"text","text":"note"}],"tools":[{"type":"tool_result","index":1,"id":"t"}]}""")));
                 Block(45, "assistant", "text");
                 var seq = Block(60, "user", "text");
                 notification = $"claude/{claude.StreamId}/{seq}";

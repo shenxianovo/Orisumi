@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 using Orisumi.Collectors.Android;
 using Orisumi.Core;
@@ -22,6 +23,7 @@ internal sealed record UsageTimeline(bool Paused, long? LastRead, UsageEntry[] E
         foreach (var (path, file) in segments.Reverse())
         {
             using var db = DatabaseSnapshot.Open(path, SqliteOpenMode.ReadOnly);
+            SegmentContract.Check(db, path);
             if (file == segments[^1].File) status = AndroidCollector.Status(db);
             using var cmd = db.CreateCommand();
             cmd.Parameters.AddWithValue("$begin", begin);

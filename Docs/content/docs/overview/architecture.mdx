@@ -12,6 +12,7 @@ flowchart LR
     CJ["~/.claude 会话 JSONL"]
     CR["~/.codex rollout"]
     CS["state_5.sqlite"]
+    CG["ChatGPT 本地目录与缓存"]
     CH["Chrome（含 X、B站）"]
     OS["macOS 系统 API"]
     WS["Windows 系统 API"]
@@ -43,6 +44,7 @@ flowchart LR
   CJ --> CL
   CR --> CX
   CS -. 现值 .-> CX
+  CG -. 缓存 .-> CX
   CH --> EXT -- WebSocket --> NH
   OS --> SW -- JSONL --> FG
   WS --> WF

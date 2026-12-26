@@ -6,9 +6,14 @@ final class TimelineTests: XCTestCase {
     private let now = date(milliseconds: 1000000)
 
     private func row(_ scope: String, _ kind: String, _ start: Int64, _ end: Int64? = nil,
-                     confirmed: Int64? = nil) -> Evidence {
-        Evidence(scope: scope, startedAtUtcMs: start, stoppedAtUtcMs: end, evidence: kind, detail: nil,
+                     confirmed: Int64? = nil, mode: String = "snapshot") -> Evidence {
+        Evidence(scope: scope, mode: mode, startedAtUtcMs: start, stoppedAtUtcMs: end, evidence: kind, detail: nil,
                  runId: 1, confirmedUntilUtcMs: confirmed, profileId: nil, browser: nil)
+    }
+
+    private func run(_ source: String, _ kind: String, _ start: Int64, _ end: Int64? = nil,
+                     confirmed: Int64? = nil) -> Evidence {
+        row(source, kind, start, end, confirmed: confirmed, mode: "run")
     }
 
     private func source(_ rows: [Evidence], database: String = "a", name: String = "browser") -> SourceEvidence {
@@ -20,22 +25,22 @@ final class TimelineTests: XCTestCase {
     }
 
     func testSameMillisecondDisconnect() throws {
-        let run = row("foreground", "unconfirmed", 1, confirmed: 999999)
+        let running = run("macos", "unconfirmed", 1, confirmed: 999999)
         let available = row("input", "available", 20, 20)
         let down = row("input", "unavailable", 20)
-        for rows in [[run, available, down], [run, down, available]] {
+        for rows in [[running, available, down], [running, down, available]] {
             XCTAssertNotNil(try XCTUnwrap(lanes([source(rows, name: "macos")], name: "macos").first).currentProblem)
         }
     }
 
     func testOpenTimeoutFollowedByClosedEvent() throws {
-        let rows = [row("browser", "unconfirmed", 1, confirmed: 999999),
+        let rows = [run("browser", "unconfirmed", 1, confirmed: 999999),
                     row("tabs", "snapshot_timeout", 20), row("tabs", "delivery_rejected", 30, 30)]
         XCTAssertNotNil(try XCTUnwrap(lanes([source(rows)]).first).currentProblem)
     }
 
     func testKilledBeforeFirstConfirmation() throws {
-        let coverage = Coverage(sources: [source([row("browser", "unconfirmed", 1)])])
+        let coverage = Coverage(sources: [source([run("browser", "unconfirmed", 1)])])
         XCTAssertTrue(coverage.lane(for: "browser", day: day, now: now).isEmpty)
 
         func collector(_ state: String, database: String, problems: [String] = []) -> Collector {
@@ -43,7 +48,7 @@ final class TimelineTests: XCTestCase {
                           stoppedAtUtcMs: nil, stopReason: nil, error: nil)
             return Collector(name: "browser", health: .ok, problems: problems,
                              agent: Agent(state: state, pid: nil, lastExitCode: nil), run: run,
-                             readFailuresLastHour: nil, recentRuns: [run], recentReadFailures: [])
+                             recentRuns: [run], recentReadFailures: [])
         }
         let live = coverage.lane(for: "browser", day: day, now: now, collector: collector("running", database: "a"))
         XCTAssertEqual(try XCTUnwrap(live.first).end, now)
@@ -54,9 +59,9 @@ final class TimelineTests: XCTestCase {
     }
 
     func testRunEndBelongsToDatabase() throws {
-        let a = source([row("browser", "unconfirmed", 1, confirmed: 500),
+        let a = source([run("browser", "unconfirmed", 1, confirmed: 500),
                         row("tabs", "snapshot_timeout", 20)])
-        let b = source([row("browser", "completed", 1, 800)], database: "b")
+        let b = source([run("browser", "completed", 1, 800)], database: "b")
         XCTAssertEqual(try XCTUnwrap(lanes([a, b]).first?.marks.first).end, date(milliseconds: 500))
     }
 

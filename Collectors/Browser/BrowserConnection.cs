@@ -61,9 +61,9 @@ internal static class BrowserConnection
                     if (type != "open") throw new InvalidDataException("expected browser connection identity");
                     var hello = message.Deserialize(BrowserJson.Default.Hello)!;
                     database = new BrowserDatabase(store, hello, Now());
-                    var receiverVersion = BrowserDatabase.Collector.Identity;
-                    await Write(new(ReceiverVersion: receiverVersion,
-                        Reload: hello.ExtensionVersion is not null && hello.ExtensionVersion != receiverVersion));
+                    var receiverIdentity = BrowserDatabase.Collector.Identity;
+                    await Write(new(ReceiverIdentity: receiverIdentity,
+                        Reload: hello.ExtensionIdentity != receiverIdentity));
                     lastTick = clock.GetTimestamp();
                     lastSnapshot = Now();
                 }

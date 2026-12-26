@@ -178,11 +178,6 @@ export function syncQueue(getSession: () => Promise<string>) {
   });
 
   async function resume() {
-    const { xSyncTab } = await chrome.storage.session.get<{ xSyncTab?: number }>("xSyncTab");
-    if (xSyncTab !== undefined) {
-      await chrome.tabs.remove(xSyncTab).catch(() => {});
-      await chrome.storage.session.remove("xSyncTab");
-    }
     const saved = (await chrome.storage.local.get<Record<string, Journal>>(key))[key];
     if (!saved) return;
     journal = saved;

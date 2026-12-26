@@ -55,9 +55,8 @@ internal static class CaptureCoverage
         var ctx = SegmentFolder.LoadStreamContext(stream.Paths, from, to);
         var runs = stream.Runs();
         var rows = new List<Evidence>();
-        var scope = source switch { "macos" or "windows" => "foreground", "claude" => "project_logs", "codex" => "import", _ => source };
         foreach (var run in runs.Values)
-            Add(new(run.Id, scope, "run", run.Start, run.Stop is long stop ? Math.Max(run.Start, stop) : null, run.Reason ?? "unconfirmed", run.Error));
+            Add(new(run.Id, source, "run", run.Start, run.Stop is long stop ? Math.Max(run.Start, stop) : null, run.Reason ?? "unconfirmed", run.Error));
         foreach (var group in ctx.Channels.GroupBy(c => (c.Run, c.Name)))
         {
             var ordered = group.OrderBy(c => c.Seq).ToArray();

@@ -86,9 +86,9 @@ function render(status: Status) {
 
   // Compare the full build identities even though the summary only shows a short hash.
   const item = (name: string, value: string, bad = false) => el("div", "", "", ...entry(name, value, bad));
-  const versions = !status.receiverVersion || status.receiverVersion === status.extensionVersion
-    ? [item("构建", status.extensionVersion?.slice(0, 8) ?? "未知")]
-    : [item("扩展构建", status.extensionVersion ?? "未知", true), item("接收端构建", status.receiverVersion, true)];
+  const versions = !status.receiverIdentity || status.receiverIdentity === status.extensionIdentity
+    ? [item("构建", status.extensionIdentity?.slice(0, 8) ?? "未知")]
+    : [item("扩展构建", status.extensionIdentity ?? "未知", true), item("接收端构建", status.receiverIdentity, true)];
   $("facts").replaceChildren(item("已送达", `${delivered(status).toLocaleString("zh-CN")} 条`), item("待发", `${status.pending.toLocaleString("zh-CN")} 条`, status.pending > 0),
     item("统计起点", time(status.activity.startedAt)), ...versions);
 

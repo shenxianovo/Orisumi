@@ -12,7 +12,7 @@
       "evidence": [
         {
           "scope": "browser",
-          "mode": "notification",
+          "mode": "run",
           "started_at_utc_ms": 1795096800000,
           "stopped_at_utc_ms": 1795136400000,
           "evidence": "completed",
@@ -24,7 +24,7 @@
         },
         {
           "scope": "browser",
-          "mode": "notification",
+          "mode": "run",
           "started_at_utc_ms": 1795140000000,
           "stopped_at_utc_ms": 1795179600000,
           "evidence": "failed",
@@ -57,8 +57,8 @@
       "this_host": true,
       "evidence": [
         {
-          "scope": "project_logs",
-          "mode": "replay",
+          "scope": "claude",
+          "mode": "run",
           "started_at_utc_ms": 1795100400000,
           "stopped_at_utc_ms": 1795140000000,
           "evidence": "completed",
@@ -67,8 +67,8 @@
           "confirmed_until_utc_ms": 1795139998000
         },
         {
-          "scope": "project_logs",
-          "mode": "replay",
+          "scope": "claude",
+          "mode": "run",
           "started_at_utc_ms": 1795143600000,
           "stopped_at_utc_ms": null,
           "evidence": "unconfirmed",
@@ -87,8 +87,8 @@
       "this_host": true,
       "evidence": [
         {
-          "scope": "import",
-          "mode": "snapshot",
+          "scope": "codex",
+          "mode": "run",
           "started_at_utc_ms": 1795104000000,
           "stopped_at_utc_ms": 1795143600000,
           "evidence": "completed",
@@ -97,8 +97,8 @@
           "confirmed_until_utc_ms": 1795143598000
         },
         {
-          "scope": "import",
-          "mode": "snapshot",
+          "scope": "codex",
+          "mode": "run",
           "started_at_utc_ms": 1795147200000,
           "stopped_at_utc_ms": null,
           "evidence": "unconfirmed",
@@ -127,8 +127,8 @@
       "this_host": true,
       "evidence": [
         {
-          "scope": "foreground",
-          "mode": "notification",
+          "scope": "macos",
+          "mode": "run",
           "started_at_utc_ms": 1795107600000,
           "stopped_at_utc_ms": 1795147200000,
           "evidence": "completed",
@@ -137,8 +137,8 @@
           "confirmed_until_utc_ms": 1795147198000
         },
         {
-          "scope": "foreground",
-          "mode": "notification",
+          "scope": "macos",
+          "mode": "run",
           "started_at_utc_ms": 1795150800000,
           "stopped_at_utc_ms": null,
           "evidence": "unconfirmed",
@@ -207,8 +207,8 @@
       "this_host": false,
       "evidence": [
         {
-          "scope": "foreground",
-          "mode": "notification",
+          "scope": "macos",
+          "mode": "run",
           "started_at_utc_ms": 1795096800000,
           "stopped_at_utc_ms": null,
           "evidence": "unconfirmed",

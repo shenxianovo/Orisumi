@@ -65,7 +65,7 @@ internal sealed class WindowsCollectorJobs(Instance instance, IWindowsScheduledT
     {
         // The task stays registered once capture has started, so starting again from a limited token needs no administrator.
         var registered = task.Query(token);
-        if (restore is null && bytes is not null && (registered is null || !WindowsTaskDefinition.RunsElevated(registered.Xml)))
+        if (restore is null && bytes is not null && registered is null)
         {
             try { task.Register(null, token); }
             catch (Exception error) when (error.HResult == unchecked((int)0x80070005))

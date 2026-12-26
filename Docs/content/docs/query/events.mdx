@@ -65,7 +65,7 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 | 来源 | 调用与时间 |
 | --- | --- |
 | Codex | `item.item_type` 为 `CommandExecution`、`FileChange`、`McpToolCall`、`WebSearch`、`Sleep`、`ImageGeneration`、`ImageView` 或 `CollabAgentToolCall`。按 `call_id` 或 `item_id` 去重。业务时间依次取 `started_at`、`recorded_at`、`completed_at`，同一时刻优先取有结束时间的行。有记录时附 `end` 和 `data.exit_code` |
-| Claude | 助手消息的每个 `tool_use` 块取 `created_at`。有压缩原行时展开全部块，`data.index` 是块序号（从 0 起）。同一调用同时出现在主线和支链且时间相同时优先取主线。`end` 取同会话、同分支、同 `tool_use_id` 的 `tool_result` 时间，沿 `parent_uuid` 无法回溯到调用时省略 |
+| Claude | 助手消息的每个 `tool_use` 块取 `created_at`。从 `content.tools` 展开全部块，`data.index` 是原始消息中的块序号（从 0 起）。同一调用同时出现在主线和支链且时间相同时优先取主线。`end` 取同会话、同分支、同 `tool_use_id` 的 `tool_result` 时间，沿 `parent_uuid` 无法回溯到调用时省略 |
 | Antigravity | 各流分别折叠 `step` 的修订，按会话、步骤号和调用序号（`data.index`，从 0 起）合并 `tool_calls_json`。时间取步骤的 `created_at`。`ref` 指向记录工具调用的行，参数取自该行的压缩原文，只有工具名时省略参数 |
 
 ## 筛选

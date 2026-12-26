@@ -22,6 +22,7 @@ internal sealed class SourceEvidence
 internal sealed class EvidenceRow
 {
     public string Scope { get; init; } = "";
+    public string Mode { get; init; } = "";
     public long StartedAtUtcMs { get; init; }
     public long? StoppedAtUtcMs { get; init; }
     [JsonPropertyName("evidence")] public string Kind { get; init; } = "";
@@ -66,12 +67,6 @@ internal static class Timeline
     /// Runs that touch within a minute are one bar, so restarts don't break it.
     private const long JoinMs = 60_000;
 
-    // The capture_runs arms of the coverage views. The same scopes also carry read failures, and run_id is shared by
-    // channel rows.
-    private static readonly Dictionary<string, string> RunScopes = new()
-    {
-        ["macos"] = "foreground", ["windows"] = "foreground", ["browser"] = "browser", ["claude"] = "project_logs", ["codex"] = "import", ["antigravity"] = "antigravity",
-    };
     private static readonly HashSet<string> Availability = ["available", "unavailable", "snapshot_timeout"];
     private static readonly HashSet<string> Gaps = ["delivery_rejected", "reconciliation_changed"];
 
@@ -197,8 +192,8 @@ internal static class Timeline
         var running = collector?.Name == source ? collector.RunningRun : null;
         foreach (var (database, row) in Rows(coverage, source))
         {
-            if (row.RunId is not { } run || row.Kind is not ("unconfirmed" or "completed" or "failed") ||
-                RunScopes.TryGetValue(source, out var scope) && scope != row.Scope) continue;
+            // Channel rows and read failures carry their run's id too, so only the mode tells the run itself.
+            if (row.Mode != "run" || row.RunId is not { } run) continue;
             var start = Math.Max(from, row.StartedAtUtcMs);
             long end;
             if (row.StoppedAtUtcMs is { } stopped) end = Math.Min(stopped, to);

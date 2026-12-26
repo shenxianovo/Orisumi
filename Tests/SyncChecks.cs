@@ -274,7 +274,7 @@ try
         var incomplete = client.Connect(endpoint, fast, token);
         using var socket = await listener.AcceptTcpClientAsync(token);
         var wire = new Wire(socket, new Session("responder", endpoint));
-        wire.Write(Tag.Hello, """{"protocol":3,"contract":3,"instance":"dev","device_key":"other","identity":""}"""u8);
+        wire.Send(Tag.Hello, new Hello(Hello.CurrentProtocol, "dev", "other", "", SegmentContract.Version), SyncJson.Default.Hello);
         Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Identity is { Length: > 0 }, "identity advertised");
         Check(await incomplete is { Outcome: "refused", Error: "Missing peer identity", Samples.Count: 0, Transfers.Count: 0 },
             "protocol 3 requires a peer identity");
@@ -283,8 +283,8 @@ try
         var incompatible = client.Connect(endpoint, fast, token);
         using var socket = await listener.AcceptTcpClientAsync(token);
         var wire = new Wire(socket, new Session("responder", endpoint));
-        wire.Send(Tag.Hello, new Hello(3, "dev", "other", "test", SegmentContract.Version + 1), SyncJson.Default.Hello);
-        Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Contract == 3, "contract advertised");
+        wire.Send(Tag.Hello, new Hello(Hello.CurrentProtocol, "dev", "other", "test", SegmentContract.Version + 1), SyncJson.Default.Hello);
+        Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Contract == SegmentContract.Version, "contract advertised");
         Check(await incompatible is { Outcome: "refused", Error: "Segment contract mismatch", Samples.Count: 0, Transfers.Count: 0 },
             "wrong contract is refused before clock and catalog");
     }
@@ -531,7 +531,7 @@ async Task<Session> Scripted(Action<Wire> action)
 Wire Greet(TcpClient socket)
 {
     var wire = new Wire(socket, new Session("responder", endpoint));
-    wire.Send(Tag.Hello, new Hello(3, "dev", "fixture", "test", 3), SyncJson.Default.Hello);
+    wire.Send(Tag.Hello, new Hello(Hello.CurrentProtocol, "dev", "fixture", "test", SegmentContract.Version), SyncJson.Default.Hello);
     _ = wire.Receive(Tag.Hello, SyncJson.Default.Hello);
     for (var i = 0; i < 5; i++)
     {

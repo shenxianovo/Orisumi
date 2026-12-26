@@ -12,10 +12,7 @@ internal static class Catalog
     internal static Entry[] Read(Store store)
     {
         var entries = new List<Entry>();
-        foreach (var (category, source, stream) in store.AllSegmentStreams(path =>
-        {
-            if (new FileInfo(path).LinkTarget != null) return;
-        }))
+        foreach (var (category, source, stream) in store.AllSegmentStreams())
         {
             foreach (var (path, file) in store.LatestSegments(category, source, stream))
             {

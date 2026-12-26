@@ -122,7 +122,7 @@ try
     {
         db.Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = """UPDATE _runs SET host_json='{"hostName":"renamed","observedAtUtcMs":2000000000000}'""";
+        cmd.CommandText = """UPDATE _runs SET host_json='{"hostName":"renamed"}'""";
         cmd.ExecuteNonQuery();
     }
     Check(ActivityQuery.Read(store, range).Single().DeviceName == "renamed" &&

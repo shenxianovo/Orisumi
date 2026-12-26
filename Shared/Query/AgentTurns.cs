@@ -44,12 +44,11 @@ internal static class AgentTurns
     {
         var sessions = new Dictionary<string, List<(long At, FactStamp? Input, bool Finished)>>();
         foreach (var stream in streams)
-        foreach (var r in SegmentRows.Read(stream.Paths, """
-            SELECT session,created_at,row_type='user' AND block_type IS NOT 'tool_result',at,seq,row_type='system'
+        foreach (var r in SegmentRows.Read(stream.Paths, $"""
+            SELECT session,created_at,{AgentEvents.ClaudeInputSql},at,seq,row_type='system'
             FROM event WHERE is_sidechain=0 AND created_at IS NOT NULL AND (
-                (row_type='user' AND block_type IS NOT 'tool_result') OR
-                (row_type='system' AND block_type='turn_duration') OR
-                ((row_type='assistant' OR block_type='tool_result') AND created_at > $from))
+                row_type='user' OR (row_type='system' AND block_type='turn_duration') OR
+                (row_type='assistant' AND created_at > $from))
             """, range.From))
         {
             var id = r.GetString(0);

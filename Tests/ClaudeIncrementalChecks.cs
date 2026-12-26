@@ -120,7 +120,7 @@ try
             {"type":"user","sessionId":"s","uuid":"note","isMeta":true,"usageLimitNote":"wrap_up","message":{"content":"wrap up"}}
             """ + "\n");
         ClaudeCollector.Capture(stops.Store);
-        Equal(stops.Text("SELECT json_extract(content,'$.denial_kind') FROM event WHERE uuid='denied'"), "user-rejected", "Tool denial");
+        Equal(stops.Text("SELECT json_extract(content,'$.tools[0].denial_kind') FROM event WHERE uuid='denied'"), "user-rejected", "Tool denial");
         Equal(stops.Text("SELECT json_remove(content,'$.parts') FROM event WHERE uuid='mid'"), """{"interrupted_message_id":"msg_1"}""", "Interrupted reply");
         Equal(stops.Text("SELECT json_remove(content,'$.parts') FROM event WHERE uuid='brief'"), """{"not_typed":true}""", "Prompt supplied by the host");
         Equal(stops.Text("SELECT json_remove(content,'$.parts') FROM event WHERE uuid='spawned'"), """{"not_typed":true}""", "Prompt sent by a program that inherited the app's entrypoint");
@@ -141,8 +141,9 @@ try
         File.WriteAllText(mixed.Log, """
             {"type":"user","sessionId":"s","uuid":"string","message":{"content":"plain"}}
             {"type":"user","sessionId":"s","uuid":"ordered","message":{"content":[{"type":"text","text":"before"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}},{"type":"text","text":"after"},{"type":"document","title":"T","source":{"type":"file","file_id":"file_1"}},{"type":"image","source":{"type":"url","url":"https://example.test/a?sig=x"}}]}}
-            {"type":"assistant","sessionId":"s","uuid":"reply","message":{"id":"r","content":[{"type":"thinking","thinking":"private","signature":"sig"},{"type":"text","text":"checking"},{"type":"tool_use","id":"t1","name":"Read","input":{"path":"a"}},{"type":"text","text":"done"}]}}
-            {"type":"user","sessionId":"s","uuid":"aside","message":{"content":[{"type":"text","text":"note"},{"type":"tool_result","tool_use_id":"t2","content":"output"}]}}
+            {"type":"user","sessionId":"s","uuid":"docs","message":{"content":[{"type":"text","text":"read"},{"type":"document","title":"A","context":"one"},{"type":"document","title":"B","citations":{"enabled":true}}]}}
+            {"type":"assistant","sessionId":"s","uuid":"reply","message":{"id":"r","content":[{"type":"thinking","thinking":"private","signature":"sig"},{"type":"text","text":"checking"},{"type":"tool_use","id":"t1","name":"Read","input":{"path":"a"}},{"type":"tool_use","id":"t2","name":"List","input":{}},{"type":"text","text":"done"}]}}
+            {"type":"user","sessionId":"s","uuid":"aside","promptSource":"typed","message":{"content":[{"type":"text","text":"note"},{"type":"tool_result","tool_use_id":"t2","content":"output"},{"type":"tool_result","tool_use_id":"t3","is_error":true,"content":[{"type":"text","text":"denied"}]}]}}
             {"type":"user","sessionId":"s","uuid":"result","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"output"},{"type":"text","text":"boilerplate"}]}}
             {"type":"user","sessionId":"s","uuid":"hidden","isMeta":true,"message":{"content":[{"type":"text","text":"reminder"},{"type":"image","source":{}}]}}
             {"type":"user","sessionId":"s","uuid":"broken","message":{"content":[{"type":"text","text":"ok"},{"type":"text","text":"\ud83d"}]}}
@@ -150,12 +151,25 @@ try
         ClaudeCollector.Capture(mixed.Store);
         string Content(string uuid) => mixed.Text($"SELECT content FROM event WHERE uuid='{uuid}'");
         Equal(Content("string"), """{"parts":[{"type":"text","text":"plain"}]}""", "String content is one text part");
-        Equal(Content("ordered"), """{"parts":[{"type":"text","text":"before"},{"type":"image"},{"type":"text","text":"after"},{"type":"document","ref":"file_1"},{"type":"image"}]}""",
+        Equal(Content("ordered"), """{"parts":[{"type":"text","text":"before"},{"type":"image"},{"type":"text","text":"after"},{"type":"document","ref":"file_1","title":"T"},{"type":"image"}]}""",
             "Every visible block in order, without media bytes or links");
-        Equal(Content("reply"), """{"parts":[{"type":"text","text":"checking"},{"type":"text","text":"done"}]}""", "Thinking and tool calls are not dialogue");
-        Equal(Content("aside"), """{"parts":[{"type":"text","text":"note"}]}""", "Tool output is not dialogue");
-        Equal(mixed.Number("SELECT json_type(content,'$.parts') IS NULL AND json_extract(content,'$.content_length')=6 AND raw_zstd IS NULL FROM event WHERE uuid='result'"),
-            1L, "A tool result keeps only its metadata");
+        Equal(Content("docs"), """{"parts":[{"type":"text","text":"read"},{"type":"document","title":"A","context":"one"},{"type":"document","title":"B","citations":{"enabled":true}}]}""",
+            "Document metadata belongs to each part");
+        Equal(Content("reply"), """
+            {"parts":[{"type":"text","text":"checking"},{"type":"text","text":"done"}],"tools":[{"type":"tool_use","index":2,"id":"t1","name":"Read","input":{"path":"a"}},{"type":"tool_use","index":3,"id":"t2","name":"List","input":{}}]}
+            """, "Tool indices include preceding thinking and text blocks");
+        Equal(mixed.Number("""
+            SELECT count(*) FROM event WHERE uuid='aside' AND prompt_source IS NULL AND raw_zstd IS NULL
+                AND json_extract(content,'$.parts[0].text')='note' AND json_extract(content,'$.tools[0].index')=1
+                AND json_extract(content,'$.tools[0].id')='t2' AND json_extract(content,'$.tools[0].content_length')=6
+                AND json_extract(content,'$.tools[1].id')='t3' AND json_extract(content,'$.tools[1].error_text')='denied'
+                AND content NOT LIKE '%output%'
+            """), 1L, "Text followed by tool results keeps both results and is not typed input");
+        Equal(mixed.Number("""
+            SELECT count(*) FROM event WHERE uuid='result' AND json_extract(content,'$.parts[0].text')='boilerplate'
+                AND json_extract(content,'$.tools[0].index')=0 AND json_extract(content,'$.tools[0].content_length')=6
+                AND raw_zstd IS NULL
+            """), 1L, "Text following a tool result is still visible");
         Equal(mixed.Number("SELECT content IS NULL AND raw_zstd IS NULL FROM event WHERE uuid='hidden'"), 1L, "Hidden prompts have no parts");
         Equal(Content("broken"), """{"parts":[{"type":"text","text":"ok"},{"type":"text"}]}""", "An undecodable later block does not stop the import");
         using var db = new SqliteConnection($"Data Source={TranscriptSegments.Latest(mixed.Store, "claude")};Pooling=False");
@@ -209,7 +223,7 @@ try
         using var writer = new SegmentStreamWriter(drift.Store, ClaudeSchema.Schema, "next");
         ClaudeCollector.Capture(writer, null);
         Equal(drift.Number("SELECT count(*) FROM _coverage WHERE json_extract(detail,'$.fp')='claude:variant:type=future-link'"), 2L,
-            "A new collector version reports the same variant once");
+            "A new collector identity reports the same variant once");
     }
     using var fixture = new Fixture();
     Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", fixture.Home);
@@ -365,9 +379,9 @@ try
         await Until(() => large.Text("SELECT parent_uuid FROM event WHERE raw_zstd IS NOT NULL AND uuid='agent-reply'") == "agent-result");
         Equal(large.Number("""
             SELECT COUNT(*) FROM event
-            WHERE uuid='agent-result' AND json_type(content,'$.is_error')='false'
-                AND json_extract(content,'$.content_length')=33 AND json_type(content,'$.content') IS NULL
-                AND json_type(content,'$.error_text') IS NULL
+            WHERE uuid='agent-result' AND json_type(content,'$.tools[0].is_error')='false'
+                AND json_extract(content,'$.tools[0].content_length')=33 AND json_type(content,'$.tools[0].content') IS NULL
+                AND json_type(content,'$.tools[0].error_text') IS NULL
             """), 1L, "Appended structured success retains only tool result metadata");
     }
     finally { agentStop.Cancel(); await agentWatch; }
@@ -389,8 +403,8 @@ try
         {"type":"user","sessionId":"usage-only","uuid":"result-with-text","parentUuid":"agent-reply","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-3","is_error":false,"content":"secret output"},{"type":"text","text":"Continue."}]}}
         """ + "\n");
     ClaudeCollector.Capture(large.Store);
-    Equal(large.Number("SELECT COUNT(*) FROM event WHERE uuid='result-with-text' AND block_type='tool_result'"), 1L, "Mixed row is a tool result");
-    Equal(large.Number("SELECT COUNT(*) FROM event WHERE block_type IN ('tool_use','tool_result') AND raw_zstd IS NOT NULL"), 0L, "No raw tool payloads");
+    Equal(large.Number("SELECT COUNT(*) FROM event WHERE uuid='result-with-text' AND block_type='tool_result' AND raw_zstd IS NULL"), 1L, "Mixed tool result row omits raw_zstd");
+    Equal(large.Number("SELECT COUNT(*) FROM event WHERE json_type(content,'$.tools')='array' AND json_type(content,'$.parts') IS NULL AND raw_zstd IS NOT NULL"), 0L, "Pure tool rows omit raw payloads");
 
     // [thinking, text] block order, assistant isMeta, and cross-file old usage chunk replay.
     File.AppendAllText(large.Log, """

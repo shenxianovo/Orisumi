@@ -9,7 +9,7 @@ struct Coverage: Decodable {
     func runs(in interval: Range<Date>, collector: Collector? = nil) -> [RunSpan] {
         thisHost.flatMap { source in
             source.evidence.compactMap { row in
-                guard row.isRun(for: source.source), let runID = row.runId else { return nil }
+                guard row.isRun, let runID = row.runId else { return nil }
                 let now = interval.upperBound
                 let end: Date
                 if let stopped = row.stopped {
@@ -124,6 +124,7 @@ struct SourceEvidence: Decodable {
 
 struct Evidence: Decodable {
     let scope: String
+    let mode: String
     let startedAtUtcMs: Int64
     let stoppedAtUtcMs: Int64?
     let evidence: String
@@ -137,13 +138,8 @@ struct Evidence: Decodable {
     var stopped: Date? { stoppedAtUtcMs.map(date(milliseconds:)) }
     var confirmed: Date? { confirmedUntilUtcMs.map(date(milliseconds:)) }
 
-    func isRun(for source: String) -> Bool {
-        // These are the capture_runs arms of the four capture_coverage views. The
-        // same scopes also carry read failures, and run_id is shared by channel rows.
-        let runScopes = ["macos": "foreground", "browser": "browser", "claude": "project_logs", "codex": "import", "antigravity": "antigravity"]
-        return runId != nil && ["unconfirmed", "completed", "failed"].contains(evidence)
-            && (runScopes[source].map { $0 == scope } ?? true)
-    }
+    /// Channel rows and read failures carry their run's id too, so only the mode tells the run itself.
+    var isRun: Bool { mode == "run" && runId != nil }
 
     var channelID: String { [browser, profileId, scope].compactMap { $0 }.joined(separator: "/") }
 

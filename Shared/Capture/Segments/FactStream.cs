@@ -92,14 +92,17 @@ internal sealed record FactStream(string Id, string[] Paths, DatabaseHost Host, 
             using var db = SegmentDb.Open(path);
             using var cmd = db.CreateCommand();
             cmd.CommandText = """
-                SELECT category,source,stream_id,segment_no,revision,platform,hardware_uuid,machine_guid
+                SELECT category,source,stream_id,segment_no,revision,platform,hardware_uuid,machine_guid,contract_version
                 FROM _segment WHERE (SELECT count(*) FROM _segment)=1
                 """;
             using var row = cmd.ExecuteReader();
             if (!row.Read() || row.GetString(0) != "facts" || row.GetString(1) != source ||
                 row.GetString(2) != stream || row.GetInt64(3) != file.SegmentNo || row.GetInt64(4) != file.Revision)
                 throw new InvalidDataException($"流 {source}/{stream} 的分段路径与 _segment 不符：{path}");
-            return new(row.Text(5), row.Text(6), row.Text(7));
+            if (row.GetValue(8) is not long version)
+                throw new InvalidDataException($"缺少分段契约：{path}");
+            SegmentContract.CheckVersion(version, path);
+            return new(row.GetString(5), row.Text(6), row.Text(7));
         }
         catch (SqliteException e)
         {
@@ -119,10 +122,15 @@ internal static class SegmentRows
         try
         {
             using var cmd = db.CreateCommand();
-            cmd.CommandText = "SELECT category,source FROM _segment";
+            cmd.CommandText = "SELECT category,source,contract_version FROM _segment";
             StreamSchema? schema;
             using (var row = cmd.ExecuteReader())
-                schema = row.Read() ? DeclaredSchemas.For(row.GetString(0), row.GetString(1)) : null;
+            {
+                if (!row.Read() || row.GetValue(2) is not long version)
+                    throw new InvalidDataException($"缺少分段契约：{path}");
+                SegmentContract.CheckVersion(version, path);
+                schema = DeclaredSchemas.For(row.GetString(0), row.GetString(1));
+            }
             if (schema == null) return db;
 
             cmd.CommandText = "SELECT t.name,c.name FROM sqlite_schema t, pragma_table_xinfo(t.name) c WHERE t.type='table'";
