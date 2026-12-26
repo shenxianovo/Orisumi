@@ -14,7 +14,7 @@ internal sealed partial class CaptureDrift(long now)
 
     private sealed record Observation(string Source, FactStream Stream, string? Identity, bool Current, string Evidence,
         DriftDetail Detail, long First, long Last, long Count);
-    private sealed record Origin(string Database, string? Platform, string? HardwareUuid, string? MachineGuid, string?[] CollectorIdentities);
+    private sealed record Origin(string Stream, string? Platform, string? HardwareUuid, string? MachineGuid, string?[] CollectorIdentities);
     private sealed record Item(string Source, string Fp, string Severity, string Status, string Evidence, string Path, string? Value,
         Dictionary<string, string> Shape, string At, long FirstSeenUtcMs, long LastSeenUtcMs, long Count, Origin[] Streams);
     internal sealed record Counts(int Broken, int Additive, int Silent);

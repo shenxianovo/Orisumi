@@ -796,6 +796,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     var otherRid = rid == "win-x64" ? "osx-arm64" : "win-x64";
     var otherPackage = Path.Combine(local, $"orisumi-6.0.0-{otherRid}.tar.zst");
     var unrelatedNote = Path.Combine(local, "orisumi-notes.txt");
+    File.WriteAllText(Path.Combine(local, $"orisumi-5.0.0-{rid}.tar.gz"), "old package format");
     File.WriteAllText(otherPackage, "other platform");
     File.WriteAllText(unrelatedNote, "keep me");
     File.WriteAllText(Path.Combine(local, nextManifest), "invalid");

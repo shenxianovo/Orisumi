@@ -22,7 +22,7 @@ public static class XSchema
             new("retweet_of_id", "TEXT", "当前账号转发的原帖 ID"),
             new("urls_json", "TEXT", "展开后的 HTTP 或 HTTPS 链接组成的 JSON 数组"),
             new("media_json", "TEXT", "媒体列表，含类型、预览图、替代文本和可见的视频版本、时长等"),
-            new("media_keys_json", "TEXT", "附件键列表，可关联导出中的媒体详情"),
+            new("media_keys_json", "TEXT", "导出记录中的附件键列表"),
             new("card_json", "TEXT", "链接预览中选取的字段，存为 JSON"),
             new("article_title", "TEXT", "关联的 X 文章标题"),
             new("article_text", "TEXT", "关联的 X 文章正文"),
@@ -52,7 +52,8 @@ public static class XSchema
         new("follow", KindShape.State, true, "mixed", "<follower_id>/<followed_id>",
             "本人关注和被关注的关系", "按明确关系标志、名单和本机确认的操作更新，名单缺项不表示取关", [
             new("follower_id", "TEXT", "关注方 ID"), new("followed_id", "TEXT", "被关注方 ID"),
-            new("present", "INTEGER", "是否关注（0/1），历史导出名单只含已关注的关系"), ReadAt()]),
+            new("present", "INTEGER", "是否关注（0/1），历史导出名单只含已关注的关系"),
+            new("started_at", "INTEGER", "关注状态或名单请求开始时间，用于排除晚到的旧响应", Unit: "utc_ms"), ReadAt()]),
         new("people_read", KindShape.Event, false, "mixed", "",
             "本人的一页互动名单", "只记录网页实际列出的账号，末页不表示所有账号都可见", [
             new("account", "TEXT", "当前账号 ID", NotNull: true),

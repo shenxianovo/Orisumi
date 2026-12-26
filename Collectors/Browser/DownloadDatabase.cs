@@ -9,7 +9,7 @@ internal static class DownloadDatabase
 {
     internal static void Capture(Observation o)
     {
-        var prefix = $"chrome/{o.Profile}/";
+        var prefix = $"{o.Browser}/{o.Profile}/";
         string Key(JsonElement item) => item.Integer("id") is >= 0 and var id ? prefix + id : throw new InvalidDataException("missing download ID");
         SnapshotState Read(JsonElement item, bool full)
         {

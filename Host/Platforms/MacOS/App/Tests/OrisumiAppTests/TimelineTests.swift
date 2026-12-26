@@ -16,8 +16,8 @@ final class TimelineTests: XCTestCase {
         row(source, kind, start, end, confirmed: confirmed, mode: "run")
     }
 
-    private func source(_ rows: [Evidence], database: String = "a", name: String = "browser") -> SourceEvidence {
-        SourceEvidence(source: name, database: database, thisHost: true, evidence: rows)
+    private func source(_ rows: [Evidence], stream: String = "a", name: String = "browser") -> SourceEvidence {
+        SourceEvidence(source: name, stream: stream, thisHost: true, evidence: rows)
     }
 
     private func lanes(_ sources: [SourceEvidence], name: String = "browser") -> [Lane] {
@@ -43,25 +43,25 @@ final class TimelineTests: XCTestCase {
         let coverage = Coverage(sources: [source([run("browser", "unconfirmed", 1)])])
         XCTAssertTrue(coverage.lane(for: "browser", day: day, now: now).isEmpty)
 
-        func collector(_ state: String, database: String, problems: [String] = []) -> Collector {
-            let run = Run(database: database, runId: 1, startedAtUtcMs: 1, confirmedUntilUtcMs: nil,
+        func collector(_ state: String, stream: String, problems: [String] = []) -> Collector {
+            let run = Run(stream: stream, runId: 1, startedAtUtcMs: 1, confirmedUntilUtcMs: nil,
                           stoppedAtUtcMs: nil, stopReason: nil, error: nil)
             return Collector(name: "browser", health: .ok, problems: problems,
                              agent: Agent(state: state, pid: nil, lastExitCode: nil), run: run,
                              recentRuns: [run], recentReadFailures: [])
         }
-        let live = coverage.lane(for: "browser", day: day, now: now, collector: collector("running", database: "a"))
+        let live = coverage.lane(for: "browser", day: day, now: now, collector: collector("running", stream: "a"))
         XCTAssertEqual(try XCTUnwrap(live.first).end, now)
-        for inactive in [collector("waiting", database: "a"), collector("running", database: "b"),
-                         collector("running", database: "a", problems: ["restarting"])] {
+        for inactive in [collector("waiting", stream: "a"), collector("running", stream: "b"),
+                         collector("running", stream: "a", problems: ["restarting"])] {
             XCTAssertTrue(coverage.lane(for: "browser", day: day, now: now, collector: inactive).isEmpty)
         }
     }
 
-    func testRunEndBelongsToDatabase() throws {
+    func testRunEndBelongsToStream() throws {
         let a = source([run("browser", "unconfirmed", 1, confirmed: 500),
                         row("tabs", "snapshot_timeout", 20)])
-        let b = source([run("browser", "completed", 1, 800)], database: "b")
+        let b = source([run("browser", "completed", 1, 800)], stream: "b")
         XCTAssertEqual(try XCTUnwrap(lanes([a, b]).first?.marks.first).end, date(milliseconds: 500))
     }
 

@@ -40,7 +40,7 @@
           "stopped_at_utc_ms": 1795179600000,
           "stop_reason": "failed",
           "error": "Browser connection ended unexpectedly.",
-          "database": "00000000000000000000000000000001"
+          "stream": "00000000000000000000000000000001"
         },
         {
           "run_id": 1,
@@ -50,7 +50,7 @@
           "stopped_at_utc_ms": 1795136400000,
           "stop_reason": "completed",
           "error": null,
-          "database": "00000000000000000000000000000001"
+          "stream": "00000000000000000000000000000001"
         }
       ],
       "recent_read_failures": []
@@ -84,7 +84,7 @@
           "stopped_at_utc_ms": null,
           "stop_reason": null,
           "error": null,
-          "database": "00000000000000000000000000000002"
+          "stream": "00000000000000000000000000000002"
         },
         {
           "run_id": 1,
@@ -94,7 +94,7 @@
           "stopped_at_utc_ms": 1795140000000,
           "stop_reason": "completed",
           "error": null,
-          "database": "00000000000000000000000000000002"
+          "stream": "00000000000000000000000000000002"
         }
       ],
       "recent_read_failures": []
@@ -128,7 +128,7 @@
           "stopped_at_utc_ms": null,
           "stop_reason": null,
           "error": null,
-          "database": "00000000000000000000000000000003"
+          "stream": "00000000000000000000000000000003"
         },
         {
           "run_id": 1,
@@ -138,7 +138,7 @@
           "stopped_at_utc_ms": 1795143600000,
           "stop_reason": "completed",
           "error": null,
-          "database": "00000000000000000000000000000003"
+          "stream": "00000000000000000000000000000003"
         }
       ],
       "recent_read_failures": [
@@ -147,7 +147,7 @@
           "observed_at_utc_ms": 1795185600000,
           "scope": "rollout",
           "error": "Read interrupted. Retrying from last confirmation.",
-          "database": "00000000000000000000000000000003"
+          "stream": "00000000000000000000000000000003"
         }
       ]
     },
@@ -180,7 +180,7 @@
           "stopped_at_utc_ms": null,
           "stop_reason": null,
           "error": null,
-          "database": "00000000000000000000000000000004"
+          "stream": "00000000000000000000000000000004"
         },
         {
           "run_id": 1,
@@ -190,7 +190,7 @@
           "stopped_at_utc_ms": 1795147200000,
           "stop_reason": "completed",
           "error": null,
-          "database": "00000000000000000000000000000004"
+          "stream": "00000000000000000000000000000004"
         }
       ],
       "recent_read_failures": [
@@ -199,7 +199,7 @@
           "observed_at_utc_ms": 1795185600000,
           "scope": "windows",
           "error": "Read interrupted. Retrying from last confirmation.",
-          "database": "00000000000000000000000000000004"
+          "stream": "00000000000000000000000000000004"
         }
       ]
     }

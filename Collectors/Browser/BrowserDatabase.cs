@@ -12,8 +12,9 @@ internal sealed class BrowserDatabase : IDisposable
     internal static readonly Collector Collector = new("browser", typeof(BrowserDatabase).Assembly);
     private readonly SegmentStreamWriter writer;
     private readonly SegmentStreamWriter xWriter;
-    private readonly Lazy<Dictionary<string, string>> priorAuthors;
+    private readonly XDatabase.Context xContext;
     private readonly SegmentStreamWriter bilibiliWriter;
+    private readonly string browser;
     private readonly string profile;
     private readonly string queue;
     private readonly string browserSession;
@@ -27,12 +28,13 @@ internal sealed class BrowserDatabase : IDisposable
     internal BrowserDatabase(string store, Hello hello, long now)
     {
         if (hello.ProfileId == Guid.Empty || hello.QueueId == Guid.Empty || hello.BrowserSession == Guid.Empty ||
-            string.IsNullOrWhiteSpace(hello.ExtensionIdentity))
+            string.IsNullOrWhiteSpace(hello.ExtensionIdentity) || hello.Browser is not ("chrome" or "edge"))
             throw new InvalidDataException("invalid browser connection identity");
+        browser = hello.Browser;
         profile = hello.ProfileId.ToString();
         queue = hello.QueueId.ToString();
         browserSession = hello.BrowserSession.ToString();
-        var config = new Config("chrome", profile, browserSession, hello.ExtensionIdentity);
+        var config = new Config(browser, profile, browserSession, hello.ExtensionIdentity);
         var configJson = JsonSerializer.Serialize(config, BrowserJson.Default.Config);
         SegmentStreamWriter Open(StreamSchema schema) => new(store, schema, Collector.Identity, lockIdentity: profile, configJson: configJson);
         writer = Open(BrowserSchema.Schema);
@@ -47,14 +49,14 @@ internal sealed class BrowserDatabase : IDisposable
                 return 0;
             }, confirm: false);
             xWriter = Open(XSchema.Schema);
-            priorAuthors = new(() => XDatabase.PriorAuthors(new Store(store), xWriter.StreamId));
+            xContext = new(new Store(store), xWriter.StreamId);
             try { bilibiliWriter = Open(BilibiliSchema.Schema); }
             catch (Exception error) { xWriter.Stop(error); throw; }
         }
         catch (Exception error) { writer.Stop(error); throw; }
     }
 
-    internal sealed record Hello(Guid ProfileId, Guid QueueId, Guid BrowserSession, string ExtensionIdentity);
+    internal sealed record Hello(Guid ProfileId, Guid QueueId, Guid BrowserSession, string ExtensionIdentity, string Browser);
     internal sealed record Delivery(long Sequence, long ObservedAtUtcMs, Guid BrowserSession,
         string Scope, string Kind, JsonElement Data);
     internal sealed record Reply(bool Ok = true, long? Sequence = null, HistoryDatabase.Range? History = null, string? Error = null,
@@ -83,7 +85,7 @@ internal sealed class BrowserDatabase : IDisposable
                 throw new InvalidDataException("invalid browser delivery");
             var captureSite = scope switch
             {
-                "x" => XDatabase.Prepare(entry.Kind, entry.Data, priorAuthors),
+                "x" => XDatabase.Prepare(entry.Kind, entry.Data, xContext),
                 "bilibili" => BilibiliDatabase.Prepare(entry.Kind, entry.Data),
                 _ => null
             };
@@ -105,7 +107,7 @@ internal sealed class BrowserDatabase : IDisposable
                         CloseTimeout(round, entry.ObservedAtUtcMs, recovered: true);
                         clearsTimeout = true;
                     }
-                    var change = new Observation(round, profile, entry, resumed);
+                    var change = new Observation(round, browser, profile, entry, resumed);
                     if (captureSite != null) captureSite(change);
                     else if (entry.Kind == "read_failed")
                         round.WriteCoverage(entry.Scope, "read", change.Time, change.Time, "read_failed",
@@ -200,9 +202,10 @@ internal sealed class BrowserDatabase : IDisposable
 
     public void Dispose() => StopWriters(null);
 
-    internal sealed class Observation(SegmentRound round, string profile, Delivery entry, bool resumed)
+    internal sealed class Observation(SegmentRound round, string browser, string profile, Delivery entry, bool resumed)
     {
         internal SegmentRound Round => round;
+        internal string Browser => browser;
         internal string Profile => profile;
         internal string Session { get; } = entry.BrowserSession.ToString();
         internal long Time => entry.ObservedAtUtcMs;
@@ -272,10 +275,10 @@ internal static class ChromeValue
     internal static int? Integer(this JsonElement value, string name) => value.Field(name) is { ValueKind: JsonValueKind.Number } field ? field.GetInt32() : null;
     internal static long RequiredInteger(this JsonElement value, string name) =>
         value.Field(name) is { ValueKind: JsonValueKind.Number } field
-            ? field.GetInt64() : throw new InvalidDataException($"missing Chrome {name}");
+            ? field.GetInt64() : throw new InvalidDataException($"missing browser {name}");
 
     internal static JsonElement.ArrayEnumerator Elements(this JsonElement value) =>
-        value.ValueKind == JsonValueKind.Array ? value.EnumerateArray() : throw new InvalidDataException("expected Chrome array");
+        value.ValueKind == JsonValueKind.Array ? value.EnumerateArray() : throw new InvalidDataException("expected browser array");
 
     internal static bool? Flag(this JsonElement value, string name) => value.Field(name).ValueKind switch
     {

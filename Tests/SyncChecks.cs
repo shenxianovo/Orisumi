@@ -204,6 +204,17 @@ try
     var unwanted = PeerSync.Run(sendOnly, fast with { Peers = [endpoint], Sources = [] }, token);
     Completed(await server.Respond(await listener.AcceptTcpClientAsync(token), fast with { Sources = ["codex"] }, token));
     Check((await unwanted).Single() is { Outcome: "refused", Error: "Not subscribed to android", Records: 0 }, "a computer that leaves the phone out says so");
+    using (var output = new StringWriter())
+    {
+        var now = SyncService.Now(sendOnly, endpoint, output, token);
+        Completed(await server.Respond(await listener.AcceptTcpClientAsync(token), fast with { Sources = ["codex"], Share = false }, token));
+        var exit = await now;
+        using var report = JsonDocument.Parse(output.ToString());
+        Check(report.RootElement[0].GetProperty("outcome").GetString() == "completed" &&
+            report.RootElement[0].GetProperty("refused").GetString() == "Not subscribed to android" &&
+            report.RootElement[0].GetProperty("transfers").GetArrayLength() == 0 && exit == 1,
+            "sync now fails when the peer declines a segment before requesting transfers");
+    }
 
     var late = Instance.Create(Path.Combine(temp.FullName, "late"), "dev");
     Update(Fixture(late, AndroidSchema.Schema, false).Path, """

@@ -51,8 +51,8 @@ try
     Check(sources.Select(s => Text(s, "source")).SequenceEqual(["antigravity", "browser", "sync"]), "source union");
     Check(Text(sources[0], "hardware_uuid") == "remote" && !sources[0].GetProperty("this_host").GetBoolean(), "remote stream identity");
     Check(Text(sources[0].GetProperty("evidence")[0], "scope") == "antigravity", "Antigravity run scope");
-    Check(Text(sources[2], "status") == "no_database" && Text(sources[2], "database") == null, "missing installed stream");
-    Check(Text(sources[1], "status") == "queried" && Text(sources[1], "database") == browser.StreamId, "stream ID");
+    Check(Text(sources[2], "status") == "no_stream" && Text(sources[2], "stream") == null, "missing installed stream");
+    Check(Text(sources[1], "status") == "queried" && Text(sources[1], "stream") == browser.StreamId, "stream ID");
     var rows = sources[1].GetProperty("evidence").EnumerateArray().ToArray();
     Check(rows.Select(r => Text(r, "evidence")).SequenceEqual(["unconfirmed", "available", "reconciliation_changed", "read_failed", "unavailable"]),
         "one run, stitched transitions, overlap and boundary point sorted by time/scope/evidence");
@@ -68,7 +68,7 @@ try
         "--to", from.AddMilliseconds(20).ToString("O"), "--this-host"]).InvokeAsync() == 0, "local CLI query");
     sources = Sources();
     Check(sources.All(s => s.GetProperty("this_host").GetBoolean()) &&
-        sources.Any(s => Text(s, "source") == "antigravity" && Text(s, "status") == "no_database"), "remote-only source under --this-host");
+        sources.Any(s => Text(s, "source") == "antigravity" && Text(s, "status") == "no_stream"), "remote-only source under --this-host");
     rows = sources.Single(s => Text(s, "source") == "browser").GetProperty("evidence").EnumerateArray().ToArray();
     Check(rows.Where(r => Text(r, "evidence") is "completed" or "unavailable").All(r =>
         r.GetProperty("stopped_at_utc_ms").GetInt64() == now), "final channel ends at run stop");

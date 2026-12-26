@@ -41,7 +41,7 @@ internal static partial class CaptureStatus
             var drift = new CaptureDrift(now);
             var (runs, failures, recentFailures) = ReadHistory(streams[name], now - 3_600_000, now, drift);
             var counts = drift.OpenCounts();
-            var run = runs.FirstOrDefault() is { } latest ? latest with { Database = null } : null;
+            var run = runs.FirstOrDefault() is { } latest ? latest with { Stream = null } : null;
             var identity = identities.GetValueOrDefault(name);
             var (health, problems) = Assess(name, identity, job, run, now, counts.Broken);
             collectors.Add(new(name, identity, agent, run, failures, health, problems, runs, recentFailures, counts));
@@ -125,7 +125,7 @@ internal static partial class CaptureStatus
                 }
             }
         }
-        return (runs.OrderByDescending(r => r.StartedAtUtcMs).ThenBy(r => r.Database, StringComparer.Ordinal).ThenByDescending(r => r.RunId).Take(RecentRunLimit).ToArray(), failures,
+        return (runs.OrderByDescending(r => r.StartedAtUtcMs).ThenBy(r => r.Stream, StringComparer.Ordinal).ThenByDescending(r => r.RunId).Take(RecentRunLimit).ToArray(), failures,
             recent.OrderByDescending(r => r.Failure.ObservedAtUtcMs).ThenByDescending(r => r.Seq)
                 .Take(RecentFailureLimit).Select(r => r.Failure).ToArray());
     }
@@ -150,7 +150,7 @@ internal static partial class CaptureStatus
     private static string Confirmed(long? confirmed, long now)
     {
         if (confirmed is null) return "-";
-        // `now` is taken before the databases are read, so a running collector can confirm after it.
+        // `now` is taken before the streams are read, so a running collector can confirm after it.
         var seconds = Math.Max(0, now - confirmed.Value) / 1000;
         return seconds switch
         {
@@ -169,8 +169,8 @@ internal static partial class CaptureStatus
     private sealed record AgentStatus(string State, int? Pid, JsonValue? LastExitCode);
     private sealed record RunStatus(long RunId, long StartedAtUtcMs, string? CollectorIdentity, long? ConfirmedUntilUtcMs,
         long? StoppedAtUtcMs, string? StopReason, string? Error,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Database);
-    private sealed record ReadFailure(long ObservedAtUtcMs, long RunId, string? Scope, string Error, string Database);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Stream);
+    private sealed record ReadFailure(long ObservedAtUtcMs, long RunId, string? Scope, string Error, string Stream);
 
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower)]
     [JsonSerializable(typeof(Status))]

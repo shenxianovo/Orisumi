@@ -14,7 +14,7 @@ internal sealed class CoverageReport
 internal sealed class SourceEvidence
 {
     public string Source { get; init; } = "";
-    public string? Database { get; init; }
+    public string? Stream { get; init; }
     public bool ThisHost { get; init; }
     public List<EvidenceRow> Evidence { get; init; } = [];
 }
@@ -117,16 +117,16 @@ internal static class Timeline
     {
         // An open row lasts as long as its run; a run that is still confirmed lasts until now.
         var runEnds = Runs(coverage, source, dayStart, now, collector)
-            .ToDictionary(span => (span.Database, span.Row.RunId), span => span.End);
+            .ToDictionary(span => (span.Stream, span.Row.RunId), span => span.End);
         var rows = Rows(coverage, source).Where(item => Availability.Contains(item.Row.Kind) || Gaps.Contains(item.Row.Kind));
         var lanes = new List<Lane>();
         foreach (var group in rows.GroupBy(item => item.Row.ChannelId))
         {
             var marks = new List<Mark>();
             EvidenceRow? currentRow = null;
-            foreach (var (database, row) in group)
+            foreach (var (stream, row) in group)
             {
-                var hasRun = runEnds.TryGetValue((database, row.RunId), out var runEnd);
+                var hasRun = runEnds.TryGetValue((stream, row.RunId), out var runEnd);
                 // The view closes superseded states by run_sequence, including ties in wall time.
                 if (hasRun && runEnd == now && row.StoppedAtUtcMs is null && row.StartedAtUtcMs < now &&
                     (currentRow is null || currentRow.StartedAtUtcMs < row.StartedAtUtcMs)) currentRow = row;
@@ -181,16 +181,16 @@ internal static class Timeline
 
     private static bool Expected(EvidenceRow row) => row.Kind == "unavailable" && row.Detail is { } detail && ExpectedGaps.Contains(detail);
 
-    private sealed record RunSpan(string? Database, long Start, long End, EvidenceRow Row);
+    private sealed record RunSpan(string? Stream, long Start, long End, EvidenceRow Row);
 
     // Copies from other devices sit in the same store, but the window shows this machine's capture.
-    private static IEnumerable<(string? Database, EvidenceRow Row)> Rows(CoverageReport coverage, string source) =>
-        coverage.Sources.Where(evidence => evidence.ThisHost && evidence.Source == source).SelectMany(db => db.Evidence.Select(row => (db.Database, row)));
+    private static IEnumerable<(string? Stream, EvidenceRow Row)> Rows(CoverageReport coverage, string source) =>
+        coverage.Sources.Where(evidence => evidence.ThisHost && evidence.Source == source).SelectMany(entry => entry.Evidence.Select(row => (entry.Stream, row)));
 
     private static IEnumerable<RunSpan> Runs(CoverageReport coverage, string source, long from, long to, Collector? collector)
     {
         var running = collector?.Name == source ? collector.RunningRun : null;
-        foreach (var (database, row) in Rows(coverage, source))
+        foreach (var (stream, row) in Rows(coverage, source))
         {
             // Channel rows and read failures carry their run's id too, so only the mode tells the run itself.
             if (row.Mode != "run" || row.RunId is not { } run) continue;
@@ -198,10 +198,10 @@ internal static class Timeline
             long end;
             if (row.StoppedAtUtcMs is { } stopped) end = Math.Min(stopped, to);
             else if (row.ConfirmedUntilUtcMs is { } confirmed) end = to - confirmed < StaleMs ? to : confirmed;
-            else if (running is not null && running.Database == database && running.RunId == run &&
+            else if (running is not null && running.Stream == stream && running.RunId == run &&
                 running.StartedAtUtcMs == row.StartedAtUtcMs) end = to;
             else continue;
-            if (start < end) yield return new(database, start, end, row);
+            if (start < end) yield return new(stream, start, end, row);
         }
     }
 

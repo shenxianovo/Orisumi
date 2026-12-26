@@ -11,6 +11,7 @@ description: 读 Orisumi 采集的个人数据，回答这个人做了什么、�
 |---|---|
 | 全库有哪些设备、来源和日期；一段时间里每天每台设备的活动量 | `orisumi overview`；`orisumi overview --from T --to T` |
 | 一段时间里各设备、各来源先后发生了什么；跨月找同一样东西出现在哪些时刻 | `orisumi events --from T --to T`；加 `--match <URL、ID 或文字>` |
+| X 的点赞/转帖者、关注与粉丝、书签/点赞清单和最新互动统计 | `orisumi x <reactions\|followers\|following\|likes\|bookmarks\|metrics\|account>` |
 | 一天里每台设备在不在、前台在看什么、有哪些会话和访问 | `orisumi day --date D` |
 | 本人对各家助手说的话，`--replies` 带上回复 | `orisumi said --from T --to T` |
 | 一条记录的原始行（含 `said` 去掉的包装和上下文）；它在对话里的前后文 | `orisumi show <ref>`；`orisumi said --around <ref> --replies` |

@@ -161,26 +161,26 @@ try
         "stopped_at_utc_ms", "stop_reason", "error"];
     CheckProperties(run, runProperties);
     var recentRuns = collectors[0].GetProperty("recent_runs").EnumerateArray().ToArray();
-    Check(recentRuns.Select(item => (item.GetProperty("database").GetString(), item.GetProperty("run_id").GetInt64()))
+    Check(recentRuns.Select(item => (item.GetProperty("stream").GetString(), item.GetProperty("run_id").GetInt64()))
         .SequenceEqual([(Id("latest"), 2L), (Id("latest"), 1L), (Id("older"), 8L), (Id("latest"), 3L), (Id("older"), 7L)]),
-        "five newest runs merge both databases with database order then descending local IDs on ties");
-    CheckProperties(recentRuns[0], [.. runProperties, "database"]);
+        "five newest runs merge both streams with stream order then descending local IDs on ties");
+    CheckProperties(recentRuns[0], [.. runProperties, "stream"]);
     Check(runProperties.All(field => JsonElement.DeepEquals(run.GetProperty(field), recentRuns[0].GetProperty(field))),
         "latest run fields match the first history entry");
 
     var recentFailures = collectors[0].GetProperty("recent_read_failures").EnumerateArray().ToArray();
-    Check(recentFailures.Select(item => (item.GetProperty("database").GetString(), item.GetProperty("error").GetString()))
+    Check(recentFailures.Select(item => (item.GetProperty("stream").GetString(), item.GetProperty("error").GetString()))
         .SequenceEqual([(Id("latest"), "latest recent"), (Id("older"), "older recent"), (Id("latest"), "latest 1"), (Id("latest"), "latest 2"),
             (Id("older"), "older 1"), (Id("older"), "older 2"), (Id("latest"), "latest 3"), (Id("older"), "older 3"), (Id("latest"), "latest 4"), (Id("older"), "older 4")]),
-        "ten newest read failures merge both databases and include earlier than one hour");
-    CheckProperties(recentFailures[0], "observed_at_utc_ms", "run_id", "scope", "error", "database");
+        "ten newest read failures merge both streams and include earlier than one hour");
+    CheckProperties(recentFailures[0], "observed_at_utc_ms", "run_id", "scope", "error", "stream");
     Check(recentFailures[0].GetProperty("observed_at_utc_ms").GetInt64() == now - 1000 &&
         recentFailures[0].GetProperty("run_id").GetInt64() == 2 && recentFailures[0].GetProperty("scope").GetString() == "read" &&
         recentFailures[1].GetProperty("run_id").GetInt64() == 8 && recentFailures[1].GetProperty("scope").GetString() == "fixture scope",
         "read failures include their timestamps, run IDs and nullable scopes");
     Check(collectors[5].GetProperty("recent_runs").GetArrayLength() == 0 &&
         collectors[5].GetProperty("recent_read_failures").GetArrayLength() == 0, "empty histories serialize as arrays");
-    Check(collectors[1].GetProperty("recent_runs").EnumerateArray().All(item => item.GetProperty("database").GetString() == Id("live")) &&
+    Check(collectors[1].GetProperty("recent_runs").EnumerateArray().All(item => item.GetProperty("stream").GetString() == Id("live")) &&
         collectors[1].GetProperty("read_failures_last_hour").GetInt64() == 0 &&
         collectors[1].GetProperty("recent_read_failures").GetArrayLength() == 1,
         "copies from other hardware are excluded and future rollback failures are not counted in last hour");
@@ -191,7 +191,7 @@ try
     CheckHealth(collectors[4], "attention", "not_installed", "not_running", "stale");
     CheckHealth(collectors[5], "attention", "not_installed");
     CheckHealth(collectors[6], "stopped", "not_loaded", "run_failed");
-    Console.WriteLine("PASS: JSON health, ordered problem codes, recent runs and recent read failures across databases");
+    Console.WriteLine("PASS: JSON health, ordered problem codes, recent runs and recent read failures across streams");
 
     Check(before.SequenceEqual(Entries(store.Root)),
         "status creates no files or directories in the store");

@@ -78,8 +78,16 @@ try
         Set(r, 12, "post_reaction", "1/30/like/2", ("account", "1"), ("post_id", "30"), ("user_id", "2"), ("kind", "like"), ("read_at", start));
         Set(r, 12, "post_reaction", "1/30/like/1", ("account", "1"), ("post_id", "30"), ("user_id", "1"), ("kind", "like"));
         Set(r, 12, "follow", "2/1", ("follower_id", "2"), ("followed_id", "1"), ("read_at", start));
-        Set(r, 12, "follow", "1/2", ("follower_id", "1"), ("followed_id", "2"), ("read_at", start));
-        Set(r, 12, "post_metrics", "30", ("post_id", "30"), ("like_count", 2), ("reply_count", 0), ("read_at", start));
+        // A list opened before the peer's unfollow arrives after the peer's confirmation.
+        r.WriteEvent("people_read", start + 30, Fields(("account", "1"), ("list", "following"), ("first_page", 1),
+            ("user_ids", """["2","5"]"""), ("started_at", start + 10)));
+        foreach (var user in new[] { "2", "5" })
+            Set(r, 30, "follow", "1/" + user, ("follower_id", "1"), ("followed_id", user), ("present", 1), ("started_at", start + 10));
+        // Same-millisecond reversal omits unchanged started_at in the sparse row; folding preserves start+10.
+        Set(r, 31, "follow", "1/6", ("follower_id", "1"), ("followed_id", "6"), ("present", 1), ("started_at", start + 10));
+        Set(r, 35, "follow", "1/6", ("present", 0));
+        Set(r, 12, "post_metrics", "30", ("post_id", "30"), ("like_count", 2), ("reply_count", 0), ("read_at", start),
+            ("non_public_json", """{"clicks":4}"""), ("organic_json", """{"views":9}"""));
         // Two devices page through the same list at once.
         List(r, -40, """["90"]""", list: "bookmarks");
         List(r, 50, """["91","92"]""", list: "bookmarks");
@@ -99,13 +107,14 @@ try
         Set(r, 19, "inbox_message", "1/40", ("account", "1"), ("post_id", "40"), ("kind", "mention"));
         Set(r, 20, "post_metrics", "30", ("post_id", "30"), ("like_count", 3));
         Set(r, 21, "post_reaction", "1/30/like/2", ("account", "1"), ("post_id", "30"), ("user_id", "2"), ("kind", "like"));
-        Set(r, 22, "follow", "1/2", ("present", 0));
-        r.WriteEvent("action", start + 22, Fields(("account","1"), ("user_id","2"), ("action","unfollow"), ("started_at", start + 21)));
+        Set(r, 21, "follow", "1/2", ("present", 0), ("started_at", start + 20));
+        r.WriteEvent("action", start + 21, Fields(("account","1"), ("user_id","2"), ("action","unfollow"), ("started_at", start + 20)));
         Set(r, 22, "follow", "1/3", ("present", 0));
         r.WriteEvent("action", start + 24, Fields(("account","1"), ("user_id","3"), ("action","follow"), ("started_at", start + 23)));
         Set(r, 22, "follow", "1/4", ("present", 0));
         r.WriteEvent("people_read", start + 25, Fields(("account","1"), ("list","following"), ("first_page",1), ("user_ids","[\"4\"]"), ("started_at", start + 23)));
-        r.WriteEvent("people_read", start + 26, Fields(("account","1"), ("list","following"), ("first_page",1), ("user_ids","[\"2\"]"), ("started_at", start + 20)));
+        r.WriteEvent("people_read", start + 26, Fields(("account","1"), ("list","following"), ("first_page",1), ("user_ids","[\"2\"]"), ("started_at", start + 19)));
+        Set(r, 27, "follow", "1/6", ("follower_id", "1"), ("followed_id", "6"), ("present", 1), ("started_at", start + 20));
     }, peer: true);
     Write(BilibiliSchema.Schema, (r, stream) =>
     {
@@ -175,10 +184,25 @@ try
     Check((await ListX("reactions", "--user", "@unknown")).Length == 0, "handle filter");
     Check(reaction.GetProperty("user").GetProperty("handle").GetString() == "other" &&
         reaction.GetProperty("kind").GetString() == "like" && reaction.GetProperty("ref").GetString()!.StartsWith("x/"), "reaction dedup and self exclusion");
-    Check((await ListX("followers")).Length == 1 && (await ListX("following")).Select(x =>
-        x.GetProperty("user").GetProperty("user_id").GetString()).Order().SequenceEqual(["3", "4"]), "explicit actions and lists reconfirm relationships");
-    Check((await ListX("likes")).Any(x => x.GetProperty("post_id").GetString() == "22"), "initial untimed like visible outside events");
-    var metrics = (await ListX("metrics")).Single().GetProperty("metrics");
+    var following = (await ListX("following")).ToDictionary(x => x.GetProperty("user").GetProperty("user_id").GetString()!);
+    Check((await ListX("followers")).Length == 1 && following.Keys.Order().SequenceEqual(["3", "4", "5", "6"]),
+        "a late list response or sparse same-ms patch cannot undo a newer state on another device");
+    Check(DateTimeOffset.Parse(following["5"].GetProperty("read_at").GetString()!).ToUnixTimeMilliseconds() == start + 30,
+        "following reports the observation time, even when sorted by request time");
+    Check((await ListX("likes")).Single(x => x.GetProperty("post_id").GetString() == "22").GetProperty("kind").GetString() == "like",
+        "initial untimed like visible outside events");
+    Check((await ListX("bookmarks")).Single().GetProperty("kind").GetString() == "bookmark", "singular bookmark kind");
+    var snapshot = (await ListX("metrics")).Single();
+    var metrics = snapshot.GetProperty("metrics");
+    foreach (var entry in new[] { snapshot, JsonSerializer.SerializeToElement(posts["post"].Data) })
+    {
+        var counts = entry.GetProperty("metrics");
+        var times = entry.GetProperty("metrics_read_at");
+        Check(counts.GetProperty("non_public").GetProperty("clicks").GetInt32() == 4 &&
+            counts.GetProperty("organic").GetProperty("views").GetInt32() == 9 &&
+            new[] { "non_public", "organic" }.All(key => DateTimeOffset.Parse(times.GetProperty(key).GetString()!).ToUnixTimeMilliseconds() == start &&
+                !counts.TryGetProperty(key + "_json", out _) && !times.TryGetProperty(key + "_json", out _)), "metric names and read times");
+    }
     Check(metrics.GetProperty("like_count").GetInt64() == 3 && metrics.GetProperty("reply_count").GetInt64() == 0 &&
         posts["post"].Data["metrics"]!["like_count"]!.ToString() == "3", "latest sparse metrics, not accumulated");
     Check(received.Summary == "hi" && received.Data["post"]!["text"]!.ToString() == posts["post"].Summary, "incoming reply");

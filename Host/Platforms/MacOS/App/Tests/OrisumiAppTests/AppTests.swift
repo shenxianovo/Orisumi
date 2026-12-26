@@ -55,6 +55,7 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(status.collectors.map(\.displayName), ["Browser", "Claude Code", "Codex", "macOS"])
         XCTAssertEqual(status.collectors[0].agent?.lastExitCode?.value, "terminated by signal")
         XCTAssertNil(status.collectors[2].agent?.lastExitCode)
+        XCTAssertEqual(status.collectors[3].recentRuns.first?.stream, "00000000000000000000000000000004")
         XCTAssertEqual(status.collectors[3].run?.runId, 2)
         XCTAssertEqual(status.collectors[3].recentRuns.last?.stopReason, "completed")
         XCTAssertEqual(status.collectors[3].recentReadFailures.first?.scope, "windows")
@@ -102,6 +103,7 @@ final class AppTests: XCTestCase {
 
     func testCoverageLanes() throws {
         let coverage: Coverage = try fixture("coverage")
+        XCTAssertEqual(coverage.sources.first?.stream, "00000000000000000000000000000001")
         let midnight = try Date("2026-11-19T16:00:00Z", strategy: .iso8601)
         let day = DateInterval(start: midnight, duration: 24 * 3600)
         let now = midnight.addingTimeInterval(23 * 3600)

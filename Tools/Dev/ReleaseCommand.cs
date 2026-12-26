@@ -250,6 +250,7 @@ internal static class ReleaseCommand
         if (!filename.StartsWith(prefix, StringComparison.Ordinal)) return null;
         string rest;
         if (filename.EndsWith(ReleaseArchive.Extension, StringComparison.Ordinal)) rest = filename[prefix.Length..^ReleaseArchive.Extension.Length];
+        else if (filename.EndsWith(".tar.gz", StringComparison.Ordinal)) rest = filename[prefix.Length..^".tar.gz".Length];
         else if (filename.EndsWith(".json", StringComparison.Ordinal)) rest = filename[prefix.Length..^".json".Length];
         else return null;
         var dash = rest.IndexOf('-');

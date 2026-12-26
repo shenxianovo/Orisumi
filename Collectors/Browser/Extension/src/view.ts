@@ -20,7 +20,7 @@ export type Tone = "ok" | "idle" | "bad";
 
 export const channels: { scope: Scope; name: string; about: string }[] = [
   { scope: "tabs", name: "标签与窗口", about: "变化时记，每分钟核对一次" },
-  { scope: "history", name: "浏览记录", about: "每分钟从 Chrome 历史读一次新访问" },
+  { scope: "history", name: "浏览记录", about: "每分钟从浏览器历史读一次新访问" },
   { scope: "downloads", name: "下载", about: "变化时记，每 5 分钟核对一次" },
   { scope: "bookmarks", name: "书签", about: "变化时记，每 5 分钟核对一次" },
   { scope: "x", name: "X", about: "记下浏览时的操作，可定时补读列表" },

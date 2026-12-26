@@ -8,7 +8,7 @@ internal static class BookmarkDatabase
 {
     internal static void Capture(Observation o)
     {
-        var prefix = $"chrome/{o.Profile}/";
+        var prefix = $"{o.Browser}/{o.Profile}/";
         string Key(JsonElement item) => item.Text("id") is { Length: > 0 } id ? prefix + id : throw new InvalidDataException("missing bookmark ID");
         SnapshotState Read(JsonElement node)
         {

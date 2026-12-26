@@ -31,7 +31,7 @@ internal sealed class Collector
     public List<string> Problems { get; init; } = [];
     public Agent? Agent { get; init; }
     public Run? Run { get; init; }
-    // recent_runs[0] is the CLI's latest run with its database identity.
+    // recent_runs[0] is the CLI's latest run with its stream identity.
     internal Run? RunningRun => Agent?.State == "running" && !Problems.Contains("restarting") &&
         RecentRuns.FirstOrDefault() is { StoppedAtUtcMs: null } run ? run : null;
 
@@ -49,7 +49,7 @@ internal sealed class Agent
 
 internal sealed class Run
 {
-    public string? Database { get; init; }
+    public string? Stream { get; init; }
     public long RunId { get; init; }
     public long StartedAtUtcMs { get; init; }
     public long? ConfirmedUntilUtcMs { get; init; }
@@ -148,8 +148,8 @@ internal static class Presentation
                 _ => Humanized(problem),
             };
         if (collector.Run is not { StoppedAtUtcMs: null })
-            // The browser has no open run while Chrome is closed; that is not a problem.
-            return collector.Name == "browser" ? "Waiting for Chrome" : "Idle";
+            // The browser has no open run while the browser is closed; that is not a problem.
+            return collector.Name == "browser" ? "Waiting for browser" : "Idle";
         return "Capturing";
     }
 

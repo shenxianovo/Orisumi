@@ -1,5 +1,6 @@
 #!/usr/bin/env dotnet
 #:project ../Collectors/Browser/Orisumi.Collectors.Browser.csproj
+#:project ../Shared/Query/Orisumi.Query.csproj
 #:include Fixtures/TerminationSignal.cs
 #:property AssemblyName=BrowserIntegrationChecks
 #:property PublishAot=false
@@ -16,6 +17,7 @@ using Orisumi.Collectors.Browser;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Schemas;
 using Orisumi.Core;
+using Orisumi.Query;
 
 if (args.Length > 1) throw new ArgumentException("Provide at most one Native AOT browser executable.");
 if (args.Length == 1) Fixture.Executable = Path.GetFullPath(args[0]);
@@ -23,6 +25,7 @@ if (args.Length == 1) Fixture.Executable = Path.GetFullPath(args[0]);
 WriterFailure();
 WriterCancellation();
 await ExtensionIdentity();
+await EdgeCapture();
 await RejectedDelivery();
 await TabFocus();
 await Tabs();
@@ -101,6 +104,15 @@ static async Task ExtensionIdentity()
             else open["extensionIdentity"] = invalid;
         });
     }
+    foreach (var invalid in new string?[] { null, "", "Edge", "edge/", "firefox" })
+    {
+        await using var rejected = await fixture.Connect(expectedOk: false, configureOpen: open =>
+        {
+            if (invalid == null) open.Remove("browser");
+            else open["browser"] = invalid;
+        });
+        Equal("invalid browser connection identity", rejected.OpenReply["error"]?.GetValue<string>(), "invalid browser name");
+    }
     foreach (var (identity, reload) in new[] { (receiverIdentity, false), (oldIdentity, true) })
     {
         await using var port = await fixture.Connect(profile: Guid.NewGuid(), configureOpen: open => open["extensionIdentity"] = identity);
@@ -117,6 +129,52 @@ static async Task ExtensionIdentity()
     Equal($"extension={oldIdentity}, receiver={receiverIdentity}",
         Value(db, "SELECT detail FROM _coverage WHERE evidence='extension_identity_mismatch'"), "gap explains both identities");
     Console.WriteLine("PASS: extension identity negotiation, run identity and mismatch coverage");
+}
+
+static async Task EdgeCapture()
+{
+    using var fixture = new Fixture();
+    await using var port = await fixture.Connect(configureOpen: open => open["browser"] = "edge");
+    await port.Deliver(1, "tabs", "snapshot", JsonNode.Parse("""
+        {"windows":[{"id":1}],"tabs":[{"id":7,"windowId":1,"active":true}],"focusedWindowId":1}
+        """)!);
+    await port.Deliver(2, "downloads", "snapshot", JsonNode.Parse("""[{"id":2,"state":"complete"}]""")!);
+    await port.Deliver(3, "bookmarks", "snapshot", JsonNode.Parse("""[{"id":"3","title":"Edge"}]""")!);
+    var range = (await port.Exchange(new JsonObject { ["type"] = "history_poll" }))["history"]!;
+    range["pages"] = JsonNode.Parse("""
+        [{"url":"https://example.test","title":"Edge","visits":[{"visitId":"4","visitTime":1000,"isLocal":true}]},
+         {"url":"https://x.com/me/likes","visits":[{"visitId":"5","visitTime":1000,"isLocal":true}]},
+         {"url":"https://www.bilibili.com/history","visits":[{"visitId":"6","visitTime":1000,"isLocal":true}]}]
+        """);
+    await port.Deliver(4, "history", "range", range);
+    long sequence = 4;
+    foreach (var (site, url) in new[] { ("x", "https://x.com/me/likes"), ("bilibili", "https://www.bilibili.com/history") })
+        await port.Deliver(++sequence, site, "sync", new JsonObject
+        {
+            ["syncId"] = Guid.NewGuid(), ["trigger"] = "alarm", ["startedAt"] = 900, ["endedAt"] = 1100,
+            ["urls"] = new JsonArray(url), ["result"] = "empty"
+        });
+
+    using var db = fixture.Database();
+    var prefix = $"edge/{fixture.Hello.ProfileId}/";
+    Equal("edge", Value(db, "SELECT browser FROM browser"), "Edge browser session");
+    Equal(fixture.SessionKey, Value(db, "SELECT key FROM browser"), "Edge session key");
+    Equal(fixture.Tab(7), fixture.FocusedTab(), "Edge focused tab belongs to this session");
+    Equal(fixture.Tab(7), Value(db, "SELECT key FROM tab"), "Edge tab key");
+    Equal(prefix + "2", Value(db, "SELECT key FROM download"), "Edge download key");
+    Equal(prefix + "3", Value(db, "SELECT key FROM bookmark"), "Edge bookmark key");
+    Equal(prefix + "https://example.test", Value(db, "SELECT key FROM page"), "Edge page key");
+    Equal("edge", Value(db, "SELECT browser FROM page"), "Edge history page");
+    Equal("edge", Value(db, "SELECT browser FROM visit WHERE visit_id='4'"), "Edge history visit");
+    foreach (var source in new[] { "browser", "x", "bilibili" })
+    {
+        using var stream = fixture.Database(fixture.SitePath(source));
+        Equal("edge", Value(stream, "SELECT json_extract(config_json,'$.browser') FROM _runs"), $"{source} Edge run");
+    }
+    var visit = BrowserQuery.Visits(new Store(fixture.Store), new(TimeZoneInfo.Utc, 0, 2000)).Single();
+    Equal("edge", visit.Value.Browser, "Edge visit after excluding both site syncs");
+    Equal("https://example.test", visit.Value.Url, "preserve unrelated simultaneous visit");
+    Console.WriteLine("PASS: Edge browser facts and site run configuration");
 }
 
 static async Task RejectedDelivery()
@@ -715,6 +773,17 @@ static async Task XAudience()
     await Send("people", """{"account":"1","list":"following","firstPage":true,"users":[{"id":"2"}],"startedAt":901}""");
     await Send("action", """{"account":"1","action":"unfollow","user":{"id":"2"},"startedAt":905}""");
     await Send("people", """{"account":"1","list":"following","firstPage":true,"users":[{"id":"2"}],"startedAt":903}""");
+    await Send("page", """
+        {"account":"1","startedAt":910,"posts":[],"users":[{"id":"3","viewerFollows":false,"followsViewer":false},
+            {"id":"4","viewerFollows":true}]}
+        """);
+    await Send("page", """{"account":"1","startedAt":920,"posts":[],"users":[{"id":"4","viewerFollows":true}]}""");
+    await Send("page", """{"account":"1","startedAt":915,"posts":[],"users":[{"id":"4","viewerFollows":false}]}""");
+    await Send("page", """{"account":"1","startedAt":930,"posts":[],"users":[{"id":"4","viewerFollows":false}]}""");
+    await Send("action", """{"account":"1","action":"unfollow","user":{"id":"5"},"startedAt":940}""");
+    // A newer negative observation on an unknown user must still reject an older late positive response.
+    await Send("page", """{"account":"1","startedAt":960,"posts":[],"users":[{"id":"6","viewerFollows":false}]}""");
+    await Send("page", """{"account":"1","startedAt":950,"posts":[],"users":[{"id":"6","viewerFollows":true}]}""");
     await Send("page", page.Replace("800", "810").Replace("\"likes\":4", "\"likes\":5"));
     await Send("page", page);
     using var db = fixture.Database(fixture.XPath);
@@ -722,6 +791,13 @@ static async Task XAudience()
     Equal("1/70=quote", Value(db, "SELECT group_concat(key||'='||kind) FROM inbox_message"), "verify quote ID against owner");
     Equal("1,0", Value(db, "SELECT group_concat(present,',' ORDER BY seq) FROM follow WHERE key='1/2'"), "follow and stale list");
     Equal(1L, Value(db, "SELECT count(*) FROM follow WHERE key='2/1' AND present=1"), "incoming follow");
+    Equal(0L, Value(db, "SELECT count(*) FROM follow WHERE key IN ('1/3','3/1')"), "no negative rows for strangers");
+    Equal("1:910,0:930", Value(db, "SELECT group_concat(present||':'||started_at,',' ORDER BY seq) FROM follow WHERE key='1/4'"),
+        "unchanged flags advance request order without writing rows");
+    Equal(1L, Value(db, "SELECT count(*) FROM follow WHERE key='1/5' AND present=0 AND started_at=940"),
+        "explicit unfollow without prior state");
+    Equal(0L, Value(db, "SELECT count(*) FROM follow WHERE key='1/6'"),
+        "initial negative observation blocks older late positive response without persisting stranger");
     Equal("4,5", Value(db, "SELECT group_concat(like_count,',' ORDER BY seq) FROM post_metrics"), "no stationary or late metric patches");
     Equal(1L, Value(db, "SELECT count(*) FROM post_metrics WHERE impression_count=0 AND reply_count IS NULL"), "zero and missing counts");
     Equal(1L, Value(db, "SELECT count(*) FROM account_metrics WHERE followers=4 AND posts=5"), "owner counters");
@@ -734,12 +810,34 @@ static async Task XTextRollover()
     using var fixture = new Fixture();
     // Imported posts have an author but no browser progress marker.
     using (var archive = new SegmentStreamWriter(fixture.Store, XSchema.Schema, "archive"))
-        archive.Run(r => r.WriteState("tweet", "700", "set", 999, "export", new Dictionary<string, object?> {
-            ["post_id"] = "700", ["author_id"] = "17", ["text"] = "my earlier post" }));
+        archive.Run(r =>
+        {
+            r.WriteState("tweet", "700", "set", 999, "export", new Dictionary<string, object?> {
+                ["post_id"] = "700", ["author_id"] = "17", ["text"] = "my earlier post" });
+            return 0;
+        });
+    // Cross-device synced stream with a known follow that is later seen unfollowed on this host.
+    var peerDir = Directory.CreateTempSubdirectory("orisumi-x-peer-");
+    try
+    {
+        string peerStream;
+        using (var peer = new SegmentStreamWriter(peerDir.FullName, XSchema.Schema, "peer"))
+        {
+            peerStream = peer.StreamId;
+            peer.Run(r => r.WriteState("follow", "17/99", "set", 1000, "web", new Dictionary<string, object?> {
+                ["follower_id"] = "17", ["followed_id"] = "99", ["present"] = 1L, ["started_at"] = 995L }));
+        }
+        var target = Path.Combine(fixture.Store, "facts", "x", peerStream);
+        Directory.CreateDirectory(target);
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(peerDir.FullName, "facts", "x", peerStream)))
+            File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
+    }
+    finally { peerDir.Delete(recursive: true); }
     await using (var first = await fixture.Connect())
     {
         await first.Deliver(1, "x", "page", JsonNode.Parse("""
-            {"account":"17","posts":[{"id":"8","liked":true,"content":{"text":"complete","textComplete":true}}]}
+            {"account":"17","startedAt":1010,"posts":[{"id":"8","liked":true,"content":{"text":"complete","textComplete":true}}],
+             "users":[{"id":"99","viewerFollows":false},{"id":"100","viewerFollows":false}]}
             """)!);
         await first.Deliver(2, "x", "people", JsonNode.Parse("""
             {"account":"17","postId":"700","list":"likers","firstPage":true,"users":[{"id":"18"}]}
@@ -758,10 +856,15 @@ static async Task XTextRollover()
             """)!);
     }
     var store = new Store(fixture.Store);
-    var paths = store.LatestSegments("facts", "x", store.FactStreams("x").Single()).Select(s => s.Path).ToArray();
+    var liveStream = store.ReadSegmentStreamId("facts", "x")!;
+    var paths = store.LatestSegments("facts", "x", liveStream).Select(s => s.Path).ToArray();
     Equal(true, paths.Length >= 2, "closed X segment");
     Equal(true, SegmentFolder.FoldLatest(paths, "post_reaction").ContainsKey("17/700/like/18"), "list opened in import segment");
     Equal(true, SegmentFolder.FoldLatest(paths, "post_reaction").ContainsKey("17/700/like/19"), "list opened directly for an archived post");
+    var follows = SegmentFolder.FoldLatest(paths, "follow");
+    Equal(0L, follows["17/99"].Values["present"], "cross-device known follow records negative observation");
+    Equal(1010L, follows["17/99"].Values["started_at"], "cross-device unfollow records request time");
+    Equal(false, follows.ContainsKey("17/100"), "unknown stranger stays skipped alongside known peer follow");
     var tweet = SegmentFolder.FoldLatest(paths, "tweet")["8"];
     Equal("complete", tweet.Values["text"], "a new segment cannot replace complete text with a preview");
     Equal("en", tweet.Values["lang"], "other fields are still observed across segments");
@@ -1004,7 +1107,7 @@ static void XDriftTransaction()
         using var db = fixture.Database(writer.CurrentPath);
         int Apply(SegmentRound round)
         {
-            capture(new(round, "fixture", delivery, false));
+            capture(new(round, "chrome", "fixture", delivery, false));
             return 0;
         }
         if ((long)Value(db, "SELECT count(*) FROM _runs")! == 1)
@@ -1300,7 +1403,7 @@ sealed class Fixture(bool instancePort = false) : IDisposable
 
 
     private bool UseProcess => instancePort || Executable != null;
-    internal BrowserDatabase.Hello Hello => new(profileId, queueId, browserSession, BrowserDatabase.Collector.Identity);
+    internal BrowserDatabase.Hello Hello => new(profileId, queueId, browserSession, BrowserDatabase.Collector.Identity, "chrome");
     internal string SessionKey => $"{profileId}/{browserSession}";
     internal string Tab(int id) => $"{SessionKey}/t/{id}";
     internal string Item(string id) => $"chrome/{profileId}/{id}";
@@ -1397,7 +1500,7 @@ sealed class Fixture(bool instancePort = false) : IDisposable
             var open = new JsonObject
             {
                 ["type"] = "open", ["profileId"] = profile ?? profileId, ["queueId"] = queue, ["browserSession"] = session,
-                ["extensionIdentity"] = BrowserDatabase.Collector.Identity,
+                ["extensionIdentity"] = BrowserDatabase.Collector.Identity, ["browser"] = "chrome",
             };
             configureOpen?.Invoke(open);
             connection.OpenReply = await connection.Exchange(open, expectedOk);

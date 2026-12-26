@@ -41,8 +41,15 @@ public static partial class XQuery
     // device observed the opposite. A late response must not undo a newer action.
     private static IEnumerable<(string Key, SiteRow Row, bool Present, long At)> FollowObservations(SiteFacts facts)
     {
-        foreach (var row in facts.Rows("follow", "read_at", "present"))
-            yield return (row.Key, row, row.Number("present") != 0, ReadAt(row));
+        var lastStarted = new Dictionary<(string Stream, string Key), long>();
+        foreach (var row in facts.Rows("follow", "started_at", "read_at", "present"))
+        {
+            var id = (row.Stamp.Ref.Stream, row.Key);
+            long? started = row.Number("started_at");
+            if (started is long s) lastStarted[id] = s;
+            else if (row.Number("read_at") == null && lastStarted.TryGetValue(id, out var prior)) started = prior;
+            yield return (row.Key, row, row.Number("present") != 0, started ?? ReadAt(row));
+        }
         foreach (var row in facts.Rows("action", "account", "action", "user_id", "started_at"))
             if (row.Text("action") is "follow" or "unfollow" && row.Text("user_id") is string user)
                 yield return (row.Text("account") + "/" + user, row, row.Text("action") == "follow", row.Number("started_at") ?? row.At);
@@ -102,7 +109,7 @@ public static partial class XQuery
         }
         if (list is "likes" or "bookmarks")
         {
-            var flag = list == "likes" ? "liked" : "bookmarked";
+            var (flag, kind) = list == "likes" ? ("liked", "like") : ("bookmarked", "bookmark");
             var active = new Dictionary<string, SiteRow>();
             foreach (var row in facts.Rows("engagement", flag).OrderBy(r => r.At))
             {
@@ -115,7 +122,7 @@ public static partial class XQuery
                 var tweet = tweets.GetValueOrDefault(parts[1]);
                 // Some older pages repeated the original's flags on the wrapper.
                 if (tweet?.Text("retweet_of_id") != null) continue;
-                yield return new(parts[0], list, row.Stamp, ReadAt(row), parts[1], BodyOf(tweets, tweet), Lookup(users, tweet?.Text("author_id")));
+                yield return new(parts[0], kind, row.Stamp, ReadAt(row), parts[1], BodyOf(tweets, tweet), Lookup(users, tweet?.Text("author_id")));
             }
             yield break;
         }

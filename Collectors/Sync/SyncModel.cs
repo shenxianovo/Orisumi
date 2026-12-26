@@ -72,7 +72,8 @@ internal sealed class Session(string role, string endpoint)
     internal long Sent { get; set; }
     internal long? SendingFrom { get; set; }
     internal long? SendingUntil { get; set; }
-    internal string? Refused { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Refused { get; set; }
 
     internal void Record(SegmentStreamWriter writer) => writer.Run(round =>
     {

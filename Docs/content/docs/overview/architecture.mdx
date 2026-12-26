@@ -13,7 +13,7 @@ flowchart LR
     CR["~/.codex rollout"]
     CS["state_5.sqlite"]
     CG["ChatGPT 本地目录与缓存"]
-    CH["Chrome（含 X、B站）"]
+    CH["Chrome / Edge（含 X、B站）"]
     OS["macOS 系统 API"]
     WS["Windows 系统 API"]
     AS["Android 使用情况日志"]
@@ -39,7 +39,7 @@ flowchart LR
   end
   W[["SegmentStreamWriter"]]
   DB[("facts/来源/流 ID/分段.sqlite")]
-  Q["orisumi：capture coverage · capture drift · export · overview · day · events · said · raw · show · rules"]
+  Q["orisumi：capture coverage · capture drift · export · overview · day · events · x · said · raw · show · rules"]
   AG --> AGC
   CJ --> CL
   CR --> CX
@@ -63,7 +63,7 @@ flowchart LR
 | `orisumi-antigravity capture` | 进程生命期 | 读本地摘要现值并增量回放 transcript |
 | `orisumi-claude capture` | 进程生命期 | 回放会话日志 |
 | `orisumi-codex capture` | 进程生命期 | 回放 rollout，读取名称、归档和置顶，另采 [ChatGPT 本地缓存](../capture/sources/chatgpt.mdx) |
-| `orisumi-browser capture` | 一条扩展连接，每个 Chrome 配置一条 | 通知加定时快照；历史回放 |
+| `orisumi-browser capture` | 一条扩展连接，每个浏览器配置一条 | 通知加定时快照；历史回放 |
 | `orisumi-macos foreground` 与 Swift 助手 | 进程生命期 | 通知加读现值 |
 | `orisumi-windows foreground` | 进程生命期 | 通知加读现值 |
 | [Android 应用](../capture/sources/android.mdx) | 从开始采集到暂停、撤权、重启或升级，跨越多次后台任务 | Kotlin 读取系统日志，从 Shizuku 启动的 [TouchReader](../capture/sources/android.mdx#点击) 取走点击，同进程调用 C# 采集器写段 |

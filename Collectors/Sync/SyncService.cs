@@ -133,7 +133,8 @@ internal static class SyncService
             foreach (var endpoint in peer is null ? config.Peers ?? [] : [peer])
                 sessions.Add(await engine.Connect(endpoint, config, stop));
             output.WriteLine(JsonSerializer.Serialize(sessions, SyncJson.Default.ListSession));
-            return sessions.Any(s => s.Outcome != "completed" || s.Transfers.Any(t => t.Outcome is "failed" or "refused")) ? 1 : 0;
+            return sessions.Any(s => s.Outcome != "completed" || s.Refused is not null ||
+                s.Transfers.Any(t => t.Outcome is "failed" or "refused")) ? 1 : 0;
         }
         catch (Exception error) when (error is InvalidDataException or IOException or JsonException or UnauthorizedAccessException)
         {

@@ -13,8 +13,8 @@
 目前接的来源都是按我自己的设备和习惯写的：
 
 - **设备与输入**：macOS / Windows 的前台应用、窗口、音视频设备和原始键鼠事件；Android 的应用使用和触屏点击
-- **浏览器与内容**：Chrome 的标签页、访问历史、书签和下载，外加 X 和 B 站
-- **AI 对话**：Claude Code、Codex、Antigravity 的会话记录
+- **浏览器与内容**：Chrome / Edge 的标签页、访问历史、书签和下载，外加 X 和 B 站
+- **AI 对话**：Claude Code、Codex、ChatGPT、Antigravity 的会话记录
 - **游戏与健康**：VRChat、VALORANT 日志，小米运动健康的心率、血氧、睡眠、步数等数据
 - **同步与查看**：多设备同步、给人和 Agent 用的命令行查询，以及一个看每天和翻原始数据的本地 3D 可视化页面
 

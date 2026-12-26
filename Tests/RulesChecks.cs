@@ -98,8 +98,9 @@ try
         Check(counts == Counts(), $"{why} rejected before writing");
     }
     // A stream without host identifiers is a device of its own until a rule merges it.
+    long sessionSeq;
     using (var other = new SegmentStreamWriter(store.Root, ClaudeSchema.Schema, "test", clockUtcMs: () => now))
-        other.Run(r => r.WriteState("session", "s", "set", now, null, new Dictionary<string, object?> { ["custom_title"] = "Elsewhere" }));
+        sessionSeq = other.Run(r => r.WriteState("session", "s", "set", now, null, new Dictionary<string, object?> { ["custom_title"] = "Elsewhere" }));
     var moved = store.LatestSegments("facts", "claude", store.FactStreams("claude").Single()).Single().Path;
     using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = moved, Pooling = false }.ToString()))
     {
@@ -108,11 +109,19 @@ try
         cmd.CommandText = "UPDATE _segment SET hardware_uuid=NULL,machine_guid=NULL; UPDATE _runs SET host_json=NULL";
         cmd.ExecuteNonQuery();
     }
-    var spare = "db:" + store.FactStreams("claude").Single();
+    var stream = store.FactStreams("claude").Single();
+    var spare = "db:" + stream;
+    var sessionRef = $"claude/{stream}/{sessionSeq}";
     Check((await Devices()).Select(d => d.Key).ToHashSet().SetEquals([here.Key, spare]), "two hosts before merging");
+    using (var shown = JsonDocument.Parse(await Invoke("show", sessionRef)))
+        Check(shown.RootElement.GetProperty("device").GetString() == spare &&
+            shown.RootElement.GetProperty("device_name").ValueKind == JsonValueKind.Null, "show preserves an unknown device name");
     File.WriteAllText(file, $$"""{"devices":[{"name":"Desk","hosts":["{{here.Key}}","{{spare}}"]}]}""");
     await Invoke("rules", "edit", "--key", "rule/devices", "--file", file);
     Check(await Device() == (here.Key, "Desk", true), "merged under the first host with the given name");
+    using (var shown = JsonDocument.Parse(await Invoke("show", sessionRef)))
+        Check(shown.RootElement.GetProperty("device").GetString() == here.Key &&
+            shown.RootElement.GetProperty("device_name").GetString() == "Desk", "show applies device rules");
     File.WriteAllText(file, $$"""{"devices":[{"id":"desk","hosts":["{{spare}}","{{here.Key}}"]}]}""");
     await Invoke("rules", "edit", "--key", "rule/devices", "--file", file);
     Check(await Device() == ("desk", here.Name, true), "own id, observed name");

@@ -17,14 +17,14 @@ struct Coverage: Decodable {
                 } else if let confirmed = row.confirmed {
                     end = now.timeIntervalSince(confirmed) < 300 ? now : confirmed
                 } else if collector?.name == source.source, let run = collector?.runningRun,
-                          run.database == source.database, run.runId == runID, run.startedAtUtcMs == row.startedAtUtcMs {
+                          run.stream == source.stream, run.runId == runID, run.startedAtUtcMs == row.startedAtUtcMs {
                     end = now
                 } else {
                     return nil
                 }
                 let start = max(interval.lowerBound, row.started)
                 guard start < end else { return nil }
-                return RunSpan(source: source.source, database: source.database, runID: runID,
+                return RunSpan(source: source.source, stream: source.stream, runID: runID,
                                start: start, end: end, row: row)
             }
         }
@@ -49,10 +49,10 @@ struct Coverage: Decodable {
     func channelLanes(for source: String, day: DateInterval, now: Date, collector: Collector? = nil) -> [Lane] {
         // An open row lasts as long as its run; a run that is still confirmed lasts until now.
         let spans = runs(in: day.start..<now, collector: collector).filter { $0.source == source }
-        let runEnds = Dictionary(uniqueKeysWithValues: spans.map { (RunKey(database: $0.database, id: $0.runID), $0.end) })
-        let rows = thisHost.filter { $0.source == source }.flatMap { database in
-            database.evidence.filter { Self.availability.contains($0.evidence) || Self.gaps.contains($0.evidence) }
-                .map { row in (row: row, runEnd: row.runId.flatMap { runEnds[RunKey(database: database.database, id: $0)] }) }
+        let runEnds = Dictionary(uniqueKeysWithValues: spans.map { (RunKey(stream: $0.stream, id: $0.runID), $0.end) })
+        let rows = thisHost.filter { $0.source == source }.flatMap { entry in
+            entry.evidence.filter { Self.availability.contains($0.evidence) || Self.gaps.contains($0.evidence) }
+                .map { row in (row: row, runEnd: row.runId.flatMap { runEnds[RunKey(stream: entry.stream, id: $0)] }) }
         }
         // While the session is locked or the machine sleeps there is nothing to read, and with no focused window there is
         // no title: a plain gap, not a warning. macOS says session_paused; Windows says which of these it is.
@@ -91,7 +91,7 @@ struct Coverage: Decodable {
     }
 
     private struct RunKey: Hashable {
-        let database: String?
+        let stream: String?
         let id: Int64
     }
 
@@ -117,7 +117,7 @@ struct Coverage: Decodable {
 
 struct SourceEvidence: Decodable {
     let source: String
-    let database: String?
+    let stream: String?
     let thisHost: Bool
     let evidence: [Evidence]
 }
@@ -153,7 +153,7 @@ struct Evidence: Decodable {
 
 struct RunSpan {
     let source: String
-    let database: String?
+    let stream: String?
     let runID: Int64
     let start: Date
     let end: Date

@@ -89,6 +89,13 @@ try
             foreach (var column in SegmentDb.Columns(db, table).Keys)
                 Check(SegmentDescriptions.Column(table, column).Length > 0, $"missing description for {table}.{column}");
         Check(Number(db, "SELECT count(*) FROM _kinds") == count, $"{schema.Source} kinds");
+        if (schema.Source == "browser")
+            Check(Number(db, """
+                SELECT count(*) FROM _kinds WHERE
+                    (name='download' AND key_meaning='<browser>/<profile_id>/<download_id>') OR
+                    (name='bookmark' AND key_meaning='<browser>/<profile_id>/<bookmark_id>') OR
+                    (name='page' AND key_meaning='<browser>/<profile_id>/<url>')
+                """) == 3, "browser object keys include the browser and profile");
         Check(Number(db, "SELECT contract_version FROM _segment") == SegmentContract.Version &&
             !SegmentDb.Columns(db, "_kinds").ContainsKey("version"), "current contract stores no per-kind version");
     }

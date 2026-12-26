@@ -32,7 +32,7 @@ internal sealed class DayDevice(DayRange day, FactDevice facts, bool thisHost, A
     internal string Key => facts.Key;
     internal string? Name => facts.Name;
     internal bool ThisHost { get; } = thisHost;
-    internal IEnumerable<(string Source, FactStream Stream)> Databases =>
+    internal IEnumerable<(string Source, FactStream Stream)> Streams =>
         facts.Sources.SelectMany(pair => pair.Value.Select(stream => (pair.Key, stream)));
     internal long KeyPresses, MousePresses;
     internal int BookmarksAdded, BookmarksUsed, VisitCount, DownloadCount;

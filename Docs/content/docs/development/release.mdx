@@ -202,7 +202,7 @@ keytool -genkeypair -keystore ~/.android/orisumi.keystore -storetype PKCS12 -ali
 
 ## Chrome 扩展
 
-两个实例的扩展各装在自己的 `app/collectors/browser/extension`，同一个 Chrome 里都要加载。Chrome 给未打包扩展的 ID，是加载路径 SHA-256 的前 32 位十六进制，`0-f` 依次映射为 `a-p`；接收端按路径算出 ID 来核对来源。Windows 上先把盘符转成大写，再按 UTF-16LE 计算。路径固定，所以只在第一次手动加载，而且必须加载打印出的那条路径：接收端展开了符号链接，Chrome 不展开，从链接路径加载会得到另一个 ID。在 Chrome 扩展页打开开发者模式，加载这个目录；实例第一次装上浏览器采集器时（`deploy` 或 `update`），安装打印路径和预期 ID。之后扩展连上接收端时报告自己的构建标识，和接收端不同就自己重新加载，见[浏览器](../capture/sources/browser.mdx)。
+两个实例的扩展各装在自己的 `app/collectors/browser/extension`，同一个 Chrome 里都要加载。Chrome 给未打包扩展的 ID，是加载路径 SHA-256 的前 32 位十六进制，`0-f` 依次映射为 `a-p`；接收端按路径算出 ID 来核对来源。Windows 上先把盘符转成大写，再按 UTF-16LE 计算。路径固定，所以只在第一次手动加载，而且必须加载打印出的那条路径：接收端展开了符号链接，Chrome 不展开，从链接路径加载会得到另一个 ID。在 Chrome 扩展页打开开发者模式，加载这个目录；实例第一次装上浏览器采集器时（`deploy` 或 `update`），安装打印路径和预期 ID。之后扩展连上接收端时（握手协议一致的前提下）报告自己的构建标识，和接收端不同就自己重新加载，见[浏览器](../capture/sources/browser.mdx)。
 
 ## GUI
 

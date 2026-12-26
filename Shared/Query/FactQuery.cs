@@ -10,7 +10,7 @@ public static class FactQuery
     public static bool Write(JsonOutput output, Store location, IEnumerable<string> refs)
     {
         var streams = FactDevice.Read(location).SelectMany(device => device.Sources.SelectMany(source =>
-            source.Value.Select(stream => (source.Key, Stream: stream, Device: device.Name ?? device.Key))))
+            source.Value.Select(stream => (source.Key, Stream: stream, Device: device))))
             .ToDictionary(s => (s.Key, s.Stream.Id));
         var local = QueryRange.ResolveZone(null);
         var found = true;
@@ -28,7 +28,7 @@ public static class FactQuery
         return found;
     }
 
-    private static bool Write(JsonOutput output, string value, FactRef address, string device, string path, TimeZoneInfo local)
+    private static bool Write(JsonOutput output, string value, FactRef address, FactDevice device, string path, TimeZoneInfo local)
     {
         using var db = SegmentDb.Open(path);
         using var cmd = db.CreateCommand();
@@ -45,7 +45,8 @@ public static class FactQuery
                 json.WriteString("ref", value);
                 json.WriteString("source", address.Source);
                 json.WriteString("stream", address.Stream);
-                json.WriteString("device", device);
+                json.WriteString("device", device.Key);
+                json.WriteString("device_name", device.Name);
                 json.WriteString("segment", Path.GetFileName(path));
                 json.WriteString("kind", kind);
                 json.WriteStartObject("row");

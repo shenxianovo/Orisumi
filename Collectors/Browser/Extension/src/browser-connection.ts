@@ -5,6 +5,14 @@ type Reply = { ok: boolean; sequence?: number; rejected?: boolean; history?: Ran
 
 export const report = (error: unknown) => console.error("Orisumi browser capture", error);
 
+function browserName({ userAgentData, userAgent }: {
+  userAgentData?: { brands: readonly { brand: string }[] };
+  userAgent: string;
+}) {
+  return userAgentData?.brands.some(({ brand }) => /^Microsoft Edge$/i.test(brand)) || userAgent.includes("Edg/")
+    ? "edge" : "chrome";
+}
+
 function initialize() {
   return Promise.all([
     openOutbox(),
@@ -126,7 +134,8 @@ export function browserConnection(extensionIdentity: string | null, onReady: () 
     try {
       await ready;
       if (!extensionIdentity?.trim()) throw new Error("Missing Orisumi extension identity");
-      const { receiverIdentity, reload } = await request({ type: "open", browserSession, profileId, queueId, extensionIdentity });
+      const browser = browserName(navigator);
+      const { receiverIdentity, reload } = await request({ type: "open", browserSession, profileId, queueId, extensionIdentity, browser });
       if (typeof receiverIdentity !== "string" || !receiverIdentity.trim())
         throw new Error("Missing Orisumi receiver identity");
       receiver = receiverIdentity;

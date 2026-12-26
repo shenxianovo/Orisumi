@@ -76,8 +76,9 @@ internal static class XCommand
         var times = new JsonObject();
         foreach (var (field, metric) in metrics.Values)
         {
-            counts[field] = metric.Value is long count ? JsonValue.Create(count) : JsonNode.Parse((string)metric.Value);
-            times[field] = range.Format(metric.ReadAt);
+            var name = field.EndsWith("_json", StringComparison.Ordinal) ? field[..^5] : field;
+            counts[name] = metric.Value is long count ? JsonValue.Create(count) : JsonNode.Parse((string)metric.Value);
+            times[name] = range.Format(metric.ReadAt);
         }
         return new() { ["metrics"] = counts, ["metrics_read_at"] = times };
     }

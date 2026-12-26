@@ -1848,7 +1848,7 @@
       {
         "name": "bookmark",
         "shape": "state",
-        "keyMeaning": "chrome/<profile_id>/<bookmark_id>",
+        "keyMeaning": "<browser>/<profile_id>/<bookmark_id>",
         "description": "书签树节点",
         "limitations": "最近使用时间从快照中采样",
         "fields": [
@@ -1918,7 +1918,7 @@
         "name": "browser",
         "shape": "state",
         "keyMeaning": "<profile_id>/<browser_session>",
-        "description": "Chrome 会话及聚焦的窗口",
+        "description": "浏览器会话及聚焦的窗口",
         "limitations": "焦点只在当前浏览器配置内判断",
         "fields": [
           {
@@ -1958,7 +1958,7 @@
             "unit": "",
             "channel": "tabs",
             "together": "",
-            "emptyMeaning": "没有 Chrome 窗口聚焦",
+            "emptyMeaning": "没有浏览器窗口聚焦",
             "notNull": false
           }
         ]
@@ -1966,9 +1966,9 @@
       {
         "name": "download",
         "shape": "state",
-        "keyMeaning": "chrome/<profile_id>/<download_id>",
+        "keyMeaning": "<browser>/<profile_id>/<download_id>",
         "description": "下载记录和传输状态",
-        "limitations": "快照只能看到 Chrome 仍保留的记录",
+        "limitations": "快照只能看到浏览器仍保留的记录",
         "fields": [
           {
             "name": "url",
@@ -2055,7 +2055,7 @@
       {
         "name": "page",
         "shape": "state",
-        "keyMeaning": "chrome/<profile_id>/<url>",
+        "keyMeaning": "<browser>/<profile_id>/<url>",
         "description": "历史记录中的页面标题",
         "limitations": "标题以读取历史记录时为准",
         "fields": [
@@ -2239,7 +2239,7 @@
           {
             "name": "visit_id",
             "sqlType": "TEXT",
-            "description": "Chrome 访问记录 ID",
+            "description": "浏览器访问记录 ID",
             "unit": "",
             "channel": "",
             "together": "",
@@ -2302,7 +2302,7 @@
         "name": "window",
         "shape": "state",
         "keyMeaning": "<profile_id>/<browser_session>/w/<window_id>",
-        "description": "Chrome 窗口及其活动标签页",
+        "description": "浏览器窗口及其活动标签页",
         "limitations": "窗口 ID 只在本次会话内有效",
         "fields": [
           {
@@ -2318,7 +2318,7 @@
           {
             "name": "window_id",
             "sqlType": "INTEGER",
-            "description": "Chrome 窗口 ID",
+            "description": "浏览器窗口 ID",
             "unit": "",
             "channel": "",
             "together": "",
@@ -6139,6 +6139,16 @@
             "notNull": false
           },
           {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "关注状态或名单请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
             "name": "read_at",
             "sqlType": "INTEGER",
             "description": "导出来源的读取时间，网页直接读取时见 at",
@@ -6764,7 +6774,7 @@
           {
             "name": "media_keys_json",
             "sqlType": "TEXT",
-            "description": "附件键列表，可关联导出中的媒体详情",
+            "description": "导出记录中的附件键列表",
             "unit": "",
             "channel": "",
             "together": "",

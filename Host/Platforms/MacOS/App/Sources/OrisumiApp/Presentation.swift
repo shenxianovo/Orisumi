@@ -106,8 +106,8 @@ extension Collector {
             }
         }
         guard let run, run.isOpen else {
-            // The browser has no open run while Chrome is closed; that is not a problem.
-            return name == "browser" ? "Waiting for Chrome" : "Idle"
+            // The browser has no open run while the browser is closed; that is not a problem.
+            return name == "browser" ? "Waiting for browser" : "Idle"
         }
         return "Capturing"
     }

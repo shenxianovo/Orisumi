@@ -31,15 +31,15 @@ internal static class CaptureCoverage
 
         bool WriteSource(string source, FactStream? stream)
         {
-            var databaseHost = stream?.Host;
-            if (thisHost && databaseHost?.IsThisHost(host) == false) return false;
+            var streamHost = stream?.Host;
+            if (thisHost && streamHost?.IsThisHost(host) == false) return false;
             json.WriteStartObject();
             json.WriteString("source", source);
-            json.WriteString("database", stream?.Id);
-            json.WriteString("status", stream is null ? "no_database" : "queried");
-            json.WriteString("platform", databaseHost?.Platform);
-            json.WriteString("hardware_uuid", databaseHost?.HardwareUuid);
-            json.WriteBoolean("this_host", databaseHost?.IsThisHost(host) ?? true);
+            json.WriteString("stream", stream?.Id);
+            json.WriteString("status", stream is null ? "no_stream" : "queried");
+            json.WriteString("platform", streamHost?.Platform);
+            json.WriteString("hardware_uuid", streamHost?.HardwareUuid);
+            json.WriteBoolean("this_host", streamHost?.IsThisHost(host) ?? true);
             json.WriteStartArray("evidence");
             if (stream != null) Query(json, source, stream, CeilingMilliseconds(from), CeilingMilliseconds(to));
             json.WriteEndArray();

@@ -137,6 +137,18 @@ async function harness(t, { worker = "worker-dev+test.js" } = {}) {
 }
 const deliveries = port => port.messages.filter(message => message.type === "delivery");
 
+for (const [signal, navigator] of Object.entries({
+  brands: { userAgentData: { brands: [{ brand: "Chromium" }, { brand: "Microsoft Edge" }] }, userAgent: "Chrome/131" },
+  userAgent: { userAgent: "Chrome/131 Safari/537.36 Edg/131" },
+})) {
+  test(`worker reports Edge in the open message using ${signal}`, async t => {
+    t.mock.getter(globalThis, "navigator", () => navigator);
+    const h = await harness(t);
+    const port = await h.ready();
+    assert.equal(port.messages[0].browser, "edge");
+  });
+}
+
 test("a cached worker reports its own build even when Chrome has read the new manifest", async t => {
   const h = await harness(t);
   h.controls.manifest = { version_name: "dev+new" };
@@ -211,6 +223,7 @@ test("startup creates installation identity and forwards full snapshots and abso
   const h = await harness(t);
   const port = await h.ready();
   const { profileId, extensionIdentity } = port.messages[0];
+  assert.equal(port.messages[0].browser, "chrome");
   assert.equal(extensionIdentity, "dev+test");
   assert.match(profileId, /^[0-9a-f-]{36}$/);
   assert.deepEqual(h.storage.local.saved, { profileId });

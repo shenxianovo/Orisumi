@@ -30,11 +30,11 @@ internal static class DayJson
             json.WriteString("device_name", device.Name);
             json.WriteBoolean("this_host", device.ThisHost);
             Strings("time_zones", device.TimeZones);
-            Array("databases", device.Databases, database =>
+            Array("streams", device.Streams, entry =>
             {
-                json.WriteString("source", database.Source);
-                json.WriteString("database", database.Stream.Id);
-                Strings("missing", database.Stream.Missing);
+                json.WriteString("source", entry.Source);
+                json.WriteString("stream", entry.Stream.Id);
+                Strings("missing", entry.Stream.Missing);
             });
             json.WriteStartObject("summary");
             json.WriteNumber("observed_ms", summary.Observed);

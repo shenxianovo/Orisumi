@@ -1,9 +1,9 @@
 ---
 title: B站
-description: Chrome 网页里的播放、点赞、投币、收藏、关注、追番和评论，以及账号的观看历史。
+description: Chrome / Edge 网页里的播放、点赞、投币、收藏、关注、追番和评论，以及账号的观看历史。
 ---
 
-在装有 [Orisumi 扩展](./browser.mdx)的 Chrome 普通窗口里登录 B站，允许扩展访问 `https://*.bilibili.com/*`（直播、登录、支付子域不采）。扩展读网页自己发出的请求和响应，不自己构造接口请求，不读 Cookie；账号取自页面的登录信息接口，未登录时不记。接收端 `orisumi-browser` 写入独立的 `facts/bilibili` 流，见[表和字段](#表和字段)。
+在装有 [Orisumi 扩展](./browser.mdx)的浏览器普通窗口里登录 B站，允许扩展访问 `https://*.bilibili.com/*`（直播、登录、支付子域不采）。扩展读网页自己发出的请求和响应，不自己构造接口请求，不读 Cookie；账号取自页面的登录信息接口，未登录时不记。接收端 `orisumi-browser` 写入独立的 `facts/bilibili` 流，见[表和字段](#表和字段)。
 
 - `media`、`part`、`user` 只记有关系的：看过、操作过、评论过，或出现在本人的列表和消息里。推荐和搜索结果不写。
 - `history_item` 含手机上看的，`playback` 只有本浏览器里的。

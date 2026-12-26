@@ -82,6 +82,7 @@ try
     var next = open.Single();
     Check(next.GetProperty("fp").GetString() == "claude:variant:type=next" && next.GetProperty("count").GetInt32() == 2 &&
         next.GetProperty("first_seen_utc_ms").GetInt64() == now - 32 * day && next.GetProperty("last_seen_utc_ms").GetInt64() == clock &&
+        next.GetProperty("streams")[0].GetProperty("stream").GetString() == current.StreamId &&
         next.GetProperty("streams")[0].GetProperty("collector_identities").GetArrayLength() == 2 &&
         next.GetProperty("shape").GetProperty("e").GetString() == "obj" && !next.ToString().Contains("SECRET") && !next.ToString().Contains("/secret"),
         "latest shape, dedup by identity, filtering and no silent alert while stopped");

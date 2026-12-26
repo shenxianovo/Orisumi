@@ -52,18 +52,18 @@ internal static class HistoryDatabase
         foreach (var page in data.Field("pages").Elements())
         {
             if (page.Text("url") is not { Length: > 0 } url) throw new InvalidDataException("missing history URL");
-            var key = $"chrome/{o.Profile}/{url}";
+            var key = $"{o.Browser}/{o.Profile}/{url}";
             if (page.Text("title") is { } title && !string.IsNullOrWhiteSpace(title) && !(o.Round.GetState("page", key)?.At > o.Time))
-                o.Patch("page", key, Observation.Fields(new() { ["browser"] = "chrome", ["profile_id"] = o.Profile, ["url"] = url, ["title"] = title }));
+                o.Patch("page", key, Observation.Fields(new() { ["browser"] = o.Browser, ["profile_id"] = o.Profile, ["url"] = url, ["title"] = title }));
             foreach (var visit in page.Field("visits").Elements())
             {
                 if (visit.Text("visitId") is not { Length: > 0 } id || visit.Field("visitTime") is not { ValueKind: JsonValueKind.Number } t || t.GetDouble() < 1)
-                    throw new InvalidDataException("invalid Chrome visit");
+                    throw new InvalidDataException("invalid browser visit");
                 var at = (long)t.GetDouble();
                 // Deduplicate strictly by visitId identity (interval-compressed numeric IDs + fallback string set),
                 // so late-synced visits with older timestamps are never dropped.
                 if (!MarkSeen(progress, id)) continue;
-                o.Round.WriteEvent("visit", o.Time, new Dictionary<string, object?> { ["browser"] = "chrome", ["profile_id"] = o.Profile,
+                o.Round.WriteEvent("visit", o.Time, new Dictionary<string, object?> { ["browser"] = o.Browser, ["profile_id"] = o.Profile,
                     ["visit_id"] = id, ["visited_at"] = at, ["url"] = url, ["transition"] = visit.Text("transition"),
                     ["referring_visit_id"] = visit.Text("referringVisitId") switch { "0" => "", "" => null, var referrer => referrer },
                     ["is_local"] = visit.Flag("isLocal") }, eventAtUtcMs: at);

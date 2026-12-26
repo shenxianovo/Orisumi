@@ -15,6 +15,15 @@ internal static class XDatabase
     private static bool Https(string? value) => value != null && value.StartsWith("https://", StringComparison.Ordinal)
         && Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Host.Length > 0;
 
+    internal sealed class Context(Store store, string stream)
+    {
+        internal Lazy<Dictionary<string, string>> PriorAuthors { get; } = new(() => XDatabase.PriorAuthors(store, stream));
+        internal Lazy<HashSet<string>> PriorFollows { get; } = new(() => XDatabase.PriorFollows(store, stream));
+        // Tracks latest request timestamps for skipped unknown negative observations within this connection
+        // without bloating SQLite _progress for every stranger seen on the timeline.
+        internal Dictionary<string, long> RecentNegativeFollows { get; } = new(StringComparer.Ordinal);
+    }
+
     // Opening a list by URL does not necessarily load the post first. Older imports
     // have no per-post progress marker. Read their authors only on the first miss.
     internal static Dictionary<string, string> PriorAuthors(Store store, string stream)
@@ -31,18 +40,32 @@ internal static class XDatabase
         return authors;
     }
 
-    private static bool OwnPost(Observation o, string account, string post, Lazy<Dictionary<string, string>>? priorAuthors)
+    // Cross-device unfollows can arrive on a stream that never observed the original follow.
+    internal static HashSet<string> PriorFollows(Store store, string stream)
+    {
+        var follows = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in store.FactStreams("x"))
+        {
+            if (id == stream) continue; // follow has carry=true, so this stream's state is already in GetState
+            var paths = store.LatestSegments("facts", "x", id).Select(s => s.Path).ToArray();
+            foreach (var (key, row) in SegmentFolder.FoldLatest(paths, "follow"))
+                if (row.Values.GetValueOrDefault("present") is not 0L) follows.Add(key);
+        }
+        return follows;
+    }
+
+    private static bool OwnPost(Observation o, string account, string post, Context? context)
     {
         if (o.Round.GetProgress("x-author:" + post) is string owner) return owner == account;
         var current = o.Round.GetState("tweet", post)?.Values;
         if (current?.GetValueOrDefault("retweet_of_id") != null) return false;
-        var author = current?.GetValueOrDefault("author_id") as string ?? priorAuthors?.Value.GetValueOrDefault(post);
+        var author = current?.GetValueOrDefault("author_id") as string ?? context?.PriorAuthors.Value.GetValueOrDefault(post);
         return author == account;
     }
 
-    internal static Action<Observation> Prepare(string kind, JsonElement data, Lazy<Dictionary<string, string>>? priorAuthors = null)
+    internal static Action<Observation> Prepare(string kind, JsonElement data, Context? context = null)
     {
-        var capture = PrepareDelivery(kind, data, priorAuthors);
+        var capture = PrepareDelivery(kind, data, context);
         var schema = data.Has("schema") ? SiteSignals.Signal(data.Field("schema"), Schema, "graphql") : null;
         var issues = data.Has("issues") ? SiteSignals.Signal(data.Field("issues"), items =>
         {
@@ -77,7 +100,7 @@ internal static class XDatabase
         };
     }
 
-    private static Action<Observation> PrepareDelivery(string kind, JsonElement data, Lazy<Dictionary<string, string>>? priorAuthors)
+    private static Action<Observation> PrepareDelivery(string kind, JsonElement data, Context? context)
     {
         if (kind == "schema" && data.Has("schema")) return _ => { };
         if (kind == "diagnostic")
@@ -90,16 +113,16 @@ internal static class XDatabase
         var started = data.Has("startedAt") ? Number(data, "startedAt") : long.MaxValue;
         Action<Observation> capture = kind switch
         {
-            "page" => Page(data, account, started, priorAuthors),
-            "action" => ActionEvent(data, account, started),
+            "page" => Page(data, account, started, context),
+            "action" => ActionEvent(data, account, started, context),
             "folders" => Folders(data, account, started),
             "list_read" => ListRead(data, account, started),
-            "people" => People(data, account, started, priorAuthors),
+            "people" => People(data, account, started, context),
             _ => throw Invalid("kind")
         };
         return o =>
         {
-            viewer?.Write(o, account, started);
+            viewer?.Write(o, account, started, context);
             capture(o);
         };
     }
@@ -135,28 +158,44 @@ internal static class XDatabase
                 Flag(user, "viewerFollows"), Flag(user, "followsViewer"));
         }
 
-        internal void Write(Observation o, string account, long started)
+        internal void Write(Observation o, string account, long started, Context? context)
         {
             o.Patch("user", Id, new(Profile));
             if (Id == account) PatchCounts(o, "account_metrics", Id, "account", Metrics, started);
             else
             {
                 PatchCounts(o, "user", Id, "user_id", Metrics, started);
-                if (ViewerFollows is bool outgoing) Follow(o, account, Id, outgoing, started);
-                if (FollowsViewer is bool incoming) Follow(o, Id, account, incoming, started);
+                if (ViewerFollows is bool outgoing) Follow(o, context, account, Id, outgoing, started);
+                if (FollowsViewer is bool incoming) Follow(o, context, Id, account, incoming, started);
             }
         }
     }
 
-    private static void Follow(Observation o, string from, string to, bool present, long started)
+    private static void Follow(Observation o, Context? context, string from, string to, bool present, long started, bool action = false)
     {
+        if (from == to) return;
         var key = $"{from}/{to}";
-        if (from == to || !Accept(o, "follow", key, "present", started)) return;
-        o.Patch("follow", key, new(new Fields { ["follower_id"] = from, ["followed_id"] = to,
-            ["present"] = present ? 1L : 0L }));
+        var at = started == long.MaxValue ? o.Time : started;
+        var old = o.Round.GetState("follow", key);
+        if (!action && old == null && !present && context?.PriorFollows.Value.Contains(key) != true)
+        {
+            if (context != null)
+                context.RecentNegativeFollows[key] = context.RecentNegativeFollows.TryGetValue(key, out var seen) ? Math.Max(seen, at) : at;
+            return;
+        }
+        if (!action && old == null && present &&
+            context?.RecentNegativeFollows.TryGetValue(key, out var negAt) == true && at < negAt)
+            return;
+        if (!Accept(o, "follow", key, "present", started)) return;
+        context?.RecentNegativeFollows.Remove(key);
+        var next = present ? 1L : 0L;
+        if (old != null && Equals(old.Values.GetValueOrDefault("present"), next)) return;
+        var values = new Fields { ["follower_id"] = from, ["followed_id"] = to, ["present"] = next };
+        if (started != long.MaxValue) values["started_at"] = started;
+        o.Patch("follow", key, new(values));
     }
 
-    private static Action<Observation> People(JsonElement data, string account, long started, Lazy<Dictionary<string, string>>? priorAuthors)
+    private static Action<Observation> People(JsonElement data, string account, long started, Context? context)
     {
         var list = data.Text("list");
         if (list is not ("likers" or "retweeters" or "following" or "followers" or "verified_followers"))
@@ -169,18 +208,18 @@ internal static class XDatabase
         return o =>
         {
             // A user can open the reposts of someone else's post. The list itself does not identify its author.
-            if (post != null && !OwnPost(o, account, post, priorAuthors)) return;
+            if (post != null && !OwnPost(o, account, post, context)) return;
             o.Round.WriteEvent("people_read", o.Time, new Fields { ["account"] = account, ["list"] = list,
                 ["started_at"] = started == long.MaxValue ? null : started,
                 ["post_id"] = post, ["first_page"] = first ? 1L : 0L, ["last_page"] = last == true ? 1L : null,
                 ["user_ids"] = "[" + string.Join(",", users.Select(u => $"\"{u.Id}\"")) + "]", ["sync_id"] = sync }, "web");
             foreach (var user in users)
             {
-                user.Write(o, account, started);
+                user.Write(o, account, started, context);
                 if (post == null)
                 {
-                    if (list == "following") Follow(o, account, user.Id, true, started);
-                    else Follow(o, user.Id, account, true, started);
+                    if (list == "following") Follow(o, context, account, user.Id, true, started);
+                    else Follow(o, context, user.Id, account, true, started);
                     continue;
                 }
                 var kind = list == "likers" ? "like" : "repost";
@@ -263,9 +302,9 @@ internal static class XDatabase
             }, Counts(data.Field("metrics"), PostCounts));
         }
 
-        internal void Write(Observation o, string account, long started)
+        internal void Write(Observation o, string account, long started, Context? context)
         {
-            Author?.Write(o, account, started);
+            Author?.Write(o, account, started, context);
             if (Author?.Id == account && Content["retweet_of_id"] == null)
             {
                 if (o.Round.GetProgress("x-author:" + Id) == null) o.Round.SetProgress("x-author:" + Id, account);
@@ -287,7 +326,7 @@ internal static class XDatabase
         }
     }
 
-    private static Action<Observation> Page(JsonElement data, string account, long started, Lazy<Dictionary<string, string>>? priorAuthors)
+    private static Action<Observation> Page(JsonElement data, string account, long started, Context? context)
     {
         var quoteId = OptionalId(data, "quoteId");
         var posts = Array(data, "posts").Select(post =>
@@ -300,9 +339,9 @@ internal static class XDatabase
         var users = data.Has("users") ? Array(data, "users").Select(User.Parse).ToArray() : [];
         return o =>
         {
-            foreach (var user in users) user.Write(o, account, started);
+            foreach (var user in users) user.Write(o, account, started, context);
             var related = new HashSet<string>();
-            var quotingOwnPost = quoteId != null && OwnPost(o, account, quoteId, priorAuthors);
+            var quotingOwnPost = quoteId != null && OwnPost(o, account, quoteId, context);
             foreach (var p in posts)
             {
                 var known = Engagement(o, account, p.id, started, p.liked, p.bookmarked, p.reposted);
@@ -314,14 +353,14 @@ internal static class XDatabase
                         ["account"] = account, ["kind"] = inbox, ["post_id"] = p.id }));
                 if (known || p.inFolder || inbox != null || p.tweet?.Author?.Id == account) related.Add(p.id);
             }
-            WriteTweets(o, account, started, posts.Select(p => p.tweet).OfType<Tweet>(), related);
+            WriteTweets(o, account, started, posts.Select(p => p.tweet).OfType<Tweet>(), related, context);
         };
     }
 
     private static string? Inbox(JsonElement post) => !post.Has("inbox") ? null :
         post.Text("inbox") is ("reply" or "quote" or "mention") and var kind ? kind : throw Invalid("inbox");
 
-    private static void WriteTweets(Observation o, string account, long started, IEnumerable<Tweet> tweets, HashSet<string> roots)
+    private static void WriteTweets(Observation o, string account, long started, IEnumerable<Tweet> tweets, HashSet<string> roots, Context? context)
     {
         var selected = new HashSet<string>(roots);
         foreach (var t in tweets)
@@ -331,7 +370,7 @@ internal static class XDatabase
                 if (t.Content[field] is string id) selected.Add(id);
         }
         foreach (var t in tweets)
-            if (selected.Contains(t.Id) && (t.Content["retweet_of_id"] == null || t.Author?.Id == account)) t.Write(o, account, started);
+            if (selected.Contains(t.Id) && (t.Content["retweet_of_id"] == null || t.Author?.Id == account)) t.Write(o, account, started, context);
     }
 
     private static bool Engagement(Observation o, string account, string id, long started,
@@ -377,7 +416,7 @@ internal static class XDatabase
         };
     }
 
-    private static Action<Observation> ActionEvent(JsonElement data, string account, long started)
+    private static Action<Observation> ActionEvent(JsonElement data, string account, long started, Context? context)
     {
         var action = data.Text("action");
         var post = action switch
@@ -396,10 +435,10 @@ internal static class XDatabase
             o.Round.WriteEvent("action", o.Time, new Fields { ["account"] = account, ["action"] = action,
                 ["started_at"] = started == long.MaxValue ? null : started,
                 ["post_id"] = post, ["user_id"] = user?.Id, ["folder_id"] = folder }, via: "web");
-            user?.Write(o, account, started);
+            user?.Write(o, account, started, context);
             switch (action)
             {
-                case "follow": case "unfollow": Follow(o, account, user!.Id, action == "follow", started); break;
+                case "follow": case "unfollow": Follow(o, context, account, user!.Id, action == "follow", started, action: true); break;
                 case "like": case "unlike": case "bookmark": case "unbookmark": case "repost": case "unrepost":
                     Engagement(o, account, post!, started, action is "like" or "unlike" ? action == "like" : null,
                         action is "bookmark" or "unbookmark" ? action == "bookmark" : null,
@@ -417,7 +456,7 @@ internal static class XDatabase
                 var roots = new HashSet<string> { post };
                 foreach (var t in tweets)
                     if (t.Author?.Id == account && t.Content["retweet_of_id"] as string == post) roots.Add(t.Id);
-                WriteTweets(o, account, started, tweets, roots);
+                WriteTweets(o, account, started, tweets, roots, context);
             }
         };
     }

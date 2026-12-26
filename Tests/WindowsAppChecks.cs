@@ -36,7 +36,7 @@ var status = Presentation.Parse("""
       {"name":"windows","health":"stopped","problems":["not_loaded"],"agent":{"state":"not_loaded"},"run":null}]}
     """);
 Check(status.HostIdentity == "1234abcd5678" && status.DisplayVersion == "dev · 1234abcd" && Presentation.HealthOf(status.Health) == Health.Attention, "parses the status");
-Check(Presentation.Summary(status.Collectors[0], status.GeneratedAtUtcMs) == "Waiting for Chrome", "browser without a run waits");
+Check(Presentation.Summary(status.Collectors[0], status.GeneratedAtUtcMs) == "Waiting for browser", "browser without a run waits");
 Check(Presentation.Summary(status.Collectors[1], status.GeneratedAtUtcMs) == "Capturing", "open run captures");
 Check(Presentation.Summary(status.Collectors[2], status.GeneratedAtUtcMs) == "No confirmation for 5m", "stale says for how long");
 Check(Presentation.Summary(status.Collectors[3], status.GeneratedAtUtcMs) == "Stopped", "not loaded is stopped");
@@ -64,14 +64,15 @@ var full = Presentation.Parse("""
     {"instance":"dev","store":"C:\\s","display_version":"5.3.1","host_identity":"abcdef0123","generated_at_utc_ms":1000000,"health":"attention","collectors":[
       {"name":"claude","identity":"abcdef0123","health":"attention","problems":["not_running"],
        "agent":{"state":"exited","pid":null,"last_exit_code":3},"run":null,
-       "recent_runs":[{"run_id":2,"started_at_utc_ms":1,"stopped_at_utc_ms":500000,"stop_reason":"failed","error":"disk full"},
-                      {"run_id":1,"started_at_utc_ms":1,"stopped_at_utc_ms":400000,"stop_reason":"failed","error":"disk full"}],
-       "recent_read_failures":[{"observed_at_utc_ms":600000,"run_id":2,"scope":"window_title","error":"denied"}]},
+       "recent_runs":[{"stream":"c","run_id":2,"started_at_utc_ms":1,"stopped_at_utc_ms":500000,"stop_reason":"failed","error":"disk full"},
+                      {"stream":"c","run_id":1,"started_at_utc_ms":1,"stopped_at_utc_ms":400000,"stop_reason":"failed","error":"disk full"}],
+       "recent_read_failures":[{"stream":"c","observed_at_utc_ms":600000,"run_id":2,"scope":"window_title","error":"denied"}]},
       {"name":"codex","identity":"1234567890","health":"ok","problems":[],
        "agent":{"state":"running","pid":42,"last_exit_code":"terminated"},
        "run":{"run_id":7,"started_at_utc_ms":1,"confirmed_until_utc_ms":940000,"stopped_at_utc_ms":null}}]}
     """);
 var claude = full.Collectors[0];
+Check(claude.RecentRuns[0].Stream == "c", "status run stream");
 Check(full.Store == @"C:\s" && Presentation.SeverityOf(claude) == Severity.Failure && Presentation.SeverityOf(full) == Severity.Failure, "severity from problems");
 Check(Presentation.ProblemSentences(claude, 1000000).Single() == "Not running · exited with code 3", "a numeric exit code is worded");
 Check(Presentation.AgentText(new Collector { Agent = new() { State = "waiting" } }) == "Restarting", "a collector waiting to restart says so");
@@ -101,7 +102,7 @@ string Row(string scope, string evidence, long started, long? stopped, long? run
     $$"""{"scope":"{{scope}}","mode":"{{Mode(evidence)}}","started_at_utc_ms":{{started}},"stopped_at_utc_ms":{{stopped?.ToString() ?? "null"}},"evidence":"{{evidence}}","detail":{{(detail is null ? "null" : $"\"{detail}\"")}},"run_id":{{run?.ToString() ?? "null"}},"confirmed_until_utc_ms":{{confirmed?.ToString() ?? "null"}},"profile_id":{{(profile is null ? "null" : $"\"{profile}\"")}}}""";
 var coverage = Timeline.Parse($$"""
     {"sources":[
-      {"source":"windows","database":"a","this_host":true,"evidence":[
+      {"source":"windows","stream":"a","this_host":true,"evidence":[
         {{Row("windows", "completed", dayStart - 60 * Minute, Clock(300), 1)}},
         {{Row("windows", "failed", Clock(300) + 30_000, Clock(360), 2, detail: "crashed")}},
         {{Row("windows", "unconfirmed", Clock(600), null, 3, confirmed: noon - Minute)}},
@@ -113,14 +114,15 @@ var coverage = Timeline.Parse($$"""
         {{Row("afk", "unavailable", Clock(645), Clock(648), 3, detail: "session_inactive")}},
         {{Row("window_title", "unavailable", Clock(670), Clock(671), 3, detail: "no_focused_window")}},
         {{Row("foreground", "read_failed", Clock(400), Clock(400), 2, detail: "denied")}}]},
-      {"source":"windows","database":"b","this_host":false,"evidence":[
+      {"source":"windows","stream":"b","this_host":false,"evidence":[
         {{Row("windows", "completed", Clock(0), Clock(700), 9)}}]},
-      {"source":"codex","database":"c","this_host":true,"evidence":[
+      {"source":"codex","stream":"c","this_host":true,"evidence":[
         {{Row("codex", "unconfirmed", Clock(100), null, 4, confirmed: Clock(200))}},
         {{Row("current_state", "observed", Clock(100), null, 4)}}]},
-      {"source":"browser","database":"d","this_host":true,"evidence":[
+      {"source":"browser","stream":"d","this_host":true,"evidence":[
         {{Row("tabs", "available", Clock(500), null, null, profile: "98e194ef-42e9-4ef7-a50f-99fec435383f")}}]}]}
     """);
+Check(coverage.Sources[0].Stream == "a", "coverage source stream");
 var lane = Timeline.SourceLane(coverage, "windows", dayStart, dayEnd, noon);
 var on = lane.Where(mark => mark.Kind == MarkKind.On).ToList();
 Check(on.Count == 2 && on[0].Start == dayStart && on[0].End == Clock(360) && on[0].Help == "00:00 – 06:00 · 6h",
@@ -152,8 +154,8 @@ Check(tabs.Name == "Tabs · Profile 98e194ef", "a browser profile is named by it
 // The portable part also runs on macOS, against the same code that WinUI calls.
 var failures = new List<string>();
 void Expect(bool holds, string message) { if (!holds) failures.Add(message); }
-SourceEvidence Source(string database, params EvidenceRow[] rows) =>
-    new() { Source = "browser", ThisHost = true, Database = database, Evidence = [.. rows] };
+SourceEvidence Source(string stream, params EvidenceRow[] rows) =>
+    new() { Source = "browser", ThisHost = true, Stream = stream, Evidence = [.. rows] };
 EvidenceRow Event(string scope, string kind, long at, long? end = null, long? confirmed = null) =>
     new() { Scope = scope, Mode = Mode(kind), Kind = kind, RunId = 1, StartedAtUtcMs = at, StoppedAtUtcMs = end, ConfirmedUntilUtcMs = confirmed };
 List<Lane> EdgeLanes(params SourceEvidence[] sources) =>
@@ -162,24 +164,24 @@ var open = Event("browser", "unconfirmed", 1, confirmed: 999999);
 var available = Event("input", "available", 20, 20);
 var down = Event("input", "unavailable", 20);
 foreach (var pair in new[] { new[] { available, down }, new[] { down, available } })
-    Expect(EdgeLanes(new SourceEvidence { Source = "windows", Database = "a", ThisHost = true,
+    Expect(EdgeLanes(new SourceEvidence { Source = "windows", Stream = "a", ThisHost = true,
         Evidence = [Event("windows", "unconfirmed", 1, confirmed: 999999), .. pair] }).Single().CurrentProblem is not null, "same-millisecond disconnect");
 var timeout = Event("tabs", "snapshot_timeout", 20);
 Expect(EdgeLanes(Source("a", open, timeout, Event("tabs", "delivery_rejected", 30, 30))).Single().CurrentProblem is not null,
     "open timeout followed by closed event");
 var killed = new CoverageReport { Sources = [Source("a", Event("browser", "unconfirmed", 1))] };
 Expect(Timeline.SourceLane(killed, "browser", 0, 86400000, 1000000).Count == 0, "killed before first confirmation");
-Collector BeforeConfirmation(string state, string database, params string[] problems)
+Collector BeforeConfirmation(string state, string stream, params string[] problems)
 {
-    var run = new Run { Database = database, RunId = 1, StartedAtUtcMs = 1 };
+    var run = new Run { Stream = stream, RunId = 1, StartedAtUtcMs = 1 };
     return new Collector { Name = "browser", Agent = new Agent { State = state }, RecentRuns = [run], Run = run, Problems = [.. problems] };
 }
 Expect(Timeline.SourceLane(killed, "browser", 0, 86400000, 1000000, BeforeConfirmation("running", "a")).Single().End == 1000000,
     "the status run can reach now before its first confirmation");
 foreach (var inactive in new[] { BeforeConfirmation("waiting", "a"), BeforeConfirmation("running", "b"), BeforeConfirmation("running", "a", "restarting") })
-    Expect(Timeline.SourceLane(killed, "browser", 0, 86400000, 1000000, inactive).Count == 0, "only the active database and run");
+    Expect(Timeline.SourceLane(killed, "browser", 0, 86400000, 1000000, inactive).Count == 0, "only the active stream and run");
 Expect(EdgeLanes(Source("a", Event("browser", "unconfirmed", 1, confirmed: 500), timeout),
-    Source("b", Event("browser", "completed", 1, 800))).Single().Marks.Single().End == 500, "run end belongs to database");
+    Source("b", Event("browser", "completed", 1, 800))).Single().Marks.Single().End == 500, "run end belongs to stream");
 var eastern = TimeZoneInfo.FindSystemTimeZoneById(OperatingSystem.IsWindows() ? "Eastern Standard Time" : "America/New_York");
 foreach (var (date, hours, untilSix) in new[] { ("2026-03-08T12:00:00Z", 23, 5), ("2026-11-01T12:00:00Z", 25, 7) })
 {

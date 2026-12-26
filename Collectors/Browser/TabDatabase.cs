@@ -16,7 +16,7 @@ internal static class TabDatabase
         {
             JsonValueKind.Null => "", JsonValueKind.Undefined => null, _ => Window(Id(data, field))
         };
-        Dictionary<string, object?> BrowserFields() => new() { ["browser"] = "chrome", ["profile_id"] = o.Profile, ["browser_session"] = o.Session };
+        Dictionary<string, object?> BrowserFields() => new() { ["browser"] = o.Browser, ["profile_id"] = o.Profile, ["browser_session"] = o.Session };
         Dictionary<string, object?> WindowFields(long id) => new() { ["browser_key"] = browser, ["window_id"] = id };
         string? Read(string kind, string key, string field) => o.Round.GetState(kind, key)?.Values.GetValueOrDefault(field) as string;
         void Patch(string kind, string key, Dictionary<string, object?> fields) => o.Patch(kind, key, Observation.Fields(fields));
@@ -122,5 +122,5 @@ internal static class TabDatabase
     }
 
     private static long Id(JsonElement value, string name) => value.Integer(name) is >= 0 and var id ? id :
-        throw new InvalidDataException($"missing Chrome {name}");
+        throw new InvalidDataException($"missing browser {name}");
 }

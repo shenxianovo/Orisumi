@@ -44,7 +44,7 @@ struct Collector: Decodable, Identifiable {
     let recentRuns: [Run]
     let recentReadFailures: [ReadFailure]
 
-    // The CLI includes the database on recent_runs[0], the same run summarized in run.
+    // The CLI includes the stream on recent_runs[0], the same run summarized in run.
     var runningRun: Run? {
         guard agent?.state == "running", !problems.contains("restarting"),
               let latest = recentRuns.first, latest.stopped == nil else { return nil }
@@ -87,7 +87,7 @@ struct ExitCode: Decodable {
 }
 
 struct Run: Decodable {
-    let database: String?
+    let stream: String?
     let runId: Int64
     let startedAtUtcMs: Int64
     let confirmedUntilUtcMs: Int64?

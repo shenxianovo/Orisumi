@@ -247,9 +247,9 @@ try
     var win = devices.Single(d => Text(d, "device_name") == "Windows fixture");
     var winApp = Rows(win, "attention").Single();
     Check(Text(winApp, "app") == "Chrome.EXE" && Text(winApp, "app_id") == "chrome.exe", "Windows executable fallback");
-    var localDevice = devices.Single(d => Rows(d, "databases").Any(row => Text(row, "source") == "claude"));
+    var localDevice = devices.Single(d => Rows(d, "streams").Any(row => Text(row, "source") == "claude"));
     Check(localDevice.GetProperty("this_host").GetBoolean(), "local streams match this host");
-    Check(Rows(localDevice, "databases").All(d => d.GetProperty("missing").GetArrayLength() == 0 && Store.IsStreamId(Text(d, "database"))),
+    Check(Rows(localDevice, "streams").All(d => d.GetProperty("missing").GetArrayLength() == 0 && Store.IsStreamId(Text(d, "stream"))),
         "day reports stream IDs and empty missing lists");
     Equal(700L, localDevice.GetProperty("summary").GetProperty("active_ms").GetInt64(), "presence priorities in milliseconds");
     Check(Rows(localDevice, "presence").Select(p => Text(p, "state")).SequenceEqual(["active", "locked", "asleep", "session_inactive", "active", "unobserved"]),
@@ -287,6 +287,8 @@ try
         Text(sessions["codex"], "first_ref"), Text(sessions["antigravity"], "first_ref"), Text(sessions["antigravity"], "last_ref") };
     var shown = await Lines(store, ["show", .. refs.Select(r => r!)]);
     Check(shown.Select(row => Text(row, "ref")).SequenceEqual(refs), "show resolves each reference");
+    Check(shown.All(row => Text(row, "device") == deviceKey && Text(row, "device_name") == Text(localDevice, "device_name")),
+        "show uses the same device key and name as day");
     Equal("visit,download,tab,focus,item,step,step", string.Join(',', shown.Select(row => Text(row, "kind"))),
         "show resolves every entry to its original kind");
     var raw = shown.Select(row => row.GetProperty("row")).ToArray();
@@ -715,7 +717,7 @@ try
     using (var gDoc = JsonDocument.Parse(gapOut.ToString()))
     {
         var dev = Rows(gDoc.RootElement, "devices").Single();
-        var missing = Rows(dev, "databases").Single().GetProperty("missing").EnumerateArray().Select(e => e.GetString()).ToArray();
+        var missing = Rows(dev, "streams").Single().GetProperty("missing").EnumerateArray().Select(e => e.GetString()).ToArray();
         Check(missing.SequenceEqual(["segment 000002"]), "missing segment reported");
         Check(Rows(dev, "attention").All(a => Text(a, "app") == "AppB"), "post-gap carry restores AppB instead of bleeding seg 1 AppA");
     }
@@ -847,7 +849,7 @@ try
         const string bookmarks = "https://x.com/i/bookmarks", likes = "https://x.com/me/likes", home = "https://x.com/home";
         var start = from + 1_000;
         var end = start + 20_000;
-        var config = $$"""{"browser":"chrome","profileId":"{{profile}}","browserSession":"{{session}}","extensionIdentity":"fixture"}""";
+        var config = $$"""{"browser":"edge","profileId":"{{profile}}","browserSession":"{{session}}","extensionIdentity":"fixture"}""";
         using (var x = new SegmentStreamWriter(target.Root, XSchema.Schema, "fixture", profile, config, clockUtcMs: () => end))
             x.Run(r => r.WriteEvent("sync", end, Fields(("sync_id", Guid.NewGuid().ToString()), ("trigger", "alarm"),
                 ("browser_session", session), ("tab_id", 17), ("started_at", start), ("ended_at", end),
@@ -857,23 +859,25 @@ try
             b.Run(r => r.WriteEvent("sync", end, Fields(("sync_id", Guid.NewGuid().ToString()), ("trigger", "manual"),
                 ("browser_session", session), ("tab_id", 18), ("started_at", start), ("ended_at", end),
                 ("urls_json", $"""["{bilibili}"]"""), ("result", "failed"))));
-        // Chrome can return history well after the sync tab has closed.
+        // History can arrive well after the sync tab has closed.
         var observed = end + 60_000;
         using (var browser = new SegmentStreamWriter(target.Root, BrowserSchema.Schema, "fixture", clockUtcMs: () => observed))
             browser.Run(r =>
             {
-                long Visit(string id, string owner, string url, long at) => r.WriteEvent("visit", observed,
-                    Fields(("browser", "chrome"), ("profile_id", owner), ("visit_id", id), ("url", url),
+                long Visit(string id, string owner, string url, long at, string product = "edge") => r.WriteEvent("visit", observed,
+                    Fields(("browser", product), ("profile_id", owner), ("visit_id", id), ("url", url),
                         ("visited_at", at), ("is_local", 1), ("transition", "link")));
                 Visit("1", profile, bookmarks, start);
+                Visit("1", profile, bookmarks, start, "chrome");
                 Visit("2", profile, likes, end);
                 Visit("3", other, bookmarks, start + 1);
                 Visit("4", profile, home, start + 2);
                 Visit("6", profile, bilibili, start + 3);
-                // Bookmark IDs count up within a profile, so two profiles use the same ones. The third is a copy of the first.
-                void Mark(string owner, int age) => Set(r, "bookmark", $"chrome/{owner}/42", ("node_kind", "bookmark"),
+                // Only the last mark, seen after reinstalling the Edge extension, duplicates the first.
+                void Mark(string owner, int age, string product = "edge") => Set(r, "bookmark", $"{product}/{owner}/42", ("node_kind", "bookmark"),
                     ("title", "Mark"), ("url", "https://mark.test"), ("added_at", start + age), ("last_used_at", start + age + 10));
                 Mark(profile, 0);
+                Mark(profile, 0, "chrome");
                 Mark(other, 1);
                 Mark(Guid.NewGuid().ToString(), 0);
                 // The same browser record, read again after the extension was reinstalled.
@@ -884,11 +888,12 @@ try
         var daily = DayQuery.Read(target, day).Single().Visits;
         var filtered = await Lines(target, ["events", .. dates, "--source", "browser", "--kind", "visit"]);
         var counted = DayQuery.Read(target, day).Single();
-        Check(counted.BookmarksAdded == 2 && counted.BookmarksUsed == 2, "a bookmark ID alone does not name a bookmark");
-        Check(daily.Select(v => (v.Value.Profile, v.Value.Url)).ToHashSet().SetEquals([(other, bookmarks), (profile, home), (profile, likes)])
-            && daily.Count == 3, "exclude only matching local profile, URL and inclusive sync interval");
+        Check(counted.BookmarksAdded == 3 && counted.BookmarksUsed == 3, "bookmark deduplication preserves browser identity");
+        Check(daily.Select(v => (v.Value.Browser, v.Value.Profile, v.Value.Url)).ToHashSet().SetEquals([
+            ("chrome", profile, bookmarks), ("edge", other, bookmarks), ("edge", profile, home), ("edge", profile, likes)])
+            && daily.Count == 4, "exclude only matching browser, local profile, URL and inclusive sync interval");
         Check(filtered.All(e => Text(e, "kind") == "visit") &&
-            filtered.Select(e => At(e, "at")).SequenceEqual([start + 1, start + 2, end + 1]),
+            filtered.Select(e => At(e, "at")).SequenceEqual([start, start + 1, start + 2, end + 1]),
             "browser-only events use both site sync intervals without emitting site events");
         var clippedVisits = await Lines(target, "events", "--source", "browser", "--kind", "visit",
             "--from", day.Format(end), "--to", day.Format(end + 2));
@@ -998,6 +1003,8 @@ try
         now = t;
         SegmentStreamWriter Write(StreamSchema schema) => new(target.Root, schema, "fixture", clockUtcMs: () => now);
         var edge = platform == "windows" ? "msedge.exe" : "com.microsoft.edgemac";
+        Check(ActivityQuery.IsBrowser("windows", new("Edge", "msedge.exe")) &&
+            ActivityQuery.IsBrowser("macos", new("Edge", "com.microsoft.edgemac")), "Edge desktop app IDs");
         var terminal = platform == "windows" ? "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App" : "com.apple.Terminal";
         string[] titles = ["Orisumi — Fix the — reader — claude", "Older name | shenx", "Shared", "Nothing here", "Child task", "Twice — Folder — claude", "Reviewer"];
         using (var system = Write(DesktopSchema.For(platform)))
@@ -1038,7 +1045,7 @@ try
         {
             browser.Run(r =>
             {
-                Set(r, "browser", "b", ("focused_window", "w"));
+                Set(r, "browser", "b", ("browser", "edge"), ("focused_window", "w"));
                 Set(r, "window", "w", ("active_tab", "t"));
                 return Set(r, "tab", "t", ("url", "https://edge.test"), ("title", "Page"));
             });
