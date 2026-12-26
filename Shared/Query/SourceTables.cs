@@ -19,7 +19,8 @@ internal static class SourceTables
         ["vrchat"] = ["launch", "event"],
         ["valorant"] = ["event"],
         ["xiaomi"] = ["sample"],
-        ["x"] = ["tweet", "user", "engagement", "inbox_message", "folder_item"],
+        ["x"] = ["tweet", "user", "engagement", "inbox_message", "folder_item",
+            "post_reaction", "follow", "post_metrics", "account_metrics"],
         ["bilibili"] = ["media", "part", "user", "history_item", "engagement", "folder_item", "comment", "inbox_message"]
     };
 

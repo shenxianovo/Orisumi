@@ -17,7 +17,7 @@ try
     if (await Commands.Forward(root, args) is int collectorExitCode)
         return collectorExitCode;
 
-    return await root.Parse(args).InvokeAsync(new InvocationConfiguration
+    return await Commands.Parse(root, args).InvokeAsync(new InvocationConfiguration
     {
         EnableDefaultExceptionHandler = false,
         ProcessTerminationTimeout = TimeSpan.FromSeconds(10),

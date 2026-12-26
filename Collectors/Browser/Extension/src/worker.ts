@@ -270,6 +270,9 @@ async function siteStatus(site: Site) {
 }
 async function popup(message: { type?: string; value?: unknown }) {
   switch (message.type) {
+    case "x-deep":
+      void x.sync("manual", true).finally(updateIcon).catch(report);
+      return true;
     case "bilibili-sync": case "x-sync":
       void syncSite(message.type === "x-sync" ? "x" : "bilibili", "manual").catch(report);
       return true;

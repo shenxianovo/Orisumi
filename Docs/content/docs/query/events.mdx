@@ -32,7 +32,7 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 | Claude、Codex、ChatGPT、Antigravity | `message` | 同 `said --replies`：人说的话和助手的回复，不含子 Agent。`data` 里没有全文，用 `said --around <ref>` 取 |
 | Claude、Codex、Antigravity | `tool` | 每次[工具调用](#工具调用)一条，含派发任务和子 Agent |
 | Claude、Codex、ChatGPT、Antigravity | `session` | 同 `day.agent_sessions`，按天分开 |
-| X | `post`、`received`、`like`、`bookmark` | 本人发的帖、别人对本人的回复等、本人的赞和书签，见 [X 和 B站](#x-和-b站) |
+| X | `post`、`received`、`like`、`bookmark`、`follow`、`unfollow` | 本人的帖子、收到的回复等、本人的赞和书签、本机确认的关注和取关，见 [X 和 B站](#x-和-b站) |
 | B站 | `watch`、`like`、`coin`、`favorite`、`comment`、`received` | 本人看过、赞过、投币、收藏、评论的，和别人的回复，见 [X 和 B站](#x-和-b站) |
 | [VALORANT](../capture/sources/valorant.mdx) | `queue_entered`、`pregame`、`game_entered`、`round_ended`、`match_ended` 等 | 按日志时间列出事件，`data.edition` 区分客户端，`data.match_id` 关联同一局 |
 | VRChat | `launch`、`room`、`player` | 启动、房间、同场玩家的时段，口径同 [`day.vrchat`](./day.mdx#vrchat)，但跨零点不切开；`data.end_ref` 指向结束的那一行 |
@@ -55,6 +55,21 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 | `like`、`bookmark` | 本机操作的时刻，否则是第一次读到的时刻 | 有 `after` 时，实际发生在 `after` 和 `at` 之间 |
 
 不知道时间的赞和书签不列：首次补读到的整份列表，以及一直没翻到以前读过的条目的那次补读。
+
+### X 的关系和统计
+
+例如要看谁赞了或转了你的某条帖子，用 `orisumi x reactions --post <帖子 ID>`。同一账号对同一帖的同类互动跨设备只列一次，排除本人。需要按人筛选时用 `--user <用户 ID 或 @用户名>`。
+
+| 命令 | 范围 |
+| --- | --- |
+| `orisumi x reactions` | 本人帖子的可见点赞者和转帖者 |
+| `orisumi x followers`、`orisumi x following` | 粉丝、关注 |
+| `orisumi x likes`、`orisumi x bookmarks` | 本人点赞和收藏的帖子，含无法确定操作时间的记录 |
+| `orisumi x metrics`、`orisumi x account` | 每帖、每个账号的最新统计 |
+
+这些命令合并已知记录，可用 `--account <本人账号 ID>` 筛选。关系按最近已知状态列出，仅凭列表缺项不推断取消。`read_at` 是建立这条记录的读取时间。多个设备识别出同一条互动时，查询优先保留回复，其次是引用、提及。
+
+X 的 `post` 事件也带统计，各项最后一次写入的观测时间见 `metrics_read_at`，可能晚于查询区间。各设备只记本地读到的变化。若两台设备分别记过 5 赞和 6 赞，前一台再读到 5 赞时不会重复写入，查询仍显示最后记录的 6 赞。想看指标随时间的变化，用 [`raw state`](./raw.mdx) 查询 `x.post_metrics` 或 `x.account_metrics`。
 
 ## 工具调用
 

@@ -23,13 +23,15 @@ function harness(t, saved = {}) {
     set: async data => Object.assign(saved, structuredClone(data)),
     remove: async k => { delete saved[k]; },
   };
-  const calls = [], messages = [];
+  const calls = [], messages = [], activation = [];
   let navigate;
+  const removed = [];
   globalThis.chrome = {
     storage: { local: storage, session: storage },
     tabs: {
       onUpdated: { addListener: fn => { navigate = fn; } },
-      create: async ({ url, active }) => { assert.equal(active, false); calls.push(url); return { id: 8 }; },
+      onRemoved: { addListener: fn => removed.push(fn) },
+      create: async ({ url, active }) => { activation.push(active); calls.push(url); return { id: 8 }; },
       update: async (id, { url }) => { assert.equal(id, 8); calls.push(url); },
       remove: async id => { calls.push("close " + id); },
     },
@@ -50,9 +52,21 @@ function harness(t, saved = {}) {
   const history = (times, firstPage = true) => list("history", { history: times.map(viewed_at => ({ viewed_at })),
     keys: times.map(String), firstPage, historyEnd: !times.length });
   const block = () => b.observe(8, "diagnostic", { evidence: "risk_blocked", operation: "navigation" });
-  return { tick, b, x, queue, list, history, block, calls, messages, saved, blocked,
-    visit: (url, tab = 8) => navigate(tab, { url }) };
+  return { tick, b, x, queue, list, history, block, calls, messages, saved, blocked, activation,
+    visit: (url, tab = 8) => navigate(tab, { url }), close: id => removed.forEach(f => f(id)) };
 }
+
+test("X preserves the last confirmed anchor when scrolling stalls", async t => {
+  const h = harness(t, { xViewer: { id: "4", handle: "A" }, "xAnchors:4": { bookmarks: "9" } });
+  const job = h.x.sync("alarm");
+  await turn();
+  h.x.observe(8, "folders", { account: "4", folders: [] });
+  h.x.observe(8, "list_read", { account: "4", list: "bookmarks", postIds: ["10"], firstPage: true });
+  await h.tick(12000);
+  h.x.observe(8, "diagnostic", { evidence: "account_mismatch" });
+  await job;
+  assert.equal(h.saved["xAnchors:4"].bookmarks, "9");
+});
 
 test("Bilibili waits for durable complete pages across the boundary second, and for each expected response", async t => {
   const h = harness(t, { bilibiliAccount: "1", [key]: { through: 100, counts: { 3: 2, 4: 1, 5: 1 }, rotated: "4" } });
@@ -233,4 +247,108 @@ test("A sync that cannot record its result does not block the next one", async t
   h.block();
   await second;
   assert.equal((await h.b.lastSync()).result, "risk_blocked");
+});
+
+test("X continues beyond a page budget and rotates only the owner's interaction pages", async t => {
+  const saved = { xViewer: { id: "4", handle: "A" }, "xAnchors:4": { likes: ["10", "9"] }, "xDepth:4": { likes: 10 } };
+  const h = harness(t, saved);
+  const job = h.x.sync("alarm");
+  const emit = async (kind, data) => { h.x.observe(8, kind, { account: "4", ...data }); await turn(); };
+  const list = (list, postIds = [], firstPage = true) => emit("list_read", { list, postIds, firstPage, end: !postIds.length });
+  await turn();
+  await emit("folders", { folders: [] });
+  await list("bookmarks");
+  for (let i = 0; i < 6; i++) await list("likes", [String(14 - i)], i === 0);
+  assert.equal(h.calls.at(-1), "https://x.com/A/all");
+  assert.equal(saved["xDepth:4"].likes, undefined);
+  await emit("page", { posts: ["4", "5"].map(id => ({ id, content: { author: { id },
+    metrics: { likes: 7, reposts: 1, quotes: 1, replies: 1 } } })) });
+  await list("posts");
+  await list("reposts");
+  for (const list of ["following", "followers"]) await emit("people", { list, users: [], firstPage: true, end: true });
+  assert.equal(h.calls.at(-1), "https://x.com/A/status/4");
+  await emit("page", { detailId: "4", posts: [], firstPage: true, end: true });
+  assert.equal(h.calls.at(-1), "https://x.com/A/status/4/quotes");
+  await emit("page", { quoteId: "4", posts: [], firstPage: true, end: true });
+  assert.equal(h.calls.at(-1), "https://x.com/A/status/4/likes");
+  await emit("people", { list: "likers", postId: "4", users: [{ id: "9" }], firstPage: true, end: true });
+  assert.equal(h.calls.at(-1), "https://x.com/A/status/4/retweets");
+  await emit("people", { list: "retweeters", postId: "4", users: [], firstPage: true, end: true });
+  await job;
+  assert.equal(h.calls.at(-1), "close 8");
+  assert.ok(!h.calls.some(c => c.includes("notifications") || c.includes("status/5")));
+  assert.equal((await h.x.lastSync()).result, "anchor_reached");
+});
+
+test("X deep refresh ignores old anchors and stops on a rate limit without advancing", async t => {
+  const h = harness(t, { xViewer: { id: "4", handle: "A" }, "xAnchors:4": { bookmarks: ["9"] } });
+  const job = h.x.sync("manual", true);
+  await turn();
+  assert.deepEqual(h.activation, [true]);
+  h.x.observe(8, "folders", { account: "4", folders: [] });
+  h.x.observe(8, "list_read", { account: "4", list: "bookmarks", postIds: ["10", "9"], firstPage: true });
+  await turn();
+  assert.equal(h.calls.at(-1), "scroll");
+  h.x.observe(8, "diagnostic", { evidence: "http_error", field: "status_429" });
+  await job;
+  assert.equal((await h.x.lastSync()).result, "failed");
+  assert.deepEqual(h.saved["xAnchors:4"].bookmarks, ["9"]);
+  assert.equal(h.calls.at(-1), "close 8");
+});
+
+test("an empty partial X response does not erase the last known head", async t => {
+  const saved = { xViewer: { id: "4", handle: "A" }, "xAnchors:4": { bookmarks: ["9"] } };
+  const h = harness(t, saved);
+  const job = h.x.sync("alarm");
+  await turn();
+  h.x.observe(8, "folders", { account: "4", folders: [] });
+  h.x.observe(8, "list_read", { account: "4", list: "bookmarks", postIds: [], firstPage: true });
+  await turn();
+  h.x.observe(8, "diagnostic", { evidence: "account_mismatch" });
+  await job;
+  assert.deepEqual(saved["xAnchors:4"].bookmarks, ["9"]);
+});
+
+test("closing the visible deep refresh immediately stops the run and leaves other tabs alone", async t => {
+  const h = harness(t, { xViewer: { id: "4", handle: "A" } });
+  const job = h.x.sync("manual", true);
+  await turn();
+  h.close(7);
+  assert.ok((await h.x.status()).running);
+  h.close(8);
+  await job;
+  assert.equal((await h.x.lastSync()).lists[0].error, "tab_closed");
+  assert.deepEqual(h.calls, ["https://x.com/i/bookmarks"]);
+});
+
+test("a partial X response containing the old anchor cannot confirm a refresh", async t => {
+  const saved = { xViewer: { id: "4", handle: "A" }, "xAnchors:4": { bookmarks: ["9"] } };
+  const h = harness(t, saved);
+  const job = h.x.sync("manual");
+  await turn();
+  h.x.observe(8, "folders", { account: "4", folders: [] });
+  h.x.observe(8, "list_read", { account: "4", list: "bookmarks", postIds: ["10", "9"], firstPage: true, partial: true });
+  await turn();
+  h.x.observe(8, "diagnostic", { evidence: "account_mismatch" });
+  await job;
+  assert.deepEqual(saved["xAnchors:4"].bookmarks, ["9"]);
+});
+
+test("X does not stop at one resurfaced post and forgets deleted interaction targets", async t => {
+  const saved = { xViewer: { id: "4", handle: "A" }, "xAnchors:4": { bookmarks: ["9","8","7"] },
+    "xAudience:4": { "likers/6": { postId: "6", list: "likers", count: 1, checked: 0, depth: 5 } } };
+  const h = harness(t, saved);
+  h.x.observe(7, "action", { account: "4", action: "delete", postId: "6" });
+  const job = h.x.sync("alarm");
+  await turn();
+  h.x.observe(8, "folders", { account: "4", folders: [] });
+  h.x.observe(8, "list_read", { account: "4", list: "bookmarks", postIds: ["12","9","11"], firstPage: true });
+  await turn();
+  assert.equal(h.calls.at(-1), "scroll");
+  h.x.observe(8, "list_read", { account: "4", list: "bookmarks", postIds: ["10","8","7"], firstPage: false });
+  await turn();
+  assert.equal(h.calls.at(-1), "https://x.com/A/likes");
+  h.x.observe(8, "diagnostic", { evidence: "account_mismatch" });
+  await job;
+  assert.deepEqual(saved["xAudience:4"], {});
 });

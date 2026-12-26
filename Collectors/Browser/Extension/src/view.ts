@@ -82,8 +82,9 @@ function connection(status: Status) {
 // What each site calls its account, lists and favorites.
 export type Site = "x" | "bilibili";
 const texts: Record<Site, { home: string; reads: string; folder: string; lists: Record<string, string> }> = {
-  x: { home: "x.com", reads: "X 的书签、点赞和帖子", folder: "书签文件夹",
-    lists: { bookmarks: "书签", likes: "点赞", posts: "帖子与回复", reposts: "转帖" } },
+  x: { home: "x.com", reads: "X 的书签、点赞、帖子、关注、粉丝和互动", folder: "书签文件夹",
+    lists: { bookmarks: "书签", likes: "点赞", posts: "帖子与回复", reposts: "转帖", following: "关注", followers: "粉丝",
+      likers: "点赞者", retweeters: "转帖者", replies: "帖子详情", quotes: "引用" } },
   bilibili: { home: "B站", reads: "B站的观看历史、点赞、投币、追番、关注和收藏夹", folder: "收藏夹",
     lists: { history: "观看历史", likes: "最近点赞", coins: "最近投币", seasons: "追番追剧", followings: "关注", folders: "收藏夹目录" } },
 };
@@ -96,18 +97,19 @@ export const unknownAccount = (site: Site) => `在普通窗口打开并登录${s
 export const reads = (site: Site) => texts[site].reads;
 
 const errors: Record<string, string> = {
+  stalled: "翻页停滞，保留上次位置", partial: "尚未读完", tab_closed: "已关闭补读页", delivery_failed: "数据投递失败",
   timeout: "超时", account_switched: "中途切换了账号", folders_unread: "列表读取失败", invisible: "不可见",
   risk_blocked: "被风控拦下", schema_broken: "格式变了", status_401: "未登录", status_403: "未登录", status_429: "被限流",
 };
 const reason = (error?: string) => error ? errors[error] ?? error.replace("status_", "HTTP ") : "失败";
 export const listName = (site: Site, item: ListSummary) =>
-  item.list === "folder" ? `${texts[site].folder}「${item.name ?? ""}」` : texts[site].lists[item.list];
+  item.list === "folder" ? `${texts[site].folder}「${item.name ?? ""}」` : [texts[site].lists[item.list], item.name].filter(Boolean).join(" ");
 
 export function outcome(last: SyncSummary): [string, Tone] {
   switch (last.result) {
     case "skipped_no_account": return ["已跳过：未认出账号", "idle"];
     case "skipped_no_window": return ["已跳过：没有普通窗口", "idle"];
-    case "anchor_missing": return ["完成，没翻到上次的位置", "idle"];
+    case "anchor_missing": return ["部分列表未读完", "idle"];
     case "risk_blocked": return ["被风控拦下，本轮已停", "bad"];
     case "failed": return last.lists.some(item => item.ok) ? ["部分失败", "bad"] : ["失败", "bad"];
     default: return ["完成", "ok"];
@@ -116,9 +118,10 @@ export function outcome(last: SyncSummary): [string, Tone] {
 
 // Folders are many and alike. Show them as one line, naming each failed one with its reason.
 export function lines(site: Site, lists: ListSummary[]): [string, string, boolean][] {
-  const { folder, lists: names } = texts[site];
+  const { folder } = texts[site];
   const rows = lists.filter(item => item.list !== "folder" && !(item.list === "folders" && item.ok))
-    .map(item => [names[item.list], item.ok ? `${item.posts} 条` : reason(item.error),
+    .map(item => [listName(site, item), item.ok ? `${item.posts} 条` :
+      (site === "x" && item.pages ? `${item.pages} 页 · ${item.posts} 条 · ` : "") + reason(item.error),
       !item.ok && item.error !== "invisible"] as [string, string, boolean]);
   const folders = lists.filter(item => item.list === "folder");
   const unread = folders.find(item => item.error === "folders_unread");

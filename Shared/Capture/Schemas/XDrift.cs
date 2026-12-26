@@ -31,6 +31,10 @@ public static partial class DriftSchemas
         Query("BookmarkFolderTimeline", "Read membership and order in a bookmark folder."),
         Query("BookmarkFoldersSlice", "Read folder names and IDs."),
         Query("Following", "Read users followed by the viewer."),
+        Query("Followers", "Read the viewer's followers."),
+        Query("BlueVerifiedFollowers", "Read the verified subset of the viewer's followers."),
+        Query("Favoriters", "Read visible likes on the viewer's posts."),
+        Query("Retweeters", "Read visible reposts of the viewer's posts."),
         Query("UserOriginalsTimeline", "Read posts and their order on the viewer's profile."),
         Query("UserRepostsTimeline", "Read the viewer's reposts."),
         Query("UserTweetsAndReplies", "Read the viewer's posts and replies."),
@@ -43,7 +47,8 @@ public static partial class DriftSchemas
         Query("SearchTimeline", "Read engagement flags and related posts in search results."),
         Query("ListLatestTweetsTimeline", "Read engagement flags and related posts in a list."),
         Query("NotificationsTimeline", "Read replies, quotes and mentions addressed to the viewer."),
-        Variant.Ignore("operation", "UserByScreenName", "The account comes from Viewer and the page state; authors come with their posts."),
+        Query("UserByScreenName", "Read the viewer's own profile and counts."),
+        Query("UserByRestId", "Read the viewer's own profile and counts."),
         Variant.Ignore("operation", "ProfileSpotlightsQuery", "Profile page decoration."),
         Variant.Ignore("operation", "UserSportsProfile", "Profile page decoration."),
         Variant.Ignore("operation", "SidebarUserRecommendations", "Recommendations X shows, not the viewer's activity."),
@@ -89,10 +94,10 @@ public static partial class DriftSchemas
         Variant.Ignore("operation", "useRelayDelegateDataPendingQuery", "Delegated account settings."),
         Variant.Ignore("operation", "DelegatedAccountListQuery", "Delegated account settings."),
         .. XActions.Select(a => new Variant("operation", a.Operation, a.Reason, ["data", "errors"])),
-        // Ignored keys: changing counts; quotes of quotes (only direct quotes are kept, quoted_id comes from legacy); UI features.
+        // Ignore previous versions' counts, quotes of quotes and UI features.
         new("__typename", "Tweet", "Project post content, relationships and engagement flags.",
-            ["__typename", "rest_id", "legacy", "core", "note_tweet", "quoted_status_result", "article", "edit_control", "card", "source"],
-            ["views", "previous_counts", "nested_quoted_tweet_results", "quotedRefResult",
+            ["__typename", "rest_id", "legacy", "core", "note_tweet", "quoted_status_result", "article", "edit_control", "card", "source", "views"],
+            ["previous_counts", "nested_quoted_tweet_results", "quotedRefResult",
              "grok_analysis_button", "grok_annotations", "grok_translated_post_with_availability", "has_birdwatch_notes", "is_translatable",
              "quick_promote_eligibility",
              "voiceInfo", "cashtag_attachments", "content_disclosure", "conversation_control_details", "unmention_data",
@@ -104,6 +109,7 @@ public static partial class DriftSchemas
         Variant.Ignore("__typename", "TweetUnavailable", "Unavailable post placeholder without post identity or content."),
     ], [], [
         new("tweet"), new("user"), new("engagement"), new("folder"), new("folder_item"), new("inbox_message"),
+        new("post_reaction"), new("follow"), new("post_metrics"), new("account_metrics"), new("people_read", "list"),
         new("action", "action"), new("list_read", "list"), new("sync"),
     ]);
 }

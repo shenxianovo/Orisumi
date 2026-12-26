@@ -28,6 +28,7 @@ await TabFocus();
 await Tabs();
 await BookmarksAndDownloads();
 await XResponseOrder();
+await XAudience();
 await BilibiliSignals();
 await BilibiliFacts();
 await BilibiliRollover();
@@ -681,23 +682,86 @@ static async Task XResponseOrder()
     Equal("0", Value(db, "SELECT group_concat(present) FROM folder_item"), "an older list cannot restore membership");
 }
 
+static async Task XAudience()
+{
+    using var fixture = new Fixture();
+    await using var port = await fixture.Connect();
+    long sequence = 0;
+    async Task Send(string kind, string json)
+    {
+        var reply = await port.Deliver(++sequence, "x", kind, JsonNode.Parse(json)!);
+        Equal(null, reply["rejected"], $"accepted X {kind}");
+    }
+
+    const string page = """
+        {"account":"1","viewer":{"id":"1","followers":4,"posts":5},"startedAt":800,"posts":[
+         {"id":"7","content":{"author":{"id":"1"},"text":"mine","textComplete":true,"articleText":"body",
+           "inReplyToUserId":"9","mentions":[{"id":"9","handle":"u"}],"metrics":{"likes":4,"views":0},
+           "urls":["http://example.org/"],"media":[{"url":"https://example.org/img","durationMs":4,
+             "variants":[{"url":"https://example.org/vid","bitrate":500}]}]}}]}
+        """;
+    await Send("page", page);
+    await Send("page", page);
+    const string people = """
+        {"account":"1","startedAt":900,"list":"likers","postId":"7","firstPage":true,
+         "users":[{"id":"2","avatarUrl":"https://example.org/u","bio":"a","followsViewer":true}]}
+        """;
+    await Send("people", people);
+    await Send("people", people);
+    await Send("people", people.Replace("likers", "retweeters"));
+    await Send("people", people.Replace("\"1\"", "\"3\""));
+    await Send("page", """{"account":"1","quoteId":"7","posts":[{"id":"70","content":{"author":{"id":"2"},"text":"quote","textComplete":true,"quotedId":"7"}}]}""");
+    await Send("page", """{"account":"3","quoteId":"7","posts":[{"id":"70","content":{"author":{"id":"2"},"text":"quote","textComplete":true,"quotedId":"7"}}]}""");
+    await Send("people", """{"account":"1","list":"following","firstPage":true,"users":[{"id":"2"}],"startedAt":901}""");
+    await Send("action", """{"account":"1","action":"unfollow","user":{"id":"2"},"startedAt":905}""");
+    await Send("people", """{"account":"1","list":"following","firstPage":true,"users":[{"id":"2"}],"startedAt":903}""");
+    await Send("page", page.Replace("800", "810").Replace("\"likes\":4", "\"likes\":5"));
+    await Send("page", page);
+    using var db = fixture.Database(fixture.XPath);
+    Equal("1/7/like/2,1/7/repost/2", Value(db, "SELECT group_concat(key,',' ORDER BY seq) FROM post_reaction"), "post audience scope and dedup");
+    Equal("1/70=quote", Value(db, "SELECT group_concat(key||'='||kind) FROM inbox_message"), "verify quote ID against owner");
+    Equal("1,0", Value(db, "SELECT group_concat(present,',' ORDER BY seq) FROM follow WHERE key='1/2'"), "follow and stale list");
+    Equal(1L, Value(db, "SELECT count(*) FROM follow WHERE key='2/1' AND present=1"), "incoming follow");
+    Equal("4,5", Value(db, "SELECT group_concat(like_count,',' ORDER BY seq) FROM post_metrics"), "no stationary or late metric patches");
+    Equal(1L, Value(db, "SELECT count(*) FROM post_metrics WHERE impression_count=0 AND reply_count IS NULL"), "zero and missing counts");
+    Equal(1L, Value(db, "SELECT count(*) FROM account_metrics WHERE followers=4 AND posts=5"), "owner counters");
+    Equal(1L, Value(db, "SELECT count(*) FROM tweet WHERE in_reply_to_user_id='9' AND article_text='body' AND json_extract(media_json,'$[0].variants[0].bitrate')=500"), "rich content");
+    Equal(1L, Value(db, "SELECT count(*) FROM user WHERE avatar_url='https://example.org/u' AND bio='a'"), "profile");
+}
+
 static async Task XTextRollover()
 {
     using var fixture = new Fixture();
+    // Imported posts have an author but no browser progress marker.
+    using (var archive = new SegmentStreamWriter(fixture.Store, XSchema.Schema, "archive"))
+        archive.Run(r => r.WriteState("tweet", "700", "set", 999, "export", new Dictionary<string, object?> {
+            ["post_id"] = "700", ["author_id"] = "17", ["text"] = "my earlier post" }));
     await using (var first = await fixture.Connect())
+    {
         await first.Deliver(1, "x", "page", JsonNode.Parse("""
             {"account":"17","posts":[{"id":"8","liked":true,"content":{"text":"complete","textComplete":true}}]}
             """)!);
+        await first.Deliver(2, "x", "people", JsonNode.Parse("""
+            {"account":"17","postId":"700","list":"likers","firstPage":true,"users":[{"id":"18"}]}
+            """)!);
+    }
     var future = DateTimeOffset.UtcNow.AddMonths(1).ToUnixTimeMilliseconds();
     using (var rotate = new SegmentStreamWriter(fixture.Store, XSchema.Schema, "fixture", clockUtcMs: () => future))
         rotate.Stop();
     await using (var next = await fixture.Connect())
-        await next.Deliver(2, "x", "page", JsonNode.Parse("""
+    {
+        await next.Deliver(3, "x", "page", JsonNode.Parse("""
             {"account":"17","posts":[{"id":"8","liked":true,"content":{"text":"com…","textComplete":false,"lang":"en"}}]}
             """)!);
+        await next.Deliver(4, "x", "people", JsonNode.Parse("""
+            {"account":"17","postId":"700","list":"likers","firstPage":true,"users":[{"id":"19"}]}
+            """)!);
+    }
     var store = new Store(fixture.Store);
     var paths = store.LatestSegments("facts", "x", store.FactStreams("x").Single()).Select(s => s.Path).ToArray();
     Equal(true, paths.Length >= 2, "closed X segment");
+    Equal(true, SegmentFolder.FoldLatest(paths, "post_reaction").ContainsKey("17/700/like/18"), "list opened in import segment");
+    Equal(true, SegmentFolder.FoldLatest(paths, "post_reaction").ContainsKey("17/700/like/19"), "list opened directly for an archived post");
     var tweet = SegmentFolder.FoldLatest(paths, "tweet")["8"];
     Equal("complete", tweet.Values["text"], "a new segment cannot replace complete text with a preview");
     Equal("en", tweet.Values["lang"], "other fields are still observed across segments");

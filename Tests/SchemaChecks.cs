@@ -58,7 +58,7 @@ try
         ["valorant"] = 2,
         ["vrchat"] = 3,
         ["windows"] = 10,
-        ["x"] = 9,
+        ["x"] = 14,
         ["xiaomi"] = 1,
     };
     // Include streams written by another collector and streams without a collector (statements).

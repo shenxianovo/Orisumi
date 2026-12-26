@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- X 从已加载的帖子识别回复、引用和提及，记录本人帖子的点赞者、转帖者、互动统计和双向关注关系。补读没接上时保留旧位置，扩展详情页可从头翻到底。`orisumi x` 可查历史关系和最新统计。
 - 桌面包改用 Zstd 压缩。**首次从旧格式升级要用[新包里的宿主](https://github.com/shenxianovo/Orisumi/blob/main/Docs/content/docs/development/release.mdx#首次安装)**。安装时保留启动器和重复运行库的硬链接，macOS 发布包移除调试符号。
 - Android 按屏幕密度生成启动图标，APK 缩小约 1.4 MB。
 - Codex 采集器从 ChatGPT 桌面端本地缓存读取云会话，单独保存已见的消息和分支。`orisumi said --source chatgpt --replies` 可查看当前分支的提问和回复。缓存可能只覆盖部分会话或页面。

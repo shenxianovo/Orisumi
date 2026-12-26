@@ -454,7 +454,13 @@ async function syncHarness(t) {
   const port = await h.ready();
   const emit = (kind, data, tabId = 23) => chrome.runtime.onMessage.emit({ type: "x", kind,
     data: { account: "15", ...data } }, { frameId: 0, origin: "https://x.com", tab: { id: tabId, incognito: false } });
-  const list = (list, postIds, firstPage = true, extra) => emit("list_read", { list, postIds, firstPage, ...extra });
+  const list = (list, postIds, firstPage = true, extra) => emit("list_read", { list, postIds, firstPage, end: !postIds.length, ...extra });
+  const relationships = async () => {
+    for (const list of ["following", "followers"]) {
+      await eventually(() => navigated.at(-1)?.url.endsWith("/" + list));
+      emit("people", { list, firstPage: true, users: [], end: true });
+    }
+  };
   const messages = kind => deliveries(port).filter(m => m.scope === "x" && m.kind === kind).map(m => m.data);
   const complete = (n = 1) => eventually(() => messages("sync")[n - 1]);
   const viewer = () => emit("page", { viewer: { id: "15", handle: "Alice", name: "A" }, posts: [] }, 7);
@@ -462,7 +468,7 @@ async function syncHarness(t) {
     const timer = await eventually(() => h.retries.find(t => t.delay === delay && !t.cleared));
     timer.callback();
   };
-  const result = { ...h, opened, closed, navigated, scrolled, emit, list, messages, complete, viewer, timeout };
+  const result = { ...h, opened, closed, navigated, scrolled, emit, list, relationships, messages, complete, viewer, timeout };
   return result;
 }
 
@@ -509,8 +515,9 @@ test("X runs one background sync, reads folders in order, stops at anchors or fi
   h.list("posts", ["10", "9"]);
   await eventually(() => h.navigated.length === 5);
   h.list("reposts", []);
+  await h.relationships();
   const sync = await h.complete();
-  const urls = ["i/bookmarks", "i/bookmarks/30", "i/bookmarks/31", "Alice/likes", "Alice/all", "Alice/reposts"]
+  const urls = ["i/bookmarks", "i/bookmarks/30", "i/bookmarks/31", "Alice/likes", "Alice/all", "Alice/reposts", "Alice/following", "Alice/followers"]
     .map(path => "https://x.com/" + path);
   assert.deepEqual(h.opened, [{ windowId: 1, active: false, url: urls[0] }]);
   assert.deepEqual(h.navigated, urls.slice(1).map(url => ({ id: 23, url })));
@@ -524,7 +531,7 @@ test("X runs one background sync, reads folders in order, stops at anchors or fi
   assert.ok(sync.syncId);
   assert.equal(h.messages("list_read").length, 11);
   assert.ok(h.messages("list_read").every(m => m.syncId === sync.syncId));
-  assert.deepEqual(h.storage.local.saved["xAnchors:15"], { bookmarks: "2", "folder/30": "5", likes: "1", posts: "10" });
+  assert.deepEqual(h.storage.local.saved["xAnchors:15"], { bookmarks: ["2", "1"], "folder/30": ["5"], likes: "6", posts: ["10", "9"] });
   assert.deepEqual(h.storage.local.saved.xViewer, { id: "15", handle: "Alice" });
   assert.deepEqual(h.messages("diagnostic"), []);
 });
@@ -540,15 +547,16 @@ test("X ignores other tabs, continues after a page timeout and records a stalled
   await h.timeout(45_000);
   await eventually(() => h.navigated.length === 1);
   h.list("likes", ["7"]);
-  await h.timeout(5_000);
+  await h.timeout(12_000);
   await eventually(() => h.navigated.length === 2);
   h.list("posts", []);
   await eventually(() => h.navigated.length === 3);
   h.list("reposts", []);
+  await h.relationships();
   assert.equal((await h.complete()).result, "failed");
   assert.deepEqual(h.messages("diagnostic"), [{ evidence: "sync_failed", operation: "Bookmarks", field: "seen_Viewer_BookmarksV2" }]);
   assert.equal(h.messages("list_read")[0].syncId, undefined);
-  assert.deepEqual(h.storage.local.saved["xAnchors:15"], { likes: "7" });
+  assert.deepEqual(h.storage.local.saved["xAnchors:15"], {});
   assert.deepEqual(h.closed, [23]);
 });
 
@@ -566,12 +574,13 @@ test("X sync loads saved configuration, recognizes a previous anchor and abandon
   h.list("posts", []);
   await eventually(() => h.navigated.length === 3);
   h.list("reposts", []);
+  await h.relationships();
   assert.equal((await h.complete()).result, "anchor_reached");
   await popup({ type: "x-sync" });
   await eventually(() => h.opened.length === 2);
   h.list("bookmarks", ["3"], true, { account: "16", viewer: { id: "16", handle: "Betty" } });
   assert.equal((await h.complete(2)).result, "failed");
-  assert.deepEqual(h.storage.local.saved["xAnchors:15"], { bookmarks: "2" });
+  assert.deepEqual(h.storage.local.saved["xAnchors:15"], { bookmarks: ["2", "1"] });
   assert.deepEqual(h.storage.local.saved.xViewer, { id: "16", handle: "Betty" });
   assert.deepEqual(h.closed, [23, 23]);
 });
@@ -630,10 +639,12 @@ test("the popup reads connection and X sync status, toggles automatic sync and t
   h.list("posts", []);
   await eventually(() => h.navigated.length === 4);
   h.list("reposts", []);
+  await h.relationships();
   await h.complete();
   status = await eventually(async () => { const value = await popup({ type: "status" }); return !value.x.running && value; });
   assert.deepEqual(status.x.last.lists.map(item => [item.list, item.name, item.posts, item.ok]),
-    [["bookmarks", undefined, 1, true], ["folder", "读书", 1, true], ["likes", undefined, 0, true], ["posts", undefined, 0, true], ["reposts", undefined, 0, true]]);
+    [["bookmarks", undefined, 1, true], ["folder", "读书", 1, true], ["likes", undefined, 0, true], ["posts", undefined, 0, true], ["reposts", undefined, 0, true],
+     ["following", undefined, 0, true], ["followers", undefined, 0, true]]);
   assert.equal(answered, false);
   assert.equal(h.opened.length, 1);
 });
@@ -688,6 +699,7 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
   h.list("posts", []);
   await eventually(() => h.navigated.length === 3);
   h.list("reposts", []);
+  await h.relationships();
   assert.equal((await h.complete()).result, "failed");
   await eventually(() => h.action.title === "Orisumi：有采集需要注意，点开查看");
   assert.deepEqual(h.action.icon, { filter: "none", dot: true });
@@ -702,12 +714,13 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
   await eventually(() => h.opened.length === 2);
   h.emit("folders", { folders: [] });
   h.list("bookmarks", []);
-  await eventually(() => h.navigated.length === 4);
-  h.list("likes", []);
-  await eventually(() => h.navigated.length === 5);
-  h.list("posts", []);
   await eventually(() => h.navigated.length === 6);
+  h.list("likes", []);
+  await eventually(() => h.navigated.length === 7);
+  h.list("posts", []);
+  await eventually(() => h.navigated.length === 8);
   h.list("reposts", []);
+  await h.relationships();
   await eventually(() => h.action.title === "Orisumi");
   assert.deepEqual(h.action.icon, { filter: "none", dot: false });
   // The icon clears before the final ACK writes activity to the shared chrome mock.

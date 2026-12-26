@@ -33,12 +33,13 @@ class SyncRun<Data extends Message> {
   private windowId?: number;
   private account?: string;
   private stopped = false;
+  private closing = false;
   private wake?: () => void;
   private receive?: (kind: string, data: Data) => void;
   private writing = new Set<Promise<void>>();
   private saved = Promise.resolve();
 
-  constructor(readonly journal: Journal, private send: Send) {}
+  constructor(readonly journal: Journal, private send: Send, readonly deep: boolean) {}
 
   async start(account?: string) {
     this.account = account;
@@ -83,6 +84,10 @@ class SyncRun<Data extends Message> {
     if (kind === "logout") return;
     const status = signals.find(s => s.evidence === "http_error");
     if (status && this.current) this.current.error ??= status.field;
+    if (this.journal.site === "x") {
+      if (status?.field === "status_429") this.stop(status.field);
+      if (kind === "diagnostic" && data.evidence === "delivery_rejected") this.stop("delivery_failed");
+    }
     const receive = this.receive;
     const payload = data.list ? { ...data, syncId: this.journal.syncId } : data;
     const writing = Promise.resolve(this.send(kind, payload, observedAt)).then(() => {
@@ -90,7 +95,7 @@ class SyncRun<Data extends Message> {
       receive?.(kind, data);
       this.wake?.();
     }).catch(error => { report(error); this.stop("delivery_failed"); });
-    if (data.list || kind === "folders") {
+    if (data.list || kind === "folders" || kind === "page") {
       this.writing.add(writing);
       void writing.then(() => this.writing.delete(writing));
     }
@@ -117,11 +122,19 @@ class SyncRun<Data extends Message> {
 
   get tabId() { return this.journal.tabId!; }
 
+  tabClosed() {
+    if (this.closing || this.stopped) return;
+    this.closing = this.stopped = true;
+    if (this.current) this.current.error = "tab_closed";
+    if (this.result !== "failed") this.result = "anchor_missing";
+    this.wake?.();
+  }
+
   async open(url: string, receive: (kind: string, data: Data) => void) {
     if (this.stopped) throw cancelled;
     this.receive = receive;
     if (this.tabId === undefined) {
-      const tab = await chrome.tabs.create({ windowId: this.windowId, active: false, url });
+      const tab = await chrome.tabs.create({ windowId: this.windowId, active: this.deep, url });
       if (tab.id === undefined) throw new Error("Missing sync tab");
       this.journal.tabId = tab.id;
       this.visit(url);
@@ -154,14 +167,35 @@ class SyncRun<Data extends Message> {
   async scroll(ready: () => boolean) {
     if (this.stopped) throw cancelled;
     // Let the site render the previous response. Background tabs may never request another page.
-    void chrome.scripting.executeScript({ target: { tabId: this.tabId }, func: () => {
-      setTimeout(() => window.scrollTo(0, document.documentElement.scrollHeight), 500);
+    void chrome.scripting.executeScript({ target: { tabId: this.tabId }, args: [this.journal.site], func: (site: Site) => {
+      const bottom = () => window.scrollTo(0, document.documentElement.scrollHeight);
+      if (site !== "x") { setTimeout(bottom, 500); return; }
+      // Hidden tabs can suspend ResizeObserver. Follow mounted rows as the virtual list grows.
+      const key = Symbol.for("orisumi.x.scroll");
+      Reflect.get(window, key)?.();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const observer = new MutationObserver(() => {
+        if (timer === undefined) timer = setTimeout(() => { timer = undefined; bottom(); }, 100);
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      const stop = () => {
+        observer.disconnect();
+        clearTimeout(timer);
+        clearTimeout(expire);
+        Reflect.deleteProperty(window, key);
+      };
+      const expire = setTimeout(stop, 10_000);
+      Reflect.set(window, key, stop);
+      bottom();
     } }).catch(report);
-    await this.wait(ready, 5_000);
+    await this.wait(ready, this.journal.site === "x" ? 12_000 : 5_000);
   }
 
   async close() {
-    if (this.tabId !== undefined) await chrome.tabs.remove(this.tabId).catch(() => this.fail("sync"));
+    if (!this.closing && this.tabId !== undefined) {
+      this.closing = true;
+      await chrome.tabs.remove(this.tabId).catch(() => this.fail("sync"));
+    }
     await this.saved.catch(report);
     await finish(this.send, this.journal, this.result, this.lists);
   }
@@ -193,10 +227,13 @@ export function syncQueue(getSession: () => Promise<string>) {
     senders.set(name, send);
     let pending: Promise<void> | undefined;
     let active: SyncRun<Data> | undefined;
-    async function run(trigger: Trigger) {
+    chrome.tabs.onRemoved.addListener(tabId => {
+      if (active?.deep && active.tabId === tabId) active.tabClosed();
+    });
+    async function run(trigger: Trigger, deep: boolean) {
       const browserSession = await getSession();
       journal = { site: name, browserSession, trigger, syncId: crypto.randomUUID(), startedAt: Date.now(), urls: [] };
-      const job = active = new SyncRun<Data>(journal, send);
+      const job = active = new SyncRun<Data>(journal, send, deep);
       visit = url => job.visit(url);
       // Some pages need more than Chrome's idle worker timeout.
       let timer: ReturnType<typeof setTimeout>;
@@ -214,10 +251,10 @@ export function syncQueue(getSession: () => Promise<string>) {
         finally { clearTimeout(timer!); visit = journal = active = undefined; }
       }
     }
-    function sync(trigger: Trigger) {
+    function sync(trigger: Trigger, deep = false) {
       if (pending) return pending;
       // One failed run must not block the queue.
-      pending = recover().catch(report).then(() => run(trigger)).finally(() => { pending = undefined; });
+      pending = recover().catch(report).then(() => run(trigger, deep)).finally(() => { pending = undefined; });
       tail = pending;
       return pending;
     }

@@ -1,0 +1,84 @@
+using System.CommandLine;
+using System.Text.Json.Nodes;
+using Orisumi.Core;
+using Orisumi.Query;
+
+namespace Orisumi.Cli;
+
+internal static class XCommand
+{
+    internal static Command Create(Option<string?> store, JsonOutput output)
+    {
+        var command = new Command("x", "查询 X 最近已知的关系和统计，输出 JSON Lines。读取时间不代表操作时间。");
+        foreach (var (list, description) in new[] {
+            ("reactions", "谁给本人帖子点赞、转帖，不含本人。"), ("followers", "已知粉丝。"),
+            ("following", "本人关注的用户。"), ("likes", "本人点过赞、未见取消的帖子。"),
+            ("bookmarks", "本人的书签，含时间不明的书签。"), ("metrics", "每条本人帖子的最新指标。"),
+            ("account", "本人账号统计。") })
+        {
+            var account = new Option<string?>("--account") { Description = "本人的账号 ID。" };
+            var post = new Option<string?>("--post") { Description = "帖子 ID。" };
+            var user = new Option<string?>("--user") { Description = "对方的用户 ID 或 @用户名。" };
+            var sub = new Command(list, description) { account };
+            if (list is "reactions" or "likes" or "bookmarks" or "metrics") sub.Add(post);
+            if (list is not ("metrics" or "account")) sub.Add(user);
+            sub.SetAction(result =>
+            {
+                var location = new Store(result.GetValue(store) ?? Instance.DefaultRoot());
+                var range = new QueryRange(TimeZoneInfo.Local, long.MinValue, long.MaxValue);
+                var owner = result.GetValue(account);
+                var pid = sub.Options.Contains(post) ? result.GetValue(post) : null;
+                var actor = sub.Options.Contains(user) ? result.GetValue(user) : null;
+                foreach (var item in XQuery.Snapshots(location, list))
+                {
+                    if (owner != null && owner != item.Account || pid != null && pid != item.PostId ||
+                        actor != null && actor != item.User?.UserId &&
+                        !actor.TrimStart('@').Equals(item.User?.Handle, StringComparison.OrdinalIgnoreCase)) continue;
+                    output.WriteObject(json =>
+                    {
+                        json.WriteString("account", item.Account);
+                        json.WriteString("kind", item.Kind);
+                        json.WriteString("ref", item.Stamp.Ref.ToString());
+                        json.WriteString("read_at", range.Format(item.ReadAt));
+                        if (item.PostId != null)
+                        {
+                            json.WriteString("post_id", item.PostId);
+                            json.WriteString("url", $"https://x.com/i/status/{item.PostId}");
+                            json.WriteString("text", item.Text);
+                        }
+                        if (item.User != null)
+                        {
+                            json.WritePropertyName("user");
+                            Who(item.User).WriteTo(json);
+                        }
+                        if (item.Counts != null)
+                            foreach (var p in Counters(item.Counts, range))
+                            {
+                                json.WritePropertyName(p.Key);
+                                p.Value!.WriteTo(json);
+                            }
+                    });
+                }
+            });
+            command.Add(sub);
+        }
+        return command;
+    }
+
+    internal static JsonObject Who(XQuery.Person person) => new()
+    {
+        ["user_id"] = person.UserId, ["name"] = person.Name, ["handle"] = person.Handle, ["avatar_url"] = person.AvatarUrl
+    };
+
+    internal static JsonObject Counters(XQuery.Metrics metrics, QueryRange range)
+    {
+        var counts = new JsonObject();
+        var times = new JsonObject();
+        foreach (var (field, metric) in metrics.Values)
+        {
+            counts[field] = metric.Value is long count ? JsonValue.Create(count) : JsonNode.Parse((string)metric.Value);
+            times[field] = range.Format(metric.ReadAt);
+        }
+        return new() { ["metrics"] = counts, ["metrics_read_at"] = times };
+    }
+}

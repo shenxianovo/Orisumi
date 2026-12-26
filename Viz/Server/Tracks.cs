@@ -48,8 +48,16 @@ internal static class Tracks
             {
                 case "post":
                     var action = a.Type switch { "reply" => "回复", "quote" => "引用", "repost" => "转帖", _ => null };
-                    x.Add(a.Device, a.Kind, at, stamp!, a.Url, text, action == null ? "" : $"{action} {Name(a.TargetAuthor)}",
+                    string? Count(string field, string label) => a.Latest?.Count(field) is > 0 and var n ? $"{n} {label}" : null;
+                    var counts = Words(Count("like_count", "赞"), Count("reply_count", "回复"), Count("repost_count", "转帖"),
+                        Count("quote_count", "引用"), Count("bookmark_count", "收藏"));
+                    x.Add(a.Device, a.Kind, at, stamp!, a.Url, text,
+                        Words(action == null ? null : $"{action} {Name(a.TargetAuthor)}", counts.Length == 0 ? null : "最近统计 " + counts),
                         a.Type == "repost" ? null : a.TargetText);
+                    break;
+                case "follow" or "unfollow":
+                    x.Add(a.Device, a.Kind, at, stamp!, a.Url, Words(Name(a.Author), a.Author.Handle == null ? a.Id : "@" + a.Author.Handle),
+                        a.Kind == "follow" ? "关注" : "取消关注");
                     break;
                 case "received":
                     x.Add(a.Device, a.Kind, at, stamp!, a.Url, text, Received(a.Type, Name(a.Author)), a.TargetText);

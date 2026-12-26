@@ -62,7 +62,7 @@ try
         List(r, 3, """["20","10","14"]""");
         Set(r, 4, "engagement", "1/21", ("liked", 1));
         Set(r, 4, "engagement", "1/22", ("account", "1"), ("post_id", "22"), ("liked", 1));
-        r.WriteEvent("action", start + 5, Fields(("account", "1"), ("action", "like"), ("post_id", "23")));
+        r.WriteEvent("action", start + 5, Fields(("account", "1"), ("action", "like"), ("post_id", "23"), ("started_at", start + 4)));
         Set(r, 5, "engagement", "1/23", ("account", "1"), ("post_id", "23"), ("liked", 1), ("bookmarked", 0));
         Set(r, 6, "engagement", "1/23", ("liked", 0));
         Set(r, 7, "engagement", "1/23", ("liked", 1), ("bookmarked", 1));
@@ -75,6 +75,11 @@ try
         Tweet("32", "https://t.co/c", "quoted_id");
         Tweet("33", "RT @other: short", "retweet_of_id");
         Set(r, 12, "inbox_message", "1/40", ("account", "1"), ("post_id", "40"), ("kind", "reply"));
+        Set(r, 12, "post_reaction", "1/30/like/2", ("account", "1"), ("post_id", "30"), ("user_id", "2"), ("kind", "like"), ("read_at", start));
+        Set(r, 12, "post_reaction", "1/30/like/1", ("account", "1"), ("post_id", "30"), ("user_id", "1"), ("kind", "like"));
+        Set(r, 12, "follow", "2/1", ("follower_id", "2"), ("followed_id", "1"), ("read_at", start));
+        Set(r, 12, "follow", "1/2", ("follower_id", "1"), ("followed_id", "2"), ("read_at", start));
+        Set(r, 12, "post_metrics", "30", ("post_id", "30"), ("like_count", 2), ("reply_count", 0), ("read_at", start));
         // Two devices page through the same list at once.
         List(r, -40, """["90"]""", list: "bookmarks");
         List(r, 50, """["91","92"]""", list: "bookmarks");
@@ -90,6 +95,17 @@ try
         Set(r, 16, "user", "2", ("user_id", "2"), ("handle", "other"), ("name", "Other"));
         Set(r, 17, "tweet", "20", ("post_id", "20"), ("author_id", "2"), ("text", "Long &lt;body&gt;"), ("text_complete", 1));
         Set(r, 18, "tweet", "40", ("post_id", "40"), ("created_at", start + 9), ("author_id", "2"), ("text", "@me hi"), ("in_reply_to_id", "30"));
+        // A second device only saw the mention, without the reply context.
+        Set(r, 19, "inbox_message", "1/40", ("account", "1"), ("post_id", "40"), ("kind", "mention"));
+        Set(r, 20, "post_metrics", "30", ("post_id", "30"), ("like_count", 3));
+        Set(r, 21, "post_reaction", "1/30/like/2", ("account", "1"), ("post_id", "30"), ("user_id", "2"), ("kind", "like"));
+        Set(r, 22, "follow", "1/2", ("present", 0));
+        r.WriteEvent("action", start + 22, Fields(("account","1"), ("user_id","2"), ("action","unfollow"), ("started_at", start + 21)));
+        Set(r, 22, "follow", "1/3", ("present", 0));
+        r.WriteEvent("action", start + 24, Fields(("account","1"), ("user_id","3"), ("action","follow"), ("started_at", start + 23)));
+        Set(r, 22, "follow", "1/4", ("present", 0));
+        r.WriteEvent("people_read", start + 25, Fields(("account","1"), ("list","following"), ("first_page",1), ("user_ids","[\"4\"]"), ("started_at", start + 23)));
+        r.WriteEvent("people_read", start + 26, Fields(("account","1"), ("list","following"), ("first_page",1), ("user_ids","[\"2\"]"), ("started_at", start + 20)));
     }, peer: true);
     Write(BilibiliSchema.Schema, (r, stream) =>
     {
@@ -147,6 +163,24 @@ try
         posts["repost"].Summary == "Long <body>" && posts.Values.Where(e => e != posts["post"]).All(e =>
             e.Data["to"]!["id"]!.ToString() == "20" && e.Data["to"]!["handle"]!.ToString() == "other"), "post types, text and cross-device targets");
     var received = Kind("x", "received").Single();
+    Check(Kind("x", "unfollow").Single().Data["user"]!["handle"]!.ToString() == "other", "explicit unfollow");
+    async Task<JsonElement[]> ListX(params string[] args)
+    {
+        using var lines = new StringWriter();
+        Check(await Commands.Parse(Commands.Create(null, lines), ["--store", store.Root, "x", ..args])
+            .InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0, "X snapshot CLI");
+        return lines.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonSerializer.Deserialize<JsonElement>(l)).ToArray();
+    }
+    var reaction = (await ListX("reactions", "--post", "30", "--user", "@Other")).Single();
+    Check((await ListX("reactions", "--user", "@unknown")).Length == 0, "handle filter");
+    Check(reaction.GetProperty("user").GetProperty("handle").GetString() == "other" &&
+        reaction.GetProperty("kind").GetString() == "like" && reaction.GetProperty("ref").GetString()!.StartsWith("x/"), "reaction dedup and self exclusion");
+    Check((await ListX("followers")).Length == 1 && (await ListX("following")).Select(x =>
+        x.GetProperty("user").GetProperty("user_id").GetString()).Order().SequenceEqual(["3", "4"]), "explicit actions and lists reconfirm relationships");
+    Check((await ListX("likes")).Any(x => x.GetProperty("post_id").GetString() == "22"), "initial untimed like visible outside events");
+    var metrics = (await ListX("metrics")).Single().GetProperty("metrics");
+    Check(metrics.GetProperty("like_count").GetInt64() == 3 && metrics.GetProperty("reply_count").GetInt64() == 0 &&
+        posts["post"].Data["metrics"]!["like_count"]!.ToString() == "3", "latest sparse metrics, not accumulated");
     Check(received.Summary == "hi" && received.Data["post"]!["text"]!.ToString() == posts["post"].Summary, "incoming reply");
     var likes = Kind("x", "like");
     Check(likes.Select(e => e.At - start).SequenceEqual([2, 4, 5, 7]) && likes[0].Summary == "Long <body>" &&
@@ -183,8 +217,10 @@ try
         "triple, source times, clear and action fallbacks");
     Check(Kind("bilibili", "comment").Single().Data["to"]!["text"]!.ToString() == "parent" &&
         Kind("bilibili", "received").Single().Data["type"]!.ToString() == "mention", "comment and mention");
-    Check(events.All(e => !e.Kind.Contains('_') && e.Kind is not ("action" or "sync" or "media" or "tweet" or "user")) &&
-        EventQuery.Read(store, range, ["x"], ["action", "tweet"], null).Single().Kind == "action", "opt-in generic tables");
+    Check(events.All(e => !e.Kind.Contains('_') && e.Kind is not ("action" or "sync" or "media" or "tweet" or "user")),
+        "only derived events by default: " + string.Join(",", events.Select(e => e.Kind).Distinct()));
+    var rawKinds = EventQuery.Read(store, range, ["x"], ["action", "tweet"], null).Select(e => e.Kind).ToArray();
+    Check(rawKinds.SequenceEqual(["action", "action", "action"]), "opt-in generic tables: " + string.Join(",", rawKinds));
     Check(EventQuery.Read(store, range, ["browser"], [], null).Single().At == start + 40, "browser-only excludes site syncs");
 
     using var output = new StringWriter();

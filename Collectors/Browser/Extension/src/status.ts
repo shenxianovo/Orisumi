@@ -22,6 +22,15 @@ function syncBlock(site: Site) {
   });
   const node = el("div", "well", "", el("h4", "", "列表补读"), progress, state, list,
     el("div", "controls", "", el("label", "", "", auto, el("span", "", "每 4 小时自动补读", next)), run));
+  const deep = el("button", "button press", "从头翻到底");
+  if (site === "x") {
+    node.append(el("div", "controls", "", el("small", "", "在新标签页从头补读，请保持它在前台。每轮最多查 24 个互动列表。"), deep));
+    deep.addEventListener("click", async () => {
+      deep.disabled = true;
+      await chrome.runtime.sendMessage({ type: "x-deep" });
+      await refresh();
+    });
+  }
 
   function render(status: Status) {
     const { running, current, last, auto: on, nextAt } = status[site];
@@ -40,7 +49,7 @@ function syncBlock(site: Site) {
     }
     auto.checked = on;
     next.textContent = !on ? "已关闭" : !known ? "认出账号后生效" : nextAt ? `下次 ${time(nextAt)}` : "";
-    run.disabled = running || !known;
+    run.disabled = deep.disabled = running || !known;
     run.textContent = running ? "补读中…" : "立即补读";
   }
   return { node, render };

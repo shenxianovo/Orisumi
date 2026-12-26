@@ -13,6 +13,10 @@ internal static partial class Commands
     private static partial DesktopServices? CurrentDesktop();
     internal static partial Task<int?> Forward(RootCommand root, string[] arguments);
 
+    // System.CommandLine normally opens @name as a response file before matching options.
+    internal static ParseResult Parse(RootCommand root, string[] args) =>
+        root.Parse(args, args.Contains("--user") ? new ParserConfiguration { ResponseFileTokenReplacer = null } : null);
+
     internal static RootCommand Create(TextWriter? output = null, string? baseDirectory = null) =>
         Create(CurrentDesktop(), output ?? Console.Out, baseDirectory);
 
@@ -40,6 +44,7 @@ internal static partial class Commands
         root.Add(DayCommand.Create(store, json));
         root.Add(OverviewCommand.Create(store, json));
         root.Add(EventsCommand.Create(store, json));
+        root.Add(XCommand.Create(store, json));
         root.Add(SaidCommand.Create(store, json));
         root.Add(ShowCommand.Create(store, json));
         root.Add(RawCommand.Create(store, json));

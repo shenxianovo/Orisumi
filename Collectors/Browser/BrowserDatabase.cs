@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using Orisumi.Capture.Hosting;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
+using Orisumi.Core;
 
 namespace Orisumi.Collectors.Browser;
 
@@ -11,6 +12,7 @@ internal sealed class BrowserDatabase : IDisposable
     internal static readonly Collector Collector = new("browser", typeof(BrowserDatabase).Assembly);
     private readonly SegmentStreamWriter writer;
     private readonly SegmentStreamWriter xWriter;
+    private readonly Lazy<Dictionary<string, string>> priorAuthors;
     private readonly SegmentStreamWriter bilibiliWriter;
     private readonly string profile;
     private readonly string queue;
@@ -45,6 +47,7 @@ internal sealed class BrowserDatabase : IDisposable
                 return 0;
             }, confirm: false);
             xWriter = Open(XSchema.Schema);
+            priorAuthors = new(() => XDatabase.PriorAuthors(new Store(store), xWriter.StreamId));
             try { bilibiliWriter = Open(BilibiliSchema.Schema); }
             catch (Exception error) { xWriter.Stop(error); throw; }
         }
@@ -80,7 +83,7 @@ internal sealed class BrowserDatabase : IDisposable
                 throw new InvalidDataException("invalid browser delivery");
             var captureSite = scope switch
             {
-                "x" => XDatabase.Prepare(entry.Kind, entry.Data),
+                "x" => XDatabase.Prepare(entry.Kind, entry.Data, priorAuthors),
                 "bilibili" => BilibiliDatabase.Prepare(entry.Kind, entry.Data),
                 _ => null
             };

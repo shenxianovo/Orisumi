@@ -4,9 +4,9 @@
 declare const xOperations: string[];
 declare const xActions: [string, [string, string]][];
 
-// One MAIN-world observer per document. Each installation has its own isolated bridge.
+// Share the hook only between installations speaking the same bridge protocol.
 (() => {
-  const installed = Symbol.for("orisumi.x.observer");
+  const installed = Symbol.for("orisumi.x.observer.v2");
   if (Reflect.has(window, installed)) return;
   Reflect.set(window, installed, true);
 
@@ -19,18 +19,29 @@ declare const xActions: [string, [string, string]][];
 
   // GraphQL result types vary by operation. Only these projected fields leave this world.
   type Raw = Record<string, any>;
-  type User = { id: string; handle?: string; name?: string };
+  type User = { id: string; handle?: string; name?: string; [key: string]: unknown };
   type Content = { author?: User; text?: string; textComplete?: boolean; quotedId?: string;
-    inReplyToId?: string; retweetOfId?: string; [key: string]: unknown };
+    inReplyToId?: string; inReplyToUserId?: string; retweetOfId?: string; mentions?: { id: string; handle?: string; hidden?: boolean }[];
+    metrics?: Raw; [key: string]: unknown };
   type Post = { id: string; liked?: boolean; bookmarked?: boolean; reposted?: boolean; inFolder?: boolean; inbox?: Inbox; content: Content };
   type Inbox = "reply" | "quote" | "mention";
   const recent = new Map<string, Content>();
   const isName = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z_][A-Za-z0-9_.-]{0,79}$/.test(v);
   const id = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{0,19}$/.test(v);
-  const https = (v: unknown): v is string => typeof v === "string" && v.startsWith("https://");
+  // The bridge rejects a whole message over one bad value, so apply its rules here first.
+  function web(v: unknown, scheme = /^https?:\/\//): v is string {
+    if (typeof v !== "string" || !scheme.test(v)) return false;
+    try { return !!new URL(v).hostname; }
+    catch { return false; }
+  }
+  const https = (v: unknown): v is string => web(v, /^https:\/\//);
+  const text = (v: unknown) => typeof v === "string" ? v : undefined;
+  const flag = (v: unknown) => typeof v === "boolean" ? v : undefined;
+  const count = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+  const handleOf = (v: unknown) => typeof v === "string" && /^\w{1,15}$/.test(v) ? v : undefined;
   const unwrap = (v?: Raw) => v?.__typename === "TweetWithVisibilityResults" ? v.tweet : v;
   const dispatch = (kind: string, data: Raw) =>
-    document.dispatchEvent(new CustomEvent("orisumi:x", { detail: { kind, data } }));
+    document.dispatchEvent(new CustomEvent("orisumi:x:v2", { detail: { kind, data } }));
   type Emit = (kind: string, data: Raw) => void;
   // Replace each value with a constant of the same JSON type in the page world.
   function shape(row?: Raw) {
@@ -96,20 +107,47 @@ declare const xActions: [string, [string, string]][];
   document.addEventListener("visibilitychange", visibility);
   visibility();
 
+  function merge(target: Raw, source: Raw) {
+    for (const [key, value] of Object.entries(source)) if (value != null) target[key] ??= value;
+  }
+
+  // Newer responses move the legacy fields into groups of their own. REST responses have no legacy object at all.
   function user(value?: Raw, fallback?: string, known?: User): User | undefined {
     const uid = value?.rest_id ?? value?.id_str ?? fallback;
     if (!id(uid)) return;
-    const handle = value?.core?.screen_name ?? known?.handle ?? value?.legacy?.screen_name ?? value?.screen_name;
-    const name = value?.core?.name ?? known?.name ?? value?.legacy?.name ?? value?.name;
-    return { id: uid, handle: handle ?? undefined, name: name ?? undefined };
+    const legacy = value?.legacy ?? value ?? {};
+    const avatar = value?.avatar?.image_url ?? legacy.profile_image_url_https;
+    const result: User = { id: uid,
+      handle: handleOf(value?.core?.screen_name ?? known?.handle ?? legacy.screen_name ?? value?.screen_name),
+      name: text(value?.core?.name ?? known?.name ?? legacy.name ?? value?.name) };
+    merge(result, {
+      avatarUrl: https(avatar) ? avatar : undefined,
+      bio: text(value?.profile_bio?.description ?? legacy.description),
+      followers: count(value?.relationship_counts?.followers ?? legacy.followers_count),
+      following: count(value?.relationship_counts?.following ?? legacy.friends_count),
+      posts: count(value?.tweet_counts?.tweets ?? legacy.statuses_count),
+      likes: count(value?.action_counts?.favorites_count ?? legacy.favourites_count),
+      media: count(value?.tweet_counts?.media_tweets ?? legacy.media_count),
+      listed: count(legacy.listed_count),
+      viewerFollows: flag(value?.relationship_perspectives?.following ?? legacy.following),
+      followsViewer: flag(value?.relationship_perspectives?.followed_by ?? legacy.followed_by),
+    });
+    if (known) merge(result, known);
+    return result;
   }
+  // Profiles and counts change. Repeating a remembered one later would record an old value as current.
+  const identified = ({ id, handle, name }: User): User => ({ id, handle, name });
+  const lasting = (content: Content): Content =>
+    ({ ...content, author: content.author && identified(content.author), metrics: undefined });
 
   // X may drop its startup state after hydration. Keep the last value it assigned.
   let initial: Raw | undefined = Reflect.get(window, "__INITIAL_STATE__");
   try {
     let value = initial;
+    const prior = Object.getOwnPropertyDescriptor(window, "__INITIAL_STATE__");
     Object.defineProperty(window, "__INITIAL_STATE__", { configurable: true, enumerable: true,
-      get: () => value, set: next => { value = next; if (next) initial = next; } });
+      get: () => prior?.get ? prior.get.call(window) : value,
+      set: next => { prior?.set?.call(window, next); value = next; if (next) initial = next; } });
   } catch { /* An existing non-configurable state stays readable through initial. */ }
   // twid holds only the signed-in user ID, which the page itself can read.
   const twid = () => String(document.cookie ?? "").match(/(?:^|;\s*)twid="?u(?:%3D|=)(\d+)/)?.[1];
@@ -130,10 +168,6 @@ declare const xActions: [string, [string, string]][];
     return { current: current && { ...current, handle: current.handle ?? handle }, mismatch };
   }
 
-  function merge(target: Raw, source: Raw) {
-    for (const [key, value] of Object.entries(source)) if (value != null) target[key] ??= value;
-  }
-
   function project(tweet: Raw, post: Post) {
     const legacy = tweet.legacy ?? {};
     const note = tweet.note_tweet?.note_tweet_results?.result;
@@ -144,30 +178,61 @@ declare const xActions: [string, [string, string]][];
     // A repost repeats its original's flags. They belong to the original alone.
     if (!original) for (const [key, flag] of [["liked", "favorited"], ["bookmarked", "bookmarked"], ["reposted", "retweeted"]] as const)
       if (typeof legacy[flag] === "boolean") post[key] ??= legacy[flag];
-    const text = note?.text ?? legacy.full_text;
+    const body = note?.text ?? legacy.full_text;
     const createdAt = Date.parse(legacy.created_at);
+    const article = tweet.article?.article_results?.result;
+    const blocks = article?.content_state?.blocks;
     merge(content, {
       createdAt: Number.isFinite(createdAt) ? createdAt : undefined, lang: legacy.lang,
       conversationId: legacy.conversation_id_str, inReplyToId: legacy.in_reply_to_status_id_str,
+      inReplyToUserId: id(legacy.in_reply_to_user_id_str) ? legacy.in_reply_to_user_id_str : undefined,
       quotedId: legacy.quoted_status_id_str ?? unwrap(tweet.quoted_status_result?.result)?.rest_id,
       retweetOfId: original?.rest_id ?? legacy.retweeted_status_id_str,
-      articleTitle: tweet.article?.article_results?.result?.title,
+      articleTitle: article?.title,
+      articleText: text(article?.plain_text) || (Array.isArray(blocks) ? blocks.filter(b => b?.type !== "atomic" && text(b?.text))
+        .map(b => b.text).join("\n") : undefined) || undefined,
       client: typeof tweet.source === "string" ? tweet.source.replace(/<[^>]*>/g, "") || undefined : undefined,
       editIds: tweet.edit_control?.edit_tweet_ids ?? tweet.edit_control?.edit_control_initial?.edit_tweet_ids,
     });
-    if (typeof text === "string" && (!content.textComplete || typeof note?.text === "string")) {
-      content.text = text;
+    if (typeof body === "string" && (!content.textComplete || typeof note?.text === "string")) {
+      content.text = body;
       content.textComplete = typeof note?.text === "string" || legacy.truncated !== true;
     }
     const urls = note?.entity_set?.urls ?? legacy.entities?.urls;
     if (Array.isArray(urls)) {
-      const expanded = urls.map(u => u.expanded_url ?? u.url).filter(https);
+      const expanded = urls.map(u => u.expanded_url ?? u.url).filter(v => web(v));
       if (expanded.length || !content.urls) content.urls = expanded;
+    }
+    const named = [legacy.entities?.user_mentions, note?.entity_set?.user_mentions];
+    if (named.some(Array.isArray)) {
+      const mentions = new Map((content.mentions ?? []).map(m => [m.id, m]));
+      for (const [i, items] of named.entries()) {
+        if (!Array.isArray(items)) continue;
+        const start = (i === 0 ? legacy : note)?.display_text_range?.[0];
+        for (const m of items) if (id(m?.id_str)) {
+          const hidden = m.indices?.[0] < start;
+          if (!hidden || !mentions.has(m.id_str))
+            mentions.set(m.id_str, { id: m.id_str, handle: handleOf(m.screen_name), ...hidden ? { hidden: true } : {} });
+        }
+      }
+      content.mentions = [...mentions.values()];
+    }
+    // A repost repeats its original's counts too.
+    if (!content.retweetOfId) {
+      const views = tweet.views?.count;
+      const metrics: Raw = {};
+      merge(metrics, { likes: count(legacy.favorite_count), reposts: count(legacy.retweet_count), replies: count(legacy.reply_count),
+        quotes: count(legacy.quote_count), bookmarks: count(legacy.bookmark_count),
+        views: count(typeof views === "string" && /^\d+$/.test(views) ? Number(views) : views) });
+      if (Object.keys(metrics).length) merge(content.metrics ??= {}, metrics);
     }
     const media = legacy.extended_entities?.media ?? legacy.entities?.media;
     if (Array.isArray(media) && (media.length || !content.media))
       content.media = media.filter(m => https(m.media_url_https)).map(m => ({
         type: m.type, url: m.media_url_https, alt: m.ext_alt_text ?? undefined,
+        key: text(m.media_key ?? m.media_results?.result?.media_key), durationMs: count(m.video_info?.duration_millis),
+        variants: Array.isArray(m.video_info?.variants) ? m.video_info.variants.filter((v?: Raw) => https(v?.url))
+          .map((v: Raw) => ({ url: v.url, contentType: text(v.content_type), bitrate: count(v.bitrate) })) : undefined,
       }));
     const bindings = tweet.card?.legacy?.binding_values;
     if (Array.isArray(bindings)) {
@@ -184,10 +249,10 @@ declare const xActions: [string, [string, string]][];
 
   // Keep response order for top-level timeline entries. Embedded quotes and originals
   // contribute flags and content, but do not turn into extra entries in list_read.
-  function parse(data: Raw, mismatch: (field: string) => void, entry?: (tweet: Raw, post: Post) => void) {
+  function parse(data: Raw, mismatch: (field: string) => void) {
     const posts = new Map<string, Post>();
     const postIds: string[] = [];
-    const users: User[] = [];
+    const instructions: Raw[] = [];
     let folders: Raw[] | undefined;
     let timeline = false;
     let hasFavorited = false, hasBookmarked = false;
@@ -196,13 +261,8 @@ declare const xActions: [string, [string, string]][];
       // A pinned post comes first at any age. Keep its content, but not as a position in the list.
       embedded ||= node.type === "TimelinePinEntry";
       if (Array.isArray(node.instructions) || Array.isArray(node.entries)) timeline = true;
+      if (Array.isArray(node.instructions)) instructions.push(...node.instructions);
       if (Array.isArray(node.bookmark_collections_slice?.items)) folders = node.bookmark_collections_slice.items;
-      if (node.__typename === "User" && !embedded &&
-          !node.timeline && !node.timeline_v2 && !node.notification_timeline) {
-        const u = user(node);
-        if (u) users.push(u);
-        return;
-      }
       const tweet = unwrap(node);
       if ((node.__typename === "Tweet" || node.__typename === "TweetWithVisibilityResults") && !id(tweet?.rest_id))
         mismatch("rest_id");
@@ -217,7 +277,6 @@ declare const xActions: [string, [string, string]][];
         hasBookmarked ||= Object.hasOwn(tweet.legacy ?? {}, "bookmarked");
         project(tweet, post);
         posts.set(tid, post);
-        if (!embedded) entry?.(tweet, post);
         visit(tweet.quoted_status_result?.result, true);
         visit(tweet.legacy?.retweeted_status_result?.result, true);
         return;
@@ -230,10 +289,10 @@ declare const xActions: [string, [string, string]][];
       const cached = recent.get(id);
       if (cached?.textComplete && !content.textComplete) continue;
       recent.delete(id);
-      recent.set(id, content);
+      recent.set(id, { ...lasting(content), articleText: content.articleText ?? cached?.articleText });
       if (recent.size > 500) recent.delete(recent.keys().next().value!);
     }
-    return { posts, postIds, users, folders, timeline, hasFavorited, hasBookmarked };
+    return { posts, postIds, instructions, folders, timeline, hasFavorited, hasBookmarked };
   }
 
   function related(roots: Set<string>, posts: Map<string, Post>, account: string) {
@@ -241,11 +300,12 @@ declare const xActions: [string, [string, string]][];
     function include(tid: string) {
       const content = posts.get(tid)?.content ?? recent.get(tid);
       if (!content || content.text === undefined || (content.retweetOfId && content.author?.id !== account)) return;
-      // The posting client describes a person's device; keep only the viewer's own.
-      selected.set(tid, content.author?.id === account ? content : { ...content, client: undefined });
-      if (recent.has(tid)) {
+      // The posting client describes a person's device and counts describe a post's reach; keep only the viewer's own.
+      selected.set(tid, content.author?.id === account ? content : { ...content, client: undefined, metrics: undefined });
+      const cached = recent.get(tid);
+      if (cached) {
         recent.delete(tid);
-        recent.set(tid, content);
+        recent.set(tid, cached);
       }
       return content;
     }
@@ -256,24 +316,85 @@ declare const xActions: [string, [string, string]][];
     return selected;
   }
 
-  // Why a post reached the viewer's notifications. Likes of the viewer's own posts stay undefined.
-  function inbox(tweet: Raw, account: string): Inbox | undefined {
-    const legacy = tweet.legacy ?? {};
-    const mentions = legacy.entities?.user_mentions;
-    const author = (t?: Raw) => t?.core?.user_results?.result?.rest_id ?? t?.legacy?.user_id_str;
-    if (author(tweet) === account) return;
-    return legacy.in_reply_to_user_id_str === account ? "reply" :
-      author(unwrap(tweet.quoted_status_result?.result)) === account ? "quote" :
-      Array.isArray(mentions) && mentions.some(m => m?.id_str === account) ? "mention" : undefined;
+  // How someone else's post addresses the viewer. Only author and post IDs count, never handles.
+  function inbox(content: Content, posts: Map<string, Post>, account: string): Inbox | undefined {
+    const { author, retweetOfId, inReplyToId, inReplyToUserId, quotedId, mentions } = content;
+    if (!author || author.id === account || retweetOfId) return;
+    const authorOf = (tid?: string) => tid ? (posts.get(tid)?.content ?? recent.get(tid))?.author?.id : undefined;
+    return (inReplyToUserId ?? authorOf(inReplyToId)) === account ? "reply" :
+      authorOf(quotedId) === account ? "quote" :
+      mentions?.some(m => !m.hidden && m.id === account) ? "mention" : undefined;
   }
 
-  function read(operation: string, variables: Raw, data: Raw, base: Raw, bytes: number, emit: Emit) {
+  // True only when X says so: a terminating instruction, a spent bottom cursor, or a page with nothing but cursors.
+  // A response with errors can be empty for other reasons.
+  function ended(instructions: Raw[], partial: boolean) {
+    if (partial) return;
+    if (instructions.some(i => i?.type === "TimelineTerminateTimeline" && ["Bottom", "TopAndBottom"].includes(i.direction))) return true;
+    const entries = instructions.flatMap(i => [i?.entries, i?.moduleItems, i?.entry].flat().filter(Boolean));
+    const cursors = entries.map(e => e.content?.cursorType ? e.content : e.content?.itemContent).filter(c => c?.cursorType);
+    if (cursors.some(c => c.cursorType === "Bottom" && /^0(?:\||$)/.test(c.value))) return true;
+    // Other cursor types, such as ShowMoreThreads, stand for content still to load.
+    return instructions.some(i => Array.isArray(i?.entries)) && cursors.length === entries.length &&
+      cursors.every(c => c.cursorType === "Top" || c.cursorType === "Bottom") || undefined;
+  }
+
+  // Users listed by the timeline itself. Ads, recommendations and users nested in other objects are not members.
+  function members(instructions: Raw[], mismatch: (field: string) => void) {
+    const users = new Map<string, User>();
+    for (const instruction of instructions) {
+      if (instruction?.type === "TimelineAddEntries" && !Array.isArray(instruction.entries)) mismatch("entries");
+      for (const entry of Array.isArray(instruction?.entries) ? instruction.entries : []) {
+        const content = entry?.content, item = content?.itemContent;
+        if (content?.cursorType || item?.cursorType || item?.promotedMetadata ||
+            /^promoted|who[-_]to[-_]follow|suggest|recommend/i.test(entry?.entryId + " " + content?.clientEventInfo?.component) ||
+            ["TimelinePrompt", "TimelineMessagePrompt", "TimelineLabel"].includes(item?.__typename)) continue;
+        const result = item?.user_results?.result;
+        // Deactivated accounts leave an empty slot.
+        if (item?.user_results && !result || result?.__typename === "UserUnavailable") continue;
+        const member = result?.__typename === "User" ? user(result) : undefined;
+        if (member) users.set(member.id, member);
+        else mismatch(result?.__typename === "User" ? "rest_id" : "user_results");
+      }
+    }
+    return [...users.values()];
+  }
+
+  const people = new Map([["Favoriters", "likers"], ["Retweeters", "retweeters"], ["Followers", "followers"],
+    ["BlueVerifiedFollowers", "verified_followers"], ["Following", "following"]]);
+  function read(operation: string, variables: Raw, response: Raw, base: Raw, bytes: number, path: string, emit: Emit) {
     const { account } = base;
+    const { data } = response;
     const own = variables.userId === account;
-    if (!own && (operation === "Following" || replies(operation))) return;
-    const mismatch = (field: string) => emit("diagnostic", { evidence: "schema_broken", reason: "schema_mismatch", operation, field });
-    const { posts, postIds, users, folders, timeline, hasFavorited, hasBookmarked } = parse(data, mismatch,
-      operation === "NotificationsTimeline" ? (tweet, post) => { post.inbox = inbox(tweet, account); } : undefined);
+    const partial = !!response.errors?.length;
+    const firstPage = !variables.cursor;
+    if (operation === "UserByScreenName" || operation === "UserByRestId") {
+      const profile = user(data?.user?.result);
+      if (profile?.id === account) emit("page", { ...base, viewer: profile, posts: [] });
+      return;
+    }
+    let broken = false;
+    const mismatch = (field: string) => {
+      broken = true;
+      emit("diagnostic", { evidence: "schema_broken", reason: "schema_mismatch", operation, field });
+    };
+    const names = people.get(operation);
+    if (names) {
+      const ofPost = names === "likers" || names === "retweeters";
+      const postId = ofPost ? variables.tweetId ?? variables.tweet_id : undefined;
+      if (!ofPost && !own) return;
+      if (ofPost && !id(postId)) return mismatch("tweetId");
+      const post = recent.get(postId);
+      if (post?.author && post.author.id !== account || post?.retweetOfId) return;
+      const { instructions, timeline } = parse(data, mismatch);
+      if (!timeline) { if (!partial) mismatch("instructions"); return; }
+      const users = members(instructions, mismatch);
+      if (users.length || !broken)
+        emit("people", { ...base, list: names, postId, users, firstPage, partial: partial || broken || undefined,
+          end: ended(instructions, partial || broken) });
+      return;
+    }
+    const { posts, postIds, instructions, folders, timeline, hasFavorited, hasBookmarked } = parse(data, mismatch);
     const folderId = variables.bookmark_collection_id;
     const list = operation === "Likes" && own ? "likes" :
       operation === "Bookmarks" || operation === "BookmarksTimeline" ? "bookmarks" :
@@ -283,11 +404,6 @@ declare const xActions: [string, [string, string]][];
     if (operation === "BookmarkFoldersSlice") {
       if (folders) emit("folders", { ...base, folders: folders.map(({ id, name }) => ({ id, name })) });
       else if (bytes > 2048) mismatch("bookmark_collections_slice");
-      return;
-    }
-    if (operation === "Following") {
-      if (!timeline && bytes > 2048) mismatch("instructions");
-      emit("page", { ...base, posts: [], users });
       return;
     }
     const entries = [...posts.values()];
@@ -301,17 +417,25 @@ declare const xActions: [string, [string, string]][];
     }
     if (list === "folder" && !id(folderId)) { mismatch("bookmark_collection_id"); return; }
     if (list === "folder") for (const tid of postIds) posts.get(tid)!.inFolder = true;
+    const quoteId = operation === "SearchTimeline" ? path.match(/^\/\w+\/status\/(\d+)\/quotes\/?$/)?.[1] : undefined;
     const roots = new Set<string>();
     for (const p of entries) {
+      p.inbox = inbox(p.content, posts, account);
+      // A fresh quotes page may return only the quoted ID. The receiver verifies ownership.
+      if (quoteId && p.content.quotedId === quoteId) roots.add(p.id);
       if (p.liked || p.bookmarked || p.reposted || p.inFolder || p.inbox || p.content.author?.id === account) roots.add(p.id);
       if (p.content.author?.id === account && p.content.retweetOfId) roots.add(p.content.retweetOfId);
     }
     const selected = related(roots, posts, account);
     const batch = entries.map(({ content, ...post }) => ({ ...post, content: selected.get(post.id) }));
     for (const [id, content] of selected) if (!posts.has(id)) batch.push({ id, content });
-    if (batch.length) emit("page", { ...base, posts: batch });
+    // A sync waits for these pages, so report them even without a post to record.
+    const focal = operation === "TweetDetail" ? { detailId: variables.focalTweetId } : { quoteId };
+    const paging = { firstPage, partial: partial || broken || undefined, end: ended(instructions, partial || broken) };
+    if (timeline && Object.values(focal).some(id)) emit("page", { ...base, posts: batch, ...focal, ...paging });
+    else if (batch.length) emit("page", { ...base, posts: batch });
     if (list && timeline) emit("list_read", {
-      ...base, list, folderId: list === "folder" ? folderId : undefined, firstPage: !variables.cursor, postIds,
+      ...base, list, folderId: list === "folder" ? folderId : undefined, ...paging, postIds,
     });
   }
 
@@ -326,7 +450,8 @@ declare const xActions: [string, [string, string]][];
     if (action === "follow" || action === "unfollow") {
       const target = user(response);
       if (!target || target.id !== variables.user_id) return fail("user_id");
-      emit("action", { ...base, action, user: target });
+      // X can answer before the change shows in this flag. The action itself says what it is now.
+      emit("action", { ...base, action, user: { ...target, viewerFollows: undefined } });
       return;
     }
     const result = response?.data?.[key];
@@ -365,7 +490,7 @@ declare const xActions: [string, [string, string]][];
   const ok = (status: number) => status >= 200 && status < 300;
   // Operation names this document requested. A sync that waits in vain reads them for its diagnostic.
   const seen: string[] = [];
-  Reflect.set(window, Symbol.for("orisumi.x.seen"), seen);
+  Reflect.set(window, Symbol.for("orisumi.x.seen.v2"), seen);
   let requestNumber = 0;
   function observe(target: string, body: () => unknown) {
     const url = new URL(target, location.origin);
@@ -380,6 +505,7 @@ declare const xActions: [string, [string, string]][];
     intercepted = true;
     const watched = !!rest || operations.has(operation) || prefixes.some(prefix => operation.startsWith(prefix));
     const startedAt = Date.now();
+    const path = location.pathname;
     const number = ++requestNumber;
     const previous = watched ? identity().current : undefined;
     const sent = watched ? body() : undefined;
@@ -399,7 +525,7 @@ declare const xActions: [string, [string, string]][];
         return emit("diagnostic", { evidence: "account_mismatch", operation });
       if (confirmed && confirmed.id !== current.id) recent.clear();
       confirmed = current;
-      const base = { account: current.id, viewer: current, startedAt };
+      const base = { account: current.id, viewer: isViewer ? current : identified(current), startedAt };
       if (isViewer) { emit("page", { ...base, posts: [] }); return; }
       let variables: Raw = {};
       if (rest) variables.user_id = new URLSearchParams(String(requestBody)).get("user_id");
@@ -414,7 +540,7 @@ declare const xActions: [string, [string, string]][];
         }
       }
       if (actions.has(operation)) action(operation, variables, response, base, emit);
-      else read(operation, variables, data, base, new TextEncoder().encode(raw).length, emit);
+      else read(operation, variables, response ?? {}, base, new TextEncoder().encode(raw).length, path, emit);
     };
     const receive = (raw: string, status: number, requestBody: unknown) => {
       let response: Raw = {};

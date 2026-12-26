@@ -20,11 +20,22 @@ internal static class SiteEvents
 
     private static void EmitX(EventSink events, Event<XQuery.Activity> entry)
     {
-        static JsonObject Who(XQuery.Person person) => new() { ["name"] = person.Name, ["handle"] = person.Handle };
+        static JsonObject Who(XQuery.Person person) => XCommand.Who(person);
         var (at, a, stamp) = entry;
-        var data = new JsonObject { ["account"] = a.Account, ["id"] = a.Id, ["url"] = a.Url, ["text"] = a.Text };
+        var data = a.Latest is null ? new JsonObject() : XCommand.Counters(a.Latest, events.Range);
+        data["account"] = a.Account;
+        data["id"] = a.Id;
+        data["url"] = a.Url;
+        data["text"] = a.Text;
+        if (a.ReplyUserId != null) data["in_reply_to_user_id"] = a.ReplyUserId;
+        if (a.QuotedId != null) data["quoted_id"] = a.QuotedId;
+        if (a.Mentions != null) data["mentions"] = JsonNode.Parse(a.Mentions);
+        if (a.Media != null) data["media"] = JsonNode.Parse(a.Media);
         switch (a.Kind)
         {
+            case "follow" or "unfollow":
+                data["user"] = Who(a.Author);
+                break;
             case "post":
                 data["client"] = a.Client;
                 data["type"] = a.Type;
