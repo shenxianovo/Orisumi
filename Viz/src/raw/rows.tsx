@@ -83,7 +83,7 @@ function Cell({ field, row, table }: { field: Field; row: Row; table: Table }) {
   if (value !== undefined) {
     const text = textOf(value, field.name === timeOf(table) ? "utc_ms" : field.unit)
     return <td className={`${box} ${typeof value === "number" && field.unit !== "utc_ms" && field.name !== timeOf(table) ? "text-right" : ""} tabular-nums`}>
-      <span className="block max-w-64 truncate" title={text}>{field.name === "key" ? tail(text) : text}</span></td>
+      <span className={`block max-w-64 truncate ${field.name === "key" ? "font-mono text-[11px]" : ""}`} title={text}>{field.name === "key" ? tail(text) : text}</span></td>
   }
   if (has(row.row.unknown, field.name)) return <td className={box}><State kind="unknown">读不到</State></td>
   if (has(row.row.cleared, field.name)) return <td className={box}><State kind="cleared">明确清空</State></td>

@@ -16,7 +16,7 @@ export function Sessions({ world, day, lane, chosen, record, onSession, onChoose
   const line = (s: Session, i: number) => (
     <button key={s.id} type="button" ref={s.id === chosen ? here : undefined} aria-current={s.id === chosen || undefined} onClick={() => onSession(s)} {...reveal(i + 1, `mark block w-full scroll-my-10 px-1.5 py-1 text-left ${s.id === chosen ? "resting" : ""}`)}>
       <span className="flex items-baseline gap-4">
-        <b className="min-w-0 grow truncate font-semibold">{s.title}</b>
+        <b lang="" className="min-w-0 grow truncate font-semibold">{s.title}</b>
         <span className="shrink-0 text-xs text-muted">{clock(world.timeAt(s.bins[0]))}–{clock(world.timeAt(s.bins.at(-1)! + 1))}</span>
       </span>
       <span className="block truncate text-xs leading-[21px] text-muted">{did(s)}</span>

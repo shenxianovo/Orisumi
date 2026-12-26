@@ -72,7 +72,7 @@ export function Side({ world, tied, waiting, onSize, children }: { world: World;
         <path ref={knot} className="fill-ink stroke-ground/60" strokeWidth={3.5} paintOrder="stroke" />
         <use href="#tie" className="tie stroke-ink" strokeWidth={1.5} />
       </svg>
-      <aside ref={box} onScrollCapture={place} className="pointer-events-auto absolute top-24 right-8 flex max-h-[calc(100%-14rem)] flex-col pl-5 text-[13px] small:inset-x-4 small:top-auto small:bottom-0 small:max-h-[calc(50%-0.5rem)] small:pt-3 small:pb-4 small:pl-0">
+      <aside ref={box} onScrollCapture={place} className="pointer-events-auto absolute top-24 right-8 flex max-h-[calc(100%-14rem)] flex-col pl-5 text-[13px] leading-[21px] small:inset-x-4 small:top-auto small:bottom-0 small:max-h-[calc(50%-0.5rem)] small:pt-3 small:pb-4 small:pl-0">
         <i className="rail absolute inset-y-0 left-0 w-0.5 bg-ink small:inset-x-0 small:top-0 small:h-0.5 small:w-auto"><i ref={mark} className="absolute -left-px w-1 bg-you small:hidden" /></i>
         {last.current}
       </aside>
@@ -87,7 +87,7 @@ export function Panel({ title, color, big, unit, note, below, dated, children, o
         <h2 className="flex items-center gap-2 text-[15px] leading-6 font-semibold">
           {onBack && <IconButton icon="back" label="返回" className="-my-1 -mr-1 -ml-2 p-2" onClick={onBack} />}
           {color && <i className="size-2.5 shrink-0 ring-1 ring-edge" style={{ background: color }} />}
-          <span className={`min-w-0 ${typeof title === "string" ? "truncate" : ""}`}>{title}</span>
+          <span lang="" className={`min-w-0 ${typeof title === "string" ? "truncate" : ""}`}>{title}</span>
         </h2>
         {big !== undefined && <p className={`whitespace-nowrap ${typeof title === "string" ? "mt-1" : "mt-2"}`}><Count n={big} unit={unit} />{note && <span className="ml-3 text-xs text-muted">{note}</span>}</p>}
         {below && <p className="mt-1.5 text-xs text-muted">{below}</p>}

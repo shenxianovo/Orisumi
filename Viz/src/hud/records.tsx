@@ -43,12 +43,12 @@ export function Records({ rows, query = "", named, untitled, dated, chosen, afte
     return (
       <Fragment key={i}>
       <button type="button" ref={i === at ? here : undefined} aria-current={i === at || undefined} onClick={() => { if (!String(getSelection())) onChoose({ day, record: r }) }}
-        {...come(i, `grid w-full scroll-my-10 cursor-pointer grid-cols-[2.9rem_minmax(0,1fr)] gap-x-2 border-l-3 border-transparent py-1 pr-1 pl-2 text-left select-text hover:bg-well ${i === at ? "small:border-you" : ""} ${same ? "" : "mt-1"}`)}>
+        {...come(i, `grid w-full scroll-my-10 cursor-pointer grid-cols-[2.9rem_minmax(0,1fr)] gap-x-2 border-l-3 border-transparent py-1 pr-1 pl-2 text-left select-text hover:bg-well ${i === at ? "small:border-you" : ""} ${same ? "" : "not-first:mt-4"}`)}>
         <time className="text-xs leading-[21px] text-muted" title={r.after ? `${clock(r.after)} 之后，${clock(r.at)} 之前` : undefined}>{clock(r.at)}{r.after && "前"}</time>
         <span className="block min-w-0">
-          {!untitled && !same && (named || r.note) && <span className="block truncate text-xs leading-[21px] text-muted">{named && <b className="mr-2 font-semibold text-ink">{r.label}</b>}<Marked text={r.note} query={query} /></span>}
-          {r.of && <span className="block truncate border-l-2 border-line pl-2 text-xs leading-[21px] text-muted" title={r.of}>{r.of}</span>}
-          <span className={`wrap-anywhere ${i === at ? "whitespace-pre-line" : "line-clamp-2"}`}><Marked text={i === at ? r.text : around(r.text, query)} query={query} /></span>
+          {!untitled && !same && (named || r.note) && <span className="block truncate text-xs leading-[21px] text-muted">{named && <b className="mr-2 font-semibold text-ink">{r.label}</b>}<span lang=""><Marked text={r.note} query={query} /></span></span>}
+          {r.of && <span lang="" className="block truncate border-l-2 border-line pl-2 text-xs leading-[21px] text-muted" title={r.of}>{r.of}</span>}
+          <span lang="" className={`wrap-anywhere ${i === at ? "text-pretty whitespace-pre-line" : "line-clamp-2"}`}><Marked text={i === at ? r.text : around(r.text, query)} query={query} /></span>
         </span>
       </button>
       {i === at && (More || r.url || r.talk && onTalk) && (

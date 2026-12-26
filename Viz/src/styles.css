@@ -16,6 +16,7 @@
   --color-pulse: var(--pulse);
   --color-you: var(--you);
   --font-sans: "Archivo Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
 }
 
 :root {
@@ -35,10 +36,10 @@
   --floor-far: #141316; --floor-near: #0b0a0c; --speck: rgb(255 255 255 / 0.13); --pale: #2d2c32; --lost: #ff6a4d;
 }
 
-body { color: var(--ink); background: var(--ground); font-size: 14px; font-variant-numeric: tabular-nums; }
+body { color: var(--ink); background: var(--ground); font-size: 14px; font-variant-numeric: tabular-nums; text-autospace: normal; }
 
 /* Numbers in the voice of the signs in the picture. */
-.wide { font-family: var(--font-sans); font-stretch: 125%; font-weight: 800; letter-spacing: -0.02em; }
+.wide { font-family: var(--font-sans); font-stretch: 125%; font-weight: 800; letter-spacing: -0.02em; text-autospace: no-autospace; } /* a unit keeps its own distance */
 
 @layer components {
   .mark { cursor: pointer; transition: background-color 120ms ease-out, color 120ms ease-out, opacity 160ms ease-out; }
