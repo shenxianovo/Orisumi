@@ -14,6 +14,9 @@ if (config.Listen is null || config.Share || config.Peers is { Length: > 0 })
 }
 
 var engine = new SyncEngine(instance);
+// Also announce the files left on disk if the receiver stopped halfway through a session.
+Directory.CreateDirectory(instance.Store.State);
+File.Create(instance.Store.ReplicaUpdated).Dispose();
 using var listener = config.Listener(instance.SyncPort);
 listener.Start();
 await CaptureLifetime.Run(async stop =>
@@ -22,6 +25,9 @@ await CaptureLifetime.Run(async stop =>
     {
         using var client = await listener.AcceptTcpClientAsync(stop);
         var session = await engine.Respond(client, config, stop);
+        // A failed session may already have installed some complete segments.
+        if (session.Transfers.Any(t => t.Outcome is "created" or "replaced" or "superseded"))
+            File.Create(instance.Store.ReplicaUpdated).Dispose();
         if (session.Error is not null) Console.Error.WriteLine($"Sync {session.Stage}: {session.Error}");
         var failures = 0;
         foreach (var transfer in session.Transfers.Where(t => t.Outcome is "failed" or "refused"))

@@ -13,10 +13,24 @@ internal sealed class Queries(Store store, CancellationToken stopping, bool deve
     internal static readonly string Version = typeof(Queries).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
     private const int MaxNamesBytes = 1024 * 1024;
     private const int MaxBytes = 512 * 1024 * 1024;
-    private readonly MemoryCache cache = new(new MemoryCacheOptions { SizeLimit = MaxBytes });
+    private MemoryCache cache = NewCache();
+    internal static MemoryCache NewCache() => new(new MemoryCacheOptions { SizeLimit = MaxBytes });
     private readonly SemaphoreSlim workers = new(4);
-    private readonly Dictionary<(int Generation, string Key), Task<ArraySegment<byte>>> running = new();
+    private readonly Dictionary<(MemoryCache Cache, string Key), Task<ArraySegment<byte>>> running = new();
     private int generation;
+    internal int Generation => Volatile.Read(ref generation);
+
+    // Publish an entire home page at once. Existing readers may finish, but cannot fill the new cache.
+    internal bool Publish(MemoryCache next, int expected)
+    {
+        lock (running)
+        {
+            if (generation != expected) return false;
+            cache.Dispose();
+            cache = next;
+            return true;
+        }
+    }
 
     public async Task<IResult> Handle(string name, HttpRequest request)
     {
@@ -25,7 +39,8 @@ internal sealed class Queries(Store store, CancellationToken stopping, bool deve
             lock (running)
             {
                 generation++;
-                cache.Clear();
+                cache.Dispose();
+                cache = NewCache();
             }
             return Results.Json(new { });
         }
@@ -39,7 +54,6 @@ internal sealed class Queries(Store store, CancellationToken stopping, bool deve
         try
         {
             var read = new ReadRequest(name, request.Query);
-            var key = name + QueryString.Create(request.Query.OrderBy(p => p.Key, StringComparer.Ordinal));
             if (activity)
             {
                 if (!request.HasJsonContentType()) return Error(400, "需要 JSON 应用名称表。");
@@ -50,9 +64,8 @@ internal sealed class Queries(Store store, CancellationToken stopping, bool deve
                 if (names == null || names.Any(p => p.Value == null || p.Key.Contains('\0') || p.Value.Contains('\0')))
                     return Error(400, "应用名称表格式错误。");
                 read.Names = names;
-                key += "\n" + JsonSerializer.Serialize(new SortedDictionary<string, string>(names, StringComparer.Ordinal));
             }
-            var bytes = await Read(key, read).WaitAsync(request.HttpContext.RequestAborted);
+            var bytes = await Read(read).WaitAsync(request.HttpContext.RequestAborted);
             var type = read.Raw ? "application/x-ndjson" : "application/json";
             return Results.Bytes(bytes.AsMemory(), type + "; charset=utf-8");
         }
@@ -65,12 +78,15 @@ internal sealed class Queries(Store store, CancellationToken stopping, bool deve
 
     private static IResult Error(int code, string error) => Results.Json(new { error }, statusCode: code);
 
-    private Task<ArraySegment<byte>> Read(string key, ReadRequest read)
+    internal Task<ArraySegment<byte>> Read(ReadRequest read, MemoryCache? preparing = null)
     {
+        var key = read.Key;
         lock (running)
         {
-            if (cache.TryGetValue<ArraySegment<byte>>(key, out var bytes)) return Task.FromResult(bytes);
-            var entry = (generation, key);
+            var target = preparing ?? cache;
+            if (target.TryGetValue<ArraySegment<byte>>(key, out var bytes)) return Task.FromResult(bytes);
+            var entry = (target, key);
+            var started = generation;
             if (running.TryGetValue(entry, out var pending)) return pending;
             if (running.Count >= 40) throw new InvalidDataException("当前读取较多，请稍后再试。");
             return running[entry] = Task.Run(async () =>
@@ -81,15 +97,15 @@ internal sealed class Queries(Store store, CancellationToken stopping, bool deve
                     ArraySegment<byte> output;
                     try
                     {
-                        if (entry.generation != Volatile.Read(ref generation)) throw new OperationCanceledException();
+                        if (started != Generation) throw new OperationCanceledException();
                         output = Run(read);
                     }
                     finally { workers.Release(); }
+                    var options = new MemoryCacheEntryOptions().SetSize(output.Array!.Length + key.Length * 2 + 256);
+                    if (preparing == null) options.SetAbsoluteExpiration(read.Lifetime(DateTimeOffset.UtcNow));
                     lock (running)
-                        if (entry.generation == generation)
-                            cache.Set(key, output, new MemoryCacheEntryOptions()
-                                .SetSize(output.Array!.Length + key.Length * 2 + 256)
-                                .SetAbsoluteExpiration(read.Lifetime(DateTimeOffset.UtcNow)));
+                        if (target == cache || preparing != null)
+                            target.Set(key, output, options);
                     return output;
                 }
                 finally

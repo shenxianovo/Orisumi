@@ -19,7 +19,7 @@ async function inTurn<T>(run: () => Promise<T>): Promise<T> {
   try { return await run() } finally { const next = line.shift(); if (next) next(); else free++ }
 }
 
-async function readMonth(from: string, to: string, signal: AbortSignal, known?: Map<string, string>, started?: () => void) {
+async function readMonth(from: string, to: string, signal: AbortSignal, known?: Map<string, string>) {
   signal.throwIfAborted()
   const worker = new Worker(new URL("./period.worker.ts", import.meta.url), { type: "module" })
   const { promise, resolve, reject } = Promise.withResolvers<Range>()
@@ -27,8 +27,7 @@ async function readMonth(from: string, to: string, signal: AbortSignal, known?: 
   signal.addEventListener("abort", abort)
   try {
     worker.onmessage = ({ data }) => {
-      if (data.started) started?.()
-      else if ("error" in data) reject(new Error(data.error))
+      if ("error" in data) reject(new Error(data.error))
       else resolve(data.range)
     }
     worker.onerror = (event) => reject(new Error(event.message || "无法加载月份数据，请刷新页面重新登录。"))
@@ -42,9 +41,9 @@ async function readMonth(from: string, to: string, signal: AbortSignal, known?: 
 }
 
 // Finished days change as well, when another computer or the band hands in late what it recorded.
-const past = (from: string, to: string, known?: Map<string, string>, started?: () => void) => queryOptions({
+const past = (from: string, to: string, known?: Map<string, string>) => queryOptions({
   queryKey: ["range", from, to, !!known],
-  queryFn: ({ signal }) => inTurn(() => readMonth(from, to, signal, known, started)),
+  queryFn: ({ signal }) => inTurn(() => readMonth(from, to, signal, known)),
   staleTime: 10 * minute, gcTime: 60 * minute,
 })
 
@@ -54,8 +53,8 @@ function monthOf(date: string): [string, string] {
 }
 
 // What the computers are called, and how far back anything goes.
-export function useInventory() {
-  const { data } = useQuery({ queryKey: ["inventory"], queryFn: ({ signal }) => get<Inventory>("inventory", {}, signal) })
+export function useInventory(on: boolean) {
+  const { data } = useQuery({ queryKey: ["inventory"], queryFn: ({ signal }) => get<Inventory>("inventory", {}, signal), enabled: on })
   return useMemo(() => ({ devices: data ? devicesOf(data) : new Map(), first: data?.first ?? undefined }), [data])
 }
 
@@ -71,45 +70,37 @@ export function turn(date: string, by: 1 | -1): string | undefined {
   return isRecent(start) ? thisDay() : isRecent(end) ? addDays(recentFrom(), -1) : end
 }
 
-// A key belongs to the window open at the time. Poll both together, even after switching views.
-async function readToday(today: string, detail: boolean, signal: AbortSignal, known?: Map<string, string>) {
-  const [measures, period] = await Promise.all([
-    detail ? readMeasures(today, true, signal).catch((error: Error) => error) : undefined,
-    readPeriod(today, today, known, signal, detail),
-  ])
-  return { period, measures, known }
-}
-
 // The last thirty days, or the month that an earlier date belongs to.
 export function useDays(date: string, daily: boolean) {
   const today = thisDay()
   const recent = isRecent(date)
   const [given] = useState(givenPaints)
-  // Until we have a palette, give the ranking requests first place in the queue. Don't wait for their results.
-  const [started, setStarted] = useState(!!given.size)
-  const lately = useQuery({ ...past(recentFrom(), addDays(today, -1), undefined, () => setStarted(true)), refetchInterval: 10 * minute, placeholderData: keepPreviousData })
-  const ready = started || !!lately.data || !!lately.error
-  const known = lately.data?.names
-  const month = useQuery({ ...past(...monthOf(date), known), enabled: !recent && !!known })
-  const updated = (recent ? lately : month).dataUpdatedAt
   const live = date === today
   const withDetail = live && daily
   const client = useQueryClient()
+  const history = past(recentFrom(), addDays(today, -1))
   const current = useQuery({
     queryKey: ["today", today, withDetail],
     queryFn: async ({ signal }) => {
-      const result = await readToday(today, withDetail, signal, known)
+      const known = client.getQueryData(history.queryKey)?.names
+      const period = await readPeriod(today, today, known, signal, withDetail)
       // A fresh day already contains the summary. Reading it again would restart the move into the month.
-      if (withDetail && !signal.aborted) client.setQueryData(["today", today, false], { period: result.period, known })
-      return result
+      if (withDetail && !signal.aborted) client.setQueryData(["today", today, false], { period, known })
+      return { period, known }
     },
-    enabled: ready, refetchInterval: 2 * minute, staleTime: minute, placeholderData: keepPreviousData, structuralSharing: false,
+    refetchInterval: 2 * minute, staleTime: minute, placeholderData: keepPreviousData, structuralSharing: false,
   })
   const now = current.data?.period
-  // The first live read races the ranking. Only a conflicting name on this day warrants a second read.
+  // Let today go first. An error must not block navigation to earlier days.
+  const ready = !withDetail || !current.isPending
+  const lately = useQuery({ ...history, enabled: ready, refetchInterval: 10 * minute, placeholderData: keepPreviousData })
+  const known = lately.data?.names
+  const month = useQuery({ ...past(...monthOf(date), known), enabled: !recent && !!known })
+  const updated = (recent ? lately : month).dataUpdatedAt
+  // Only a conflicting name in the later ranking warrants reading today again.
   const { data, isFetching, isSuccess, refetch } = current
   useEffect(() => {
-    if (!isSuccess || isFetching || !known || data.known === known) return
+    if (!isSuccess || isFetching || lately.isPlaceholderData || !known || data.known === known) return
     for (const [id, name] of data.period.names) {
       const alias = known.get(id)
       if (alias && alias !== name && alias !== data.known?.get(id)) {
@@ -117,17 +108,18 @@ export function useDays(date: string, daily: boolean) {
         break
       }
     }
-  }, [data, known, isFetching, isSuccess, refetch])
-  // Until the ranking of the thirty days is there, the paints of the last visit stand in.
+  }, [data, known, isFetching, isSuccess, lately.isPlaceholderData, refetch])
+  // When a day ends, both may have it for a moment.
+  const thirty = useMemo(() => [...new Map([...(lately.data?.days ?? []), ...(now?.days ?? [])].map((d) => [d.date, d])).values()], [lately.data, now])
+  // Until the ranking of the thirty days is there, the paints of the last visit stand in, or on a first visit those of today.
   const paints = useMemo(() => {
-    if (!lately.data || !now) return given
-    const next = paintsOf(appsOf([...lately.data.days, ...now.days]), given)
-    keepPaints(next)
+    if (!lately.data && given.size) return given
+    const next = paintsOf(appsOf(thirty), given)
+    if (lately.data && now) keepPaints(next)
     return next
-  }, [given, lately.data, now])
+  }, [given, lately.data, now, thirty])
   const range = useMemo(() => {
-    const parts = recent ? [lately.data, now] : [month.data]
-    const days = parts.flatMap((p) => p?.days ?? [])
+    const days = recent ? thirty : month.data?.days ?? []
     const apps = appsOf(days)
     return {
       recent, apps, days,
@@ -135,16 +127,17 @@ export function useDays(date: string, daily: boolean) {
       names: new Map([...(lately.data?.names ?? []), ...(month.data?.names ?? []), ...(now?.names ?? [])]),
       known: lately.data?.names,
       loading: recent ? !lately.data || !now : !month.data,
-      error: current.error ?? lately.error ?? month.error,
+      error: (recent ? current.error : null) ?? lately.error ?? month.error,
     }
-  }, [recent, lately.data, now, month.data, paints, current.error, lately.error, month.error])
+  }, [recent, thirty, lately.data, now, month.data, paints, current.error, lately.error, month.error])
   const day = range.days.find((d) => d.date === date)
-  const history = useQuery({
-    queryKey: ["detail", date, updated], queryFn: ({ signal }) => readMeasures(date, false, signal),
-    enabled: daily && !live && !!day?.last, staleTime: Infinity, structuralSharing: false,
+  // Keep each poll's key presses paired with its windows. Older days fetch both together.
+  const more = useQuery({
+    queryKey: ["detail", date, live, live ? current.dataUpdatedAt : updated], queryFn: ({ signal }) => readMeasures(date, live, signal),
+    enabled: daily && !!day?.last && (!live || !!now?.activity && !current.isFetching), staleTime: Infinity, structuralSharing: false,
   })
-  const measures = live ? current.data?.measures : history.data
-  const windows = live ? now?.activity : history.data?.activity
+  const measures = more.data
+  const windows = live ? now?.activity : measures?.activity
   // The current day changes every two minutes. Reuse historical detail if the names haven't changed.
   const previous = useRef(range.names)
   const names = useMemo(() => {
@@ -154,15 +147,15 @@ export function useDays(date: string, daily: boolean) {
     return previous.current
   }, [range.names])
   const last = useRef<Detail>(undefined)
-  const detail = useMemo(() => daily && day?.last && windows && measures && !(measures instanceof Error)
+  const detail = useMemo(() => daily && day?.last && windows && measures
     ? detailOf(day, range.days, names, measures, windows) : undefined, [daily, day, range.days, names, measures, windows])
   if (detail) last.current = detail
   return {
-    ...range, day,
+    ...range, day, ready,
     detail: {
       data: daily && last.current?.date === date ? last.current : undefined,
-      error: daily && (live ? measures instanceof Error && measures : history.error),
-      isFetching: daily && (live ? current.isFetching : history.isFetching),
+      error: daily ? more.error : null,
+      isFetching: daily && (more.isFetching || live && current.isFetching),
     },
   }
 }

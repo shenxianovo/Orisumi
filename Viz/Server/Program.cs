@@ -34,6 +34,12 @@ if (args is ["--check"])
 }
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
+builder.Logging.AddFilter(typeof(HomeCache).FullName, LogLevel.Information);
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton(new Store(Instance.ProductionRoot()));
+builder.Services.AddSingleton(sp => new Queries(sp.GetRequiredService<Store>(),
+    sp.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping));
+builder.Services.AddHostedService<HomeCache>();
 builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, site.Port));
 builder.Services.AddDataProtection().SetApplicationName("Orisumi.Viz")
     .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(config, "keys")));
@@ -112,7 +118,7 @@ app.MapPost("/auth/logout", async (HttpContext context) =>
     context.Response.Headers["Clear-Site-Data"] = "\"storage\", \"cache\"";
     return Results.Text("已退出 Orisumi。");
 });
-var queries = new Queries(new Store(Instance.ProductionRoot()), app.Lifetime.ApplicationStopping);
+var queries = app.Services.GetRequiredService<Queries>();
 app.MapMethods("/api/{**name}", ["GET", "POST"], (string name, HttpRequest request) => queries.Handle(name, request));
 app.MapFallbackToFile("/", "index.html");
 app.MapFallbackToFile("/raw", "index.html");

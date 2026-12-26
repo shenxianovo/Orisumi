@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Primitives;
 using Orisumi.Core;
@@ -37,12 +38,16 @@ internal sealed class ReadRequest
     private readonly QueryRange? rawRange;
     private readonly TimeZoneInfo zone;
     private readonly int limit;
-    internal IReadOnlyDictionary<string, string>? Names { private get; set; }
+    private readonly string key;
+    internal Dictionary<string, string>? Names { private get; set; }
+    internal string Key => Names == null ? key :
+        key + "\n" + JsonSerializer.Serialize(new SortedDictionary<string, string>(Names, StringComparer.Ordinal));
     internal bool Raw => name == "show" || name.StartsWith("raw/", StringComparison.Ordinal);
 
     internal ReadRequest(string name, IQueryCollection query)
     {
         this.name = name;
+        key = name + QueryString.Create(query.OrderBy(p => p.Key, StringComparer.Ordinal));
         var allowed = Routes[name];
         foreach (var (key, values) in query)
         {

@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Core;
@@ -276,6 +277,55 @@ try
         Encoding.UTF8.GetString(lines.FileContents.Span).Split('\n', StringSplitOptions.RemoveEmptyEntries).Length == 2,
         "selected fields");
 
+    var time = new HomeClock(DateTimeOffset.Parse("2026-08-01T05:59:00Z"));
+    using (var noSignal = new CancellationTokenSource())
+    {
+        queries = new Queries(store, noSignal.Token);
+        using var plain = new HomeCache(store, queries, time, NullLogger<HomeCache>.Instance);
+        await plain.Update(default);
+        noSignal.Cancel();
+        await Expect("measures", day, 504);
+    }
+    using var readers = new CancellationTokenSource();
+    queries = new Queries(store, readers.Token);
+    using var home = new HomeCache(store, queries, time, NullLogger<HomeCache>.Instance);
+    File.Create(store.ReplicaUpdated).Dispose();
+    await home.Update(default);
+    async Task<ReadOnlyMemory<byte>> CachedDay() =>
+        ((FileContentHttpResult)await Get("activity", day + "&detail=1", "{}")).FileContents;
+    var original = await CachedDay();
+    await home.Update(default);
+    Check(original.Equals(await CachedDay()), "no rebuild between replica updates");
+    File.SetLastWriteTimeUtc(store.ReplicaUpdated, File.GetLastWriteTimeUtc(store.ReplicaUpdated).AddSeconds(1));
+    await home.Update(default);
+    Check(!original.Equals(await CachedDay()), "completed sync replaces the previous results");
+    var beforeRefresh = await CachedDay();
+    await Get("refresh", "", "{}");
+    Check(!beforeRefresh.Equals(await CachedDay()), "manual refresh discards prepared results immediately");
+    await home.Update(default);
+    time.Now = time.Now.AddMinutes(1);
+    await home.Update(default);
+
+    // No worker can run now. Only requests already in the new home cache can succeed.
+    readers.Cancel();
+    const string today = "?from=2026-08-01&to=2026-08-01&time-zone=UTC";
+    const string past = "?from=2026-07-03&to=2026-07-31&time-zone=UTC";
+    await Page("inventory", "?time-zone=UTC");
+    foreach (var name in new[] { "messages", "sites", "nights", "tracks" })
+    {
+        await Page(name, today);
+        await Page(name, past);
+    }
+    await Page("pulse", today);
+    await Page("measures", today);
+    await Page("activity", today + "&detail=1", "{}");
+    var aliases = (await Page("activity", past, "{}")).GetProperty("names");
+    Check(aliases.GetProperty("editor").GetString() == "Edit", "the new day starts at six");
+    await Page("activity", today + "&detail=1", aliases.GetRawText());
+    await Expect("measures", day, 504);
+    await Expect("measures", today.Replace("UTC", "Asia%2FTokyo"), 504);
+    queries = new Queries(store, default);
+
     // A worker fails after discovery when a segment is missing its column declarations.
     using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = codexPath, Pooling = false }.ToString()))
     {
@@ -315,6 +365,13 @@ static ReadRequest Read(string name, string query = "")
 static void Check(bool condition, string name)
 {
     if (!condition) throw new Exception(name);
+}
+
+sealed class HomeClock(DateTimeOffset now) : TimeProvider
+{
+    public DateTimeOffset Now { get; set; } = now;
+    public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+    public override DateTimeOffset GetUtcNow() => Now;
 }
 
 sealed class Probe : HttpMessageHandler
