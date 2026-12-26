@@ -99,7 +99,7 @@ static async Task CheckVRChat(Store store)
                 Line(1, 13000, "joining", a);
                 Line(2, 14000, "player_joined", a, "Me", "me");
                 Remember("last", Line(3, 16000, "future_kind", a, "Me"));
-                r.WriteState("launch", "empty", "set", observed, "hb:inferred-pc:1", Fields(("started_at", t + 20000)));
+                r.WriteState("launch", "empty", "set", observed, "import", Fields(("started_at", t + 20000), ("device_inferred", 1)));
             }
             return r.WriteState("source_file", "game", "set", observed, "replay", Fields(("kind", "closed")));
         });

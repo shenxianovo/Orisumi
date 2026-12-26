@@ -36,7 +36,7 @@ public static class ClaudeSchema
                 new("tool_use_id", "TEXT", "工具调用 ID"),
                 new("is_sidechain", "INTEGER", "是否为支链或子 Agent 事件（0/1）", NotNull: true),
                 new("agent_id", "TEXT", "子 Agent ID"),
-                new("content", "TEXT", "从原始记录中提取的内容"),
+                new("content", "TEXT", "从原始记录中提取的内容。可见对话的 parts 按原顺序列出全部可见块 {type, text, ref}，type 取 text、image 或 document，ref 是媒体的文件 ID，媒体本身在 raw_zstd"),
                 new("raw_zstd", "BLOB", "用 Zstandard 压缩的对话 JSON"),
                 new("src", "TEXT", "源文件和行号")], MinimalEnvelope: true),
         new("usage", KindShape.Event, false, "replay", "",

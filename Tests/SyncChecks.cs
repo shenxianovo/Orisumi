@@ -266,8 +266,7 @@ try
     using (var wrong = await listener.AcceptTcpClientAsync(token))
     {
         var wire = new Wire(wrong, new Session("responder", endpoint));
-        // As 6.12.0 sends it.
-        wire.Write(Tag.Hello, """{"protocol":2,"instance":"dev","device_key":"other","version":"6.12.0"}"""u8);
+        wire.Send(Tag.Hello, new Hello(Hello.CurrentProtocol + 1, "dev", "other", "test", SegmentContract.Version), SyncJson.Default.Hello);
         Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Protocol == 3, "new handshake advertises protocol 3");
     }
     Check(await wrongProtocol is { Outcome: "refused", Error: "Protocol mismatch" }, "protocol mismatch");
@@ -275,20 +274,19 @@ try
         var incomplete = client.Connect(endpoint, fast, token);
         using var socket = await listener.AcceptTcpClientAsync(token);
         var wire = new Wire(socket, new Session("responder", endpoint));
-        wire.Write(Tag.Hello, """{"protocol":3,"contract":3,"instance":"dev","device_key":"other"}"""u8);
+        wire.Write(Tag.Hello, """{"protocol":3,"contract":3,"instance":"dev","device_key":"other","identity":""}"""u8);
         Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Identity is { Length: > 0 }, "identity advertised");
         Check(await incomplete is { Outcome: "refused", Error: "Missing peer identity", Samples.Count: 0, Transfers.Count: 0 },
             "protocol 3 requires a peer identity");
     }
-    foreach (var contract in new int?[] { 2, null })
     {
         var incompatible = client.Connect(endpoint, fast, token);
         using var socket = await listener.AcceptTcpClientAsync(token);
         var wire = new Wire(socket, new Session("responder", endpoint));
-        wire.Send(Tag.Hello, new Hello(3, "dev", "other", "test", contract), SyncJson.Default.Hello);
+        wire.Send(Tag.Hello, new Hello(3, "dev", "other", "test", SegmentContract.Version + 1), SyncJson.Default.Hello);
         Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Contract == 3, "contract advertised");
         Check(await incompatible is { Outcome: "refused", Error: "Segment contract mismatch", Samples.Count: 0, Transfers.Count: 0 },
-            "missing or wrong contract is refused before clock and catalog");
+            "wrong contract is refused before clock and catalog");
     }
     var prod = Instance.Create(Path.Combine(temp.FullName, "prod"), "prod");
     var mismatch = await Pair(new SyncEngine(prod));

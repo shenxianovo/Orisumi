@@ -56,7 +56,7 @@ internal sealed class DesktopStream(string source, string stream, QueryRange ran
             foreach (var span in spans)
                 if (span.Value == match) yield return new(span.Start, span.End, new(label), Stamp(span));
         }
-        var estimated = SegmentRows.Read(paths, "SELECT seq FROM system WHERE via LIKE 'hb:estimated:%'")
+        var estimated = SegmentRows.Read(paths, "SELECT seq FROM system WHERE afk_estimated=1")
             .Select(r => r.GetInt64(0)).ToHashSet();
         foreach (var span in Text("system", "afk_state", ""))
             yield return new(span.Start, span.End, new(span.Value ?? "unknown",

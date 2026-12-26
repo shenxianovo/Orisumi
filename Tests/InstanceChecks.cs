@@ -384,12 +384,22 @@ async Task Install()
     var standalone = Store.HostExecutableIn(ReleaseManifest.ComponentDirectory(first, "host"));
     Check(await Commands.Create(unpacked, Path.GetDirectoryName(standalone)).Parse(["--version"]).InvokeAsync() == 0 &&
         unpacked.ToString().Trim() == "dev · 01234567*", "an unpacked host reports the package manifest");
-    var legacy = Path.Combine(instance.Store.State, "current", "v6.facts.browser.json");
-    Directory.CreateDirectory(Path.GetDirectoryName(legacy)!);
-    File.WriteAllText(legacy, "{}");
+    string segment;
+    using (var writer = new SegmentStreamWriter(instance.Store.Root, BrowserSchema.Schema, "fixture"))
+        segment = writer.CurrentPath;
+    void ChangeContract(int version)
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = segment, Pooling = false }.ToString());
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "UPDATE _segment SET contract_version=$version";
+        cmd.Parameters.AddWithValue("$version", version);
+        cmd.ExecuteNonQuery();
+    }
+    ChangeContract(SegmentContract.Version + 1);
     await ExpectAsync<MigrationRequiredException>(() => Apply(first), "迁移");
     Check(!File.Exists(instance.Store.Manifest) && jobs.Changes.Count == 0, "migration guard precedes installation");
-    File.Delete(legacy);
+    ChangeContract(SegmentContract.Version);
     await Apply(first);
     Check(jobs.Changes.Count == 0, "first install leaves capture stopped");
     var extension = ChromeExtension.DirectoryFor(instance);
@@ -411,13 +421,8 @@ async Task Install()
     var invalid = Package("invalid release", instance, null, ("host", '1', ""));
     var path = Path.Combine(invalid, ReleaseManifest.FileName);
     var manifest = ReleaseManifest.Read(path);
-    (ReleaseManifest.Read(instance.Store.Manifest) with { Channel = null }).Write(instance.Store.Manifest);
-    Check(!(manifest with { Channel = null, Version = "6.12.0" }).DisplayVersion().Contains("local"),
-        "old manifests do not identify whether an installed build was local");
+    (manifest with { Channel = "local", Version = "8.0.0" }).Write(path);
     await ExpectAsync<InvalidDataException>(() => Apply(invalid), "完整");
-    File.WriteAllText(instance.Store.Manifest, previous);
-    (manifest with { Channel = null }).Write(path);
-    await ExpectAsync<InvalidDataException>(() => Apply(invalid), "旧版清单");
     (manifest with { Platform = "other" }).Write(path);
     await ExpectAsync<InvalidDataException>(() => Apply(invalid), "发布平台");
     (manifest with { Instance = "prod" }).Write(path);
@@ -433,10 +438,10 @@ async Task Install()
     await CaptureStatus.Write(instance, jobs, false, status, default);
     Check(status.ToString().Contains("dev · 01234567*") && !status.ToString().Contains(new string('a', 40)),
         "text status shows the dev checkout, not component identifiers");
-    File.WriteAllText(legacy, "{}");
+    ChangeContract(SegmentContract.Version + 1);
     await ExpectAsync<MigrationRequiredException>(() => CaptureStartup.Start(instance, jobs, output: TextWriter.Null, default), "迁移");
     Check(jobs.Changes.Count == 0, "migration guard preserves active registrations");
-    File.Delete(legacy);
+    ChangeContract(SegmentContract.Version);
     if (OperatingSystem.IsMacOS())
     {
         await Apply(Package("optional", instance, null, ("xiaomi", '1', "capture")));

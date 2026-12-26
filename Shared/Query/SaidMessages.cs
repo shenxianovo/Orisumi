@@ -2,11 +2,12 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Orisumi.Capture.Segments;
+using Orisumi.Capture.Storage;
 
 namespace Orisumi.Query;
 
 internal sealed record SaidMessage(string Session, string Key, long At, bool Reply, string? Via, string Text,
-    FactRef Ref, long Observed, bool Anchor, bool Sidechain = false, bool Whole = false, bool Automation = false,
+    FactRef Ref, long Observed, bool Anchor, bool Sidechain = false, bool Automation = false,
     bool Dispatched = false);
 
 internal static class SaidMessages
@@ -46,19 +47,23 @@ internal static class SaidMessages
     private static IEnumerable<SaidMessage> Read(string source, IReadOnlyList<FactStream> streams, AgentMetadata metadata,
         QueryRange range, bool replies, bool agents, FactRef? anchor, HashSet<string>? family)
     {
+        if (source == "chatgpt") return ChatGptMessages.Read(streams, range, replies, anchor, family);
         if (source == "antigravity") return Antigravity(streams, range, replies, anchor, family);
         var messages = new Dictionary<(string Root, string Key, bool Reply), SaidMessage>();
         foreach (var stream in streams)
         {
-            var rows = source == "claude" ? Claude(stream, metadata, range, replies, agents, anchor, family)
-                : Codex(stream, metadata, range, replies, anchor, family);
+            var rows = source switch
+            {
+                "claude" => Claude(stream, metadata, range, replies, agents, anchor, family),
+                "codex" => Codex(stream, metadata, range, replies, anchor, family),
+                _ => throw new ArgumentOutOfRangeException(nameof(source))
+            };
             foreach (var message in rows)
             {
                 if (message.Reply && string.IsNullOrWhiteSpace(message.Text)) continue;
                 // A Codex child thread copies its parent's messages with the same item IDs, so the key is per root.
                 var key = (metadata.Root(message.Session), message.Key, message.Reply);
-                // Replayed copies differ only when a stream lacks the raw line and kept a single block; keep the
-                // fuller text, then the original (earliest) copy.
+                // Replays can contain different subsets of the same message. Prefer the fullest, then the earliest.
                 if (!messages.TryGetValue(key, out var previous)) messages.Add(key, message);
                 else messages[key] = (message.Text.Length > previous.Text.Length ||
                     message.Text.Length == previous.Text.Length && message.At < previous.At ? message : previous)
@@ -71,47 +76,25 @@ internal static class SaidMessages
     private static IEnumerable<SaidMessage> Claude(FactStream stream, AgentMetadata metadata, QueryRange range,
         bool replies, bool agents, FactRef? anchor, HashSet<string>? family)
     {
-        var blocks = new Dictionary<(string Session, string Uuid), List<SaidMessage>>();
         foreach (var r in SegmentRows.Read(stream.Paths, $"""
-            SELECT session,uuid,created_at,seq,row_type,block_type,prompt_source,is_sidechain,
-              -- A hidden harness notice keeps a marker without text.
-              CASE WHEN block_type <> 'text' OR json_extract(content,'$.text') IS NOT NULL THEN content END,
-              {AgentEvents.ClaudePromptSql},raw_zstd,at,coalesce(entrypoint='sdk-cli',0) OR (block_type IN ('text','image','document') AND json_extract(content,'$.not_typed') IS 1)
-            FROM event WHERE created_at >= $from AND created_at < $to ORDER BY seq
+            SELECT session,uuid,created_at,seq,row_type,prompt_source,is_sidechain,
+                json_extract(content,'$.parts'),{AgentEvents.ClaudePromptSql},at,
+                coalesce(entrypoint='sdk-cli',0) OR json_extract(content,'$.not_typed') IS 1
+            FROM event WHERE created_at >= $from AND created_at < $to
+                AND row_type IN ('user','assistant') AND json_type(content,'$.parts')='array'
+            ORDER BY seq
             """, range.From, range.To))
         {
             var session = r.GetString(0);
             if (family != null && !family.Contains(session)) continue;
-            var at = r.GetInt64(2);
-            var reply = r.Text(4) == "assistant";
-            var type = r.Text(5);
-            var via = r.Text(6);
-            var sidechain = r.GetBoolean(7);
+            var sidechain = r.GetBoolean(6);
             if (sidechain && !agents) continue;
-            if (reply)
-            {
-                if (!replies || type != "text" || r.IsDBNull(8)) continue;
-            }
-            else
-            {
-                if (r.Text(4) != "user" || type is not ("text" or "image" or "document")) continue;
-                if (r.GetInt64(9) == 0 && !(agents && !r.IsDBNull(8) && (sidechain || metadata.Root(session) != session))) continue;
-            }
-            var uuid = r.GetString(1);
+            var reply = r.GetString(4) == "assistant";
+            if (reply ? !replies : !r.GetBoolean(8) && !(agents && (sidechain || metadata.Root(session) != session))) continue;
             var address = new FactRef("claude", stream.Id, r.GetInt64(3));
-            // content keeps one block per row; the raw line has every block, e.g. an IDE notice before the typed text.
-            var whole = !reply && !r.IsDBNull(10);
-            var text = whole ? RawText(RawJson.Read((byte[])r.GetValue(10)))
-                : type is "image" or "document" ? $"[{type}]" : MessageText(r.Text(8), claude: true);
-            if (!blocks.TryGetValue((session, uuid), out var group)) blocks.Add((session, uuid), group = []);
-            group.Add(new(session, uuid, at, reply, via, text, address, r.GetInt64(11), address == anchor, Sidechain: sidechain, Whole: whole,
-                Dispatched: r.GetBoolean(12)));
+            yield return new(session, r.GetString(1), r.GetInt64(2), reply, r.Text(5), PartsText(r.GetString(7)),
+                address, r.GetInt64(9), address == anchor, Sidechain: sidechain, Dispatched: r.GetBoolean(10));
         }
-        return blocks.Values.Select(group => group[0] with
-        {
-            Text = group.FirstOrDefault(block => block.Whole)?.Text ?? string.Join('\n', group.Select(block => block.Text)),
-            Anchor = group.Any(block => block.Anchor)
-        });
     }
 
     private static IEnumerable<SaidMessage> Codex(FactStream stream, AgentMetadata metadata, QueryRange range, bool replies, FactRef? anchor, HashSet<string>? family)
@@ -129,7 +112,7 @@ internal static class SaidMessages
             var address = new FactRef("codex", stream.Id, r.GetInt64(5));
             var via = metadata.Get(session).ThreadSource;
             var reply = r.GetString(6) == "AgentMessage";
-            var text = MessageText(r.Text(7), claude: false);
+            var text = CodexText(r.Text(7));
             var automation = false;
             if (!reply) text = CodexInput(text, out automation);
             yield return new(session, key, at, reply, via, text, address, r.GetInt64(8), address == anchor,
@@ -220,16 +203,13 @@ internal static class SaidMessages
         }
     }
 
-    private static string RawText(string raw)
+    internal static string PartsText(string json)
     {
-        using var doc = JsonDocument.Parse(raw);
-        var content = doc.RootElement.GetProperty("message").GetProperty("content");
-        return content.ValueKind == JsonValueKind.String ? content.GetString()! : string.Join('\n', content.EnumerateArray()
-            .Where(block => block.GetProperty("type").GetString() is "text" or "image" or "document")
-            .Select(block => block.GetProperty("type").GetString() == "text" ? block.GetProperty("text").GetString() : $"[{block.GetProperty("type").GetString()}]"));
+        using var doc = JsonDocument.Parse(json);
+        return MessageParts.Text(doc.RootElement);
     }
 
-    private static string MessageText(string? content, bool claude)
+    private static string CodexText(string? content)
     {
         if (content == null) return "";
         try
@@ -237,7 +217,6 @@ internal static class SaidMessages
             using var doc = JsonDocument.Parse(content);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return content;
-            if (claude) return String(root, "text") ?? content;
             if (!root.TryGetProperty("content", out var parts) || parts.ValueKind != JsonValueKind.Array) return content;
             return string.Join('\n', parts.EnumerateArray().Select(part => String(part, "type")?.ToLowerInvariant() switch
             {

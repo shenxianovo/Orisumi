@@ -277,14 +277,17 @@ void ClaudeChecks()
         """, ["attachment", "call", "attachment", "hook_success", 0, null], ["child-root", "", "user", "text", 1, "example"],
         ["side", "slash", "assistant", "text", 1, "side-agent"], ["system", "done", "system", "turn_duration", 0, null]);
     Rows(db, """
-        SELECT uuid,parent_uuid,json_extract(content,'$.text') FROM event WHERE session='s' AND raw_zstd IS NOT NULL ORDER BY seq
+        SELECT uuid,parent_uuid,json_extract(content,'$.parts[0].text') FROM event WHERE session='s' AND raw_zstd IS NOT NULL ORDER BY seq
         """, ["u", "", "Read the example."], ["a", "thinking", "Checking."], ["done", "error", "Done."],
         ["slash", "system", "<command-name>/status</command-name>"], ["branch", "system", null],
         ["side", "slash", "Side task."], ["document", "future-block", null]);
     Rows(db, """
         SELECT uuid,json_extract(content,'$.source.data'),json_type(content,'$.extra'),json_extract(content,'$.title')
         FROM event WHERE block_type IN ('image','document') ORDER BY uuid
-        """, ["branch", "AA==", null, null], ["document", "sample", null, "Example"]);
+        """, ["branch", null, null, null], ["document", null, null, "Example"]);
+    Check(TranscriptSegments.Raw(db, "SELECT raw_zstd FROM event WHERE uuid='branch'").Contains("AA==") &&
+        TranscriptSegments.Raw(db, "SELECT raw_zstd FROM event WHERE uuid='document'").Contains("sample"),
+        "Media bytes must still be recoverable from the original line");
     Rows(db, """
         SELECT call.uuid,result.uuid,json_extract(call.content,'$.name'),json_extract(call.content,'$.input.range.first'),
                json_type(result.content,'$.is_error'),json_extract(result.content,'$.content_length'),

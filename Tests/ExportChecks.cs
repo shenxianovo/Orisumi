@@ -16,10 +16,16 @@ try
     var store = new Store(Path.Combine(temp.FullName, "source"));
     var target = new Store(Path.Combine(temp.FullName, "snapshot's 中文"));
     var old = new Store(Path.Combine(temp.FullName, "old destination"));
-    Directory.CreateDirectory(Path.Combine(old.State, "current"));
-    File.WriteAllText(Path.Combine(old.State, "current", "v6.facts.browser.json"), "{}");
+    string foreignContract;
+    using (var writer = new SegmentStreamWriter(old.Root, BrowserSchema.Schema, "fixture"))
+        foreignContract = writer.CurrentPath;
+    using (var db = Open(foreignContract)) Sql(db, $"UPDATE _segment SET contract_version={SegmentContract.Version + 1}");
     try { StoreExport.Write(store.Root, old.Root, TextWriter.Null); throw new Exception("unmigrated destination accepted"); }
-    catch (MigrationRequiredException) { Check(!Directory.Exists(old.FactsRoot), "old destination unchanged"); }
+    catch (MigrationRequiredException)
+    {
+        using var db = Open(foreignContract);
+        Check((long)Sql(db, "SELECT contract_version FROM _segment")! == SegmentContract.Version + 1, "destination unchanged");
+    }
     long now = 0;
     string sealedPath, hotPath;
     using (var writer = new SegmentStreamWriter(store.Root, BrowserSchema.Schema, "fixture", clockUtcMs: () => now))

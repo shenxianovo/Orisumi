@@ -16,7 +16,7 @@ internal sealed class AgentWindows
     {
         "com.apple.Terminal" or "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App" => ["claude", "codex", "antigravity"],
         "com.anthropic.claudefordesktop" => ["claude"],
-        "com.openai.codex" or "OpenAI.Codex_2p2nqsd0c76g0!App" => ["codex"],
+        "com.openai.codex" or "OpenAI.Codex_2p2nqsd0c76g0!App" => ["codex", "chatgpt"],
         "com.google.antigravity" => ["antigravity"],
         _ => []
     };

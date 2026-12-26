@@ -3,7 +3,9 @@ title: Codex
 description: Codex rollout 里的会话、回合、条目和用量，以及会话的名称、归档、置顶。
 ---
 
-只读 `CODEX_HOME`（默认 `~/.codex`）。日志来自 `sessions/`、`archived_sessions/` 下的 rollout，含 `.jsonl.zst` 归档，多个 rollout 可以归到同一个会话；名称、归档和置顶从 `state_5.sqlite` 读现值。
+同一进程还采集 [ChatGPT 云会话的本地缓存](./chatgpt.mdx)，两者分流存储。
+
+Codex 日志和会话现值只读 `CODEX_HOME`（默认 `~/.codex`）。日志来自 `sessions/`、`archived_sessions/` 下的 rollout，含 `.jsonl.zst` 归档，多个 rollout 可以归到同一个会话；名称、归档和置顶从 `state_5.sqlite` 读现值。
 
 - `item.content` 按条目类型提取：命令保留命令行、目录、退出码、耗时和输出长度，退出码非零时才保留输出正文；文件改动保留路径、类型和移动目标；MCP 调用保留工具、参数和状态；搜索保留查询；休眠保留时长；图像生成保留提示词和状态；回合中止（`turn_aborted`）保留来源给的原因。
 - 实时语音的 `realtime_item` 按会话开始、转写片段、会话结束逐条写入 `item`，用日志时间作 `recorded_at`，`turn_id` 留空。`content` 都保留 `realtime_session_id`，转写片段另存 `role` 和 `text`，结束时另存 `outcome`。转写片段暂不列入 `said` 和 `events` 的消息。

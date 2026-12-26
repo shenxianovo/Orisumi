@@ -16,7 +16,11 @@ public static partial class CodexCollector
     public static string Capture(string store)
     {
         using var writer = new SegmentStreamWriter(store, CodexSchema.Schema, Collector.Identity);
-        return Capture(writer, SourceHome(), reconcile: true);
+        var source = SourceHome();
+        var result = Capture(writer, source, reconcile: true);
+        using var chat = new ChatGptReader(store, source);
+        chat.Capture(default);
+        return result;
     }
 
     internal static string Capture(SegmentStreamWriter writer, string codexHome, bool reconcile, CancellationToken stop = default, IReadOnlyCollection<string>? paths = null)

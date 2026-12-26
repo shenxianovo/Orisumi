@@ -12,7 +12,7 @@ internal static class SaidCommand
         var to = RangeOptions.ToOption();
         var zone = RangeOptions.ZoneOption();
         var sources = new Option<string[]>("--source") { Description = "只读指定来源，可重复。" };
-        sources.AcceptOnlyFromAmong("claude", "codex", "antigravity");
+        sources.AcceptOnlyFromAmong("claude", "codex", "antigravity", "chatgpt");
         var session = new Option<string?>("--session") { Description = "只读指定会话，子会话 ID 按根会话处理。" };
         var replies = new Option<bool>("--replies") { Description = "包含助手的可见回复。" };
         var agents = new Option<bool>("--agents") { Description = "包含派发的任务、自动化、子会话和 sidechain 里的输入。" };

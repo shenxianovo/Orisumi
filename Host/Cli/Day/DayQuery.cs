@@ -80,7 +80,7 @@ internal sealed class DeviceDays(FactDevice facts, bool thisHost, QueryRange ran
                     foreach (var stream in streams) phone.Read(stream);
                     break;
                 case "browser": Browser(streams, titles); break;
-                case "claude" or "codex" or "antigravity": Agent(source, streams); break;
+                case "claude" or "codex" or "antigravity" or "chatgpt": Agent(source, streams); break;
                 case "vrchat": DayVRChat.Read(streams, this); break;
                 case "valorant":
                     foreach (var (_, _, at, kind) in ValorantQuery.Entries(streams, range, null).Keys)

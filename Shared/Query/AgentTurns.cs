@@ -11,6 +11,7 @@ internal static class AgentTurns
         var turns = source switch
         {
             "codex" => Codex(streams, range),
+            "chatgpt" => Enumerable.Empty<Interval<AgentTurn>>(),
             "claude" => Claude(streams, range, metadata),
             "antigravity" => Antigravity(streams, metadata),
             _ => throw new ArgumentOutOfRangeException(nameof(source))

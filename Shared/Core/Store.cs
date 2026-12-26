@@ -113,8 +113,6 @@ public sealed partial class Store(string root)
     public static partial void CreateDatabaseFile(string path);
 
     private string CurrentDirectory => Path.Combine(State, "current");
-    internal bool HasLegacyPointers => Directory.Exists(CurrentDirectory) &&
-        Directory.EnumerateFiles(CurrentDirectory, "v6.*.json").Any();
     private string PointerFile(string source) => Path.Combine(CurrentDirectory, source + ".json");
 
     public string? ReadSegmentStreamId(string category, string sourceOrPipeline) =>

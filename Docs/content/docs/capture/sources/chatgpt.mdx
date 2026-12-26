@@ -1,0 +1,23 @@
+---
+title: ChatGPT
+description: 桌面端缓存的云会话目录、消息正文和分支。
+---
+
+[Codex 采集器](./codex.mdx)启动时和每次定期核对时只读本机已有的云会话，单独写入 `facts/chatgpt`。不向云端发请求。同步配置限定了来源时，需将 `chatgpt` 加进 `sources` 才会同步这批数据。
+
+| 本机来源 | 能读到什么 |
+| --- | --- |
+| `CODEX_HOME/sqlite/codex.db` | `local_thread_catalog` 中来源为 `chatgpt` 的会话 ID、标题和时间 |
+| 桌面端默认配置的 Chromium 缓存 | `chatgpt.com` 的会话列表补充目录，会话详情提供消息树或一页消息 |
+
+缓存目录在 Mac 的 `~/Library/Caches/Codex`、Windows 的 `%APPDATA%/Codex` 或应用包的 `LocalCache/Roaming/Codex` 下，取 `Default/Cache/Cache_Data`。自定义 `CODEX_HOME` 时只查该目录下的 `Cache/Cache_Data`。
+
+缓存中明确标为临时会话（`is_temporary_chat`）的列表项和详情跳过。只有标题，说明本地目录见过这个会话。详情可能只剩最近一页，`has_previous_page` 和 `has_next_page` 描述来源分页。两次核对之间被淘汰的内容可能永远读不到。缓存消失后，已采到的消息和会话仍保留。
+
+- 同一会话按消息 ID 合并，修订只记变化。树保留各个分支的可见消息，`parent_id` 保留来源父节点，`previous_message` 跨过隐藏节点或按页面顺序连接。查询从 `current_message` 回溯。仅有中间页时先显示该页，遇到断开的页就停止，后续读到父节点再补接。
+- `content.parts` 按顺序保存文字、语音转写和图片引用，附件列表中额外的文件引用附在最后。只采面向会话的用户和助手消息。定时任务的回复有 `automation_id`，不会补造一条用户提问。
+- `raw_zstd` 保留选取的原始消息字段。隐藏消息、思考、工具载荷、媒体文件和下载链接不采。目录和缓存分开提交，读取失败分别记在 `catalog` 和 `cache`。
+
+## 表和字段
+
+<SchemaTables of="chatgpt" />

@@ -49,6 +49,7 @@ try
         ["antigravity"] = 3,
         ["bilibili"] = 14,
         ["browser"] = 8,
+        ["chatgpt"] = 2,
         ["claude"] = 5,
         ["codex"] = 5,
         ["macos"] = 10,

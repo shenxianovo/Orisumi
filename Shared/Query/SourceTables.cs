@@ -13,6 +13,7 @@ internal static class SourceTables
         ["android"] = ["app", "system"],
         ["browser"] = ["visit", "page", "download", "bookmark", "tab", "window", "browser"],
         ["claude"] = ["event", "session"],
+        ["chatgpt"] = ["message", "conversation"],
         ["codex"] = ["item", "thread"],
         ["antigravity"] = ["step", "conversation"],
         ["vrchat"] = ["launch", "event"],

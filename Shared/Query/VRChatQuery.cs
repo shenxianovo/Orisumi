@@ -115,7 +115,7 @@ public static class VRChatQuery
     {
         var launches = new Dictionary<string, LaunchState>();
         foreach (var r in SegmentRows.Read(stream.Paths, """
-            SELECT key,seq,at,op,started_at,quit_at,mode,hmd_model,user_id,user_name,environment_json,via LIKE 'hb:inferred-pc:%' FROM launch ORDER BY seq
+            SELECT key,seq,at,op,started_at,quit_at,mode,hmd_model,user_id,user_name,environment_json,device_inferred FROM launch ORDER BY seq
             """))
         {
             var key = r.GetString(0);

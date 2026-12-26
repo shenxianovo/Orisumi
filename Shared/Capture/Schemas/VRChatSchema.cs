@@ -15,7 +15,8 @@ public static class VRChatSchema
                 new("hmd_model", "TEXT", "头显型号"),
                 new("user_id", "TEXT", "登录账号 ID"),
                 new("user_name", "TEXT", "登录账号显示名"),
-                new("quit_at", "INTEGER", "首条应用退出记录", Unit: "utc_ms")]),
+                new("quit_at", "INTEGER", "首条应用退出记录", Unit: "utc_ms"),
+                new("device_inferred", "INTEGER", "本次启动的设备由前台应用推断时记 1")]),
         new("event", KindShape.Event, false, "replay", "",
             "VRChat 输出日志中的一次事件", "", [
                 new("launch", "TEXT", "去掉扩展名的日志文件名", NotNull: true),

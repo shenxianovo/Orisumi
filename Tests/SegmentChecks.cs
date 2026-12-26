@@ -47,16 +47,11 @@ try
             !File.Exists(current + "-journal"), "preflight recovers a hot rollback journal before reading the contract");
     }
     {
-        var legacyStore = new Store(Path.Combine(temp.FullName, "legacy"));
+        var otherStore = new Store(Path.Combine(temp.FullName, "other-contract"));
         string segment;
-        using (var writer = new SegmentStreamWriter(legacyStore.Root, schema, "fixture")) segment = writer.CurrentPath;
-        var currentPointer = legacyStore.SegmentPointerFile("facts", "browser");
-        var legacy = Path.Combine(Path.GetDirectoryName(currentPointer)!, "v6." + Path.GetFileName(currentPointer));
-        File.Move(currentPointer, legacy);
-        RejectOldStore();
-        Check(!File.Exists(currentPointer) && legacyStore.FactStreams("browser").Count() == 1, "no fork on an unmigrated pointer");
-        File.Move(legacy, currentPointer);
-        var other = legacyStore.SegmentFile("facts", "browser", new string('e', 32), SegmentFileName.Parse(Path.GetFileName(segment))!.Value);
+        using (var writer = new SegmentStreamWriter(otherStore.Root, schema, "fixture")) segment = writer.CurrentPath;
+        var currentPointer = otherStore.SegmentPointerFile("facts", "browser");
+        var other = otherStore.SegmentFile("facts", "browser", new string('e', 32), SegmentFileName.Parse(Path.GetFileName(segment))!.Value);
         Directory.CreateDirectory(Path.GetDirectoryName(other)!);
         File.Copy(segment, other);
         Sql(other, "UPDATE _segment SET contract_version=2", write: true);
@@ -71,7 +66,7 @@ try
 
         void RejectOldStore()
         {
-            try { using var unexpected = new SegmentStreamWriter(legacyStore.Root, schema, "fixture"); }
+            try { using var unexpected = new SegmentStreamWriter(otherStore.Root, schema, "fixture"); }
             catch (MigrationRequiredException e) when (e.Message.Contains("迁移")) { return; }
             throw new Exception("unmigrated store accepted");
         }

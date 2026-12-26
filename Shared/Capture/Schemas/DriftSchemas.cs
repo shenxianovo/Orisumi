@@ -49,6 +49,7 @@ public static partial class DriftSchemas
         "android" => Android,
         "claude" => Claude,
         "codex" => Codex,
+        "chatgpt" => ChatGpt,
         "antigravity" => Antigravity,
         "x" => X,
         "xiaomi" => Xiaomi,

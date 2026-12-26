@@ -9,6 +9,7 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
+using Orisumi.Capture.Storage;
 using Orisumi.Collectors.Claude;
 using Orisumi.Core;
 
@@ -120,19 +121,53 @@ try
             """ + "\n");
         ClaudeCollector.Capture(stops.Store);
         Equal(stops.Text("SELECT json_extract(content,'$.denial_kind') FROM event WHERE uuid='denied'"), "user-rejected", "Tool denial");
-        Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='mid'"), """{"interrupted_message_id":"msg_1"}""", "Interrupted reply");
-        Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='brief'"), """{"not_typed":true}""", "Prompt supplied by the host");
-        Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='spawned'"), """{"not_typed":true}""", "Prompt sent by a program that inherited the app's entrypoint");
-        Equal(stops.Text("SELECT content FROM event WHERE uuid='picture'"), """{"source":{},"not_typed":true}""", "The same with a picture first");
-        Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='nested'"), "{}", "Typed prompt with an inherited entrypoint");
-        Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='early'"), """{"interrupted_by_cancel":true}""", "Cancelled before a reply");
-        Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='limit'"), """{"api_error":"usage_limit_reached"}""", "Usage limit");
-        Equal(stops.Text("SELECT json_remove(content,'$.text') FROM event WHERE uuid='network'"), "{}", "Service errors stay plain text");
+        Equal(stops.Text("SELECT json_remove(content,'$.parts') FROM event WHERE uuid='mid'"), """{"interrupted_message_id":"msg_1"}""", "Interrupted reply");
+        Equal(stops.Text("SELECT json_remove(content,'$.parts') FROM event WHERE uuid='brief'"), """{"not_typed":true}""", "Prompt supplied by the host");
+        Equal(stops.Text("SELECT json_remove(content,'$.parts') FROM event WHERE uuid='spawned'"), """{"not_typed":true}""", "Prompt sent by a program that inherited the app's entrypoint");
+        Equal(stops.Text("SELECT content FROM event WHERE uuid='picture'"), """{"parts":[{"type":"image"},{"type":"text","text":"look"}],"not_typed":true}""", "The same with a picture first");
+        Equal(stops.Text("SELECT json_remove(content,'$.parts') FROM event WHERE uuid='nested'"), "{}", "Typed prompt with an inherited entrypoint");
+        Equal(stops.Text("SELECT json_remove(content,'$.parts') FROM event WHERE uuid='early'"), """{"interrupted_by_cancel":true}""", "Cancelled before a reply");
+        Equal(stops.Text("SELECT json_remove(content,'$.parts') FROM event WHERE uuid='limit'"), """{"api_error":"usage_limit_reached"}""", "Usage limit");
+        Equal(stops.Text("SELECT json_remove(content,'$.parts') FROM event WHERE uuid='network'"), "{}", "Service errors stay plain text");
         Equal(stops.Text("SELECT content FROM event WHERE uuid='note'"), """{"usage_limit_note":"wrap_up"}""", "Hidden notice keeps only its marker");
         Equal(stops.Number("SELECT count(*) FROM _coverage"), 0L, "Stops are declared");
         File.AppendAllText(stops.Log, """{"type":"assistant","sessionId":"s","uuid":"new","apiError":"new_limit","message":{"content":"x"}}""" + "\n");
         ClaudeCollector.Capture(stops.Store);
         Equal(stops.Text("SELECT json_extract(detail,'$.fp') FROM _coverage"), "claude:variant:assistant.apiError=new_limit", "New error kinds surface");
+    }
+    using (var mixed = new Fixture())
+    {
+        Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", mixed.Home);
+        File.WriteAllText(mixed.Log, """
+            {"type":"user","sessionId":"s","uuid":"string","message":{"content":"plain"}}
+            {"type":"user","sessionId":"s","uuid":"ordered","message":{"content":[{"type":"text","text":"before"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}},{"type":"text","text":"after"},{"type":"document","title":"T","source":{"type":"file","file_id":"file_1"}},{"type":"image","source":{"type":"url","url":"https://example.test/a?sig=x"}}]}}
+            {"type":"assistant","sessionId":"s","uuid":"reply","message":{"id":"r","content":[{"type":"thinking","thinking":"private","signature":"sig"},{"type":"text","text":"checking"},{"type":"tool_use","id":"t1","name":"Read","input":{"path":"a"}},{"type":"text","text":"done"}]}}
+            {"type":"user","sessionId":"s","uuid":"aside","message":{"content":[{"type":"text","text":"note"},{"type":"tool_result","tool_use_id":"t2","content":"output"}]}}
+            {"type":"user","sessionId":"s","uuid":"result","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"output"},{"type":"text","text":"boilerplate"}]}}
+            {"type":"user","sessionId":"s","uuid":"hidden","isMeta":true,"message":{"content":[{"type":"text","text":"reminder"},{"type":"image","source":{}}]}}
+            {"type":"user","sessionId":"s","uuid":"broken","message":{"content":[{"type":"text","text":"ok"},{"type":"text","text":"\ud83d"}]}}
+            """ + "\n");
+        ClaudeCollector.Capture(mixed.Store);
+        string Content(string uuid) => mixed.Text($"SELECT content FROM event WHERE uuid='{uuid}'");
+        Equal(Content("string"), """{"parts":[{"type":"text","text":"plain"}]}""", "String content is one text part");
+        Equal(Content("ordered"), """{"parts":[{"type":"text","text":"before"},{"type":"image"},{"type":"text","text":"after"},{"type":"document","ref":"file_1"},{"type":"image"}]}""",
+            "Every visible block in order, without media bytes or links");
+        Equal(Content("reply"), """{"parts":[{"type":"text","text":"checking"},{"type":"text","text":"done"}]}""", "Thinking and tool calls are not dialogue");
+        Equal(Content("aside"), """{"parts":[{"type":"text","text":"note"}]}""", "Tool output is not dialogue");
+        Equal(mixed.Number("SELECT json_type(content,'$.parts') IS NULL AND json_extract(content,'$.content_length')=6 AND raw_zstd IS NULL FROM event WHERE uuid='result'"),
+            1L, "A tool result keeps only its metadata");
+        Equal(mixed.Number("SELECT content IS NULL AND raw_zstd IS NULL FROM event WHERE uuid='hidden'"), 1L, "Hidden prompts have no parts");
+        Equal(Content("broken"), """{"parts":[{"type":"text","text":"ok"},{"type":"text"}]}""", "An undecodable later block does not stop the import");
+        using var db = new SqliteConnection($"Data Source={TranscriptSegments.Latest(mixed.Store, "claude")};Pooling=False");
+        db.Open();
+        using var raw = JsonDocument.Parse(TranscriptSegments.Raw(db, "SELECT raw_zstd FROM event WHERE uuid='ordered'"));
+        Equal(raw.RootElement.GetProperty("message").GetProperty("content")[1].GetProperty("source").GetProperty("data").GetString(), "QUJD",
+            "Media stays in the raw record");
+        using var parts = JsonDocument.Parse(Content("ordered"));
+        Equal(MessageParts.Text(parts.RootElement.GetProperty("parts")), "before\n[image]\nafter\n[document]\n[image]", "Parts render in order");
+        using var odd = JsonDocument.Parse("""[{"type":"audio_transcript","text":"said"},{"type":"future","text":"x"},{"type":"text"},{"type":1},{"type":"text","text":"\ud83d"},null,"x"]""");
+        Equal(MessageParts.Text(odd.RootElement), "said", "Unknown and malformed parts are skipped");
+        Equal(MessageParts.Text(default) + MessageParts.Text(odd.RootElement[0]), "", "Parts that are not an array render nothing");
     }
     using (var drift = new Fixture())
     {
@@ -364,7 +399,7 @@ try
         {"type":"assistant","sessionId":"usage-only","uuid":"meta-assistant","parentUuid":"think-first-2","isMeta":true,"message":{"id":"r6","role":"assistant","content":[{"type":"text","text":"Hidden meta."}]}}
         """ + "\n");
     ClaudeCollector.Capture(large.Store);
-    Equal(large.Text("SELECT json_extract(content,'$.text') FROM event WHERE uuid='think-first'"), "After thinking.", "[thinking, text] preserves visible reply text");
+    Equal(large.Text("SELECT json_extract(content,'$.parts[0].text') FROM event WHERE uuid='think-first'"), "After thinking.", "[thinking, text] preserves visible reply text");
     Equal(large.Number("SELECT COUNT(*) FROM event WHERE uuid='think-first' AND raw_zstd IS NOT NULL"), 1L, "[thinking, text] retains stripped raw_zstd");
     Equal(large.Number("SELECT COUNT(*) FROM event WHERE uuid='meta-assistant' AND content IS NULL AND raw_zstd IS NULL"), 1L, "assistant isMeta hides content and raw_zstd");
     File.AppendAllText(agent, """

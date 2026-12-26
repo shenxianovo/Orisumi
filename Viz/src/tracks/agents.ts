@@ -4,7 +4,7 @@ import { agent } from "../data"
 import { track, words, type Rec } from "./track"
 
 const one = (key: string, paint: string) => track({ key, name: agent(key), paint, unit: "句", shape: "cube" })
-export const agents = [one("claude", "#ff5a2b"), one("codex", "#f6f8fa"), one("antigravity", "#d3457e")]
+export const agents = [one("claude", "#ff5a2b"), one("codex", "#f6f8fa"), one("chatgpt", "#10a37f"), one("antigravity", "#d3457e")]
 const keys = new Set(agents.map((a) => a.key))
 export const isAgent = (key: string) => keys.has(key)
 

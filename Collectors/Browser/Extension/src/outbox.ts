@@ -9,12 +9,11 @@ const active = "activePlayback";
 export function openOutbox() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const open = indexedDB.open("orisumi-outbox", 2);
-    open.onupgradeneeded = event => {
-      if (event.oldVersion < 1) {
-        open.result.createObjectStore("outbox", { keyPath: "sequence", autoIncrement: true });
-        open.result.createObjectStore("identity").add(crypto.randomUUID(), "queueId");
-      }
-      if (event.oldVersion < 2) open.result.createObjectStore(active);
+    open.onupgradeneeded = () => {
+      const db = open.result;
+      if (!db.objectStoreNames.contains("outbox")) db.createObjectStore("outbox", { keyPath: "sequence", autoIncrement: true });
+      if (!db.objectStoreNames.contains("identity")) db.createObjectStore("identity").add(crypto.randomUUID(), "queueId");
+      if (!db.objectStoreNames.contains(active)) db.createObjectStore(active);
     };
     open.onsuccess = () => resolve(open.result);
     open.onerror = () => reject(open.error);

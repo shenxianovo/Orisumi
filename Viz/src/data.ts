@@ -48,7 +48,7 @@ export function devicesOf(inventory: Inventory): Map<string, Device> {
   }]))
 }
 
-const agents: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" }
+const agents: Record<string, string> = { claude: "Claude", codex: "Codex", chatgpt: "ChatGPT", antigravity: "Antigravity" }
 export const agent = (key: string) => agents[key] ?? key
 
 const clocks = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })

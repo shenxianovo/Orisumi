@@ -21,6 +21,7 @@ try
 {
     CheckDrift(root);
     CheckRealtime(root);
+    CheckChatGpt(root);
     var store = Path.Combine(root, "store");
     const string filename = "rollout-2026-01-01T00-00-00-019b7a61-bc00-7111-8111-111111111111.jsonl";
     var sessions = Directory.CreateDirectory(Path.Combine(root, "sessions/2026/01/01")).FullName;
@@ -493,6 +494,135 @@ static void CheckRealtime(string root)
         "field:realtime_item.payload.type=transcript_segment.extra" })
         Check(Scalar(db, $"SELECT count(*) FROM _coverage WHERE json_extract(detail,'$.fp')='codex:{fp}'") == 1, "Missing " + fp);
     Console.WriteLine("PASS: realtime sessions, transcript replay, raw dialogue and drift");
+}
+
+static void CheckChatGpt(string root)
+{
+    var store = Path.Combine(root, "chatgpt-store");
+    var home = Directory.CreateDirectory(Path.Combine(root, "chatgpt-home")).FullName;
+    var cache = Directory.CreateDirectory(Path.Combine(home, "Cache", "Cache_Data")).FullName;
+    const string thread = "01111111-2222-3333-4444-555555555555";
+    using var catalog = Open(Path.Combine(Directory.CreateDirectory(Path.Combine(home, "sqlite")).FullName, "codex.db"));
+    Execute(catalog, $"""
+        CREATE TABLE local_thread_catalog(thread_id TEXT,display_title TEXT,source_created_at REAL,source_updated_at REAL,source_kind TEXT,conversation_origin TEXT);
+        INSERT INTO local_thread_catalog VALUES('{thread}','Current',100,300,'chatgpt',NULL),('other','Not ChatGPT',100,200,'vscode',NULL);
+        """);
+    var key = "https://chatgpt.com/backend-api/conversations/" + thread;
+    void Cache(string file, string url, string body, int status = 200)
+    {
+        using var stream = File.Create(Path.Combine(cache, file + "_0"));
+        using var w = new BinaryWriter(stream);
+        var bytes = Encoding.UTF8.GetBytes("1/0/_dk_https://chatgpt.com https://chatgpt.com " + url);
+        w.Write(0xfcfb6d1ba7725c30UL); w.Write(5); w.Write(bytes.Length); w.Write(0L); w.Write(bytes);
+        using (var compressed = new System.IO.Compression.BrotliStream(stream, System.IO.Compression.CompressionLevel.Fastest, true))
+            compressed.Write(Encoding.UTF8.GetBytes(body));
+        void End(int length) { w.Write(0xf4fa6f45970d41d8UL); w.Write(0L); w.Write(length); w.Write(0); }
+        End(0);
+        var headers = Encoding.ASCII.GetBytes($"HTTP/1.1 {status} Cached\0content-encoding:br\0");
+        w.Write(headers); End(headers.Length);
+    }
+    void Scan()
+    {
+        Environment.SetEnvironmentVariable("CODEX_HOME", home);
+        try { CodexCollector.Capture(store); }
+        finally { Environment.SetEnvironmentVariable("CODEX_HOME", root); }
+    }
+    const string prompt = """
+        {"id":"u","create_time":123.125,"author":{"role":"user"},"recipient":"all","metadata":{"private_field":"secret"},
+         "content":{"content_type":"multimodal_text","parts":["one",{"content_type":"image_asset_pointer","asset_pointer":"file-service://pic","url":"secret"},{"content_type":"audio_transcription","text":"two"}]}}
+        """;
+    const string answer = """
+        {"id":"a","create_time":124,"author":{"role":"assistant"},"recipient":"all","channel":"final","metadata":{"automation_id":"job"},"content":{"content_type":"text","parts":["reply"]}}
+        """;
+    Cache("map", key, $$"""
+        {"conversation_id":"{{thread}}","title":"Older","update_time":200,"current_node":"a","mapping":{
+          "u":{"parent":null,"message":{{prompt}}},
+          "h":{"parent":"u","message":{"id":"h","author":{"role":"assistant"},"recipient":"all","content":{"content_type":"thoughts","parts":["secret"]} } },
+          "b":{"parent":"u","message":{{answer.Replace("\"a\"", "\"b\"")}}},
+          "a":{"parent":"h","message":{{answer}} } } }
+        """);
+    Cache("page", key + "?limit=1", $$"""
+        {"conversation_id":"{{thread}}","update_time":201,"current_node":"a","page_info":{"has_previous_page":true,"has_next_page":false},"messages":[{{answer}}]}
+        """);
+    Cache("list", "https://chatgpt.com/backend-api/conversations?limit=1", """
+        {"items":[{"id":"01111111-2222-3333-4444-666666666666","title":"List only","update_time":"2026-12-26T00:00:00Z"}]}
+        """);
+    Cache("failed", key+"?failed", """{"detail":"access denied"}""", 403);
+    const string temporary = "01111111-2222-3333-4444-777777777777";
+    Cache("temporary", key.Replace(thread, temporary), $$"""
+        {"conversation_id":"{{temporary}}","is_temporary_chat":true,"messages":[{{prompt}}]}
+        """);
+    Cache("foreign", key.Replace("chatgpt.com","example.org"), $$"""{"conversation_id":"{{thread}}","title":"secret","update_time":400,"messages":[]}""");
+    Scan();
+    using var db = Open(TranscriptSegments.Latest(store, "chatgpt") ?? throw new Exception("No ChatGPT stream"));
+    Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE mode='drift'")==0, "Non-success HTTP response caused drift");
+    Check(Scalar(db, $"SELECT count(*) FROM conversation WHERE key='{temporary}'")==0, "Temporary chat was stored");
+    var count = Scalar(db, "SELECT count(*) FROM message");
+    var conversations = Scalar(db, "SELECT count(*) FROM conversation");
+    Scan();
+    Check(Scalar(db, "SELECT count(DISTINCT key) FROM conversation")==2 && Scalar(db,"SELECT count(*) FROM conversation")==conversations &&
+        Text(db, $"SELECT title FROM conversation WHERE key='{thread}' AND title IS NOT NULL ORDER BY seq DESC LIMIT 1")=="Current", "Catalog conflict or list lost");
+    Check(count==3 && Scalar(db,"SELECT count(*) FROM message")==count &&
+        Text(db,"SELECT previous_message FROM message WHERE key LIKE '%/a' AND previous_message IS NOT NULL")=="u", "Branch, pagination or deduplication");
+    Check(Scalar(db, "SELECT created_at FROM message WHERE key LIKE '%/u'")==123125 &&
+        Text(db, "SELECT json_extract(content,'$.parts[2].text') FROM message WHERE key LIKE '%/u'")=="two" &&
+        !TranscriptSegments.Raw(db, "SELECT raw_zstd FROM message WHERE key LIKE '%/u'").Contains("secret"), "Multimodal timestamp, order or redaction");
+    Cache("broken", key+"?broken", "not JSON");
+    Cache("page", key+"?limit=1", $$"""
+        {"conversation_id":"{{thread}}","update_time":401,"current_node":"a","messages":[{{answer.Replace("reply","revised answer")}}]}
+        """);
+    File.Delete(Path.Combine(cache,"map_0"));
+    Scan();
+    Check(Scalar(db, "SELECT count(*) FROM message")==count+1 && Scalar(db, "SELECT count(*) FROM message WHERE op='gone'")==0 &&
+        Text(db,"SELECT json_extract(content,'$.parts[0].text') FROM message ORDER BY seq DESC LIMIT 1")=="revised answer", "Lost revision or treated eviction as deletion");
+    Check(Scalar(db, "SELECT count(*) FROM _coverage WHERE scope='cache' AND evidence='read_failed'")==1,
+        "Corrupt response did not report a scoped read failure");
+    Cache("broken", key+"?broken", $$"""
+        {"conversation_id":"{{thread}}","update_time":402,"current_node":"next","messages":[
+          {"id":"hidden","author":{"role":"user"},"recipient":"all","metadata":{"is_visually_hidden_from_conversation":true},"content":{"content_type":"text","parts":["secret"]} },
+          {"id":"tool","author":{"role":"assistant"},"channel":"commentary","recipient":"functions","content":{"content_type":"text","parts":["secret"]} },
+          {"id":"next","author":{"role":"user"},"create_time":402,"recipient":"all","metadata":{"parent_id":"a","attachments":[{"id":"doc","mime_type":"application/pdf","url":"secret"}]},
+           "content":{"content_type":"multimodal_text","parts":["next",{"content_type":"image_asset_pointer","asset_pointer":"https://example.test/?sig=secret"}]} }]}
+        """);
+    Scan();
+    Check(Scalar(db, "SELECT count(DISTINCT key) FROM message")==4 &&
+        Text(db, "SELECT previous_message FROM message WHERE key LIKE '%/next'")=="a" &&
+        Text(db, "SELECT json_extract(content,'$.parts[2].ref') FROM message WHERE key LIKE '%/next'")=="doc" &&
+        !TranscriptSegments.Raw(db, "SELECT raw_zstd FROM message WHERE key LIKE '%/next'").Contains("secret"),
+        "Recovery after cache failure, adjacent page, hidden messages or media privacy");
+    const string partial = "01111111-2222-3333-4444-666666666666";
+    var partialKey = key.Replace(thread, partial);
+    Cache("middle", partialKey, $$"""
+        {"conversation_id":"{{partial}}","update_time":300,"current_node":"next","page_info":{"has_next_page":true},"messages":[{{answer}}]}
+        """);
+    Scan();
+    Check(Text(db, $"SELECT current_message FROM conversation WHERE key='{partial}' AND current_message IS NOT NULL")=="a",
+        "No messages readable when only a partial page is cached");
+    Cache("end", partialKey, $$"""
+        {"conversation_id":"{{partial}}","update_time":310,"current_node":"a","messages":[{{answer}}]}
+        """);
+    Scan();
+    db.Close();
+    using (var rollover = new SegmentStreamWriter(store, ChatGptSchema.Schema, "fixture",
+        clockUtcMs: () => DateTimeOffset.UtcNow.AddMonths(1).ToUnixTimeMilliseconds()))
+        rollover.Stop();
+    Check(TranscriptSegments.Paths(store, "chatgpt").Count() > 1, "ChatGPT rollover fixture");
+    Cache("stale", key + "?older", $$"""
+        {"conversation_id":"{{thread}}","update_time":190,"current_node":"a","messages":[{{prompt}},{{answer}}]}
+        """);
+    Scan();
+    using var after = Open(TranscriptSegments.Latest(store, "chatgpt")!);
+    Check(Scalar(after, "SELECT count(*) FROM message WHERE content IS NOT NULL")==0,
+        "Reappearing stale page overwrote a newer answer across rollover");
+    Cache("previous", partialKey+"?older", $$"""
+        {"conversation_id":"{{partial}}","update_time":200,"current_node":"a","messages":[{{prompt}},{{answer}}]}
+        """);
+    Scan();
+    Check(Text(after, $"SELECT previous_message FROM message WHERE key='{partial}/a'")=="u" &&
+        Scalar(after, $"SELECT count(content) FROM message WHERE key='{partial}/a'")==0,
+        "An older page must restore missing links after rollover without replacing a known body");
+    TranscriptSegments.Validate(store,"chatgpt");
+    Console.WriteLine("PASS: ChatGPT catalog, cache, branches, partial pages, revisions, redaction and eviction");
 }
 
 static void CheckDrift(string root)

@@ -10,12 +10,13 @@ internal static class AgentEvents
     // A person's Claude input. Logs before promptSource existed (e.g. 2.1.132) mark typed text, slash commands
     // and interrupt notices identically; there typed text is what the interactive entrypoints wrote, minus the
     // wrappers Claude Code adds. sdk-cli is another program driving Claude (e.g. inbox notices).
-    internal const string ClaudePromptSql = """
+    private const string ClaudeTextSql = "json_extract(content,'$.parts[0].text')";
+    internal const string ClaudePromptSql = $"""
         coalesce(row_type='user' AND is_sidechain=0 AND (prompt_source IS NOT NULL OR block_type='text'
-          AND entrypoint IN ('cli','claude-vscode') AND json_extract(content,'$.text') <> ''
-          AND ltrim(json_extract(content,'$.text')) NOT LIKE '<command-%'
-          AND ltrim(json_extract(content,'$.text')) NOT LIKE '<local-command-%'
-          AND json_extract(content,'$.text') NOT LIKE '[Request interrupted%'),0)
+          AND entrypoint IN ('cli','claude-vscode') AND {ClaudeTextSql} <> ''
+          AND ltrim({ClaudeTextSql}) NOT LIKE '<command-%'
+          AND ltrim({ClaudeTextSql}) NOT LIKE '<local-command-%'
+          AND {ClaudeTextSql} NOT LIKE '[Request interrupted%'),0)
         """;
 
     internal static string CodexKey(string? item, string? src, string? turn, long at) =>

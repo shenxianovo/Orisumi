@@ -99,8 +99,8 @@ internal static partial class CaptureStatus
         {
             var history = stream.Runs();
             drift.Read(source, stream, history);
-            // Browser heartbeats confirm only the browser stream. Site streams can be idle for hours.
-            if (source != "browser" && SourceCollectors.Of(source) == "browser")
+            // Only the primary stream determines the collector heartbeat.
+            if (source != SourceCollectors.Of(source))
             {
                 foreach (var row in SegmentRows.Read(stream.Paths,
                     "SELECT count(*) FROM _coverage WHERE evidence='read_failed' AND start_at BETWEEN $from AND $to", after, now))

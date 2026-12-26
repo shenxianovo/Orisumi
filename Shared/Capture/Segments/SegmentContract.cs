@@ -19,7 +19,6 @@ public static class SegmentContract
     // A restored export may have no current pointers. Only the newest revision of each segment is live.
     public static void RequireCurrent(Store store, bool recoverJournals = true)
     {
-        if (store.HasLegacyPointers) throw new MigrationRequiredException("发现未迁移的旧分段指针");
         foreach (var (category, source, stream) in store.AllSegmentStreams())
         foreach (var (path, _) in store.LatestSegments(category, source, stream))
         {

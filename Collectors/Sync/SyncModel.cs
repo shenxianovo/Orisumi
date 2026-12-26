@@ -22,8 +22,7 @@ internal sealed record Entry(string Category, string Source, string StreamId, in
 internal sealed record Signal;
 // Refused is why the receiver left out something it was offered. The sender would otherwise take it for up to date.
 internal sealed record CatalogEnd(string? Refused = null);
-// Peers of an older protocol send neither an identity nor a contract. They still have to be read to be told of the mismatch.
-internal sealed record Hello(int Protocol, string Instance, string DeviceKey, string? Identity = null, int? Contract = null)
+internal sealed record Hello(int Protocol, string Instance, string DeviceKey, string Identity, int Contract)
 {
     internal const int CurrentProtocol = 3;
 }

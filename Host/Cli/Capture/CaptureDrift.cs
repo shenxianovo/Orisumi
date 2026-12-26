@@ -102,7 +102,7 @@ internal sealed partial class CaptureDrift(long now)
             var status = severity switch
             {
                 "breaking" when !group.Any(o => o.Current) => "earlier_build",
-                "additive" when Declared(last) => "declared",
+                "additive" when detail.Resolved || Declared(last) => "declared",
                 _ => "open"
             };
             var origins = group.GroupBy(o => o.Stream).OrderBy(g => g.Key.Id, StringComparer.Ordinal).Select(g =>
@@ -119,16 +119,7 @@ internal sealed partial class CaptureDrift(long now)
         var path = o.Detail.Path;
         if (o.Evidence != "unknown_variant")
             return schema.KnowsObject(path) && (!schema.ChecksFields(path) || schema.Knows(path, value));
-        if (schema.Match(path, value) != null) return true;
-        if (o.Source != "bilibili") return false;
-        // The observation-only hook named array shapes endpoint.arrayKey.
-        return path switch
-        {
-            "request" or "initial_state" => true,
-            "data" => schema.Match("endpoint", value) != null,
-            "item" when value.LastIndexOf('.') is var dot && dot > 0 => schema.Match("endpoint", value[..dot]) != null,
-            _ => false
-        };
+        return schema.Match(path, value) != null;
     }
 
     // Union confirmed intervals; multiple browser profiles can be running simultaneously.

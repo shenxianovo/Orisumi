@@ -37,7 +37,8 @@ public static class DesktopSchema
                 new("afk_state", "TEXT", "活动状态，active 为活跃，idle 为空闲", Channel: "afk"),
                 new("idle_ms", "INTEGER", "距上次输入的时间", Unit: "ms", Channel: "afk"),
                 new("time_zone", "TEXT", "系统时区标识", Channel: "time_zone"),
-                new("tz_kind", "TEXT", "时区标识体系，取值为 iana 或 windows", Channel: "time_zone")]),
+                new("tz_kind", "TEXT", "时区标识体系，取值为 iana 或 windows", Channel: "time_zone"),
+                new("afk_estimated", "INTEGER", "本次活动状态由输入时间估算时记 1", Channel: "afk")]),
         new("audio_session", KindShape.State, true, "poll", "音频进程或会话的键",
             "音频客户端的身份和活动", "首个样本之后才可能得知所属进程", [
                 new("direction", "TEXT", "音频方向，输入、输出或双向"),

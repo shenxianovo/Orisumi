@@ -24,7 +24,7 @@ internal static class InstallCommand
         var installed = ReleaseManifest.ReadInstalled(store);
         var switchChannel = installed is not null && installed.Channel != release.Channel;
         if (switchChannel && installed!.Components.Keys.Except(release.Components.Keys).Any())
-            throw new InvalidDataException("切换构建类型或升级旧清单时需要完整安装包。");
+            throw new InvalidDataException("切换构建类型时需要完整安装包。");
         platform.CleanRetired();
         var components = new Dictionary<string, ReleaseComponent>(installed?.Components ?? [], StringComparer.Ordinal);
         var changes = new List<(string Name, string Staged, string Destination)>();
@@ -42,7 +42,7 @@ internal static class InstallCommand
                     throw new InvalidDataException($"发布目录内包含符号链接：{from}");
                 var previous = components.GetValueOrDefault(name);
                 // A channel change alone does not change the build the supervisor and tray are running.
-                var changed = installed is { Channel: null } || previous?.Identity != component.Identity;
+                var changed = previous?.Identity != component.Identity;
                 var candidate = from;
                 if (changed)
                 {

@@ -14,7 +14,7 @@ internal static class EventQuery
         if (sources.Contains("browser") && (kinds.Length == 0 || kinds.Contains("visit"))) opened.AddRange(["x", "bilibili"]);
         if (sources.Any(s => s is "macos" or "windows"))
         {
-            if (kinds.Length == 0 || kinds.Contains("attention")) opened.AddRange(["browser", "macos", "windows", "claude", "codex", "antigravity"]);
+            if (kinds.Length == 0 || kinds.Contains("attention")) opened.AddRange(["browser", "macos", "windows", "claude", "codex", "antigravity", "chatgpt"]);
             if (kinds.Length == 0 || kinds.Contains("presence")) opened.AddRange(["claude", "codex", "antigravity", "vrchat"]);
         }
         var devices = FactDevice.Read(store, [.. opened]).ToDictionary(d => d.Key, d => new EventSink(d, range, sources, kinds, match));
@@ -51,7 +51,7 @@ internal static class EventQuery
             switch (source)
             {
                 case "browser" when emit: BrowserEvents.Read(streams, events); break;
-                case "claude" or "codex" or "antigravity": AgentEvents.Read(source, streams, events); break;
+                case "claude" or "codex" or "antigravity" or "chatgpt": AgentEvents.Read(source, streams, events); break;
                 case "vrchat" when emit || events.NeedsIdleFacts: VRChatEvents.Read(streams, events); break;
                 case "valorant" when emit: SourceEvents.Valorant(streams, events); break;
                 case "xiaomi" when emit: SourceEvents.Xiaomi(streams, events); break;

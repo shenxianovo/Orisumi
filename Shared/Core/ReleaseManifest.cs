@@ -13,14 +13,13 @@ internal sealed record ReleaseManifest(
 {
     internal const string FileName = "manifest.json";
 
-    // A previous installation without this field can be inspected and replaced.
-    public string? Channel { get; init; }
+    public required string Channel { get; init; }
 
     internal string DisplayVersion()
     {
         var revision = Source.Commit[..Math.Min(8, Source.Commit.Length)] + (Source.Clean ? "" : "*");
         if (Version is null) return $"dev · {revision}";
-        return Channel == "release" ? Version : $"{Version} ({Channel ?? "legacy"} · {revision})";
+        return Channel == "release" ? Version : $"{Version} ({Channel} · {revision})";
     }
 
     [JsonPropertyName("installed_at_utc_ms")]
@@ -59,7 +58,6 @@ internal sealed record ReleaseManifest(
     {
         if (Platform != rid) throw new InvalidDataException($"不支持的发布平台：{Platform}");
         if (Instance != instanceName) throw new InvalidDataException($"发布实例为 {Instance}，目标实例为 {instanceName}。");
-        if (Channel is null) throw new InvalidDataException("旧版清单不能直接安装，请使用当前格式的发布包。");
         if (Version is null ? Channel != "dev" :
             Channel is not ("release" or "local") || ReleaseVersion.Parse(Version)?.ToString() != Version)
             throw new InvalidDataException("无效的构建类型或发布版本。");
@@ -133,6 +131,6 @@ internal sealed record ReleaseComponent(
     }
 }
 
-[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, WriteIndented = true)]
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, WriteIndented = true, RespectNullableAnnotations = true)]
 [JsonSerializable(typeof(ReleaseManifest))]
 internal sealed partial class ReleaseJson : JsonSerializerContext;

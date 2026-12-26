@@ -42,14 +42,13 @@ try
         {
             Set(r, "session", "older-segment", ("ai_title", "Before the new columns"));
             return r.WriteEvent("event", now - 86_400_000, Fields(("session", "older-segment"), ("uuid", "older"), ("created_at", now - 86_400_000),
-                ("row_type", "user"), ("block_type", "text"), ("prompt_source", "typed"), ("is_sidechain", 0), ("content", """{"text":"before"}""")));
+                ("row_type", "user"), ("block_type", "text"), ("prompt_source", "typed"), ("is_sidechain", 0), ("content", """{"parts":[{"type":"text","text":"before"}]}""")));
         });
         string[] paths = [.. FactStream.Read(store, "claude").Single(s => s.Id == claude.StreamId).Paths];
         Check(SegmentRows.Read(paths, "SELECT url FROM pull_request").Count() == 0 &&
             SegmentRows.Read(paths, "SELECT entrypoint FROM event").Select(r => r.IsDBNull(0)).Single(), "a table or column a segment predates reads as empty or NULL");
     }
     var copies = new List<string>();
-    var aliases = new List<string>();
     for (var i = 0; i < 2; i++)
     {
         if (i == 1) File.Delete(store.SegmentPointerFile("facts", "claude"));
@@ -61,27 +60,25 @@ try
             // An Agent that moved into a subfolder is still the same conversation.
             r.WriteEvent("event", now, Fields(("session", "claude-root"), ("uuid", "moved"), ("created_at", now + 1), ("row_type", "assistant"),
                 ("block_type", "thinking"), ("is_sidechain", 0), ("cwd", "/claude/sub")));
-            var seq = Block(r, "question", "user", "text", "typed", """{"text":"first"}""", line: raw);
+            var seq = Block(r, "question", "user", "text", "typed", """{"parts":[{"type":"text","text":"first"},{"type":"image"},{"type":"document"}]}""", line: raw);
             copies.Add($"claude/{claude.StreamId}/{seq}");
-            // Logs without promptSource; only the second stream kept the raw line with the typed block after an IDE notice.
-            Block(r, "legacy", "user", "text", null, """{"text":"typed long ago"}""");
-            Block(r, "command", "user", "text", null, """{"text":"<command-name>/model</command-name>"}""");
-            Block(r, "interrupt", "user", "text", null, """{"text":"[Request interrupted by user]"}""");
-            Block(r, "pasted", "user", "text", null, """{"text":"<html></html>\ncan it sort by date"}""");
-            Block(r, "notice", "user", "text", null, """{"text":"[Inbox notice]"}""", entrypoint: "sdk-cli");
-            Block(r, "task", "user", "text", "sdk", """{"text":"dispatched task"}""", session: "claude-exec", entrypoint: "sdk-cli");
-            Block(r, "brief", "user", "text", "sdk", """{"text":"brief from another session","not_typed":true}""", session: "claude-brief", entrypoint: "claude-desktop");
-            Block(r, "picture", "user", "image", "sdk", """{"source":{},"not_typed":true}""", session: "claude-brief", entrypoint: "claude-desktop");
-            Block(r, "result", "assistant", "text", null, """{"text":"dispatched answer"}""", session: "claude-exec", entrypoint: "sdk-cli");
-            Block(r, "blank", "assistant", "text", null, """{"text":"\n"}""");
-            Block(r, "ide", "user", "text", "sdk", """{"text":"<ide_opened_file>x</ide_opened_file>"}""", line: i == 0 ? null :
-                Raw("""{"message":{"content":[{"type":"text","text":"<ide_opened_file>x</ide_opened_file>"},{"type":"text","text":"real words"}]}}"""));
-            Block(r, "question", "user", "image", "typed", null);
-            seq = Block(r, "question", "user", "document", "typed", null);
-            aliases.Add($"claude/{claude.StreamId}/{seq}");
-            Block(r, "reply", "assistant", "text", null, """{"text":"answer"}""");
+            // Logs without promptSource.
+            Block(r, "legacy", "user", "text", null, """{"parts":[{"type":"text","text":"typed long ago"}]}""");
+            Block(r, "command", "user", "text", null, """{"parts":[{"type":"text","text":"<command-name>/model</command-name>"}]}""");
+            Block(r, "interrupt", "user", "text", null, """{"parts":[{"type":"text","text":"[Request interrupted by user]"}]}""");
+            Block(r, "pasted", "user", "text", null, """{"parts":[{"type":"text","text":"<html></html>\ncan it sort by date"}]}""");
+            Block(r, "notice", "user", "text", null, """{"parts":[{"type":"text","text":"[Inbox notice]"}]}""", entrypoint: "sdk-cli");
+            Block(r, "task", "user", "text", "sdk", """{"parts":[{"type":"text","text":"dispatched task"}]}""", session: "claude-exec", entrypoint: "sdk-cli");
+            Block(r, "brief", "user", "text", "sdk", """{"parts":[{"type":"text","text":"brief from another session"}],"not_typed":true}""", session: "claude-brief", entrypoint: "claude-desktop");
+            Block(r, "picture", "user", "image", "sdk", """{"parts":[{"type":"image"}],"not_typed":true}""", session: "claude-brief", entrypoint: "claude-desktop");
+            Block(r, "result", "assistant", "text", null, """{"parts":[{"type":"text","text":"dispatched answer"}]}""", session: "claude-exec", entrypoint: "sdk-cli");
+            Block(r, "blank", "assistant", "text", null, """{"parts":[{"type":"text","text":"\n"}]}""");
+            // The typed block after an IDE notice is only in the second stream's copy.
+            Block(r, "ide", "user", "text", "sdk", i == 0 ? """{"parts":[{"type":"text","text":"<ide_opened_file>x</ide_opened_file>"}]}"""
+                : """{"parts":[{"type":"text","text":"<ide_opened_file>x</ide_opened_file>"},{"type":"text","text":"real words"}]}""");
+            Block(r, "reply", "assistant", "text", null, """{"parts":[{"type":"text","text":"answer"}]}""");
             Block(r, "limit", "user", "text", null, """{"usage_limit_note":"wrap_up"}""", 1, "claude-child");
-            return Block(r, "side", "user", "text", null, """{"text":"side"}""", 1, "claude-child");
+            return Block(r, "side", "user", "text", null, """{"parts":[{"type":"text","text":"side"}]}""", 1, "claude-child");
         });
     }
 
@@ -164,10 +161,10 @@ try
     var claudeTexts = all.Where(r => Str(r, "source") == "claude").Select(r => (Str(r, "text"), Str(r, "via"))).ToArray();
     Check(claudeTexts.Length == 4 && claudeTexts.ToHashSet().SetEquals([("first\n[image]\n[document]", "typed"), ("typed long ago", null),
         ("<html></html>\ncan it sort by date", null), ("<ide_opened_file>x</ide_opened_file>\nreal words", "sdk")]),
-        "Claude legacy prompts, raw blocks, replay dedup and exclusions");
+        "Claude legacy prompts, ordered parts, replay dedup and exclusions");
     var c = all.First(r => Str(r, "text") == "first\n[image]\n[document]");
     Check(copies.Contains(Str(c, "ref")!) && Str(c, "title") == "Claude thread" && Str(c, "cwd") == "/claude" && Str(c, "via") == "typed",
-        "Claude first block and day metadata");
+        "Claude replay ref and day metadata");
     var step = all.Single(r => Str(r, "source") == "antigravity");
     Check(Str(step, "ref") == agRef && Str(step, "at") == "2026-06-30T23:59:59.99+09:00" && Str(step, "cwd") == "/tmp/ag",
         "Antigravity revision keeps first seq and created_at");
@@ -266,13 +263,14 @@ try
     Check(around.Select(r => Str(r, "text")).SequenceEqual(["reply", "hello\n[image]", "after"]), "context counts visible messages on both sides");
     var userAround = await Run(0, "said", "--around", codexRef, "--context", "1");
     Check(Str(userAround[0], "text") == "before" && userAround.Length == 3, "context skips replies by default");
-    foreach (var alias in aliases)
-        Check(Str((await Run(0, "said", "--around", alias, "--context", "0")).Single(), "text") == Str(c, "text"), "context accepts replay and block aliases");
+    foreach (var alias in copies)
+        Check(Str((await Run(0, "said", "--around", alias, "--context", "0")).Single(), "text") == Str(c, "text"), "context accepts replay aliases");
     Check(Str((await Run(0, "said", "--around", revisionRef, "--context", "0")).Single(), "ref") == agRef, "context accepts sparse revision");
     var missing = $"codex/{codexRef.Split('/')[1]}/999999";
     var shown = await Run(1, "show", copies[0], missing, codexRef, macRef, revisionRef);
     Check(shown.Length == 5 && Str(shown[0], "kind") == "event" && Str(shown[0].GetProperty("raw"), "original") == "hello" &&
-        !shown[0].GetProperty("row").TryGetProperty("raw_zstd", out _) && Str(shown[0].GetProperty("row").GetProperty("content"), "text") == "first",
+        !shown[0].GetProperty("row").TryGetProperty("raw_zstd", out _) && shown[0].GetProperty("row").GetProperty("content").GetProperty("parts")
+            .EnumerateArray().Select(p => Str(p, "type")).SequenceEqual(["text", "image", "document"]),
         "show Claude content and decompressed raw");
     Check(shown[1].TryGetProperty("error", out _) && Str(shown[1], "ref") == missing, "missing ref reports error and continues");
     var item = shown[2].GetProperty("row");
@@ -316,10 +314,9 @@ try
     using (var claude = Writer(ClaudeSchema.Schema))
         claude.Run(r =>
         {
-            Block(r, "reminders", "user", "text", "typed", """{"text":"<system-reminder>1\n2</system-reminder>\n<system-reminder>3</system-reminder>"}""");
-            Block(r, "background", "user", "text", "typed", """{"text":"Background (from the session that started this one):\nwork"}""");
-            return Block(r, "mixed", "user", "text", "typed", """{"text":"<system-reminder>one</system-reminder>"}""",
-                line: Raw("""{"message":{"content":[{"type":"text","text":"<system-reminder>one</system-reminder>"},{"type":"text","text":"<pasted_content>keep</pasted_content>"},{"type":"text","text":"<system-reminder>two</system-reminder>"}]}}"""));
+            Block(r, "reminders", "user", "text", "typed", """{"parts":[{"type":"text","text":"<system-reminder>1\n2</system-reminder>\n<system-reminder>3</system-reminder>"}]}""");
+            Block(r, "background", "user", "text", "typed", """{"parts":[{"type":"text","text":"Background (from the session that started this one):\nwork"}]}""");
+            return Block(r, "mixed", "user", "text", "typed", """{"parts":[{"type":"text","text":"<system-reminder>one</system-reminder>"},{"type":"text","text":"<pasted_content>keep</pasted_content>"},{"type":"text","text":"<system-reminder>two</system-reminder>"}]}""");
         });
     string[] wrappers = ["--from", "2026-07-08", "--to", "2026-07-08", "--time-zone", "Asia/Tokyo"];
     var inputs = await Run(0, ["said", .. wrappers]);
@@ -364,7 +361,8 @@ try
                     r.WriteEvent("event", now, Fields(("session", session), ("uuid", uuid), ("created_at", start + ms),
                         ("row_type", parent == null ? "assistant" : "user"), ("parent_uuid", parent), ("is_sidechain", side),
                         ("block_type", parent != null ? "tool_result" : rawLine != null ? "text" : "tool_use"),
-                        ("tool_use_id", id), ("raw_zstd", rawLine), ("content", """{"name":"Bash","input":{"command":"test"}}""")));
+                        ("tool_use_id", id), ("raw_zstd", rawLine), ("content", rawLine != null ? """{"parts":[{"type":"text","text":"start"}]}"""
+                            : """{"name":"Bash","input":{"command":"test"}}""")));
                 var seq = Event("main", "multi", 2, null, rawLine: Raw("""
                     {"message":{"content":[{"type":"text","text":"start"},
                       {"type":"tool_use","id":"one","name":"Write","input":{"path":"hidden-path"}},
@@ -430,6 +428,76 @@ try
         Check(errors.Count == 0, string.Join(", ", errors));
     }
 
+    now = midnight + 15 * 86_400_000L;
+    using (var claude = Writer(ClaudeSchema.Schema))
+        claude.Run(r =>
+        {
+            Block(r, "parts", "user", "text", null, """{"parts":[{"type":"text","text":"typed"},{"type":"image"},{"type":"text","text":"tail"}]}""",
+                session: "parts", line: Raw("""{"message":{"content":"wrong fallback"}}"""));
+            return Block(r, "multi", "assistant", "text", null, """{"parts":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}""", session: "parts");
+        });
+    string[] dialogueDates = ["--from", "2026-07-16", "--to", "2026-08-17", "--time-zone", "Asia/Tokyo"];
+    var parts = await Run(0, ["said", .. dialogueDates, "--session", "parts", "--replies"]);
+    Check(parts.Select(m => Str(m, "text")).SequenceEqual(["typed\n[image]\ntail", "a\nb"]), "Claude ordered parts without raw recovery, and interactive entrypoint");
+
+    string original = "", revision = "", otherBranch = "";
+    using (var chat = Writer(ChatGptSchema.Schema))
+    {
+        chat.Run(r =>
+        {
+            Set(r, "conversation", "cloud", ("title", "Cloud"), ("current_message", "a"), ("detail_at", now));
+            Set(r, "message", "cloud/u", ("created_at", now), ("role", "user"),
+                ("content", """{"parts":[{"type":"audio_transcript","text":"voice"},{"type":"document"}]}"""));
+            var branchSeq = Set(r, "message", "cloud/b", ("previous_message", "u"), ("created_at", now+1), ("role", "assistant"),
+                ("content", """{"parts":[{"type":"text","text":"other branch"}]}"""));
+            otherBranch = $"chatgpt/{chat.StreamId}/{branchSeq}";
+            var seq = Set(r, "message", "cloud/a", ("previous_message", "u"), ("created_at", now+2), ("role", "assistant"),
+                ("content", """{"parts":[{"type":"text","text":"draft"}]}"""));
+            original = $"chatgpt/{chat.StreamId}/{seq}";
+            return seq;
+        });
+        now += 31 * 86_400_000L;
+        var seq = chat.Run(r =>
+        {
+            Set(r, "conversation", "cloud", ("current_message", "job"), ("detail_at", now));
+            Set(r, "message", "cloud/job", ("previous_message", "a"), ("role", "assistant"), ("created_at", now),
+                ("automation_id", "morning"), ("content", """{"parts":[{"type":"text","text":"scheduled"}]}"""));
+            return Set(r, "message", "cloud/a", ("content", """{"parts":[{"type":"text","text":"answer"}]}"""),
+                ("raw_zstd", Raw("""{"id":"a"}""")));
+        });
+        revision = $"chatgpt/{chat.StreamId}/{seq}";
+    }
+    var cloud = await Run(0, ["said", .. dialogueDates, "--source", "chatgpt"]);
+    Check(cloud.Length == 1 && Str(cloud[0], "text") == "voice\n[document]" && Str(cloud[0], "title") == "Cloud", "ChatGPT human input");
+    foreach (var address in new[] { original, revision })
+    {
+        var context = await Run(0, "said", "--around", address, "--replies");
+        Check(context.Select(m => Str(m, "text")).SequenceEqual(["voice\n[document]", "answer", "scheduled"]) &&
+            Str(context[1], "ref") == revision, "ChatGPT current path, revision and scheduled message across rollover");
+    }
+    var oldContext = await Run(0, "said", "--around", otherBranch, "--replies");
+    Check(oldContext.Select(m => Str(m, "text")).SequenceEqual(["voice\n[document]", "other branch"]),
+        "An old branch ref resolves its own path without mixing in a sibling");
+    var rawChat = (await Run(0, "show", revision)).Single();
+    Check(Str(rawChat.GetProperty("raw"), "id") == "a", "ChatGPT raw message");
+    var chatEvents = await Run(0, ["events", .. dialogueDates, "--source", "chatgpt"]);
+    Check(chatEvents.Count(e => Str(e, "kind") == "message") == 3 &&
+        chatEvents.Where(e => Str(e, "kind") == "session").Select(e => e.GetProperty("data").GetProperty("prompts").GetInt64()).SequenceEqual([1L, 0L]),
+        "ChatGPT event and session counts");
+    // A later observation in another stream may only contain the last page, without a link to the prompt.
+    File.Delete(store.SegmentPointerFile("facts", "chatgpt"));
+    now += 1000;
+    using (var copy = Writer(ChatGptSchema.Schema))
+        copy.Run(r =>
+        {
+            Set(r, "conversation", "cloud", ("detail_at", now), ("current_message", "a"));
+            return Set(r, "message", "cloud/a", ("role", "assistant"), ("created_at", midnight+15*86_400_000L+2),
+                ("content", """{"parts":[{"type":"text","text":"newer answer"}]}"""));
+        });
+    var merged = await Run(0, "said", "--around", original, "--replies");
+    Check(merged.Select(m => Str(m, "text")).SequenceEqual(["voice\n[document]", "newer answer"]), "A partial stream cannot erase earlier links");
+    var rootSession = chatEvents.First(e => Str(e, "kind") == "session");
+    Check(Str(rootSession.GetProperty("data"), "last_ref") == revision, "Session and dialogue must point to the same revision");
     Console.WriteLine("PASS: said transcripts, root sessions, context and raw fact addresses");
 
     async Task<JsonElement[]> Run(int code, params string[] args)

@@ -388,6 +388,7 @@ public static partial class CodexCollector
 
 internal sealed record RolloutCursor(string? ThreadId, JsonlCursor File, bool Present, string? LastModel);
 
+[JsonSerializable(typeof(ChatGptCursor))]
 [JsonSerializable(typeof(RolloutCursor))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
 internal partial class CodexJson : JsonSerializerContext;

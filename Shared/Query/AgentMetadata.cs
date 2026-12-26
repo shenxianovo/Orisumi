@@ -73,7 +73,9 @@ internal sealed class AgentMetadata
         {
             "claude" => (ClaudeSchema.Schema, "session"),
             "codex" => (CodexSchema.Schema, "thread"),
-            _ => (AntigravitySchema.Schema, "conversation")
+            "chatgpt" => (ChatGptSchema.Schema, "conversation"),
+            "antigravity" => (AntigravitySchema.Schema, "conversation"),
+            _ => throw new ArgumentOutOfRangeException(nameof(source))
         };
         var spec = schema.Kinds.Single(k => k.Name == kind);
         string[] titles = source switch { "claude" => ["custom_title", "ai_title"], "codex" => ["name"], _ => ["title"] };
@@ -108,6 +110,7 @@ internal sealed class AgentMetadata
                     session.Cwd = Field("cwd");
                     session.Branch = Field("git_branch");
                     break;
+                case "chatgpt": session.Title = NonEmpty(Field("title")); break;
                 case "antigravity":
                     session.Title = NonEmpty(Field("title"));
                     session.Cwd = Workspace(Field("workspace_uris"));

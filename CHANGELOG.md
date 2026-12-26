@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Codex 采集器从 ChatGPT 桌面端本地缓存读取云会话，单独保存已见的消息和分支。`orisumi said --source chatgpt --replies` 可查看当前分支的提问和回复。缓存可能只覆盖部分会话或页面。
+- `orisumi said` 按消息中的原始顺序显示 Claude 和 ChatGPT 的文字、图片和文档占位符。
+
 ## [7.0.1] - 2026-12-26
 
 - Mac 和 Windows 上，B 站播放先记已确认的 BV 号，迟到的详情可以补全同一次播放中已暂停或拖动过的片段。仍无法确认视频或分 P 时，每段保留原因和候选信息。[说明](https://github.com/shenxianovo/Orisumi/blob/v7.0.1/Docs/content/docs/capture/sources/bilibili.mdx#播放)

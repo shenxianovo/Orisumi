@@ -11,9 +11,11 @@ public static class SaidQuery
         bool replies, bool agents, string? around, int context)
     {
         var anchor = around == null ? null : FactRef.Parse(around);
-        var lines = Lines(store, range, sources, session, replies, agents, anchor)
-            .OrderBy(line => line.Message.At).ThenBy(line => line.Device, StringComparer.Ordinal)
-            .ThenBy(line => line.Message.Ref.ToString(), StringComparer.Ordinal);
+        var lines = Lines(store, range, sources, session, replies, agents, anchor);
+        // ChatGPT context follows the branch even if the server's creation times are out of order.
+        if (anchor?.Source != "chatgpt")
+            lines = lines.OrderBy(line => line.Message.At).ThenBy(line => line.Device, StringComparer.Ordinal)
+                .ThenBy(line => line.Message.Ref.ToString(), StringComparer.Ordinal);
         IEnumerable<SaidMessages.Line> selected = lines;
         if (around != null)
         {
@@ -33,7 +35,7 @@ public static class SaidQuery
         foreach (var device in FactDevice.Read(store))
         foreach (var (source, streams) in device.Sources)
         {
-            if (source is not ("claude" or "codex" or "antigravity") || sources.Length > 0 && !sources.Contains(source)) continue;
+            if (source is not ("claude" or "codex" or "antigravity" or "chatgpt") || sources.Length > 0 && !sources.Contains(source)) continue;
             string? anchorSession = null;
             if (anchor != null)
             {
@@ -44,6 +46,7 @@ public static class SaidQuery
                 {
                     "claude" => "SELECT session FROM event WHERE seq=$p0",
                     "codex" => "SELECT thread FROM item WHERE seq=$p0",
+                    "chatgpt" => "SELECT substr(key,1,instr(key,'/')-1) FROM message WHERE seq=$p0",
                     _ => "SELECT coalesce(conversation,substr(key,1,instr(key,'/')-1)) FROM step WHERE seq=$p0"
                 };
                 anchorSession = cmd.Scalar(sql, anchor.Seq) as string;

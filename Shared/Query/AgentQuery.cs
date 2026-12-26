@@ -16,7 +16,7 @@ public static class AgentQuery
     public static IEnumerable<AgentActivity> Read(Store store, QueryRange range)
     {
         if (range.From >= range.To) yield break;
-        foreach (var device in FactDevice.Read(store, ["claude", "codex", "antigravity"]))
+        foreach (var device in FactDevice.Read(store, ["claude", "codex", "antigravity", "chatgpt"]))
         foreach (var (source, streams) in device.Sources)
         {
             var metadata = new AgentMetadata();
@@ -30,6 +30,13 @@ public static class AgentQuery
     internal static IEnumerable<Event<AgentSession>> Activity(string source, IReadOnlyList<FactStream> streams,
         AgentMetadata metadata, QueryRange range)
     {
+        if (source == "chatgpt")
+        {
+            foreach (var message in ChatGptMessages.Read(streams, range, true, null, null, includeText: false))
+                yield return new(message.At, new(message.Session, message.Session, metadata.Get(message.Session).Title, null, null),
+                    new(message.Observed, message.Ref));
+            yield break;
+        }
         var roots = new Dictionary<string, string>();
         foreach (var stream in streams)
         {

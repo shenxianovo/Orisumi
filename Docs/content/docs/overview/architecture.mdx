@@ -60,7 +60,7 @@ flowchart LR
 | --- | --- | --- |
 | `orisumi-antigravity capture` | 进程生命期 | 读本地摘要现值并增量回放 transcript |
 | `orisumi-claude capture` | 进程生命期 | 回放会话日志 |
-| `orisumi-codex capture` | 进程生命期 | 回放 rollout；名称、归档、置顶读现值 |
+| `orisumi-codex capture` | 进程生命期 | 回放 rollout，读取名称、归档和置顶，另采 [ChatGPT 本地缓存](../capture/sources/chatgpt.mdx) |
 | `orisumi-browser capture` | 一条扩展连接，每个 Chrome 配置一条 | 通知加定时快照；历史回放 |
 | `orisumi-macos foreground` 与 Swift 助手 | 进程生命期 | 通知加读现值 |
 | `orisumi-windows foreground` | 进程生命期 | 通知加读现值 |

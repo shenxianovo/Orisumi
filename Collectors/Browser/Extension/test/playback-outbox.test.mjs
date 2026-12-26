@@ -85,24 +85,16 @@ test("A late document end, simultaneous tabs, reused tab IDs and racing stops ar
   assert.deepEqual(await box.active(), []);
 });
 
-test("Outbox upgrade preserves pending sequence, identity and auto-increment state", async () => {
-  globalThis.indexedDB = new IDBFactory();
-  const previous = await new Promise((resolve, reject) => {
-    const request = indexedDB.open("orisumi-outbox", 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore("identity").add("queue", "queueId");
-      request.result.createObjectStore("outbox", { keyPath: "sequence", autoIncrement: true }).add({ scope: "x" });
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-  previous.close();
+test("Reopening keeps the queue identity and the next sequence number", async () => {
+  const first = await fresh(), id = await first.queueId();
+  await first.playback("session", 1, "doc", start);
+  await first.finishPlayback("session", 1);
   const box = await openOutbox();
-  assert.equal(await box.queueId(), "queue");
-  assert.deepEqual(await box.first(), { scope: "x", sequence: 1 });
+  assert.equal(await box.queueId(), id);
+  assert.equal((await box.first()).sequence, 1);
+  await box.remove(1);
   await box.playback("session", 1, "doc", start);
   await box.finishPlayback("session", 1);
-  await box.remove(1);
   assert.equal((await box.first()).sequence, 2);
 });
 

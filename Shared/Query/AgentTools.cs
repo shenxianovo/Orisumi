@@ -11,6 +11,7 @@ internal static class AgentTools
         return source switch
         {
             "codex" => Codex(ordered, metadata, range),
+            "chatgpt" => [],
             "claude" => Claude(ordered, metadata, range),
             "antigravity" => Antigravity(ordered, metadata, range),
             _ => throw new ArgumentOutOfRangeException(nameof(source))

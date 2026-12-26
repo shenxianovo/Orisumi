@@ -109,6 +109,9 @@ public sealed class DriftProbe(SegmentRound round, string at, string? scope = nu
 
 internal sealed record DriftDetail(string Fp, string Path, string? Value, Dictionary<string, string> Shape, string At)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Resolved { get; init; }
+
     internal string Encode(JsonElement row, DriftProbe probe)
     {
         const int limit = 512;

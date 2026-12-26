@@ -2338,6 +2338,296 @@
         ]
       }
     ],
+    "chatgpt": [
+      {
+        "name": "conversation",
+        "shape": "state",
+        "keyMeaning": "conversation_id",
+        "description": "桌面端本地目录和响应缓存中的云会话",
+        "limitations": "只有标题的会话也保留，缓存淘汰不表示删除",
+        "fields": [
+          {
+            "name": "title",
+            "sqlType": "TEXT",
+            "description": "标题",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "无标题",
+            "notNull": false
+          },
+          {
+            "name": "created_at",
+            "sqlType": "INTEGER",
+            "description": "会话创建时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "updated_at",
+            "sqlType": "INTEGER",
+            "description": "会话更新时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "origin",
+            "sqlType": "TEXT",
+            "description": "会话来源",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "未指定",
+            "notNull": false
+          },
+          {
+            "name": "archived",
+            "sqlType": "INTEGER",
+            "description": "已归档（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "detail_at",
+            "sqlType": "INTEGER",
+            "description": "最近一次读到当前分支末尾时的会话更新时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "current_node",
+            "sqlType": "TEXT",
+            "description": "来源报告的当前节点",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "current_message",
+            "sqlType": "TEXT",
+            "description": "当前路径末尾的可见消息 ID，仅有历史页时先用该页末尾",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "has_previous_page",
+            "sqlType": "INTEGER",
+            "description": "最近详情页之前还有消息（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "has_next_page",
+            "sqlType": "INTEGER",
+            "description": "最近详情页之后还有消息（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "message",
+        "shape": "state",
+        "keyMeaning": "<conversation_id>/<message_id>",
+        "description": "缓存里的对话消息及修订，保留树中的其他分支",
+        "limitations": "不含隐藏消息、思考和工具载荷",
+        "fields": [
+          {
+            "name": "conversation",
+            "sqlType": "TEXT",
+            "description": "会话 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "parent_id",
+            "sqlType": "TEXT",
+            "description": "原始父节点 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "根节点",
+            "notNull": false
+          },
+          {
+            "name": "previous_message",
+            "sqlType": "TEXT",
+            "description": "沿树向上或按分页顺序找到的上一条可见消息 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "已知起点",
+            "notNull": false
+          },
+          {
+            "name": "role",
+            "sqlType": "TEXT",
+            "description": "作者角色",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "channel",
+            "sqlType": "TEXT",
+            "description": "输出通道",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "未指定",
+            "notNull": false
+          },
+          {
+            "name": "recipient",
+            "sqlType": "TEXT",
+            "description": "接收方",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "status",
+            "sqlType": "TEXT",
+            "description": "消息状态",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "created_at",
+            "sqlType": "INTEGER",
+            "description": "消息创建时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "updated_at",
+            "sqlType": "INTEGER",
+            "description": "消息更新时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "turn_id",
+            "sqlType": "TEXT",
+            "description": "来源轮次 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "turn_exchange_id",
+            "sqlType": "TEXT",
+            "description": "来源交换 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "working_turn_id",
+            "sqlType": "TEXT",
+            "description": "来源工作轮次 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "automation_id",
+            "sqlType": "TEXT",
+            "description": "定时任务 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "model",
+            "sqlType": "TEXT",
+            "description": "模型标识",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "has_versions",
+            "sqlType": "INTEGER",
+            "description": "有其他版本（0/1）",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "content",
+            "sqlType": "TEXT",
+            "description": "按来源顺序排列的 parts JSON，含文字、语音转写和媒体引用",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "raw_zstd",
+            "sqlType": "BLOB",
+            "description": "Zstandard 压缩的消息 JSON，仅保留可见内容和选取的来源字段",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      }
+    ],
     "claude": [
       {
         "name": "event",
@@ -2499,7 +2789,7 @@
           {
             "name": "content",
             "sqlType": "TEXT",
-            "description": "从原始记录中提取的内容",
+            "description": "从原始记录中提取的内容。可见对话的 parts 按原顺序列出全部可见块 {type, text, ref}，type 取 text、image 或 document，ref 是媒体的文件 ID，媒体本身在 raw_zstd",
             "unit": "",
             "channel": "",
             "together": "",
@@ -3941,6 +4231,16 @@
             "together": "",
             "emptyMeaning": "",
             "notNull": false
+          },
+          {
+            "name": "afk_estimated",
+            "sqlType": "INTEGER",
+            "description": "本次活动状态由输入时间估算时记 1",
+            "unit": "",
+            "channel": "afk",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
           }
         ]
       },
@@ -4633,6 +4933,16 @@
             "together": "",
             "emptyMeaning": "",
             "notNull": false
+          },
+          {
+            "name": "afk_estimated",
+            "sqlType": "INTEGER",
+            "description": "本次活动状态由输入时间估算时记 1",
+            "unit": "",
+            "channel": "afk",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
           }
         ]
       },
@@ -5258,6 +5568,16 @@
             "sqlType": "INTEGER",
             "description": "首条应用退出记录",
             "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "device_inferred",
+            "sqlType": "INTEGER",
+            "description": "本次启动的设备由前台应用推断时记 1",
+            "unit": "",
             "channel": "",
             "together": "",
             "emptyMeaning": "",

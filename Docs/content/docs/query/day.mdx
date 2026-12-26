@@ -19,7 +19,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `summary` | `observed_ms`、扣除远控后的 `active_ms`、其中靠[估算](#presence)的 `active_estimated_ms`、`remote_ms`、`unknown_ms`；`apps` 按活跃时长排的应用；`titles` 按应用和标题汇总，只列前台满 1 分钟的 |
 | `presence` | 在不在，见下 |
 | `attention` | 前台在看什么，见下 |
-| `agent_sessions` | 这天有事件的 Claude、Codex、Antigravity 会话 |
+| `agent_sessions` | 这天有事件的 Claude、Codex、ChatGPT、Antigravity 会话 |
 | `visits` / `downloads` | 本机产生的[网页访问](#visits)／这天开始的下载 |
 | `vrchat` | 这天的 VRChat 启动、房间和同场玩家，见下；没有就省略 |
 | `rows` | 没有专用读取器的来源（如 `sync`）和保留原始计数的表（如 `audio_session`）这天各时间字段的行数，见[来源读取器](./index.mdx#来源读取器) |
@@ -32,7 +32,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 `unobserved`（没有系统采集器运行：macOS 或 Windows）> `asleep`（系统休眠）> `session_inactive`（用户会话切出）> `locked` > `active` / `idle`（离开判定）> `unknown`（离开通道不可用，或来源没有记录）。锁屏状态未知时往下落。
 
-`estimated: true` 标出估算的 `active`：导入的 Heartbeat 历史没有离开判定，把每次按键、点击和滚动之后的 5 分钟算作活跃（`via` 以 `hb:estimated:` 开头的行）。同一状态的估算段和实测段不合并。
+`estimated: true` 标出估算的 `active`：导入的 Heartbeat 历史没有离开判定，把每次按键、点击和滚动之后的 5 分钟算作活跃（`system.afk_estimated = 1`）。同一状态的估算段和实测段不合并。
 
 `idle` 只表示一段时间没有键鼠输入。按本机同时发生的事实切段，`while` 按下表顺序列出，`while_refs` 逐项对应，可用 `orisumi show` 回查。同类事实重叠时引用最近开始的一条。没有伴随事实时省略这些字段。
 
@@ -43,6 +43,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `in_vr` | [VRChat 启动](#vrchat)的 `mode = vr`，起止同启动，引用记录模式的行 |
 
 - Claude 主线的 `user` 行中，`tool_result` 算输出，其余开启新回合，包括没有 `prompt_source` 的后台通知。回合结束于 `system/turn_duration`，没有时取本轮最后一条助手消息或工具结果。时间取 `created_at`。
+- ChatGPT 只有缓存消息时间，不推算 `agent_running`。
 - Antigravity 按步骤号分轮，`USER_INPUT` 或 `SYSTEM_MESSAGE` 开启新回合，结束于本轮最后一个 `PLANNER_RESPONSE` 或 `GENERIC` 步骤。以最终修订为准，类型未知的步骤跳过，`created_at` 未知时取首次入库时间。
 - 缺少起点或终点时不计。`while_refs` 指向回合起始行。提示数的口径见 [agent_sessions](#agent_sessions)。
 
@@ -103,7 +104,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 | 字段 | 含义 |
 | --- | --- |
-| `title` | Claude 取自定义标题，没有就取 AI 标题；Codex 取会话名；Antigravity 取会话摘要标题 |
+| `title` | Claude 取自定义标题，没有就取 AI 标题；Codex 取会话名，ChatGPT 取缓存标题；Antigravity 取会话摘要标题 |
 | `cwd` | 会话开始时的目录 |
 | `git_branch` | 这天最后一次记录的值；Codex 用会话创建时的值 |
 | `start` / `end` | 这天第一个和最后一个事件，中间可能空闲很久 |
@@ -118,7 +119,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `rooms` | 待过的每个实例：`world_id`、`world_name`、`instance`；`players` 是同场的其他人和各自的 `together_ms`，按时长降序 |
 | `events` | 这天截图、视频、通知、换模型等各种事件的条数，明细用 [`events`](./events.mdx) 看 |
 
-启动和房间都有 `ref`、`end_ref` 和 `end_estimated`，跨零点切成两段，各自保留 `ref`。启动带 `estimated: true` 时，是导入的 Heartbeat 历史推算的：那时只有 VRChat 账号的在线记录，和这台电脑的 VRChat 前台时间重叠才算在这台上。
+启动和房间都有 `ref`、`end_ref` 和 `end_estimated`，跨零点切成两段，各自保留 `ref`。启动带 `estimated: true`（`launch.device_inferred = 1`）时，是导入的 Heartbeat 历史推算的：那时只有 VRChat 账号的在线记录，和这台电脑的 VRChat 前台时间重叠才算在这台上。
 
 - 房间从开始加载（`joining`）算起，到离开房间、加载下一个或退出为止。退出时日志不记离开，最后一个房间和其中的人结束于退出时刻。
 - 没有退出记录（崩溃、强退、还在玩）时，启动和最后一个房间结束于这次启动最后一条事件，`end_estimated` 为 `true`。还在玩时这比实际短。

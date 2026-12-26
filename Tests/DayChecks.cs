@@ -146,9 +146,10 @@ try
             // Logs without promptSource: plain text is typed; a slash command is not a prompt.
             foreach (var (uuid, text) in new[] { ("legacy", "typed long ago"), ("command", "<command-name>/model</command-name>") })
                 r.WriteEvent("event", now, Fields(("session", "c"), ("uuid", uuid), ("row_type", "user"), ("block_type", "text"), ("entrypoint", "cli"),
-                    ("content", JsonSerializer.Serialize(new { text })), ("created_at", now), ("is_sidechain", 0)));
+                    ("content", JsonSerializer.Serialize(new { parts = new[] { new { type = "text", text } } })), ("created_at", now), ("is_sidechain", 0)));
             return r.WriteEvent("event", now, Fields(("session", "c"), ("uuid", "1"), ("row_type", "user"),
-                ("block_type", "text"), ("prompt_source", "human"), ("cwd", "/c"), ("git_branch", "main"), ("created_at", now), ("is_sidechain", 0)));
+                ("block_type", "text"), ("prompt_source", "human"), ("cwd", "/c"), ("git_branch", "main"), ("created_at", now), ("is_sidechain", 0),
+                ("content", """{"parts":[{"type":"text","text":"hello"}]}""")));
         });
     using (var codex = Writer(CodexSchema.Schema))
         codex.Run(r =>
@@ -529,12 +530,14 @@ try
         {
             RSet(r, "session", "cs", ("ai_title", "AI Fallback"), ("custom_title", ""));
             return r.WriteEvent("event", rNow, Fields(("session", "cs"), ("uuid", "u1"), ("row_type", "user"),
-                ("block_type", "text"), ("prompt_source", "human"), ("created_at", rNow), ("is_sidechain", 0)));
+                ("block_type", "text"), ("prompt_source", "human"), ("created_at", rNow), ("is_sidechain", 0),
+                ("content", """{"parts":[{"type":"text","text":"hello"}]}""")));
         });
     File.Delete(regStore.SegmentPointerFile("facts", "claude"));
     using (var c2 = RegWriter(ClaudeSchema.Schema))
         c2.Run(r => r.WriteEvent("event", rNow, Fields(("session", "cs"), ("uuid", "u1"), ("row_type", "user"),
-            ("block_type", "text"), ("prompt_source", "human"), ("created_at", rNow), ("is_sidechain", 0))));
+            ("block_type", "text"), ("prompt_source", "human"), ("created_at", rNow), ("is_sidechain", 0),
+            ("content", """{"parts":[{"type":"text","text":"hello"}]}"""))));
     using (var cx1 = RegWriter(CodexSchema.Schema))
         cx1.Run(r => r.WriteEvent("item", rNow, Fields(("thread", "tx"), ("kind", "item"), ("item_id", "m1"),
             ("item_type", "UserMessage"), ("completed_at", rNow))));
@@ -931,7 +934,9 @@ try
             {
                 long Block(int offset, string role, string type, string? via = null) => r.WriteEvent("event", now,
                     Fields(("session", "s"), ("uuid", offset.ToString()), ("created_at", t + offset), ("row_type", role),
-                        ("block_type", type), ("is_sidechain", 0), ("prompt_source", via)));
+                        ("block_type", type), ("is_sidechain", 0), ("prompt_source", via),
+                        // A user text without a prompt source is a hidden notification.
+                        ("content", type == "text" && (role == "assistant" || via != null) ? """{"parts":[{"type":"text","text":"hello"}]}""" : null)));
                 Block(10, "user", "text", "typed");
                 Block(20, "assistant", "text");
                 Block(25, "system", "turn_duration");
@@ -1005,7 +1010,7 @@ try
                 Set(r, "window", "editor", ("process", "editor"), ("title", "Shared — Fix the — reader"));
                 Set(r, "window", "agy", ("process", "agy"), ("title", "A plan that is lo..."));
                 Set(r, "focus", "", ("process", "edge"), ("window", "edge"));
-                return r.WriteState("system", "", "set", now, "hb:estimated:300s:1:2", Fields(("afk_state", "active")));
+                return r.WriteState("system", "", "set", now, "import", Fields(("afk_state", "active"), ("afk_estimated", 1)));
             });
             now = t + 10;
             system.Run(r => Set(r, "system", "", ("afk_state", "active")));
@@ -1154,7 +1159,9 @@ try
             {
                 long Block(int offset, string role, string type, string? via = null) => r.WriteEvent("event", now,
                     Fields(("session", "s"), ("uuid", offset.ToString()), ("created_at", t + offset), ("row_type", role),
-                        ("block_type", type), ("is_sidechain", 0), ("prompt_source", via)));
+                        ("block_type", type), ("is_sidechain", 0), ("prompt_source", via),
+                        // A user text without a prompt source is a hidden notification.
+                        ("content", type == "text" && (role == "assistant" || via != null) ? """{"parts":[{"type":"text","text":"hello"}]}""" : null)));
                 Block(30, "user", "text", "typed");
                 Block(35, "assistant", "tool_use");
                 Block(45, "user", "tool_result");

@@ -196,7 +196,7 @@ public static partial class ClaudeCollector
         var visible = !IsTrue(row, "isMeta") && (kind == "assistant" ||
             kind == "user" && !IsTrue(row, "isCompactSummary") && originKind is null or "human");
         var humanPrompt = kind == "user" && visible && blockType is "text" or "image" or "document";
-        var text = content.ValueKind == JsonValueKind.String ? content.GetString() : ReadString(block, "text");
+        var text = MessageParts.String(message, "content") ?? MessageParts.String(block, "text");
         var slashCommand = text?.StartsWith("<command-name>", StringComparison.Ordinal) == true ||
             text?.StartsWith("<local-command-", StringComparison.Ordinal) == true;
 
@@ -212,22 +212,22 @@ public static partial class ClaudeCollector
         // such a program inherits the app's entrypoint, so its sdk prompts look like ones typed there.
         var notTyped = kind == "user" && (IsTrue(row, "hostSaysNotTyped") ||
             IsTrue(row, "entrypointInherited") && ReadString(row, "promptSource") == "sdk");
-        void MarkNotTyped(Utf8JsonWriter writer) { if (notTyped) writer.WriteBoolean("not_typed", true); }
+        // A tool event keeps only its metadata, even when the row also carries visible text.
+        var dialogue = visible && hasVisibleBlock && blockType is not ("tool_use" or "tool_result");
         var payload = (kind, blockType) switch
         {
             ("assistant", "tool_use") => Pick(block, "name", "input"),
             ("user", "tool_result") => ToolResult(block, ReadValue(row, "permissionDecision"), ReadString(row, "toolDenialKind")),
-            (_, "text") when visible && text is not null => Payload(writer =>
+            _ when dialogue => Payload(writer =>
             {
-                writer.WriteString("text", text);
+                WriteParts(writer, message);
+                if (blockType == "document") Copy(writer, block, "title", "context", "citations");
                 if (ReadString(row, "interruptedMessageId") is { } interrupted) writer.WriteString("interrupted_message_id", interrupted);
                 if (IsTrue(row, "interruptedByCancel")) writer.WriteBoolean("interrupted_by_cancel", true);
                 if (apiError?.IsIgnored == false) writer.WriteString("api_error", apiError.Value);
-                MarkNotTyped(writer);
+                if (notTyped) writer.WriteBoolean("not_typed", true);
             }),
             ("user", "text") when ReadString(row, "usageLimitNote") is { } note => Payload(writer => writer.WriteString("usage_limit_note", note)),
-            (_, "image") when visible => Payload(writer => { Copy(writer, block, "source"); MarkNotTyped(writer); }),
-            (_, "document") when visible => Payload(writer => { Copy(writer, block, "source", "title", "context", "citations"); MarkNotTyped(writer); }),
             _ => null,
         };
         var parentUuid = ReadValue(row, "parentUuid").ValueKind == JsonValueKind.Null ? "" : ReadString(row, "parentUuid");
@@ -236,8 +236,7 @@ public static partial class ClaudeCollector
             humanPrompt && !slashCommand ? ReadString(row, "promptSource") : null,
             humanPrompt ? ReadString(row, "permissionMode") : null, toolUseId,
             IsTrue(row, "isSidechain") || agentSource.AgentId is not null, ReadString(row, "agentId") ?? agentSource.AgentId, payload,
-            // A tool event keeps only its metadata, even when the row also carries visible text.
-            visible && hasVisibleBlock && blockType is not ("tool_use" or "tool_result"), ReadString(row, "version"));
+            dialogue, ReadString(row, "version"));
         return new(sessionId, parentSession, Event: entry, Usage: usage);
     }
 
@@ -273,6 +272,25 @@ public static partial class ClaudeCollector
             writer.WriteEndObject();
         }
         return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
+    }
+
+    // Exclude thinking, tools and unknown blocks. Embedded media and signed URLs stay in the original record.
+    private static void WriteParts(Utf8JsonWriter writer, JsonElement message)
+    {
+        var content = message.GetProperty("content");
+        writer.WriteStartArray("parts");
+        if (content.ValueKind == JsonValueKind.String)
+            MessageParts.Write(writer, "text", MessageParts.String(message, "content"));
+        else
+            foreach (var item in content.EnumerateArray())
+            {
+                var type = MessageParts.String(item, "type");
+                if (type == "text") MessageParts.Write(writer, type, MessageParts.String(item, "text"));
+                else if (type is "image" or "document")
+                    MessageParts.Write(writer, type, reference: item.TryGetProperty("source", out var source)
+                        ? MessageParts.String(source, "file_id") : null);
+            }
+        writer.WriteEndArray();
     }
 
     private static string Pick(JsonElement value, params string[] keys) => Payload(writer => Copy(writer, value, keys));

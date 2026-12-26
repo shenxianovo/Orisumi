@@ -4,5 +4,6 @@ namespace Orisumi.Capture.Schemas;
 public static class SourceCollectors
 {
     public static string Of(string source) =>
+        source == ChatGptSchema.Schema.Source ? "codex" :
         source == XSchema.Schema.Source || source == BilibiliSchema.Schema.Source ? "browser" : source;
 }
