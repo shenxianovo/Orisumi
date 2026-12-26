@@ -56,7 +56,7 @@ static void RunUnitTests()
             and `Shared/Core/Real.cs` or `Shared/Core/`.
 
             Exempt paths: `Shared/Core/<name>.cs`, `Shared/Core/*.cs`, `Host/Cli/bin/Debug/net11.0/orisumi.dll`,
-            `Docs/content/docs/…`.
+            `Docs/out`, `Docs/out/index.html`, `Docs/content/docs/…`.
 
             ```md
             # Ignored Heading In Fence
@@ -101,11 +101,12 @@ static void RunUnitTests()
 
         // Negative 3: broken relative link, broken anchor, and broken backtick code path
         var saved = File.ReadAllText(Path.Combine(repo, "Docs/content/docs/overview/index.mdx"));
-        Write("Docs/content/docs/overview/index.mdx", saved + "\n[bad link](./missing.mdx) [bad anchor](../capture/index.mdx#不存在) `Shared/Core/Missing.cs`\n");
+        Write("Docs/content/docs/overview/index.mdx", saved + "\n[bad link](./missing.mdx) [bad anchor](../capture/index.mdx#不存在) `Shared/Core/Missing.cs` `Docs/outdated`\n");
         var broken = ValidateDocs(repo, ["demo"]);
         Check(broken.Any(e => e.Contains("./missing.mdx", StringComparison.Ordinal)), "broken relative link must fail");
         Check(broken.Any(e => e.Contains("#不存在", StringComparison.Ordinal)), "broken anchor must fail");
         Check(broken.Any(e => e.Contains("Shared/Core/Missing.cs", StringComparison.Ordinal)), "missing repo path must fail");
+        Check(broken.Any(e => e.Contains("Docs/outdated", StringComparison.Ordinal)), "only the generated docs directory is exempt");
         Write("Docs/content/docs/overview/index.mdx", saved);
 
         // Negative 4: missing source doc and orphan source doc
@@ -261,7 +262,8 @@ static bool IsExemptPath(string token) =>
     token.Contains('*') || token.Contains('<') || token.Contains('>') ||
     token.Contains('…') || token.Contains("...", StringComparison.Ordinal) ||
     token.Contains(' ') || token.Contains("/bin/", StringComparison.Ordinal) ||
-    token.Contains("/obj/", StringComparison.Ordinal) || token.StartsWith("bin/", StringComparison.Ordinal);
+    token.Contains("/obj/", StringComparison.Ordinal) || token.StartsWith("bin/", StringComparison.Ordinal) ||
+    token == "Docs/out" || token.StartsWith("Docs/out/", StringComparison.Ordinal);
 
 static bool IsFenceLine(string trimmed, ref bool inFence, ref char fenceChar)
 {
