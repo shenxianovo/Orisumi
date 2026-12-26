@@ -15,7 +15,8 @@ internal static partial class Commands
 
     // System.CommandLine normally opens @name as a response file before matching options.
     internal static ParseResult Parse(RootCommand root, string[] args) =>
-        root.Parse(args, args.Contains("--user") ? new ParserConfiguration { ResponseFileTokenReplacer = null } : null);
+        root.Parse(args, args.Contains("--user") || args.Contains("--author")
+            ? new ParserConfiguration { ResponseFileTokenReplacer = null } : null);
 
     internal static RootCommand Create(TextWriter? output = null, string? baseDirectory = null) =>
         Create(CurrentDesktop(), output ?? Console.Out, baseDirectory);

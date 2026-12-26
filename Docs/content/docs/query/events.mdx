@@ -54,20 +54,23 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 | `coin`、`favorite` | B站记录的时间，还没补读到时用本机操作的时刻 | `coins` 是枚数，`folder` 是收藏夹名。三连不带收藏夹，按随后读到的收藏记录对应 |
 | `like`、`bookmark` | 本机操作的时刻，否则是第一次读到的时刻 | 有 `after` 时，实际发生在 `after` 和 `at` 之间 |
 
-不知道时间的赞和书签不列：首次补读到的整份列表，以及一直没翻到以前读过的条目的那次补读。
+首次补读或没翻到旧条目时，仅凭列表无法确定赞和书签的操作时间，事件里不列。X 的 `after` 取上一次确认取消或上一次列表刷新的请求开始时间，缺少请求时间时用观测时间。两者都能提供下界时取较晚且不超过 `at` 的那个。
 
 ### X 的关系和统计
 
-例如要看谁赞了或转了你的某条帖子，用 `orisumi x reactions --post <帖子 ID>`。同一账号对同一帖的同类互动跨设备只列一次，排除本人。需要按人筛选时用 `--user <用户 ID 或 @用户名>`。
+用 `orisumi x reactions --post <帖子 ID>` 看谁赞了或转了你的帖子。同一账号对同一帖的同类互动跨设备只列一次，排除本人。
 
-| 命令 | 范围 |
-| --- | --- |
-| `orisumi x reactions` | 本人帖子的可见点赞者和转帖者 |
-| `orisumi x followers`、`orisumi x following` | 粉丝、关注 |
-| `orisumi x likes`、`orisumi x bookmarks` | 本人点赞和收藏的帖子，含无法确定操作时间的记录 |
-| `orisumi x metrics`、`orisumi x account` | 每帖、每个账号的最新统计 |
+| 命令 | 范围 | `kind` | 人物字段 | 人物筛选 |
+| --- | --- | --- | --- | --- |
+| `orisumi x reactions` | 本人帖子的可见点赞者和转帖者 | `like`、`repost` | `user` | `--user` |
+| `orisumi x followers`、`orisumi x following` | 粉丝、关注 | `follower`、`following` | `user` | `--user` |
+| `orisumi x likes`、`orisumi x bookmarks` | 本人点赞和收藏的帖子，含操作时间不明的记录 | `like`、`bookmark` | `author` | `--author` |
+| `orisumi x metrics` | 本人每条帖子的最新统计 | `metrics` | `author` | — |
+| `orisumi x account` | 本人账号的最新统计 | `account` | `user` | — |
 
-这些命令合并已知记录，可用 `--account <本人账号 ID>` 筛选。关系按最近已知状态列出，仅凭列表缺项不推断取消。`read_at` 是建立这条记录的读取时间。多个设备识别出同一条互动时，查询优先保留回复，其次是引用、提及。
+`--user` 和 `--author` 都接受用户 ID 或 @用户名。各命令可用 `--account <本人账号 ID>` 筛选，涉及帖子的命令还可用 `--post <帖子 ID>`。
+
+关注、点赞和书签按请求开始时间合并各设备的观测，缺少请求时间时用读取时间。列表缺项不推断取消。同一次持续的关注、点赞或收藏，`read_at` 和 `ref` 取最早读到它的那条记录。多个设备识别出同一条互动时，查询优先保留回复，其次是引用、提及。
 
 X 的 `post` 事件也带统计，各项最后一次写入的观测时间见 `metrics_read_at`，可能晚于查询区间。各设备只记本地读到的变化。若两台设备分别记过 5 赞和 6 赞，前一台再读到 5 赞时不会重复写入，查询仍显示最后记录的 6 赞。想看指标随时间的变化，用 [`raw state`](./raw.mdx) 查询 `x.post_metrics` 或 `x.account_metrics`。
 

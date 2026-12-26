@@ -18,7 +18,10 @@ internal static class XCommand
         {
             var account = new Option<string?>("--account") { Description = "本人的账号 ID。" };
             var post = new Option<string?>("--post") { Description = "帖子 ID。" };
-            var user = new Option<string?>("--user") { Description = "对方的用户 ID 或 @用户名。" };
+            var author = list is "likes" or "bookmarks" or "metrics";
+            var user = author
+                ? new Option<string?>("--author") { Description = "帖子作者的用户 ID 或 @用户名。" }
+                : new Option<string?>("--user") { Description = "对方的用户 ID 或 @用户名。" };
             var sub = new Command(list, description) { account };
             if (list is "reactions" or "likes" or "bookmarks" or "metrics") sub.Add(post);
             if (list is not ("metrics" or "account")) sub.Add(user);
@@ -48,7 +51,7 @@ internal static class XCommand
                         }
                         if (item.User != null)
                         {
-                            json.WritePropertyName("user");
+                            json.WritePropertyName(author ? "author" : "user");
                             Who(item.User).WriteTo(json);
                         }
                         if (item.Counts != null)

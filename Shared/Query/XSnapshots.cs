@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Orisumi.Capture.Segments;
 using Orisumi.Core;
 
 namespace Orisumi.Query;
@@ -37,35 +38,39 @@ public static partial class XQuery
         return results;
     }
 
-    // An action or a list can confirm a locally unchanged value after a different
-    // device observed the opposite. A late response must not undo a newer action.
-    private static IEnumerable<(string Key, SiteRow Row, bool Present, long At)> FollowObservations(SiteFacts facts)
+    private static Dictionary<(string Account, string Id), SiteRow> ActivePosts(SiteFacts facts, string list, string kind)
     {
-        var lastStarted = new Dictionary<(string Stream, string Key), long>();
-        foreach (var row in facts.Rows("follow", "started_at", "read_at", "present"))
+        var flag = list == "likes" ? "liked" : "bookmarked";
+        var undo = "un" + kind;
+        var actions = PostActions(facts).Where(r => r.Text("action") == kind || r.Text("action") == undo);
+        var flags = Engagements(facts, flag).Where(r => r.Number(flag) != null);
+        var pages = facts.Rows("list_read", "account", "list", "post_ids", "started_at").Where(r => r.Text("list") == list);
+        var active = new Dictionary<(string Account, string Id), SiteRow>();
+        void Observe((string Account, string Id) key, SiteRow row, bool present)
         {
-            var id = (row.Stamp.Ref.Stream, row.Key);
-            long? started = row.Number("started_at");
-            if (started is long s) lastStarted[id] = s;
-            else if (row.Number("read_at") == null && lastStarted.TryGetValue(id, out var prior)) started = prior;
-            yield return (row.Key, row, row.Number("present") != 0, started ?? ReadAt(row));
+            if (!present) active.Remove(key);
+            else if (!active.TryGetValue(key, out var first) || ReadAt(row) < ReadAt(first)) active[key] = row;
         }
-        foreach (var row in facts.Rows("action", "account", "action", "user_id", "started_at"))
-            if (row.Text("action") is "follow" or "unfollow" && row.Text("user_id") is string user)
-                yield return (row.Text("account") + "/" + user, row, row.Text("action") == "follow", row.Number("started_at") ?? row.At);
-        foreach (var row in facts.Rows("people_read", "account", "list", "user_ids", "started_at"))
+
+        // Sort a whole page as one observation. Its IDs need only live until the page is folded.
+        foreach (var row in actions.Concat(flags).Concat(pages).OrderBy(r => r.Started))
         {
-            if (row.Text("list") is not ("following" or "followers" or "verified_followers")) continue;
-            using var users = JsonDocument.Parse(row.Text("user_ids")!);
-            var account = row.Text("account");
-            foreach (var item in users.RootElement.EnumerateArray())
+            if (row.Text("post_ids") is string json)
             {
-                var user = item.GetString();
-                if (account == user) continue;
-                var key = row.Text("list") == "following" ? account + "/" + user : user + "/" + account;
-                yield return (key, row, true, row.Number("started_at") ?? row.At);
+                var account = row.Text("account")!;
+                using var ids = JsonDocument.Parse(json);
+                foreach (var item in ids.RootElement.EnumerateArray())
+                    Observe((account, item.GetString()!), row, true);
+            }
+            else if (row.Text("action") is string action)
+                Observe((row.Text("account")!, row.Text("post_id")!), row, action == kind);
+            else
+            {
+                var key = row.Key.Split('/');
+                Observe((key[0], key[1]), row, row.Number(flag) == 1);
             }
         }
+        return active;
     }
 
     internal static IEnumerable<Snapshot> Snapshots(Store store, string list)
@@ -77,18 +82,20 @@ public static partial class XQuery
         if (list is "followers" or "following")
         {
             var accounts = facts.Accounts();
-            // Older exports only have positive edges. Newer sparse rows can explicitly reverse them.
-            var edges = new Dictionary<string, SiteRow>();
-            foreach (var (key, row, present, _) in FollowObservations(facts).OrderBy(e => e.At))
+            var kind = list == "followers" ? "follower" : "following";
+            var observations = devices.SelectMany(d => d.Sources["x"]).SelectMany(s => XFollowObservation.Read(s.Id, s.Paths));
+            var edges = new Dictionary<string, XFollowObservation>();
+            foreach (var row in observations.OrderBy(r => r.Started))
             {
-                if (!present) edges.Remove(key);
-                else edges.TryAdd(key, row);
+                if (!row.Present) edges.Remove(row.Key);
+                else if (!edges.TryGetValue(row.Key, out var first) || row.ReadAt < first.ReadAt) edges[row.Key] = row;
             }
             foreach (var (key, row) in edges)
             {
                 var ids = key.Split('/');
                 var (account, user) = list == "followers" ? (ids[1], ids[0]) : (ids[0], ids[1]);
-                if (accounts.Contains(account)) yield return new(account, list, row.Stamp, ReadAt(row), User: Lookup(users, user));
+                if (accounts.Contains(account))
+                    yield return new(account, kind, new(row.At, new("x", row.Stream, row.Seq)), row.ReadAt, User: Lookup(users, user));
             }
             yield break;
         }
@@ -109,20 +116,13 @@ public static partial class XQuery
         }
         if (list is "likes" or "bookmarks")
         {
-            var (flag, kind) = list == "likes" ? ("liked", "like") : ("bookmarked", "bookmark");
-            var active = new Dictionary<string, SiteRow>();
-            foreach (var row in facts.Rows("engagement", flag).OrderBy(r => r.At))
+            var kind = list == "likes" ? "like" : "bookmark";
+            foreach (var ((account, id), row) in ActivePosts(facts, list, kind))
             {
-                if (row.Number(flag) == 1) active.TryAdd(row.Key, row);
-                if (row.Number(flag) == 0) active.Remove(row.Key);
-            }
-            foreach (var row in active.Values)
-            {
-                var parts = row.Key.Split('/');
-                var tweet = tweets.GetValueOrDefault(parts[1]);
+                var tweet = tweets.GetValueOrDefault(id);
                 // Some older pages repeated the original's flags on the wrapper.
                 if (tweet?.Text("retweet_of_id") != null) continue;
-                yield return new(parts[0], kind, row.Stamp, ReadAt(row), parts[1], BodyOf(tweets, tweet), Lookup(users, tweet?.Text("author_id")));
+                yield return new(account, kind, row.Stamp, ReadAt(row), id, BodyOf(tweets, tweet), Lookup(users, tweet?.Text("author_id")));
             }
             yield break;
         }

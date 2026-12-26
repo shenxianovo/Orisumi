@@ -51,7 +51,12 @@ try
     var afterSix = start + 370 * 60_000;
     var observed = afterSix + 600_000;
     string postRef = "", watchRef = "", tripleRef = "";
-    Write(XSchema.Schema, (r, stream) =>
+    var legacy = XSchema.Schema with
+    {
+        Kinds = XSchema.Schema.Kinds.Select(k => k.Name is "engagement" or "list_read"
+            ? k with { Fields = k.Fields.Where(f => f.Name != "started_at").ToArray() } : k).ToArray()
+    };
+    Write(legacy, (r, stream) =>
     {
         List(r, -30, """["10","11"]""");
         List(r, -20, """["12"]""", 0);
@@ -78,6 +83,7 @@ try
         Set(r, 12, "post_reaction", "1/30/like/2", ("account", "1"), ("post_id", "30"), ("user_id", "2"), ("kind", "like"), ("read_at", start));
         Set(r, 12, "post_reaction", "1/30/like/1", ("account", "1"), ("post_id", "30"), ("user_id", "1"), ("kind", "like"));
         Set(r, 12, "follow", "2/1", ("follower_id", "2"), ("followed_id", "1"), ("read_at", start));
+        Set(r, 12, "account_metrics", "1", ("account", "1"), ("followers", 2));
         // A list opened before the peer's unfollow arrives after the peer's confirmation.
         r.WriteEvent("people_read", start + 30, Fields(("account", "1"), ("list", "following"), ("first_page", 1),
             ("user_ids", """["2","5"]"""), ("started_at", start + 10)));
@@ -180,19 +186,33 @@ try
             .InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0, "X snapshot CLI");
         return lines.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonSerializer.Deserialize<JsonElement>(l)).ToArray();
     }
+    static void Person(JsonElement row, string kind, string field, string id)
+    {
+        Check(row.GetProperty("kind").GetString() == kind &&
+            row.GetProperty(field).GetProperty("user_id").GetString() == id &&
+            !row.TryGetProperty(field == "user" ? "author" : "user", out _), kind + " person field");
+    }
     var reaction = (await ListX("reactions", "--post", "30", "--user", "@Other")).Single();
     Check((await ListX("reactions", "--user", "@unknown")).Length == 0, "handle filter");
     Check(reaction.GetProperty("user").GetProperty("handle").GetString() == "other" &&
         reaction.GetProperty("kind").GetString() == "like" && reaction.GetProperty("ref").GetString()!.StartsWith("x/"), "reaction dedup and self exclusion");
     var following = (await ListX("following")).ToDictionary(x => x.GetProperty("user").GetProperty("user_id").GetString()!);
-    Check((await ListX("followers")).Length == 1 && following.Keys.Order().SequenceEqual(["3", "4", "5", "6"]),
+    Person((await ListX("followers", "--user", "@other")).Single(), "follower", "user", "2");
+    Person((await ListX("following", "--user", "3")).Single(), "following", "user", "3");
+    Person((await ListX("account", "--account", "1")).Single(), "account", "user", "1");
+    Check(following.Keys.Order().SequenceEqual(["3", "4", "5", "6"]),
         "a late list response or sparse same-ms patch cannot undo a newer state on another device");
     Check(DateTimeOffset.Parse(following["5"].GetProperty("read_at").GetString()!).ToUnixTimeMilliseconds() == start + 30,
         "following reports the observation time, even when sorted by request time");
     Check((await ListX("likes")).Single(x => x.GetProperty("post_id").GetString() == "22").GetProperty("kind").GetString() == "like",
         "initial untimed like visible outside events");
-    Check((await ListX("bookmarks")).Single().GetProperty("kind").GetString() == "bookmark", "singular bookmark kind");
+    Person((await ListX("likes", "--author", "@Other")).Single(), "like", "author", "2");
+    Check((await ListX("bookmarks")).Select(x => x.GetProperty("post_id").GetString()).Order()
+        .SequenceEqual(["23", "90", "91", "92", "93"]), "bookmarks include list-only observations");
+    foreach (var list in new[] { "likes", "bookmarks" })
+        Check(Commands.Parse(Commands.Create(), ["x", list, "--user", "2"]).Errors.Count > 0, "removed --user on " + list);
     var snapshot = (await ListX("metrics")).Single();
+    Person(snapshot, "metrics", "author", "1");
     var metrics = snapshot.GetProperty("metrics");
     foreach (var entry in new[] { snapshot, JsonSerializer.SerializeToElement(posts["post"].Data) })
     {
@@ -265,6 +285,149 @@ try
             p.Name.StartsWith("history_item.")), "overview " + kind);
         if (date == "2026-07-02")
             Check(devices[device].GetProperty("rows").GetProperty(source).GetProperty(kind).GetInt32() == group.Count(), "day " + kind);
+    }
+
+    // A requests at 10, B cancels at 20, A receives the old page at 30.
+    // A later confirms two items without changing either local flag.
+    File.Delete(store.SegmentPointerFile("facts", "x"));
+    Write(XSchema.Schema, (r, _) =>
+    {
+        void Page(string list, int requested, int observed, string ids) => r.WriteEvent("list_read", start + observed,
+            Fields(("account", "7"), ("list", list), ("first_page", 1), ("post_ids", ids), ("started_at", start + requested)));
+        Set(r, 1, "tweet", "73", ("post_id", "73"), ("author_id", "2"));
+        Set(r, 2, "engagement", "7/72", ("liked", 1), ("started_at", start + 1));
+        Set(r, 2, "engagement", "7/73", ("bookmarked", 1), ("started_at", start + 1));
+        Page("likes", 5, 8, """["80"]""");
+        Page("likes", 5, 9, """["81","80"]"""); // equal request times cannot establish an earlier refresh
+        Page("likes", 10, 30, """["74","80","71"]""");
+        Page("bookmarks", 10, 30, """["71","33"]""");
+        Set(r, 30, "engagement", "7/70", ("liked", 1), ("started_at", start + 10));
+        Set(r, 31, "engagement", "7/70", ("bookmarked", 1)); // same request, sparse timestamp
+        r.WriteEvent("action", start + 32, Fields(("account", "7"), ("action", "like"), ("post_id", "72"), ("started_at", start + 30)));
+        Page("bookmarks", 30, 33, """["73"]""");
+    });
+    Write(XSchema.Schema, (r, _) =>
+    {
+        Set(r, 21, "engagement", "7/70", ("liked", 0), ("bookmarked", 0), ("started_at", start + 20));
+        foreach (var (id, action) in new[] { ("71", "unlike"), ("71", "unbookmark"), ("73", "unbookmark") })
+            r.WriteEvent("action", start + 22, Fields(("account", "7"), ("action", action), ("post_id", id), ("started_at", start + 20)));
+        // B's cancellation response itself arrives after A's new action.
+        r.WriteEvent("action", start + 34, Fields(("account", "7"), ("action", "unlike"), ("post_id", "72"), ("started_at", start + 20)));
+    }, peer: true);
+    var restored = EventQuery.Read(store, range, ["x"], ["like", "bookmark"], null)
+        .Where(e => e.Data["account"]!.ToString() == "7").OrderBy(e => e.At).ToArray();
+    Check(restored.Select(e => (e.Data["id"]!.ToString(), e.At - start)).SequenceEqual([("74", 30L), ("72", 32L), ("73", 33L)]) &&
+        restored[0].Data["after"]!.ToString() == range.Format(start + 5) && !restored[1].Data.ContainsKey("after") &&
+        restored[2].Data["after"]!.ToString() == range.Format(start + 20), "request-time bounds with observation-time events");
+    var currentLikes = await ListX("likes", "--account", "7");
+    Check(currentLikes.Select(x => x.GetProperty("post_id").GetString()).Order().SequenceEqual(["72", "74", "80", "81"]),
+        "only fresh likes survive cancellation");
+    var mark = (await ListX("bookmarks", "--account", "7")).Single();
+    Check(mark.GetProperty("post_id").GetString() == "73" &&
+        DateTimeOffset.Parse(mark.GetProperty("read_at").GetString()!).ToUnixTimeMilliseconds() == start + 33,
+        "fresh bookmark list restores the item at observation time and excludes repost wrappers");
+    Person((await ListX("bookmarks", "--author", "2")).Single(), "bookmark", "author", "2");
+    Check((await ListX("bookmarks", "--author", "@unknown")).Length == 0, "bookmark author filter");
+    // Requests on A at 10 finish after requests on B at 20. Both the lower bound and
+    // the first actual observation must be chosen before clipping the query range.
+    File.Delete(store.SegmentPointerFile("facts", "x"));
+    string firstLike = "", firstFollow = "", actionRef = "", listRef = "", pagedRef = "";
+    Write(XSchema.Schema, (r, stream) =>
+    {
+        r.WriteEvent("list_read", start + 2, Fields(("account", "9"), ("list", "likes"), ("first_page", 1),
+            ("post_ids", """["201"]"""), ("started_at", start + 1)));
+        r.WriteEvent("list_read", start + 40, Fields(("account", "9"), ("list", "likes"), ("first_page", 1),
+            ("post_ids", """["202","201"]"""), ("started_at", start + 10)));
+        r.WriteEvent("list_read", start + 2, Fields(("account", "9"), ("list", "bookmarks"), ("first_page", 1),
+            ("post_ids", """["301"]"""), ("started_at", start + 1)));
+        r.WriteEvent("list_read", start + 40, Fields(("account", "9"), ("list", "bookmarks"), ("first_page", 1),
+            ("post_ids", """["302"]"""), ("started_at", start + 10)));
+        r.WriteEvent("list_read", start + 60, Fields(("account", "9"), ("list", "bookmarks"), ("first_page", 0),
+            ("post_ids", """["301"]"""), ("started_at", start + 50)));
+        var action = r.WriteEvent("action", start + 40, Fields(("account", "9"), ("action", "like"),
+            ("post_id", "203"), ("started_at", start + 10)));
+        actionRef = $"x/{stream}/{action}";
+        Set(r, 5, "engagement", "8/101", ("liked", 0), ("started_at", start + 5));
+        Set(r, 40, "engagement", "8/101", ("liked", 1), ("started_at", start + 10));
+        Set(r, 40, "follow", "8/101", ("present", 1), ("started_at", start + 10));
+        Set(r, 40, "engagement", "8/102", ("bookmarked", 0), ("started_at", start + 10));
+        Set(r, 5, "engagement", "8/109", ("bookmarked", 0), ("started_at", start + 5));
+        Set(r, 40, "engagement", "8/109", ("bookmarked", 1), ("started_at", start + 10));
+        Set(r, 11, "follow", "8/111", ("present", 0), ("started_at", start + 10));
+        Set(r, 41, "follow", "8/111", ("present", 0), ("started_at", start + 40));
+        r.WriteEvent("list_read", start + 40, Fields(("account", "8"), ("list", "bookmarks"), ("first_page", 1),
+            ("post_ids", """["110"]"""), ("started_at", start + 10)));
+        // Unchanged negatives at 20 are persisted only when a stale list actually arrives.
+        Set(r, 5, "engagement", "8/103", ("liked", 0), ("started_at", start + 5));
+        Set(r, 5, "follow", "8/103", ("present", 0), ("started_at", start + 5));
+        r.WriteEvent("list_read", start + 30, Fields(("account", "8"), ("list", "likes"), ("first_page", 1),
+            ("post_ids", """["103"]"""), ("started_at", start + 10)));
+        r.WriteEvent("people_read", start + 30, Fields(("account", "8"), ("list", "following"), ("first_page", 1),
+            ("user_ids", """["103"]"""), ("started_at", start + 10)));
+        Set(r, 30, "engagement", "8/103", ("liked", 0), ("started_at", start + 20));
+        Set(r, 30, "follow", "8/103", ("present", 0), ("started_at", start + 20));
+        foreach (var (table, field) in new[] { ("engagement", "liked"), ("follow", "present") })
+        {
+            Set(r, 11, table, "8/104", (field, 1), ("started_at", start + 10));
+            r.WriteState(table, "8/104", "set", start + 30, null, Fields((field, 0)), ["started_at"]);
+        }
+        Set(r, 40, "engagement", "8/105", ("liked", 0), ("started_at", start + 25));
+        foreach (var t in new[] { 12, 12, 15 })
+            r.WriteEvent("action", start + t, Fields(("account", "8"), ("action", "like"), ("post_id", "107")));
+    });
+    Write(XSchema.Schema, (r, stream) =>
+    {
+        var page = r.WriteEvent("list_read", start + 30, Fields(("account", "9"), ("list", "likes"), ("first_page", 1),
+            ("post_ids", """["202","201"]"""), ("started_at", start + 20)));
+        listRef = $"x/{stream}/{page}";
+        var paged = r.WriteEvent("list_read", start + 30, Fields(("account", "9"), ("list", "bookmarks"), ("first_page", 1),
+            ("post_ids", """["302","301"]"""), ("started_at", start + 20)));
+        pagedRef = $"x/{stream}/{paged}";
+        Set(r, 30, "engagement", "9/203", ("liked", 1), ("started_at", start + 20));
+        var like = Set(r, 30, "engagement", "8/101", ("liked", 1), ("started_at", start + 20));
+        var follow = Set(r, 30, "follow", "8/101", ("present", 1), ("started_at", start + 20));
+        firstLike = $"x/{stream}/{like}";
+        firstFollow = $"x/{stream}/{follow}";
+        r.WriteEvent("list_read", start + 30, Fields(("account", "8"), ("list", "bookmarks"), ("first_page", 1),
+            ("post_ids", """["102","106","110","109"]"""), ("started_at", start + 20)));
+        Set(r, 21, "engagement", "8/104", ("liked", 1), ("started_at", start + 20));
+        Set(r, 21, "follow", "8/104", ("present", 1), ("started_at", start + 20));
+        Set(r, 21, "follow", "8/111", ("present", 1), ("started_at", start + 20));
+        Set(r, 24, "engagement", "8/105", ("liked", 1), ("started_at", start + 26)); // clock skew
+    }, peer: true);
+    var early = EventQuery.Read(store, range with { To = start + 35 }, ["x"], ["like"], null)
+        .Where(e => e.Data["account"]!.ToString() == "9").ToArray();
+    Check(early.Length == 1 && early[0].Ref == listRef && early[0].At == start + 30 &&
+        early[0].Data["id"]!.ToString() == "202" && early[0].Data["after"]!.ToString() == range.Format(start + 1),
+        "a repeated list anchor keeps the earliest observation without dating the initial list");
+    var pagedEarly = EventQuery.Read(store, range with { To = start + 35 }, ["x"], ["bookmark"], null)
+        .Where(e => e.Data["account"]!.ToString() == "9").ToArray();
+    Check(pagedEarly.Length == 1 && pagedEarly[0].Ref == pagedRef && pagedEarly[0].At == start + 30 &&
+        pagedEarly[0].Data["id"]!.ToString() == "302" && pagedEarly[0].Data["after"]!.ToString() == range.Format(start + 1),
+        "a later page connects the prefix after another device already saw the item");
+    var explicitLike = EventQuery.Read(store, range, ["x"], ["like"], null).Single(e => e.Data["id"]!.ToString() == "203");
+    Check(explicitLike.Ref == actionRef && explicitLike.At == start + 40 && !explicitLike.Data.ContainsKey("after"),
+        "explicit action wins over an earlier flag observation");
+    var merged = EventQuery.Read(store, range with { To = start + 35 }, ["x"], ["like", "bookmark"], null)
+        .Where(e => e.Data["account"]!.ToString() == "8").ToLookup(e => e.Data["id"]!.ToString());
+    Check(merged["101"].Single().At == start + 30 && merged["101"].Single().Ref == firstLike &&
+        merged["101"].Single().Data["after"]!.ToString() == range.Format(start + 5), "earliest observation survives clipping");
+    foreach (var id in new[] { "102", "106" })
+        Check(merged[id].Single().At == start + 30 && merged[id].Single().Data["after"]!.ToString() == range.Format(start + 10),
+            "late cancellation and refresh bound use request time");
+    Check(merged["109"].Single().At == start + 30 && merged["109"].Single().Data["after"]!.ToString() == range.Format(start + 5),
+        "a list after its anchor can still be the earliest confirmation after a cancellation");
+    Check(!merged["105"].Any(), "no inverted interval on clock skew");
+    Check(merged["107"].Select(e => e.At - start).Order().SequenceEqual([12L, 15L]), "distinct actions split a positive span");
+    foreach (var (list, first) in new[] { ("likes", firstLike), ("following", firstFollow) })
+    {
+        var current = (await ListX(list, "--account", "8")).ToDictionary(row => list == "likes"
+            ? row.GetProperty("post_id").GetString()! : row.GetProperty("user").GetProperty("user_id").GetString()!);
+        Check(current["101"].GetProperty("ref").GetString() == first &&
+            DateTimeOffset.Parse(current["101"].GetProperty("read_at").GetString()!).ToUnixTimeMilliseconds() == start + 30,
+            "earliest snapshot observation for " + list);
+        if (list == "following") Check(!current.ContainsKey("111"), "confirmed local negative supersedes a peer follow");
+        Check(!current.ContainsKey("103") && !current.ContainsKey("104"), "stale list and explicitly unknown start for " + list);
     }
     Console.WriteLine("PASS: X and Bilibili account events, cross-device merge, overview and sync filtering");
 }

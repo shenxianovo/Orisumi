@@ -18,10 +18,80 @@ internal static class XDatabase
     internal sealed class Context(Store store, string stream)
     {
         internal Lazy<Dictionary<string, string>> PriorAuthors { get; } = new(() => XDatabase.PriorAuthors(store, stream));
-        internal Lazy<HashSet<string>> PriorFollows { get; } = new(() => XDatabase.PriorFollows(store, stream));
+        private sealed record Cached<T>((string Path, long Length, long Ticks)[] Files, T Value);
+        private Dictionary<string, Cached<Dictionary<string, (long Started, bool Present)>>> follows = new();
+        private Dictionary<string, Cached<XEngagementHistory>> engagements = new();
+        private bool checkedFollows, checkedEngagements;
+
+        internal void BeginDelivery() => checkedFollows = checkedEngagements = false;
+
+        // Check each kind only on the first observation requiring history in a delivery.
+        private Dictionary<string, Cached<T>> Refresh<T>(Dictionary<string, Cached<T>> cache, Func<string, IEnumerable<string>, T> read)
+        {
+            var current = new Dictionary<string, Cached<T>>();
+            foreach (var id in store.FactStreams("x"))
+            {
+                var files = PriorPaths(store, stream, id).Select(path =>
+                {
+                    var file = new FileInfo(path);
+                    return (Path: path, file.Length, file.LastWriteTimeUtc.Ticks);
+                }).ToArray();
+                if (!cache.TryGetValue(id, out var entry) || !entry.Files.SequenceEqual(files))
+                    entry = new(files, read(id, files.Select(f => f.Path)));
+                current[id] = entry;
+            }
+            return current;
+        }
+
+        internal (long Started, bool Present)? PriorFollow(string key)
+        {
+            if (!checkedFollows)
+            {
+                follows = Refresh(follows, ReadFollows);
+                checkedFollows = true;
+            }
+            (long Started, bool Present)? latest = null;
+            foreach (var entry in follows.Values)
+                if (entry.Value.TryGetValue(key, out var row) && (latest == null || row.Started > latest.Value.Started))
+                    latest = row;
+            return latest;
+        }
+
+        private static Dictionary<string, (long Started, bool Present)> ReadFollows(string id, IEnumerable<string> paths)
+        {
+            var states = new Dictionary<string, (long Started, bool Present)>(StringComparer.Ordinal);
+            foreach (var row in XFollowObservation.Read(id, paths).OrderBy(r => r.Started))
+                states[row.Key] = (row.Started, row.Present);
+            return states;
+        }
+
+        internal (long Started, bool Present)? PriorEngagement(SegmentRound round, string key, string flag)
+        {
+            if (!checkedEngagements)
+            {
+                engagements = Refresh(engagements, (_, paths) => new XEngagementHistory(paths));
+                engagements[stream].Value.Refresh(round);
+                checkedEngagements = true;
+            }
+            // Compare the newest known state across all streams, including local committed rows.
+            (long Started, bool Present)? latest = null;
+            foreach (var entry in engagements.Values)
+                if (entry.Value.Latest(key, flag) is { } row && (latest == null || row.Started > latest.Value.Started))
+                    latest = row;
+            return latest;
+        }
+
         // Tracks latest request timestamps for skipped unknown negative observations within this connection
         // without bloating SQLite _progress for every stranger seen on the timeline.
-        internal Dictionary<string, long> RecentNegativeFollows { get; } = new(StringComparer.Ordinal);
+        internal Dictionary<string, Request> RecentNegativeFollows { get; } = new(StringComparer.Ordinal);
+        internal Dictionary<(string Key, string Flag), Request> RecentNegativeEngagements { get; } = new();
+    }
+
+    // The active segment is read from the current round. Older imports did not carry follows at rollover.
+    private static IEnumerable<string> PriorPaths(Store store, string stream, string id)
+    {
+        var paths = store.LatestSegments("facts", "x", id).Select(s => s.Path);
+        return id == stream ? paths.SkipLast(1) : paths;
     }
 
     // Opening a list by URL does not necessarily load the post first. Older imports
@@ -31,27 +101,11 @@ internal static class XDatabase
         var authors = new Dictionary<string, string>();
         foreach (var id in store.FactStreams("x"))
         {
-            var paths = store.LatestSegments("facts", "x", id).Select(s => s.Path);
-            if (id == stream) paths = paths.SkipLast(1); // the active segment is available via GetState
-            foreach (var (post, row) in SegmentFolder.FoldLatest(paths.ToArray(), "tweet"))
+            foreach (var (post, row) in SegmentFolder.FoldLatest(PriorPaths(store, stream, id).ToArray(), "tweet"))
                 if (row.Values.GetValueOrDefault("author_id") is string author && row.Values.GetValueOrDefault("retweet_of_id") == null)
                     authors[post] = author;
         }
         return authors;
-    }
-
-    // Cross-device unfollows can arrive on a stream that never observed the original follow.
-    internal static HashSet<string> PriorFollows(Store store, string stream)
-    {
-        var follows = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var id in store.FactStreams("x"))
-        {
-            if (id == stream) continue; // follow has carry=true, so this stream's state is already in GetState
-            var paths = store.LatestSegments("facts", "x", id).Select(s => s.Path).ToArray();
-            foreach (var (key, row) in SegmentFolder.FoldLatest(paths, "follow"))
-                if (row.Values.GetValueOrDefault("present") is not 0L) follows.Add(key);
-        }
-        return follows;
     }
 
     private static bool OwnPost(Observation o, string account, string post, Context? context)
@@ -116,12 +170,13 @@ internal static class XDatabase
             "page" => Page(data, account, started, context),
             "action" => ActionEvent(data, account, started, context),
             "folders" => Folders(data, account, started),
-            "list_read" => ListRead(data, account, started),
+            "list_read" => ListRead(data, account, started, context),
             "people" => People(data, account, started, context),
             _ => throw Invalid("kind")
         };
         return o =>
         {
+            context?.BeginDelivery();
             viewer?.Write(o, account, started, context);
             capture(o);
         };
@@ -171,28 +226,68 @@ internal static class XDatabase
         }
     }
 
-    private static void Follow(Observation o, Context? context, string from, string to, bool present, long started, bool action = false)
+    private static void WriteState(Observation o, string kind, string key, SegmentState? old, Fields values,
+        Request request, bool confirm = false)
+    {
+        if (request.Explicit) values["started_at"] = request.At;
+        string[]? unknown = !request.Explicit && old?.Values.GetValueOrDefault("started_at") != null ? ["started_at"] : null;
+        // A later conflict exposes an earlier observation. Keep both its flag and original time.
+        if (confirm) o.Round.WriteState(kind, key, "set", request.Observed, o.Kind, values, unknown);
+        else o.Patch(kind, key, new(values, unknown));
+        foreach (var field in values.Keys)
+            if (field is "present" or "liked" or "bookmarked" or "reposted")
+                MarkPersisted(o, kind, key, field, request);
+    }
+
+    // Events survive even when Accept rejects their state patches. Only the conflicting
+    // field needs confirmation, regardless of which field last changed started_at.
+    private static void ConfirmState(Observation o, string kind, string key, string field, long started, bool eventPresent)
+    {
+        var opposite = eventPresent ? 0L : 1L;
+        var old = o.Round.GetState(kind, key);
+        if (!Equals(old?.Values.GetValueOrDefault(field), opposite)) return;
+        if (LastRequest(o, kind, key, field) is { Persisted: false } last && last.At > Request.From(o, started).At)
+            WriteState(o, kind, key, old, new Fields { [field] = opposite }, last, confirm: true);
+    }
+
+    private static void Follow(Observation o, Context? context, string from, string to, bool present, long started,
+        bool recordedEvent = false)
     {
         if (from == to) return;
         var key = $"{from}/{to}";
-        var at = started == long.MaxValue ? o.Time : started;
+        var request = Request.From(o, started);
         var old = o.Round.GetState("follow", key);
-        if (!action && old == null && !present && context?.PriorFollows.Value.Contains(key) != true)
+        var restoreNegative = false;
+        if (old == null && context?.RecentNegativeFollows.TryGetValue(key, out var negative) == true && request.At < negative.At)
         {
-            if (context != null)
-                context.RecentNegativeFollows[key] = context.RecentNegativeFollows.TryGetValue(key, out var seen) ? Math.Max(seen, at) : at;
+            // The late list or action now makes this previously skipped stranger queryable.
+            if (!recordedEvent) return;
+            restoreNegative = true;
+            request = negative;
+            present = false;
+        }
+        if (!recordedEvent && old == null && !present && context?.PriorFollow(key) is not { Present: true })
+        {
+            if (context != null && (!context.RecentNegativeFollows.TryGetValue(key, out var prev) || request.At > prev.At))
+                context.RecentNegativeFollows[key] = request;
             return;
         }
-        if (!action && old == null && present &&
-            context?.RecentNegativeFollows.TryGetValue(key, out var negAt) == true && at < negAt)
+        if (!Accept(o, "follow", key, "present", request))
+        {
+            if (recordedEvent) ConfirmState(o, "follow", key, "present", started, present);
             return;
-        if (!Accept(o, "follow", key, "present", started)) return;
+        }
         context?.RecentNegativeFollows.Remove(key);
         var next = present ? 1L : 0L;
-        if (old != null && Equals(old.Values.GetValueOrDefault("present"), next)) return;
+        if (old != null && Equals(old.Values.GetValueOrDefault("present"), next))
+        {
+            var prior = old.Values.GetValueOrDefault("started_at") as long? ?? old.Values.GetValueOrDefault("read_at") as long? ?? old.At;
+            if (context?.PriorFollow(key) is { } peer && peer.Present != present && request.At >= peer.Started && peer.Started > prior)
+                WriteState(o, "follow", key, old, new Fields { ["present"] = next }, request, confirm: true);
+            return;
+        }
         var values = new Fields { ["follower_id"] = from, ["followed_id"] = to, ["present"] = next };
-        if (started != long.MaxValue) values["started_at"] = started;
-        o.Patch("follow", key, new(values));
+        WriteState(o, "follow", key, old, values, request, confirm: restoreNegative);
     }
 
     private static Action<Observation> People(JsonElement data, string account, long started, Context? context)
@@ -218,8 +313,8 @@ internal static class XDatabase
                 user.Write(o, account, started, context);
                 if (post == null)
                 {
-                    if (list == "following") Follow(o, context, account, user.Id, true, started);
-                    else Follow(o, context, user.Id, account, true, started);
+                    var (from, to) = list == "following" ? (account, user.Id) : (user.Id, account);
+                    Follow(o, context, from, to, true, started, recordedEvent: true);
                     continue;
                 }
                 var kind = list == "likers" ? "like" : "repost";
@@ -344,7 +439,7 @@ internal static class XDatabase
             var quotingOwnPost = quoteId != null && OwnPost(o, account, quoteId, context);
             foreach (var p in posts)
             {
-                var known = Engagement(o, account, p.id, started, p.liked, p.bookmarked, p.reposted);
+                var known = Engagement(o, context, account, p.id, started, p.liked, p.bookmarked, p.reposted);
                 var inbox = p.inbox;
                 if (quotingOwnPost && inbox != "reply" && p.tweet?.Author != null &&
                     p.tweet.Content["quoted_id"] as string == quoteId) inbox = "quote";
@@ -373,22 +468,62 @@ internal static class XDatabase
             if (selected.Contains(t.Id) && (t.Content["retweet_of_id"] == null || t.Author?.Id == account)) t.Write(o, account, started, context);
     }
 
-    private static bool Engagement(Observation o, string account, string id, long started,
+    private static bool Engagement(Observation o, Context? context, string account, string id, long started,
         bool? liked, bool? bookmarked, bool? reposted, bool action = false)
     {
         var key = $"{account}/{id}";
         var old = o.Round.GetState("engagement", key);
-        if (!action && old == null && liked != true && bookmarked != true && reposted != true) return false;
-        var values = new Fields { ["account"] = account, ["post_id"] = id };
+        var request = Request.From(o, started);
+        if (!action && old == null && liked != true && bookmarked != true && reposted != true)
+        {
+            var known = liked == false && context?.PriorEngagement(o.Round, key, "liked") is { Present: true } ||
+                bookmarked == false && context?.PriorEngagement(o.Round, key, "bookmarked") is { Present: true };
+            if (!known)
+            {
+                if (context != null)
+                {
+                    if (liked == false) Remember(key, "liked");
+                    if (bookmarked == false) Remember(key, "bookmarked");
+                }
+                return false;
+            }
+        }
+        var values = new Fields();
         Set("liked", liked);
         Set("bookmarked", bookmarked);
         Set("reposted", reposted);
-        o.Patch("engagement", key, new(values));
+        if (values.Count == 0) return old != null;
+        values["account"] = account;
+        values["post_id"] = id;
+        WriteState(o, "engagement", key, old, values, request);
         return true;
+
+        void Remember(string itemKey, string flag)
+        {
+            if (!context!.RecentNegativeEngagements.TryGetValue((itemKey, flag), out var prev) || request.At > prev.At)
+                context.RecentNegativeEngagements[(itemKey, flag)] = request;
+        }
 
         void Set(string field, bool? value)
         {
-            if (value.HasValue && Accept(o, "engagement", key, field, started)) values[field] = value.Value ? 1L : 0L;
+            if (!value.HasValue) return;
+            if (!action && old == null && value.Value && field is "liked" or "bookmarked" &&
+                context?.RecentNegativeEngagements.TryGetValue((key, field), out var neg) == true && request.At < neg.At)
+                return;
+            if (!Accept(o, "engagement", key, field, request, out var last))
+            {
+                if (action && field is "liked" or "bookmarked")
+                    ConfirmState(o, "engagement", key, field, started, value.Value);
+                return;
+            }
+            if (field is "liked" or "bookmarked") context?.RecentNegativeEngagements.Remove((key, field));
+            var next = value.Value ? 1L : 0L;
+            if (!Equals(old?.Values.GetValueOrDefault(field), next)) values[field] = next;
+            // The committed history cannot see an earlier occurrence of this post in the same page.
+            else if (field is "liked" or "bookmarked" &&
+                context?.PriorEngagement(o.Round, key, field) is { } peer && peer.Present != value.Value &&
+                request.At >= peer.Started && (last is not { Persisted: true } || last.Value.At < peer.Started))
+                WriteState(o, "engagement", key, old, new Fields { [field] = next }, request, confirm: true);
         }
     }
 
@@ -438,9 +573,11 @@ internal static class XDatabase
             user?.Write(o, account, started, context);
             switch (action)
             {
-                case "follow": case "unfollow": Follow(o, context, account, user!.Id, action == "follow", started, action: true); break;
+                case "follow": case "unfollow":
+                    Follow(o, context, account, user!.Id, action == "follow", started, recordedEvent: true);
+                    break;
                 case "like": case "unlike": case "bookmark": case "unbookmark": case "repost": case "unrepost":
-                    Engagement(o, account, post!, started, action is "like" or "unlike" ? action == "like" : null,
+                    Engagement(o, context, account, post!, started, action is "like" or "unlike" ? action == "like" : null,
                         action is "bookmark" or "unbookmark" ? action == "bookmark" : null,
                         action is "repost" or "unrepost" ? action == "repost" : null, action: true);
                     break;
@@ -461,7 +598,7 @@ internal static class XDatabase
         };
     }
 
-    private static Action<Observation> ListRead(JsonElement data, string account, long started)
+    private static Action<Observation> ListRead(JsonElement data, string account, long started, Context? context)
     {
         var list = data.Text("list");
         if (list is not ("likes" or "bookmarks" or "posts" or "reposts" or "folder")) throw Invalid("list");
@@ -475,8 +612,26 @@ internal static class XDatabase
         return o =>
         {
             o.Round.WriteEvent("list_read", o.Time, new Fields { ["account"] = account, ["list"] = list,
+                ["started_at"] = started == long.MaxValue ? null : started,
                 ["folder_id"] = folder, ["first_page"] = first ? 1L : 0L, ["last_page"] = last == true ? 1L : null,
                 ["post_ids"] = json, ["sync_id"] = sync }, via: "web");
+            if (list is "likes" or "bookmarks")
+            {
+                var flag = list == "likes" ? "liked" : "bookmarked";
+                var eventAt = Request.From(o, started).At;
+                foreach (var id in ids)
+                {
+                    var key = $"{account}/{id}";
+                    if (o.Round.GetState("engagement", key) == null &&
+                        context?.RecentNegativeEngagements.TryGetValue((key, flag), out var neg) == true && eventAt < neg.At)
+                    {
+                        Accept(o, "engagement", key, flag, neg);
+                        context.RecentNegativeEngagements.Remove((key, flag));
+                        WriteState(o, "engagement", key, null, new Fields { ["account"] = account, ["post_id"] = id, [flag] = 0L }, neg, confirm: true);
+                    }
+                    else ConfirmState(o, "engagement", key, flag, started, eventPresent: true);
+                }
+            }
             if (folder != null) foreach (var id in ids) Item(o, account, folder, id, true, started);
         };
     }

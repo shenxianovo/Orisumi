@@ -5982,6 +5982,16 @@
             "notNull": false
           },
           {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "状态请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
             "name": "liked",
             "sqlType": "INTEGER",
             "description": "是否点赞（0/1）",
@@ -6225,6 +6235,16 @@
             "together": "",
             "emptyMeaning": "",
             "notNull": true
+          },
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "列表请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
           },
           {
             "name": "folder_id",

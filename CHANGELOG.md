@@ -5,13 +5,13 @@
 **升级前请停采并备份。** 旧库需要手动迁到分段契约 4，安装包不自动迁移。桌面包改用 Zstd 压缩，从旧格式升级请用[新包里的宿主](https://github.com/shenxianovo/Orisumi/blob/main/Docs/content/docs/development/release.mdx#首次安装)指定版本号更新；所有同步设备升级完成后再恢复同步。浏览器扩展握手字段已变，升级后需在 Chrome / Edge 扩展页手动重载一次原扩展（保留原路径与队列）；若曾在 Edge 上使用旧版扩展，历史段中的 `chrome/` 键和配置需同步重写，否则书签和下载会重复统计。
 
 - 浏览器扩展在连接时上报实际浏览器产品名（`chrome` 或 `edge`），不再将 Edge 记录为 `chrome`；`download`、`bookmark`、`page` 的对象键前缀改为 `<browser>/<profile_id>/…`。
-- X 从已加载的帖子识别回复、引用和提及，记录本人帖子的点赞者、转帖者、互动统计和双向关注关系。`follow` 仅记录已关注或发生变化的关系（不再为从未关注的用户写 `present = 0`），并记录请求开始时间 `started_at` 以排除跨设备晚到的旧响应。补读没接上时保留旧位置，扩展详情页可从头翻到底。`orisumi x` 可查最近已知关系和最新统计。
+- X 从已加载的帖子识别回复、引用和提及，记录本人帖子的点赞者、转帖者、互动统计和双向关注关系。关注、点赞和书签按请求开始时间 `started_at` 合并，避免跨设备晚到的旧响应覆盖较新状态；历史导入或连接期间同步来的关注和互动也能正确识别变化，陌生人的未关注状态不入库。补读没接上时保留旧位置，扩展详情页可从头翻到底。`orisumi x` 可查最近已知关系和最新统计：`likes`、`bookmarks`、`metrics` 用 `author` 标出帖子作者（前两项用 `--author` 筛选），`reactions`、`followers`、`following`、`account` 用 `user`，`kind` 统一为单数（如 `like`、`bookmark`、`follower`）。
 - 桌面包改用 Zstd 压缩。安装时保留启动器和重复运行库的硬链接，macOS 发布包移除调试符号。
 - Android 按屏幕密度生成启动图标，APK 缩小约 1.4 MB。
 - Codex 采集器从 ChatGPT 桌面端本地缓存读取云会话，单独保存已见的消息和分支。`orisumi said --source chatgpt --replies` 可查看当前分支的提问和回复。缓存可能只覆盖部分会话或页面。
 - `orisumi said` 按消息中的原始顺序显示 Claude、Codex 和 ChatGPT 的文字、图片和文档占位符；Claude 混合块中的多个工具调用与工具结果分别记录。
 - 分段契约升至 4，查询同样拒绝未迁移的旧分段；`capture coverage` 运行证据的 `scope` 统一为来源名；浏览器扩展握手字段统一为 `extensionIdentity` / `receiverIdentity`。
-- 公开查询与采集状态 JSON 命名收口：`day` 的 `databases` / `database`、`capture coverage` 的 `database` / `no_database`、`capture status` 与 `capture drift` 的 `database` 统一改为 `streams` / `stream` / `no_stream`；`show` 的 `device` 改为稳定设备键并新增 `device_name`；`orisumi x` 与 `events` 的 X 统计去掉 `_json` 后缀，`orisumi x likes` / `bookmarks` 的 `kind` 统一为单数 `like` / `bookmark`。
+- 公开查询与采集状态 JSON 命名收口：`day` 的 `databases` / `database`、`capture coverage` 的 `database` / `no_database`、`capture status` 与 `capture drift` 的 `database` 统一改为 `streams` / `stream` / `no_stream`；`show` 的 `device` 改为稳定设备键并新增 `device_name`；`orisumi x` 与 `events` 的 X 统计去掉 `_json` 后缀。
 - 修复 `orisumi sync now` 在对端拒收分段时仍返回退出码 0 的问题。
 
 ## [7.0.1] - 2026-12-26

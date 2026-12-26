@@ -35,7 +35,7 @@ public sealed class SegmentRound
         this.requireKeyInScope = requireKeyInScope;
         this.defaultEventTimeToObservation = defaultEventTimeToObservation;
         RunId = run;
-        sequence = lastSeq;
+        InitialSequence = sequence = lastSeq;
     }
 
     internal string Source { get; }
@@ -49,6 +49,7 @@ public sealed class SegmentRound
             $"drift:{CollectorIdentity}:{fp}") == 1;
 
     public long RunId { get; }
+    internal long InitialSequence { get; }
     internal long? LastWritten => seqMax;
     internal bool ConfirmSuppressed { get; private set; }
     public void SuppressConfirm() => ConfirmSuppressed = true;
@@ -198,10 +199,16 @@ public sealed class SegmentRound
         cmd.Execute("INSERT INTO _progress VALUES($p0,$p1) ON CONFLICT(scope) DO UPDATE SET value_json=excluded.value_json", scope, valueJson);
     public string? GetProgress(string scope) => cmd.Scalar("SELECT value_json FROM _progress WHERE scope=$p0", scope) as string;
 
+    internal SqliteCommand CreateCommand()
+    {
+        var query = cmd.Connection!.CreateCommand();
+        query.Transaction = cmd.Transaction;
+        return query;
+    }
+
     public IReadOnlyDictionary<string, string> GetProgressByPrefix(string prefix)
     {
-        using var query = cmd.Connection!.CreateCommand();
-        query.Transaction = cmd.Transaction;
+        using var query = CreateCommand();
         query.CommandText = "SELECT scope, value_json FROM _progress";
         // SQLite BINARY compares UTF-8. Advance the last scalar < U+10FFFF (carrying over trailing U+10FFFF).
         if (PrefixUpperBound(prefix) is { } upper)

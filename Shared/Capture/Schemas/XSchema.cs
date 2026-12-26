@@ -67,6 +67,7 @@ public static class XSchema
         new("engagement", KindShape.State, true, "mixed", "<account>/<post_id>",
             "当前账号与帖子的关系", "各标记独立更新，列表缺项时保留原值", [
             new("account", "TEXT", "当前账号的用户 ID"), new("post_id", "TEXT", "X 帖子 ID"),
+            new("started_at", "INTEGER", "状态请求开始时间，用于排除晚到的旧响应", Unit: "utc_ms"),
             new("liked", "INTEGER", "是否点赞（0/1）"), new("bookmarked", "INTEGER", "是否加入书签（0/1）"),
             new("reposted", "INTEGER", "是否转发（0/1）")]),
         new("folder", KindShape.State, true, "mixed", "<account>/<folder_id>",
@@ -94,6 +95,7 @@ public static class XSchema
             "当前账号列表的一页", "按响应顺序保留，排除置顶帖。缺失不能证明已移除", [
             new("account", "TEXT", "当前账号的用户 ID", NotNull: true),
             new("list", "TEXT", "列表类型，取值为 likes、bookmarks、folder、posts（本人的帖子和回复）或 reposts", NotNull: true),
+            new("started_at", "INTEGER", "列表请求开始时间，用于排除晚到的旧响应", Unit: "utc_ms"),
             new("folder_id", "TEXT", "书签集合 ID"),
             new("first_page", "INTEGER", "请求是否未带游标（0/1）", NotNull: true),
             new("last_page", "INTEGER", "网页明确到达末页（1）"),

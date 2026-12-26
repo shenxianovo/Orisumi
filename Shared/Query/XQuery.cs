@@ -84,11 +84,27 @@ public static partial class XQuery
                 Mentions: tweet.Text("mentions_json"), Media: tweet.Text("media_json")), message.Stamp);
         }
         if (!facts.Wants("like") && !facts.Wants("bookmark")) yield break;
-        foreach (var (row, account, kind, id, after) in facts.Reactions(facts.Rows("action", "account", "action", "post_id"),
-                     facts.Rows("engagement", "liked", "bookmarked")))
+        foreach (var (row, account, kind, id, after) in facts.Reactions(PostActions(facts), Engagements(facts, "liked", "bookmarked")))
         {
             var tweet = tweets.GetValueOrDefault(id);
             yield return new(row.At, new(row.Device, kind, account, id, Body(tweet), Author(tweet), After: after), row.Stamp);
+        }
+    }
+
+    private static IEnumerable<SiteRow> PostActions(SiteFacts facts) =>
+        facts.Rows("action", "account", "action", "post_id", "started_at");
+
+    // Resolve sparse patches in stream order. An explicitly unknown start breaks inheritance.
+    private static IEnumerable<SiteRow> Engagements(SiteFacts facts, params string[] flags)
+    {
+        var starts = new Dictionary<(string Stream, string Key), long>();
+        foreach (var row in facts.Rows("engagement", [.. flags, "started_at"]))
+        {
+            var id = (row.Stamp.Ref.Stream, row.Key);
+            if (row.Number("started_at") is long started) starts[id] = started;
+            else if (row.Fields.ContainsKey("started_at")) starts.Remove(id);
+            else if (starts.TryGetValue(id, out var prior)) row.Fields["started_at"] = prior;
+            yield return row;
         }
     }
 

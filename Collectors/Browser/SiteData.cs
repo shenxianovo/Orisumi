@@ -29,16 +29,46 @@ internal static class SiteData
         return json;
     }
 
-    // An unchanged observation still supersedes older requests. State provenance
-    // records when the value changed, so it cannot be used as a freshness cursor.
-    internal static bool Accept(Observation o, string kind, string key, string field, long started)
+    internal readonly record struct Request(long At, bool Explicit, bool Persisted = false, long Observed = 0)
     {
-        var marker = $"request:{kind}:{key}:{field}";
-        var at = started == long.MaxValue ? o.Time : started;
-        if (o.Round.GetProgress(marker) is string last && long.Parse(last, CultureInfo.InvariantCulture) > at) return false;
-        o.Round.SetProgress(marker, at.ToString(CultureInfo.InvariantCulture));
+        internal static Request From(Observation o, long started) =>
+            new(started == long.MaxValue ? o.Time : started, started != long.MaxValue, Observed: o.Time);
+
+        internal string Json => string.Create(CultureInfo.InvariantCulture,
+            $"[{At},{(Explicit ? 1 : 0)},{(Persisted ? 1 : 0)},{Observed}]");
+    }
+
+    private static string Marker(string kind, string key, string field) => $"request:{kind}:{key}:{field}";
+
+    internal static Request? LastRequest(Observation o, string kind, string key, string field)
+    {
+        var value = o.Round.GetProgress(Marker(kind, key, field));
+        if (value == null) return null;
+        if (long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var at)) return new(at, true, Observed: at);
+        using var doc = JsonDocument.Parse(value);
+        var parts = doc.RootElement;
+        at = parts[0].GetInt64();
+        return new(at, parts[1].GetInt32() == 1, parts[2].GetInt32() == 1, parts.GetArrayLength() == 3 ? at : parts[3].GetInt64());
+    }
+
+    // A stationary observation advances freshness but has no corresponding state patch.
+    internal static bool Accept(Observation o, string kind, string key, string field, long started) =>
+        Accept(o, kind, key, field, Request.From(o, started));
+
+    internal static bool Accept(Observation o, string kind, string key, string field, Request request) =>
+        Accept(o, kind, key, field, request, out _);
+
+    internal static bool Accept(Observation o, string kind, string key, string field, Request request, out Request? last)
+    {
+        last = LastRequest(o, kind, key, field);
+        if (last?.At > request.At) return false;
+        request = request with { Persisted = last is { Persisted: true } && last.Value.At == request.At };
+        o.Round.SetProgress(Marker(kind, key, field), request.Json);
         return true;
     }
+
+    internal static void MarkPersisted(Observation o, string kind, string key, string field, Request request) =>
+        o.Round.SetProgress(Marker(kind, key, field), (request with { Persisted = true }).Json);
 
     internal static Action<Observation> Sync(JsonElement data, string site)
     {
