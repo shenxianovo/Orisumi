@@ -5,8 +5,8 @@ import android.text.format.Formatter
 import java.text.NumberFormat
 import java.util.Locale
 
-/** How far a running round has got. [records] is null when the computer does not say what it already has. */
-internal data class SyncProgress(val peer: String, val stage: Stage, val fraction: Float, val records: Long?, val bytes: Long, val speed: Long) {
+/** How far a running round has got. [records] counts what is new to the computer and is known from [Stage.SENDING] on. */
+internal data class SyncProgress(val peer: String, val stage: Stage, val fraction: Float, val records: Long, val bytes: Long, val speed: Long) {
     /** In the order of the .NET SyncStage. */
     enum class Stage { CONNECTING, COMPARING, SENDING }
 
@@ -19,7 +19,7 @@ internal data class SyncProgress(val peer: String, val stage: Stage, val fractio
 
 /** [reached] tells a computer that never answered from one that broke off. [sending] is the part of the time in which records went out. */
 internal data class PeerResult(val peer: String, val outcome: String, val reached: Boolean, val error: String?,
-                               val records: Long?, val bytes: Long, val milliseconds: Long, val sending: Long) {
+                               val records: Long, val bytes: Long, val milliseconds: Long, val sending: Long) {
     val sent get() = outcome == "completed"
     val stopped get() = outcome == "stopped"
 
@@ -52,7 +52,7 @@ internal data class SyncRound(val at: Long, val peers: List<PeerResult>, val pro
     private val only get() = peers.singleOrNull()
     val stopped get() = peers.any { it.stopped }
     val failed get() = problem != null || !stopped && peers.any { !it.sent }
-    val records get() = if (peers.any { it.records == null }) null else peers.sumOf { it.records!! }
+    val records get() = peers.sumOf { it.records }
     val bytes get() = peers.sumOf { it.bytes }
     val milliseconds get() = peers.sumOf { it.milliseconds }
     /** Not for a round without anything new, which still talks a little. One that broke off can have sent something and nothing be stored yet. */

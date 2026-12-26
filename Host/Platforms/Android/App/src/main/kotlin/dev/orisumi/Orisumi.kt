@@ -94,9 +94,8 @@ abstract class Orisumi : Application() {
     internal var lastRound: SyncRound? = null
         private set
 
-    /** A negative count of [records] is an unknown one. */
     protected fun reportProgress(peer: String, stage: Int, fraction: Double, records: Long, bytes: Long, speed: Long) {
-        val now = SyncProgress(peer, SyncProgress.Stage.entries[stage], fraction.toFloat(), records.takeIf { it >= 0 }, bytes, speed)
+        val now = SyncProgress(peer, SyncProgress.Stage.entries[stage], fraction.toFloat(), records, bytes, speed)
         main.post {
             progress = now
             onSyncChanged?.invoke()
@@ -105,7 +104,7 @@ abstract class Orisumi : Application() {
 
     protected fun reportPeer(peer: String, outcome: String, reached: Boolean, error: String?, records: Long, bytes: Long,
                              milliseconds: Long, sending: Long) {
-        peers.add(PeerResult(peer, outcome, reached, error, records.takeIf { it >= 0 }, bytes, milliseconds, sending))
+        peers.add(PeerResult(peer, outcome, reached, error, records, bytes, milliseconds, sending))
     }
 
     private fun scheduleSync(enabled: Boolean): Boolean {
@@ -148,7 +147,7 @@ abstract class Orisumi : Application() {
 
     /** Runs after a round of the background job that has not ended yet. [first] is the peer it will turn to. */
     fun syncNow(first: String, done: () -> Unit) {
-        progress = SyncProgress(first, SyncProgress.Stage.CONNECTING, 0f, null, 0, 0)
+        progress = SyncProgress(first, SyncProgress.Stage.CONNECTING, 0f, 0, 0, 0)
         onSyncChanged?.invoke()
         startRound(done)
     }

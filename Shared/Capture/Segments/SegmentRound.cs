@@ -20,12 +20,12 @@ public sealed class SegmentRound
     private long? seqMin, seqMax, observedMin, observedMax, eventMin, eventMax;
 
     internal SegmentRound(SqliteCommand cmd, IReadOnlyDictionary<string, KindSpec> kinds, long run, long lastSeq,
-        string source, string collectorVersion, Func<long> clock,
+        string source, string collectorIdentity, Func<long> clock,
         Dictionary<string, Dictionary<string, SegmentState>> baseline,
         HashSet<(long Run, string Channel)>? unavailableChannels = null, bool requireKeyInScope = false, bool defaultEventTimeToObservation = false)
     {
         Source = source;
-        CollectorVersion = collectorVersion;
+        CollectorIdentity = collectorIdentity;
         Clock = clock;
         this.cmd = cmd;
         this.kinds = kinds;
@@ -39,14 +39,14 @@ public sealed class SegmentRound
     }
 
     internal string Source { get; }
-    private string CollectorVersion { get; }
+    private string CollectorIdentity { get; }
     internal Func<long> Clock { get; }
     private HashSet<string>? diagnostics;
 
     // The in-memory set lasts only for this transaction. The durable index rolls over with the cursor.
     public bool FirstDiagnostic(string fp) => (diagnostics ??= []).Add(fp) &&
         cmd.Execute("INSERT INTO _progress VALUES($p0,'true') ON CONFLICT(scope) DO NOTHING",
-            $"drift:{CollectorVersion}:{fp}") == 1;
+            $"drift:{CollectorIdentity}:{fp}") == 1;
 
     public long RunId { get; }
     internal long? LastWritten => seqMax;

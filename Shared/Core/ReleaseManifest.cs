@@ -64,7 +64,6 @@ internal sealed record ReleaseManifest(
             Channel is not ("release" or "local") || ReleaseVersion.Parse(Version)?.ToString() != Version)
             throw new InvalidDataException("无效的构建类型或发布版本。");
         if (Source is null || !IsTreeId(Source.Commit) ||
-            Source.Checkout is null || !Path.IsPathFullyQualified(Source.Checkout) ||
             Source.Branch is { Length: 0 } || Components is not { Count: > 0 })
             throw new InvalidDataException("发布清单缺少有效的版本、来源或组件。");
         foreach (var (name, component) in Components)
@@ -116,7 +115,6 @@ internal sealed record ReleasePackage(
 
 internal sealed record ReleaseSource(
     [property: JsonRequired] string Commit,
-    [property: JsonRequired] string Checkout,
     [property: JsonRequired] string? Branch,
     [property: JsonRequired] bool Clean);
 

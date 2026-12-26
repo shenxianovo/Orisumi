@@ -93,6 +93,7 @@ internal sealed class SyncEngine(Instance instance)
         if (result.Peer.Protocol != hello.Protocol) throw new Refusal("Protocol mismatch");
         if (result.Peer.Contract != hello.Contract) throw new Refusal("Segment contract mismatch");
         if (result.Peer.Instance != hello.Instance) throw new Refusal("Instance mismatch");
+        if (string.IsNullOrWhiteSpace(result.Peer.Identity)) throw new Refusal("Missing peer identity");
         result.Stage = SyncStage.Comparing;
 
         for (var i = 0; i < 5; i++)

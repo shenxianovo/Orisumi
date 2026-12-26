@@ -24,7 +24,7 @@
       "run": {
         "run_id": 2,
         "started_at_utc_ms": 1795140000000,
-        "collector_version": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
+        "collector_identity": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
         "confirmed_until_utc_ms": 1795179600000,
         "stopped_at_utc_ms": 1795179600000,
         "stop_reason": "failed",
@@ -35,7 +35,7 @@
         {
           "run_id": 2,
           "started_at_utc_ms": 1795140000000,
-          "collector_version": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
+          "collector_identity": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
           "confirmed_until_utc_ms": 1795179600000,
           "stopped_at_utc_ms": 1795179600000,
           "stop_reason": "failed",
@@ -45,7 +45,7 @@
         {
           "run_id": 1,
           "started_at_utc_ms": 1795096800000,
-          "collector_version": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
+          "collector_identity": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
           "confirmed_until_utc_ms": 1795136398000,
           "stopped_at_utc_ms": 1795136400000,
           "stop_reason": "completed",
@@ -68,7 +68,7 @@
       "run": {
         "run_id": 2,
         "started_at_utc_ms": 1795143600000,
-        "collector_version": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
+        "collector_identity": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
         "confirmed_until_utc_ms": 1795186796000,
         "stopped_at_utc_ms": null,
         "stop_reason": null,
@@ -79,7 +79,7 @@
         {
           "run_id": 2,
           "started_at_utc_ms": 1795143600000,
-          "collector_version": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
+          "collector_identity": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
           "confirmed_until_utc_ms": 1795186796000,
           "stopped_at_utc_ms": null,
           "stop_reason": null,
@@ -89,7 +89,7 @@
         {
           "run_id": 1,
           "started_at_utc_ms": 1795100400000,
-          "collector_version": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
+          "collector_identity": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
           "confirmed_until_utc_ms": 1795139998000,
           "stopped_at_utc_ms": 1795140000000,
           "stop_reason": "completed",
@@ -112,7 +112,7 @@
       "run": {
         "run_id": 2,
         "started_at_utc_ms": 1795147200000,
-        "collector_version": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
+        "collector_identity": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
         "confirmed_until_utc_ms": 1795186795000,
         "stopped_at_utc_ms": null,
         "stop_reason": null,
@@ -123,7 +123,7 @@
         {
           "run_id": 2,
           "started_at_utc_ms": 1795147200000,
-          "collector_version": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
+          "collector_identity": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
           "confirmed_until_utc_ms": 1795186795000,
           "stopped_at_utc_ms": null,
           "stop_reason": null,
@@ -133,7 +133,7 @@
         {
           "run_id": 1,
           "started_at_utc_ms": 1795104000000,
-          "collector_version": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
+          "collector_identity": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
           "confirmed_until_utc_ms": 1795143598000,
           "stopped_at_utc_ms": 1795143600000,
           "stop_reason": "completed",
@@ -164,7 +164,7 @@
       "run": {
         "run_id": 2,
         "started_at_utc_ms": 1795150800000,
-        "collector_version": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
+        "collector_identity": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
         "confirmed_until_utc_ms": 1795186800012,
         "stopped_at_utc_ms": null,
         "stop_reason": null,
@@ -175,7 +175,7 @@
         {
           "run_id": 2,
           "started_at_utc_ms": 1795150800000,
-          "collector_version": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
+          "collector_identity": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
           "confirmed_until_utc_ms": 1795186800012,
           "stopped_at_utc_ms": null,
           "stop_reason": null,
@@ -185,7 +185,7 @@
         {
           "run_id": 1,
           "started_at_utc_ms": 1795107600000,
-          "collector_version": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
+          "collector_identity": "321c68f602d16d28d6baa5f43d48730454eaf3cb",
           "confirmed_until_utc_ms": 1795147198000,
           "stopped_at_utc_ms": 1795147200000,
           "stop_reason": "completed",

@@ -478,7 +478,7 @@ async Task Deployment(string source)
         var store = instance.Store;
         var manifest = ReleaseManifest.Read(store.Manifest);
         Check(instance.Name == "dev" && manifest.Version is null && !manifest.Source.Clean &&
-            manifest.Source.Checkout == source && manifest.Components.Keys.Order().SequenceEqual(["browser", "host"]),
+            !File.ReadAllText(store.Manifest).Contains("\"checkout\"") && manifest.Components.Keys.Order().SequenceEqual(["browser", "host"]),
             "deploy installs the dirty working tree for dev and always includes the host");
         Check(manifest.InstalledAtUtcMs is > 0, "install records its time");
         var platformIcon = Platforms.CurrentRid.StartsWith("win", StringComparison.Ordinal) ? "windows" : "macos";
@@ -931,7 +931,10 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         var expected = new List<string> { "notes", prefix + ".json", prefix + ".tar.gz" };
         Check(Directory.GetFiles(directory).Select(Path.GetFileName).Order().SequenceEqual(expected.Order()),
             "release uploads exactly the platform packages and manifest");
-        var release = ReleaseManifest.Read(Path.Combine(directory, prefix + ".json"));
+        var manifestPath = Path.Combine(directory, prefix + ".json");
+        var release = ReleaseManifest.Read(manifestPath);
+        using var json = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        Check(!json.RootElement.GetProperty("source").TryGetProperty("checkout", out _), "published source omits the checkout path");
         var archive = Path.Combine(directory, prefix + ".tar.gz");
         using var compressed = File.OpenRead(archive);
         Check(release.Package == new ReleasePackage(prefix + ".tar.gz", Convert.ToHexStringLower(SHA256.HashData(compressed))),
@@ -1228,7 +1231,7 @@ string Package(string directory, Instance instance, string? release, params (str
         components.Add(name, new(identity, ReleaseManifest.HashFiles(component)));
     }
     new ReleaseManifest(release, instance.Name, Platforms.CurrentRid,
-        new("0123456789abcdef0123456789abcdef01234567", checkout, "work", false), components) { Channel = release is null ? "dev" : "local" }
+        new("0123456789abcdef0123456789abcdef01234567", "work", false), components) { Channel = release is null ? "dev" : "local" }
         .Write(Path.Combine(path, ReleaseManifest.FileName));
     return path;
 }

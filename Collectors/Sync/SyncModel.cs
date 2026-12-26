@@ -22,14 +22,15 @@ internal sealed record Entry(string Category, string Source, string StreamId, in
 internal sealed record Signal;
 // Refused is why the receiver left out something it was offered. The sender would otherwise take it for up to date.
 internal sealed record CatalogEnd(string? Refused = null);
-internal sealed record Hello(int Protocol, string Instance, string DeviceKey, string Version, int? Contract = null)
+// Peers of an older protocol send neither an identity nor a contract. They still have to be read to be told of the mismatch.
+internal sealed record Hello(int Protocol, string Instance, string DeviceKey, string? Identity = null, int? Contract = null)
 {
     internal const int CurrentProtocol = 3;
 }
 internal sealed record Clock(long T1, long T2 = 0, long T3 = 0);
 internal sealed record Sample(long T1, long T2, long T3, long T4);
 // Have is the last sequence number the receiver holds of the stream. Senders use it to say how many records are new.
-internal sealed record Request(int EntryIndex, string[] Blocks, long? Have = null);
+internal sealed record Request(int EntryIndex, string[] Blocks, long Have);
 internal sealed record Metadata(long Size, int PageSize, string Sha256, bool Sealed, Progress Progress);
 internal sealed record Block(long Offset, string[] Hashes);
 internal sealed record Fault(string Outcome, string Message);
@@ -70,8 +71,6 @@ internal sealed class Session(string role, string endpoint)
     internal double Fraction { get; set; }
     internal long Sending { get; set; }
     internal long Sent { get; set; }
-    // A receiver of an older version does not say what it has.
-    internal bool Uncounted { get; set; }
     internal long? SendingFrom { get; set; }
     internal long? SendingUntil { get; set; }
     internal string? Refused { get; set; }
@@ -85,7 +84,7 @@ internal sealed class Session(string role, string endpoint)
             ["peer_endpoint"] = PeerEndpoint,
             ["peer_device_key"] = Peer?.DeviceKey,
             ["peer_instance"] = Peer?.Instance,
-            ["peer_version"] = Peer?.Version,
+            ["peer_identity"] = Peer?.Identity,
             ["started_at"] = StartedAtUtcMs,
             ["ended_at"] = EndedAtUtcMs,
             ["outcome"] = Outcome,

@@ -107,7 +107,7 @@ internal static partial class CaptureStatus
                     failures += row.GetInt64(0);
                 continue;
             }
-            runs.AddRange(history.Values.Select(r => new RunStatus(r.Id, r.Start, r.Version, r.Confirmed,
+            runs.AddRange(history.Values.Select(r => new RunStatus(r.Id, r.Start, r.Identity, r.Confirmed,
                 r.Stop, r.Reason, r.Error, stream.Id)));
             foreach (var path in stream.Paths)
             {
@@ -167,7 +167,7 @@ internal static partial class CaptureStatus
     private sealed record CollectorStatus(string Name, string? Identity, AgentStatus Agent, RunStatus? Run, long ReadFailuresLastHour,
         string Health, List<string> Problems, RunStatus[] RecentRuns, ReadFailure[] RecentReadFailures, CaptureDrift.Counts Drift);
     private sealed record AgentStatus(string State, int? Pid, JsonValue? LastExitCode);
-    private sealed record RunStatus(long RunId, long StartedAtUtcMs, string? CollectorVersion, long? ConfirmedUntilUtcMs,
+    private sealed record RunStatus(long RunId, long StartedAtUtcMs, string? CollectorIdentity, long? ConfirmedUntilUtcMs,
         long? StoppedAtUtcMs, string? StopReason, string? Error,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Database);
     private sealed record ReadFailure(long ObservedAtUtcMs, long RunId, string? Scope, string Error, string Database);

@@ -55,9 +55,9 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
             var request = wire.Json(length, Json.Request);
             if (!offered.Remove(request.EntryIndex, out var entry))
                 throw new InvalidDataException("Database was not offered");
+            if (request.Have < 0) throw new InvalidDataException("Invalid sequence number in request");
             var transfer = new Transfer(direction, entry);
             var before = entries.Take(request.EntryIndex).Sum(e => e.Size);
-            session.Stage = SyncStage.Sending;
             session.SendingFrom ??= Environment.TickCount64;
             try { Send(entry, request, transfer, part => session.Fraction = (before + part * entry.Size) / total); }
             catch (Exception error)
@@ -79,7 +79,7 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
             var current = Catalog.ReadFile(path, entry.Category, entry.Source, entry.StreamId, name);
             if (current != entry) throw new Refusal("Sealed segment changed");
             wire.Send(Tag.Metadata, new Metadata(entry.Size, 0, entry.Sha256!, true, entry.Progress), Json.Metadata);
-            Count(path, request, transfer);
+            Begin(path, request, transfer);
             using var file = File.OpenRead(path);
             using var frames = new DataFrames(wire, transfer, config.BytesPerSecond, stop);
             using (var compressed = new CompressionStream(frames, 3, leaveOpen: true))
@@ -100,7 +100,7 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
         transfer.SizeBytes = snapshot.Size;
         transfer.Progress = snapshot.Progress;
         wire.Send(Tag.Metadata, new Metadata(snapshot.Size, snapshot.PageSize, snapshot.Hash, snapshot.Sealed, snapshot.Progress), Json.Metadata);
-        Count(path, request, transfer);
+        Begin(path, request, transfer);
         for (long offset = 0; offset < snapshot.Size; offset += Snapshot.BlockSize)
         {
             stop.ThrowIfCancellationRequested();
@@ -134,13 +134,14 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
         }
     }
 
-    // The log of the rounds themselves grows with every one of them. It is no news to whoever started this one.
-    private void Count(string path, Request request, Transfer transfer)
+    // The stage changes only once the records are counted, so that nobody is shown a zero before.
+    private void Begin(string path, Request request, Transfer transfer)
     {
-        if (!IsNews(transfer.Source)) return;
+        // The log of the rounds themselves grows with every one of them. It is no news to whoever started this one.
         // The receiver may have left out earlier segments. Their records do not travel with this one.
-        if (request.Have is not long have) session.Uncounted = true;
-        else session.Sending = session.Sent + Math.Max(0, transfer.Progress!.Seq - Math.Max(have, Catalog.FirstSeq(path) - 1));
+        if (IsNews(transfer.Source))
+            session.Sending = session.Sent + Math.Max(0, transfer.Progress!.Seq - Math.Max(request.Have, Catalog.FirstSeq(path) - 1));
+        session.Stage = SyncStage.Sending;
     }
 
     private static bool IsNews(string source) => source != SyncEngine.Collector.Source;

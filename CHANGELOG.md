@@ -3,10 +3,10 @@
 ## [Unreleased]
 
 - Windows 上读取同步配置、安装清单或当前分段指针时，允许同时替换或移除文件，避免更新和同步设置变更偶发失败。
-- 桌面和 Android 区分正式发布、本地生产构建和开发构建。桌面只显示一次产品版本，组件用 `identity` 标识。清单、`describe` 和 `capture status --json` 的字段有变化，旧宿主需用[新包里的宿主升级](Docs/content/docs/development/release.mdx#更新)。
-- 同步协议升级到 v3。握手检查分段契约，旧协议设备需一并升级。安装、启动采集和同步时会拦截未迁移的旧库，导出时也会检查目标目录。
+- 桌面和 Android 区分正式发布、本地生产构建和开发构建。桌面只显示一次产品版本，组件用 `identity` 标识。发布清单移除构建机路径 `source.checkout`。清单、`describe` 和 `capture status --json` 的字段有变化，旧宿主需用[新包里的宿主升级](Docs/content/docs/development/release.mdx#更新)。
+- 同步协议升级到 v3。握手检查分段契约，分段请求必须提供已有序号 `have`，旧协议设备需一并升级。安装、启动采集和同步时会拦截未迁移的旧库，导出时也会检查目标目录。
 - `sync.json` 新增 `"share": false`，让设备只收不发，省略时仍可双向同步。配置含未知字段或重载失败时，常驻进程暂停向新连接共享分段。[配置示例](Docs/content/docs/overview/devices.mdx#配置与拓扑)
-- 分段契约升级到 2，按结构和字段定义识别变化，移除 `_kinds.version`。当前流指针和写入锁去掉 `v6.` 前缀。已有实例需停机迁移分段和指针后再启动，恢复旧备份时也需迁移。
+- 分段契约升级到 3，按结构和字段定义识别变化，移除 `_kinds.version`。`_runs.collector_version` 和 `sync.session.peer_version` 分别改为 `collector_identity` 和 `peer_identity`，采集状态与漂移报告也使用构建标识。运行记录中的设备与配置字段统一为小驼峰命名。当前流指针和写入锁去掉 `v6.` 前缀。已有实例需停机迁移分段和指针后再启动，恢复旧备份时也需迁移。
 - 桌面端默认在已安装的主版本内查找更新，跨主版本可指定版本号。
 - 用 C# 和 LINQ 可以查小米手环的压力和血氧，睡眠多了整段的血氧、心率变异性和呼吸率。[说明](Docs/content/docs/query/linq.mdx)
 

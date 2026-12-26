@@ -27,7 +27,7 @@ class EventRowsTest {
     }
 
     @Test fun describeARoundByWhatArrived() {
-        fun peer(name: String, outcome: String = "completed", records: Long? = 5, reached: Boolean = true) =
+        fun peer(name: String, outcome: String = "completed", records: Long = 5, reached: Boolean = true) =
             PeerResult(name, outcome, reached, null, records, 1000, 500, 250)
         assertEquals("已发到 mac", SyncRound(0, listOf(peer("mac")), null).headline)
         assertEquals("mac 已是最新", SyncRound(0, listOf(peer("mac", records = 0)), null).headline)
@@ -38,6 +38,6 @@ class EventRowsTest {
         assertTrue(stopped.moved)
         assertFalse(SyncRound(0, listOf(peer("mac", records = 0)), null).moved)
         assertEquals(4000, SyncRound(0, listOf(peer("mac")), null).speed)
-        assertNull(SyncRound(0, listOf(peer("mac"), peer("pc", records = null)), null).records)
+        assertEquals(7, SyncRound(0, listOf(peer("mac"), peer("pc", records = 2)), null).records)
     }
 }

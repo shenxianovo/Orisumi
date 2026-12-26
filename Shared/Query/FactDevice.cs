@@ -42,9 +42,9 @@ internal sealed class FactDevice(string key, string? name, FactStream first, str
         if (json == null) return null;
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
-        if (!(root.TryGetProperty("hostName", out var name) || root.TryGetProperty("host_name", out name)) ||
+        if (!root.TryGetProperty("hostName", out var name) ||
             name.GetString() is not { Length: > 0 } text) return null;
-        var at = root.TryGetProperty("observed_at_utc_ms", out var timestamp) && timestamp.ValueKind == JsonValueKind.Number
+        var at = root.TryGetProperty("observedAtUtcMs", out var timestamp) && timestamp.ValueKind == JsonValueKind.Number
             ? timestamp.GetInt64() : startedAt;
         return (at, text);
     }

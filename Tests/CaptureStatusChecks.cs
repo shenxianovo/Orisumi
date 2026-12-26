@@ -40,7 +40,7 @@ try
     using (var older = OpenDatabase("archived", "older"))
         Execute(older, $"""
             PRAGMA journal_mode=WAL;
-            INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (8, {started}, NULL, NULL, NULL, NULL, NULL),
+            INSERT INTO _runs(run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error) VALUES (8, {started}, NULL, NULL, NULL, NULL, NULL),
                 (7, {started - 3}, NULL, NULL, NULL, NULL, NULL), (6, {started - 5}, NULL, NULL, NULL, NULL, NULL),
                 (5, {started - 7}, NULL, NULL, NULL, NULL, NULL), (4, {started - 9}, NULL, NULL, NULL, NULL, NULL),
                 (3, {started - 11}, NULL, NULL, NULL, NULL, NULL);
@@ -51,7 +51,7 @@ try
             """);
     using (var latest = OpenDatabase("archived", "latest", segment: 2))
         Execute(latest, $"""
-            INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, NULL, NULL, NULL),
+            INSERT INTO _runs(run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, NULL, NULL, NULL),
                 (2, {started}, '0.1.0+recorded', {confirmed}, {now - 1000}, 'failed', 'fixture error'),
                 (3, {started - 2}, NULL, NULL, NULL, NULL, NULL), (4, {started - 4}, NULL, NULL, NULL, NULL, NULL),
                 (5, {started - 6}, NULL, NULL, NULL, NULL, NULL), (6, {started - 8}, NULL, NULL, NULL, NULL, NULL);
@@ -62,28 +62,28 @@ try
             """);
     // The archived stream's earlier segment contains an unfinished copy of the same run.
     using (var previous = OpenDatabase("archived", "latest", segment: 1))
-        Execute(previous, $"INSERT INTO _runs(run,started_at,collector_version) VALUES(2,{started},'0.1.0+recorded')");
+        Execute(previous, $"INSERT INTO _runs(run,started_at,collector_identity) VALUES(2,{started},'0.1.0+recorded')");
     using (var stale = OpenDatabase("signaled", "stale"))
         Execute(stale, $"""
-            INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, NULL, NULL, NULL);
+            INSERT INTO _runs(run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, NULL, NULL, NULL);
             INSERT INTO _coverage(seq,run,start_at,detail,scope,mode,evidence) VALUES (1, 1, {now - 1000}, 'stale read', 'read', 'read', 'read_failed');
             """);
     using (var failed = OpenDatabase("unloaded", "failed"))
         Execute(failed, $"""
-            INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, {now - 1000}, 'failed', 'failed before unloading');
+            INSERT INTO _runs(run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, {now - 1000}, 'failed', 'failed before unloading');
             """);
     // A copy from another Mac with a newer failed run must not stand in for the collector here.
     using (var copied = OpenDatabase("collecting", "copied"))
         Execute(copied, $"""
             {Remote()};
-            INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {now - 2000}, NULL, NULL, {now - 1000}, 'failed', 'copied failure');
+            INSERT INTO _runs(run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {now - 2000}, NULL, NULL, {now - 1000}, 'failed', 'copied failure');
             INSERT INTO _coverage(seq,run,start_at,detail,scope,mode,evidence) VALUES (1, 1, {now - 1000}, 'copied read', 'read', 'read', 'read_failed');
             """);
     using var live = OpenDatabase("collecting", "live");
     Execute(live, $"""
         PRAGMA journal_mode=WAL;
         PRAGMA wal_autocheckpoint=0;
-        INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, '0.2.0+fixture', {confirmed}, NULL, NULL, NULL);
+        INSERT INTO _runs(run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, '0.2.0+fixture', {confirmed}, NULL, NULL, NULL);
         INSERT INTO _coverage(seq,run,start_at,detail,scope,mode,evidence) VALUES (1, 1, {now + 3_600_000}, 'future rollback', 'read', 'read', 'read_failed');
         """);
 
@@ -138,7 +138,7 @@ try
         .SequenceEqual(["archived", "collecting", "idle", "queued", "signaled", "source_only", "unloaded"]), "collector union is ordered and scoped to the instance");
     var run = collectors[0].GetProperty("run");
     Check(run.GetProperty("run_id").GetInt64() == 2 && run.GetProperty("started_at_utc_ms").GetInt64() == started &&
-        run.GetProperty("collector_version").GetString() == "0.1.0+recorded" &&
+        run.GetProperty("collector_identity").GetString() == "0.1.0+recorded" &&
         run.GetProperty("confirmed_until_utc_ms").GetInt64() == confirmed &&
         run.GetProperty("stopped_at_utc_ms").GetInt64() == now - 1000 && run.GetProperty("stop_reason").GetString() == "failed" &&
         run.GetProperty("error").GetString() == "fixture error" &&
@@ -157,7 +157,7 @@ try
         "recent_runs", "recent_read_failures", "drift");
     CheckProperties(collectors[0].GetProperty("drift"), "broken", "additive", "silent");
     CheckProperties(Agent(0), "state", "pid", "last_exit_code");
-    string[] runProperties = ["run_id", "started_at_utc_ms", "collector_version", "confirmed_until_utc_ms",
+    string[] runProperties = ["run_id", "started_at_utc_ms", "collector_identity", "confirmed_until_utc_ms",
         "stopped_at_utc_ms", "stop_reason", "error"];
     CheckProperties(run, runProperties);
     var recentRuns = collectors[0].GetProperty("recent_runs").EnumerateArray().ToArray();
@@ -205,13 +205,13 @@ try
     Install(overallStore, "collecting");
     using var healthyRun = OpenDatabase("collecting", "healthy", overallStore);
     Execute(healthyRun, $"""
-        INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, {started + 10_000}, 'completed', NULL);
+        INSERT INTO _runs(run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, {started + 10_000}, 'completed', NULL);
         """);
     await CheckOverall("attention", 3);
     Directory.Delete(overallStore.Collector("unloaded"), recursive: true);
     Directory.Delete(overallStore.Collector("another_unloaded"), recursive: true);
     await CheckOverall("ok", 1);
-    Execute(healthyRun, $"INSERT INTO _runs(run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error) VALUES (2, {now - 60_000}, NULL, {started}, NULL, NULL, NULL)");
+    Execute(healthyRun, $"INSERT INTO _runs(run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error) VALUES (2, {now - 60_000}, NULL, {started}, NULL, NULL, NULL)");
     await CheckOverall("ok", 1);
     Console.WriteLine("PASS: empty, stopped, mixed and healthy stores, including completed runs and fresh starts");
 
@@ -269,7 +269,7 @@ try
         if (broken != 0) CheckHealth(collector, "attention", "drift_broken");
         else CheckHealth(collector, "ok");
         Check(collector.GetProperty("name").GetString() == "browser" && collector.GetProperty("read_failures_last_hour").GetInt64() == failures &&
-            collector.GetProperty("run").GetProperty("collector_version").GetString() == "browser-v1" &&
+            collector.GetProperty("run").GetProperty("collector_identity").GetString() == "browser-v1" &&
             collector.GetProperty("run").GetProperty("confirmed_until_utc_ms").GetInt64() == browserClock &&
             collector.GetProperty("recent_runs").GetArrayLength() == 1 &&
             collector.GetProperty("recent_read_failures").GetArrayLength() == 0 &&

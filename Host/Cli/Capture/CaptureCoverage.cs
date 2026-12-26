@@ -107,7 +107,7 @@ internal static class CaptureCoverage
                 {
                     using var config = JsonDocument.Parse(run.Config);
                     var root = config.RootElement;
-                    profile = (Property("browser"), Property("profile_id") ?? Property("profileId"));
+                    profile = (Property("browser"), Property("profileId"));
                     profiles[run.Id] = profile;
 
                     string? Property(string name) => root.TryGetProperty(name, out var value) ? value.GetString() : null;

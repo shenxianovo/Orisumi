@@ -19,7 +19,7 @@ try
     var boundary = from.ToUnixTimeMilliseconds();
     var now = boundary - 50;
     using var browser = new SegmentStreamWriter(store.Root, BrowserSchema.Schema, "fixture",
-        configJson: """{"browser":"chrome","profile_id":"profile"}""", clockUtcMs: () => now);
+        configJson: """{"browser":"chrome","profileId":"profile"}""", clockUtcMs: () => now);
     browser.Run(r =>
     {
         r.WriteChannel(now, "tabs", 1, "notify");

@@ -57,7 +57,7 @@ flowchart TD
 
 桌面的短哈希来自检出提交。新建的 Android 包用打包输入的短哈希，`versionCode` 按主版本 × 10000 + 次版本 × 100 + 修订号算。桌面组件（宿主和各采集器）的 `identity` 是输入文件的 Git tree 哈希，包含组件目录、递归引用的项目、各级 `Directory.Build.*` 和未提交的文件。同样的内容提交后标识不变。
 
-`capture status --json` 用 `display_version` 显示版本，排查问题可看 `source`、`host_identity` 和 `collectors[].identity`。程序的 `describe` 返回 `identity`。历史记录保留原文，新写入的 `_runs.collector_version` 和 `sync.session.peer_version` 存构建标识。
+`capture status --json` 用 `display_version` 显示版本，排查问题可看 `source`、`host_identity` 和 `collectors[].identity`。程序的 `describe` 返回 `identity`。清单中的 `source` 不含构建机路径。`_runs.collector_identity` 和 `sync.session.peer_identity` 存构建标识。迁移历史记录时，能从版本串提取完整提交哈希的用该哈希，其余保留原值。
 
 `Viz/` 下的页面和后端独立发布。`Shared/Query` 同时供 CLI 和站点使用，改动它会改变桌面宿主标识。Mac 的 `check Viz` 检查前端类型并正式构建服务和页面，开发时用 `orisumi-dev dev viz`。
 
@@ -112,7 +112,7 @@ orisumi update [版本] [--from <目录>]
 
 ### 首次安装或从旧清单升级
 
-旧宿主要求每个组件都有 `version`，无法读取新清单。首次跨到新格式时用**新包里的宿主**执行 `update`。旧实例先停止采集和同步，备份原库，按发布说明完成[分段迁移](../capture/index.mdx)。已经使用契约 2 且指针已迁移的库无需重写。Windows 先退出旧托盘。同步各端都升级后再恢复同步。
+旧宿主要求每个组件都有 `version`，无法读取新清单。首次跨到新格式时用**新包里的宿主**执行 `update`。旧实例先停止采集和同步，备份原库，按发布说明完成[分段迁移](../capture/index.mdx)。契约 1、2 的库都要迁到契约 3。Windows 先退出旧托盘。旧手机连接新版桌面时可能显示连接中断。同步各端都升级后再恢复同步。
 
 没给 `--store`、而程序所在目录往上找不到 `instance.json` 时，`update` 在默认生产目录建 `prod` 实例。以下以 Windows 的 `7.0.0` 为例。
 

@@ -11,7 +11,7 @@ public sealed class SegmentStreamWriter : IDisposable
     private readonly Store store;
     private readonly StreamSchema schema;
     private readonly Dictionary<string, KindSpec> kinds;
-    private readonly string schemaHash, pointerPath, gatePath, collectorVersion;
+    private readonly string schemaHash, pointerPath, gatePath, collectorIdentity;
     private readonly HostIdentity host;
     private DatabaseHost binding;
     private readonly FileStream writerLock;
@@ -31,7 +31,7 @@ public sealed class SegmentStreamWriter : IDisposable
     public long RunId { get; }
     public bool Resumed { get; }
 
-    public SegmentStreamWriter(string store, StreamSchema schema, string collectorVersion, string? lockIdentity = null,
+    public SegmentStreamWriter(string store, StreamSchema schema, string collectorIdentity, string? lockIdentity = null,
         string? configJson = null, long maxSegmentBytes = 128L * 1024 * 1024, Func<long>? clockUtcMs = null,
         Func<string, string, IReadOnlyDictionary<string, object?>, bool>? shouldCarry = null, bool resumable = false)
     {
@@ -39,7 +39,7 @@ public sealed class SegmentStreamWriter : IDisposable
         this.store = new(store);
         SegmentContract.RequireCurrent(this.store);
         this.schema = schema;
-        this.collectorVersion = collectorVersion;
+        this.collectorIdentity = collectorIdentity;
         schemaHash = schema.SchemaHash;
         kinds = schema.Kinds.ToDictionary(k => k.Name);
         clock = clockUtcMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -67,15 +67,15 @@ public sealed class SegmentStreamWriter : IDisposable
             var hostJson = JsonSerializer.Serialize(host, SegmentJson.Default.HostIdentity);
             // One observation can outlive the process. A new version, boot or system starts another run.
             Resumed = resumable && cmd.Scalar("""
-                SELECT 1 FROM _runs WHERE run=$p0 AND stopped_at IS NULL AND collector_version=$p1 AND host_json=$p2 AND config_json IS $p3
-                """, latest, collectorVersion, hostJson, configJson) != null;
+                SELECT 1 FROM _runs WHERE run=$p0 AND stopped_at IS NULL AND collector_identity=$p1 AND host_json=$p2 AND config_json IS $p3
+                """, latest, collectorIdentity, hostJson, configJson) != null;
             RunId = Resumed ? latest : checked(latest + 1);
             // The earlier process left it open on purpose. It ended with its last confirmed round.
             if (resumable && !Resumed)
                 cmd.Execute("UPDATE _runs SET stopped_at=coalesce(confirmed_until_at,started_at),stop_reason='completed' WHERE run=$p0 AND stopped_at IS NULL", latest);
             if (!Resumed)
-                cmd.Execute("INSERT INTO _runs(run,started_at,collector_version,host_json,config_json) VALUES($p0,$p1,$p2,$p3,$p4)",
-                    RunId, now, collectorVersion, hostJson, configJson);
+                cmd.Execute("INSERT INTO _runs(run,started_at,collector_identity,host_json,config_json) VALUES($p0,$p1,$p2,$p3,$p4)",
+                    RunId, now, collectorIdentity, hostJson, configJson);
         }
         catch { writerLock.Dispose(); throw; }
     }
@@ -121,7 +121,7 @@ public sealed class SegmentStreamWriter : IDisposable
         SegmentRound? round = null;
         db.Transaction(cmd =>
         {
-            round = new(cmd, kinds, RunId, cachedSeq, schema.Source, collectorVersion, clock, live, unavailableChannels, scopedWriter);
+            round = new(cmd, kinds, RunId, cachedSeq, schema.Source, collectorIdentity, clock, live, unavailableChannels, scopedWriter);
             capture(round);
             round.SaveBounds();
             if (confirm && !round.ConfirmSuppressed) cmd.Execute("UPDATE _runs SET confirmed_until_at=$p0 WHERE run=$p1", observedThrough ?? clock(), RunId);
@@ -655,13 +655,13 @@ public sealed class SegmentStreamWriter : IDisposable
         }
         foreach (var c in channelCarries.OrderBy(c => c.Seq))
         {
-            var round = new SegmentRound(cmd, kinds, c.Run, lastSeq, schema.Source, collectorVersion, clock, baseline);
+            var round = new SegmentRound(cmd, kinds, c.Run, lastSeq, schema.Source, collectorIdentity, clock, baseline);
             lastSeq = round.WriteChannel(c.At, c.Name, c.Available, c.Mode, c.Reason);
             round.SaveBounds();
         }
         foreach (var item in stateCarries)
         {
-            var round = new SegmentRound(cmd, kinds, item.Run, lastSeq, schema.Source, collectorVersion, clock, baseline);
+            var round = new SegmentRound(cmd, kinds, item.Run, lastSeq, schema.Source, collectorIdentity, clock, baseline);
             lastSeq = round.WriteState(item.Kind, item.Key, "carry", item.At, null, item.Values, item.Unknown, item.Cleared);
             round.SaveBounds();
         }

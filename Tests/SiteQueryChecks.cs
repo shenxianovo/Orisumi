@@ -36,7 +36,7 @@ try
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
             UPDATE _segment SET platform='windows',hardware_uuid='peer',machine_guid='peer';
-            UPDATE _runs SET host_json='{"host_name":"peer"}'
+            UPDATE _runs SET host_json='{"hostName":"peer"}'
             """;
         cmd.ExecuteNonQuery();
     }

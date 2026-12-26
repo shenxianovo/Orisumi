@@ -11,7 +11,7 @@ public static class SyncSchema
             new("peer_endpoint", "TEXT", "对端地址", NotNull: true),
             new("peer_device_key", "TEXT", "对端设备键"),
             new("peer_instance", "TEXT", "对端实例"),
-            new("peer_version", "TEXT", "对端版本"),
+            new("peer_identity", "TEXT", "对端同步程序的构建标识"),
             new("started_at", "INTEGER", "开始时间", Unit: "utc_ms", NotNull: true),
             new("ended_at", "INTEGER", "结束时间", Unit: "utc_ms", NotNull: true),
             new("outcome", "TEXT", "会话结果，完成、失败、拒绝或繁忙", NotNull: true),

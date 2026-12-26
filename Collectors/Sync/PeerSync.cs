@@ -6,12 +6,12 @@ namespace Orisumi.Collectors.Sync;
 
 public enum SyncStage { Connecting, Comparing, Sending }
 
-// Records counts what is new to the peer and is null when it does not say what it has. Bytes is all that went out.
-public sealed record SyncProgress(string Peer, SyncStage Stage, double Fraction, long? Records, long Bytes, long BytesPerSecond);
+// Records counts what is new to the peer and is known from the Sending stage on. Bytes is all that went out.
+public sealed record SyncProgress(string Peer, SyncStage Stage, double Fraction, long Records, long Bytes, long BytesPerSecond);
 
 // Outcome is that of the session, or "stopped" when the round was called off. Reached tells a peer that never answered
 // from one that broke off. Sending is the part of the time in which segments went out.
-public sealed record PeerResult(string Peer, string Outcome, bool Reached, string? Error, long? Records, long Bytes,
+public sealed record PeerResult(string Peer, string Outcome, bool Reached, string? Error, long Records, long Bytes,
     long Milliseconds, long SendingMilliseconds);
 
 // A scheduled mobile job owns one bounded outbound round instead of a resident listener.
@@ -39,7 +39,7 @@ public static class PeerSync
             var outcome = session.Outcome != "completed" ? stop.IsCancellationRequested ? "stopped" : session.Outcome
                 : broken?.Outcome ?? (session.Refused != null ? "refused" : session.Outcome);
             results.Add(new(peer, outcome, session.Peer != null, session.Error ?? broken?.Reason ?? session.Refused,
-                session.Uncounted ? null : session.Sent, session.BytesSent, session.EndedAtUtcMs - session.StartedAtUtcMs,
+                session.Sent, session.BytesSent, session.EndedAtUtcMs - session.StartedAtUtcMs,
                 session.SendingFrom is long from ? (session.SendingUntil ?? Environment.TickCount64) - from : 0));
             if (outcome == "stopped") break;
         }
@@ -57,7 +57,7 @@ public static class PeerSync
             samples.Enqueue((now, bytes));
             while (samples.Count > 2 && now - samples.Peek().At > window) samples.Dequeue();
             var (since, before) = samples.Peek();
-            report(new(session.PeerEndpoint, session.Stage, session.Fraction, session.Uncounted ? null : session.Sending, bytes,
+            report(new(session.PeerEndpoint, session.Stage, session.Fraction, session.Sending, bytes,
                 now > since ? (bytes - before) * 1000 / (now - since) : 0));
         } while (await Task.WhenAny(round, Task.Delay(200)).ConfigureAwait(false) != round);
     }

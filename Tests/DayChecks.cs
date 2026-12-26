@@ -209,7 +209,7 @@ try
     {
         db.Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = """UPDATE _segment SET platform='windows',hardware_uuid='win-fixture'; UPDATE _runs SET host_json='{"host_name":"Windows fixture"}'""";
+        cmd.CommandText = """UPDATE _segment SET platform='windows',hardware_uuid='win-fixture'; UPDATE _runs SET host_json='{"hostName":"Windows fixture"}'""";
         cmd.ExecuteNonQuery();
     }
 
@@ -1187,7 +1187,7 @@ try
             using var cmd = db.CreateCommand();
             cmd.CommandText = """
                 UPDATE _segment SET platform=$platform,hardware_uuid=$name,machine_guid=$name;
-                UPDATE _runs SET host_json=json_object('host_name',$name)
+                UPDATE _runs SET host_json=json_object('hostName',$name)
                 """;
             cmd.Parameters.AddWithValue("$platform", peer);
             cmd.Parameters.AddWithValue("$name", name);

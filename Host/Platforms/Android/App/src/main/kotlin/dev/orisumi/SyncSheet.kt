@@ -139,7 +139,7 @@ internal class SyncSheet(private val host: MainActivity) {
     }
 
     private fun SyncRound.summary() = if (failed || stopped || records == 0L) headline
-        else listOfNotNull(headline, records?.let { "${count(it)} 条" }, host.size(bytes)).joinToString(" · ")
+        else listOf(headline, "${count(records)} 条", host.size(bytes)).joinToString(" · ")
 
     // What is shown
 
@@ -192,7 +192,7 @@ internal class SyncSheet(private val host: MainActivity) {
         if (sending) progress.setProgressCompat((now.fraction * progress.max).roundToInt(), true)
 
         figures.visibility = View.VISIBLE
-        records.text = if (sending && now.records != null) "${count(now.records)} 条" else NONE
+        records.text = if (sending) "${count(now.records)} 条" else NONE
         bytes.text = if (sending) host.size(now.bytes) else NONE
         pace.text = if (sending && now.speed > 0) "${host.size(now.speed)}/秒" else NONE
         recordsLabel.text = "要发的记录"
@@ -213,7 +213,7 @@ internal class SyncSheet(private val host: MainActivity) {
         explanation.text = last.advice
 
         figures.visibility = visibleIf(last.moved)
-        records.text = last.records?.let { "${count(it)} 条" } ?: NONE
+        records.text = "${count(last.records)} 条"
         bytes.text = host.size(last.bytes)
         pace.text = if (last.speed > 0) "${host.size(last.speed)}/秒" else NONE
         recordsLabel.text = "电脑已收到"

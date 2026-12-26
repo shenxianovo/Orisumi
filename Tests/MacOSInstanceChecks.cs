@@ -326,7 +326,7 @@ string Package(string directory, Instance instance, string? release, params (str
         components.Add(name, new(identity, ReleaseManifest.HashFiles(component)));
     }
     new ReleaseManifest(release, instance.Name, Platforms.CurrentRid,
-        new("0123456789abcdef0123456789abcdef01234567", checkout, "work", false), components) { Channel = release is null ? "dev" : "local" }
+        new("0123456789abcdef0123456789abcdef01234567", "work", false), components) { Channel = release is null ? "dev" : "local" }
         .Write(Path.Combine(path, ReleaseManifest.FileName));
     return path;
 }

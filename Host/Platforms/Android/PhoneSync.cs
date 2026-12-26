@@ -52,9 +52,9 @@ public sealed partial class PhoneApplication
                 syncing = stop;
             }
             var peers = PeerSync.Run(instance.Value, config, stop.Token,
-                p => ReportProgress(p.Peer, (int)p.Stage, p.Fraction, p.Records ?? -1, p.Bytes, p.BytesPerSecond)).GetAwaiter().GetResult();
+                p => ReportProgress(p.Peer, (int)p.Stage, p.Fraction, p.Records, p.Bytes, p.BytesPerSecond)).GetAwaiter().GetResult();
             foreach (var p in peers)
-                ReportPeer(p.Peer, p.Outcome, p.Reached, p.Error, p.Records ?? -1, p.Bytes, p.Milliseconds, p.SendingMilliseconds);
+                ReportPeer(p.Peer, p.Outcome, p.Reached, p.Error, p.Records, p.Bytes, p.Milliseconds, p.SendingMilliseconds);
             return null;
         }
         catch (MigrationRequiredException) { return "请先迁移手机上的旧数据，再开启同步。"; }

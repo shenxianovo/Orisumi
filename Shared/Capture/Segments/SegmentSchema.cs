@@ -158,7 +158,7 @@ internal static class SegmentSchema
             description TEXT NOT NULL, PRIMARY KEY(kind,name));
         CREATE TABLE _runs (
             run INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, stopped_at INTEGER, confirmed_until_at INTEGER,
-            stop_reason TEXT CHECK(stop_reason IN ('completed','failed')), error TEXT, collector_version TEXT,
+            stop_reason TEXT CHECK(stop_reason IN ('completed','failed')), error TEXT, collector_identity TEXT,
             host_json TEXT, config_json TEXT, CHECK((stopped_at IS NULL) = (stop_reason IS NULL)),
             CHECK((stop_reason IS 'failed') = (error IS NOT NULL)));
         CREATE TABLE _coverage (

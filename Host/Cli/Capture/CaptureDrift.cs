@@ -12,9 +12,9 @@ internal sealed partial class CaptureDrift(long now)
     private const long Day = 86_400_000, Week = 7 * Day;
     private readonly List<Observation> observations = [];
 
-    private sealed record Observation(string Source, FactStream Stream, string? Version, bool Current, string Evidence,
+    private sealed record Observation(string Source, FactStream Stream, string? Identity, bool Current, string Evidence,
         DriftDetail Detail, long First, long Last, long Count);
-    private sealed record Origin(string Database, string? Platform, string? HardwareUuid, string? MachineGuid, string?[] CollectorVersions);
+    private sealed record Origin(string Database, string? Platform, string? HardwareUuid, string? MachineGuid, string?[] CollectorIdentities);
     private sealed record Item(string Source, string Fp, string Severity, string Status, string Evidence, string Path, string? Value,
         Dictionary<string, string> Shape, string At, long FirstSeenUtcMs, long LastSeenUtcMs, long Count, Origin[] Streams);
     internal sealed record Counts(int Broken, int Additive, int Silent);
@@ -56,10 +56,10 @@ internal sealed partial class CaptureDrift(long now)
 
     internal void Read(string source, FactStream stream, Dictionary<long, FactStream.Run> runs)
     {
-        var latest = runs.Values.MaxBy(run => run.Id)?.Version;
+        var latest = runs.Values.MaxBy(run => run.Id)?.Identity;
         var failed = false;
         foreach (var row in SegmentRows.Read(stream.Paths, """
-            SELECT evidence,detail,start_at,collector_version FROM _coverage JOIN _runs USING(run)
+            SELECT evidence,detail,start_at,collector_identity FROM _coverage JOIN _runs USING(run)
             WHERE evidence IN ('schema_broken','unknown_variant','unknown_field')
                OR (evidence='read_failed' AND start_at BETWEEN $from AND $to) ORDER BY seq
             """, now - Week, now))
@@ -68,8 +68,8 @@ internal sealed partial class CaptureDrift(long now)
             if (row.GetString(0) == "read_failed") { failed = true; continue; }
             var detail = JsonSerializer.Deserialize(row.GetString(1), DriftJson.Default.DriftDetail)!;
             var at = row.GetInt64(2);
-            var version = row.Text(3);
-            observations.Add(new(source, stream, version, version == latest, row.GetString(0), detail, at, at, 1));
+            var identity = row.Text(3);
+            observations.Add(new(source, stream, identity, identity == latest, row.GetString(0), detail, at, at, 1));
         }
         if (!failed && DriftSchemas.For(source) is DriftPolicy.Declared schema &&
             runs.Values.Any(r => r.Confirmed >= now - Day && r.Confirmed <= now) &&
@@ -101,13 +101,13 @@ internal sealed partial class CaptureDrift(long now)
             var severity = last.Evidence switch { "schema_broken" => "breaking", "silent" => "silent", _ => "additive" };
             var status = severity switch
             {
-                "breaking" when !group.Any(o => o.Current) => "earlier_version",
+                "breaking" when !group.Any(o => o.Current) => "earlier_build",
                 "additive" when Declared(last) => "declared",
                 _ => "open"
             };
             var origins = group.GroupBy(o => o.Stream).OrderBy(g => g.Key.Id, StringComparer.Ordinal).Select(g =>
                 new Origin(g.Key.Id, g.Key.Host.Platform, g.Key.Host.HardwareUuid, g.Key.Host.MachineGuid,
-                    g.Select(o => o.Version).Distinct().ToArray())).ToArray();
+                    g.Select(o => o.Identity).Distinct().ToArray())).ToArray();
             yield return new(last.Source, detail.Fp, severity, status, last.Evidence, detail.Path, detail.Value, detail.Shape,
                 detail.At, group.Min(o => o.First), last.Last, group.Sum(o => o.Count), origins);
         }
@@ -147,7 +147,7 @@ internal sealed partial class CaptureDrift(long now)
         return total;
     }
 
-    private void ReadSilence(string source, FactStream stream, string? version, CapturedKind[] kinds)
+    private void ReadSilence(string source, FactStream stream, string? identity, CapturedKind[] kinds)
     {
         var since = now - 5 * Week;
         var history = new Dictionary<(CapturedKind Kind, string? Value), Activity>();
@@ -189,7 +189,7 @@ internal sealed partial class CaptureDrift(long now)
             if (value != null && !DriftProbe.IsName(value)) continue;
             var path = kind.Column == null ? kind.Table : $"{kind.Table}.{kind.Column}";
             var fp = $"{source}:silent:{path}" + (value == null ? "" : "=" + value);
-            observations.Add(new(source, stream, version, true, "silent", new(fp, path, value, [], kind.Table),
+            observations.Add(new(source, stream, identity, true, "silent", new(fp, path, value, [], kind.Table),
                 activity.First, activity.Last, activity.Count));
         }
     }

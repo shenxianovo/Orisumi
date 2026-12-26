@@ -88,8 +88,8 @@ try
             foreach (var column in SegmentDb.Columns(db, table).Keys)
                 Check(SegmentDescriptions.Column(table, column).Length > 0, $"missing description for {table}.{column}");
         Check(Number(db, "SELECT count(*) FROM _kinds") == count, $"{schema.Source} kinds");
-        Check(Number(db, "SELECT contract_version FROM _segment") == 2 &&
-            !SegmentDb.Columns(db, "_kinds").ContainsKey("version"), "contract 2 stores no per-kind version");
+        Check(Number(db, "SELECT contract_version FROM _segment") == 3 &&
+            !SegmentDb.Columns(db, "_kinds").ContainsKey("version"), "contract 3 stores no per-kind version");
     }
     Console.WriteLine($"PASS: all {schemas.Length} declared stream schemas pass drift, registration and segment contract checks");
     var host = Path.Combine(root, "Host/Cli/bin/Debug/net11.0/orisumi.dll");

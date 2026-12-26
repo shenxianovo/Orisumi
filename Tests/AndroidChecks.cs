@@ -90,7 +90,7 @@ try
     {
         using var older = DatabaseSnapshot.Open(quiet.LatestSegments("facts", "android", quiet.ReadSegmentStreamId("facts", "android")!)[^1].Path, SqliteOpenMode.ReadWrite);
         using var cmd = older.CreateCommand();
-        cmd.Execute("UPDATE _runs SET collector_version='older' WHERE run=$p0", run);
+        cmd.Execute("UPDATE _runs SET collector_identity='older' WHERE run=$p0", run);
     }
     string[] Rows(string sql)
     {
@@ -232,7 +232,7 @@ try
     Line("press", 91, 0, 9);
     Touches(95);
     Check(Presses()[^1] == "91|0|9" && Presses().Length == 12 && Channel()[^1] == "1|90|", "nothing of a pause is stored");
-    SqlAt(pressed, "UPDATE _runs SET collector_version='older'");
+    SqlAt(pressed, "UPDATE _runs SET collector_identity='older'");
     Touches(100);
     Check(Stored("SELECT count(DISTINCT run) FROM channel WHERE name='touch' AND available=1").SequenceEqual(["3"]) && Channel()[^1] == "1|95|", "the reader outlives an update");
     Touches(50);

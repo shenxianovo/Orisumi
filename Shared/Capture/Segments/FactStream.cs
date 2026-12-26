@@ -7,7 +7,7 @@ namespace Orisumi.Capture.Segments;
 
 internal sealed record FactStream(string Id, string[] Paths, DatabaseHost Host, string[] Missing)
 {
-    internal sealed record Run(long Id, long Start, string? Version, long? Confirmed, long? Stop, string? Reason, string? Error, string? Config);
+    internal sealed record Run(long Id, long Start, string? Identity, long? Confirmed, long? Stop, string? Reason, string? Error, string? Config);
 
     internal string? SegmentFor(long seq)
     {
@@ -39,7 +39,7 @@ internal sealed record FactStream(string Id, string[] Paths, DatabaseHost Host, 
     {
         var runs = new Dictionary<long, Run>();
         foreach (var r in SegmentRows.Read(Paths, """
-            SELECT run,started_at,collector_version,confirmed_until_at,stopped_at,stop_reason,error,config_json FROM _runs ORDER BY run
+            SELECT run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error,config_json FROM _runs ORDER BY run
             """))
         {
             var id = r.GetInt64(0);
@@ -51,7 +51,7 @@ internal sealed record FactStream(string Id, string[] Paths, DatabaseHost Host, 
                 (null, long b) => b,
                 _ => (long?)null
             };
-            runs[id] = new(id, previous?.Start ?? r.GetInt64(1), previous?.Version ?? r.Text(2),
+            runs[id] = new(id, previous?.Start ?? r.GetInt64(1), previous?.Identity ?? r.Text(2),
                 confirmed, r.Number(4) ?? previous?.Stop, r.Text(5) ?? previous?.Reason,
                 r.Text(6) ?? previous?.Error, r.Text(7) ?? previous?.Config);
         }

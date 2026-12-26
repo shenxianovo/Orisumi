@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Storage;
@@ -42,6 +43,7 @@ try
         using var cmd = db.CreateCommand();
         Check(cmd.Scalar("SELECT count(*) FROM clock_sample JOIN session USING(session_id) WHERE local_sent_us<=local_received_us") is 5L &&
             cmd.Scalar("SELECT count(*) FROM transfer JOIN session USING(session_id) WHERE transfer.outcome='created'") is 1L, "session joins");
+        Check(cmd.Scalar("SELECT peer_identity FROM session") is string peer && peer == SyncEngine.Collector.Identity, "the peer's identity is recorded");
     }
 
     using (var db = DatabaseSnapshot.Open(src, SqliteOpenMode.ReadWrite))
@@ -243,21 +245,48 @@ try
     }
     Check((await PeerSync.Run(sendOnly, fast with { Peers = ["127.0.0.1:1"], Sources = [] }, token)).Single() is { Outcome: "failed", Reached: false, Records: 0, Bytes: 0 }, "a peer that is not there");
 
+    // Without a valid count of what the receiver holds nothing goes out.
+    foreach (var have in new[] { "", ""","have":null""", ""","have":-1""", ""","have":"0" """, ""","have":1.5""" })
+    {
+        var seen = new List<SyncProgress>();
+        var asked = PeerSync.Run(sendOnly, fast with { Peers = [endpoint], Sources = [] }, token, seen.Add);
+        using var socket = await listener.AcceptTcpClientAsync(token);
+        var wire = Greet(socket);
+        wire.Send(Tag.Catalog, [], SyncJson.Default.EntryArray);
+        _ = wire.Receive(Tag.CatalogEnd, SyncJson.Default.CatalogEnd);
+        Check(wire.Receive(Tag.Catalog, SyncJson.Default.EntryArray).Length > 0, "something is offered");
+        wire.Write(Tag.Request, Encoding.UTF8.GetBytes($$"""{"entry_index":0,"blocks":[]{{have}}}"""));
+        try { _ = wire.ReadHeader(out _); throw new Exception("a request was answered with" + have); }
+        catch (PeerError error) when (error.Outcome == "failed") { }
+        Check((await asked).Single() is { Outcome: "failed", Reached: true, Records: 0, SendingMilliseconds: 0 }
+            && seen.All(s => s.Stage != SyncStage.Sending && s.Records == 0), "an invalid request sends and counts nothing:" + have);
+    }
+
     var wrongProtocol = client.Connect(endpoint, fast, token);
     using (var wrong = await listener.AcceptTcpClientAsync(token))
     {
         var wire = new Wire(wrong, new Session("responder", endpoint));
-        wire.Send(Tag.Hello, new Hello(2, "dev", "other", "test"), SyncJson.Default.Hello);
+        // As 6.12.0 sends it.
+        wire.Write(Tag.Hello, """{"protocol":2,"instance":"dev","device_key":"other","version":"6.12.0"}"""u8);
         Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Protocol == 3, "new handshake advertises protocol 3");
     }
     Check(await wrongProtocol is { Outcome: "refused", Error: "Protocol mismatch" }, "protocol mismatch");
-    foreach (var contract in new int?[] { 1, null })
+    {
+        var incomplete = client.Connect(endpoint, fast, token);
+        using var socket = await listener.AcceptTcpClientAsync(token);
+        var wire = new Wire(socket, new Session("responder", endpoint));
+        wire.Write(Tag.Hello, """{"protocol":3,"contract":3,"instance":"dev","device_key":"other"}"""u8);
+        Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Identity is { Length: > 0 }, "identity advertised");
+        Check(await incomplete is { Outcome: "refused", Error: "Missing peer identity", Samples.Count: 0, Transfers.Count: 0 },
+            "protocol 3 requires a peer identity");
+    }
+    foreach (var contract in new int?[] { 2, null })
     {
         var incompatible = client.Connect(endpoint, fast, token);
         using var socket = await listener.AcceptTcpClientAsync(token);
         var wire = new Wire(socket, new Session("responder", endpoint));
         wire.Send(Tag.Hello, new Hello(3, "dev", "other", "test", contract), SyncJson.Default.Hello);
-        Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Contract == 2, "contract advertised");
+        Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Contract == 3, "contract advertised");
         Check(await incompatible is { Outcome: "refused", Error: "Segment contract mismatch", Samples.Count: 0, Transfers.Count: 0 },
             "missing or wrong contract is refused before clock and catalog");
     }
@@ -354,7 +383,7 @@ async Task ShareChecks()
         wire.Send(Tag.Catalog, Catalog.Read(remote.Store), SyncJson.Default.EntryArray);
         _ = wire.Receive(Tag.CatalogEnd, SyncJson.Default.CatalogEnd);
         Check(wire.Receive(Tag.Catalog, SyncJson.Default.EntryArray).Length == 0, "no segment metadata is offered");
-        wire.Send(Tag.Request, new Request(0, []), SyncJson.Default.Request);
+        wire.Send(Tag.Request, new Request(0, [], 0), SyncJson.Default.Request);
         try { _ = wire.ReadHeader(out _); throw new Exception("unexpected response to an unoffered request"); }
         catch (PeerError error) when (error.Message == "Database was not offered") { }
     }
@@ -504,7 +533,7 @@ async Task<Session> Scripted(Action<Wire> action)
 Wire Greet(TcpClient socket)
 {
     var wire = new Wire(socket, new Session("responder", endpoint));
-    wire.Send(Tag.Hello, new Hello(3, "dev", "fixture", "test", 2), SyncJson.Default.Hello);
+    wire.Send(Tag.Hello, new Hello(3, "dev", "fixture", "test", 3), SyncJson.Default.Hello);
     _ = wire.Receive(Tag.Hello, SyncJson.Default.Hello);
     for (var i = 0; i < 5; i++)
     {

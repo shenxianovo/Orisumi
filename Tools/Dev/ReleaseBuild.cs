@@ -152,7 +152,7 @@ internal static class ReleaseBuild
         var commit = (await Git("rev-parse", "HEAD")).Trim();
         var branch = (await Git("branch", "--show-current")).Trim();
         var clean = (await Git("--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all")).Length == 0;
-        return new(commit, Path.GetFullPath(checkout), branch.Length == 0 ? null : branch, clean);
+        return new(commit, branch.Length == 0 ? null : branch, clean);
 
         Task<string> Git(params string[] arguments) => Repository.Query("git", checkout, token, arguments);
     }

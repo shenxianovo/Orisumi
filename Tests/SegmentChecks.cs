@@ -59,7 +59,7 @@ try
         var other = legacyStore.SegmentFile("facts", "browser", new string('e', 32), SegmentFileName.Parse(Path.GetFileName(segment))!.Value);
         Directory.CreateDirectory(Path.GetDirectoryName(other)!);
         File.Copy(segment, other);
-        Sql(other, "UPDATE _segment SET contract_version=1", write: true);
+        Sql(other, "UPDATE _segment SET contract_version=2", write: true);
         RejectOldStore();
         File.Delete(other);
         Sql(segment, "UPDATE _segment SET contract_version=1", write: true);
