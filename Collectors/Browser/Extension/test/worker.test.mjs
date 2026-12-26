@@ -721,6 +721,9 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
   h.list("reposts", []);
   await eventually(() => h.action.title === "Orisumi");
   assert.deepEqual(h.action.icon, { filter: "none", dot: false });
+  // The icon clears before the final ACK writes activity to the shared chrome mock.
+  await eventually(() => deliveries(h.ports[1]).some(m => m.scope === "x" && m.kind === "sync"));
+  await eventually(async () => !await h.outbox.first());
 });
 
 test("status reports per-channel deliveries, rejections, read failures and open counts to both extension pages", async t => {
