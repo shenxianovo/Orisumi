@@ -3,7 +3,7 @@
 
 declare const bilibiliEndpoints: [string, boolean][];
 (() => {
-  const installed = Symbol.for("orisumi.bilibili.page.v2");
+  const installed = Symbol.for(BiliProtocol.Channel + ":page");
   if (Reflect.has(window, installed)) return;
   Reflect.set(window, installed, true);
 
@@ -15,7 +15,7 @@ declare const bilibiliEndpoints: [string, boolean][];
   const suffix = ".bilibili.com";
   const skip = new Set(["data", "cm", "passport", "pay", "api.live", "live"]);
   const dispatch = (kind: string, data: BiliRow, observedAt = Date.now()) =>
-    document.dispatchEvent(new CustomEvent("orisumi:bilibili:v2", { detail: { kind, data, observedAt } }));
+    document.dispatchEvent(new CustomEvent(BiliProtocol.Channel, { detail: { kind, data, observedAt } }));
   let reported = false;
   function hookError() {
     if (reported) return;
@@ -68,7 +68,7 @@ declare const bilibiliEndpoints: [string, boolean][];
   const player = bilibiliPlayer((row: BiliRow) => {
     withAccount("playback", row.ended_at, id => {
       // Carry metadata in the saved start so even a lost segment has its context.
-      if (row.phase === "start") facts.attach(row, row.media_key);
+      if (row.phase === "start" || row.phase === "identity") facts.attach(row, row.media_key);
       dispatch("playback", { ...row, account: id }, row.ended_at);
     });
   }, reason => withAccount("playback", Date.now(), () =>

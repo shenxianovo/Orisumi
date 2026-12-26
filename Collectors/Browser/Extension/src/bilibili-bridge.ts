@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 (() => {
-  const installed = Symbol.for("orisumi.bilibili.bridge.v2");
+  const installed = Symbol.for(BiliProtocol.Channel + ":bridge");
   if (Reflect.has(window, installed)) return;
   Reflect.set(window, installed, true);
 
@@ -18,7 +18,7 @@
   const schema = bounded(object({ variants: array(object({ path: oneOf("endpoint", "data", "item"), value: token, shape })) }));
   const diagnostic = object({ operation: token, field: optional(token),
     evidence: oneOf("schema_broken", "account_mismatch", "account_unresolved", "action_failed", "hook_silent", "http_error", "risk_blocked"),
-    reason: optional(oneOf("hook", "invalid_json", "schema_mismatch", "player_not_found", "identity_unresolved")),
+    reason: optional(oneOf("hook", "invalid_json", "schema_mismatch", "player_not_found")),
     codes: optional(array(check(v => Number.isInteger(v) && v >= -2147483648 && v <= 2147483647))) });
   const common = {
     account: id, users: optional(array(object({ mid: id, name: content }))),
@@ -46,21 +46,31 @@
       "follow", "unfollow", "follow_season", "unfollow_season", "comment", "reply", "comment_delete"),
       media_key: key, target: optional(target), folder_id: ref, comment_id: ref, coins: count }))),
   });
-  const playback = object({ ...common, media_key: key, cid: ref, page: count,
-    phase: oneOf("start", "progress", "end"), segment: number,
-    play_id: check(v => typeof v === "string" && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(v)),
-    started_at: number, ended_at: number, from_ms: number, to_ms: number,
+  const bvid = optional(check(v => typeof v === "string" && /^BV[a-zA-Z0-9]{10}$/.test(v)));
+  const candidate = optional(object({ aid: ref, bvid, ep: ref, cid: ref, page: count }));
+  const candidates = object({ route: candidate, click: candidate, player: candidate, heartbeat: candidate,
+    initial: candidate, detail: candidate, stream: candidate, prefetch: candidate, duration_ms: count, expected_ms: count });
+  const identity = { ...common, media_key: key, bvid, cid: ref, page: count,
+    play_id: check(v => typeof v === "string" && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(v)), ended_at: number,
+    identity_issue: optional(oneOf("bv_unmapped", "missing_video", "missing_part", "previous_source",
+      "video_conflict", "part_conflict", "duration_mismatch")),
+    candidates: optional(candidates) };
+  const update = object({ ...identity, phase: oneOf("identity", "release") });
+  const segment = object({ ...identity, phase: oneOf("start", "progress", "end"), segment: number,
+    started_at: number, from_ms: number, to_ms: number,
     rate: check(v => Number.isFinite(v) && v > 0), muted: bool, visible: bool,
     end: optional(oneOf("pause", "seek", "rate", "muted", "visibility", "source", "ended", "leave")) });
+  const playback: Check = (row: any, field) =>
+    (row?.phase === "identity" || row?.phase === "release" ? update : segment)(row, field);
   const schemas = new Map<string, Check>([["observation", observation], ["playback", playback], ["logout", object({})],
     ["schema", object({})], ["diagnostic", bounded(diagnostic)]]);
-  document.addEventListener("orisumi:bilibili:v2", event => {
+  document.addEventListener(BiliProtocol.Channel, event => {
     if (!chrome.runtime?.id) return;
     const { kind, data, observedAt } = (event as CustomEvent).detail ?? {};
     const read = schemas.get(kind);
     if (!read || !Number.isSafeInteger(observedAt) || observedAt < 0) return;
     const send = (kind: string, data: unknown) => {
-      void chrome.runtime.sendMessage({ type: "bilibili", version: 2, kind, data, observedAt }).catch(() => {});
+      void chrome.runtime.sendMessage({ type: "bilibili", version: BiliProtocol.Version, kind, data, observedAt }).catch(() => {});
     };
     try {
       const payload = read(data, "data") as Record<string, unknown>;
@@ -77,5 +87,5 @@
     }
   });
   // After an extension update this bridge joins a page that may already be playing.
-  document.dispatchEvent(new Event("orisumi:bilibili:v2:attached"));
+  document.dispatchEvent(new Event(BiliProtocol.Channel + ":attached"));
 })();

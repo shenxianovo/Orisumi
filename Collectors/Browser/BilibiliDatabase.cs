@@ -88,7 +88,7 @@ internal static class BilibiliDatabase
         foreach (var field in Kinds[kind].Fields)
         {
             var name = field.Name;
-            if (name is "account" or "browser_session") continue;
+            if (name is "account" or "browser_session" or "identity_candidates_json") continue;
             if (name == "tags_json")
             {
                 if (!data.Has("tags")) continue;
@@ -105,6 +105,13 @@ internal static class BilibiliDatabase
                 "mid" or "author_id" or "season_id" or "cid" or "oid" or "folder_id" or "comment_id" or "rpid"
                     or "root_id" or "parent_id" or "sender_id" or "message_id" or "source_id" or "target_id" => Id(data, name),
                 "play_id" => Uuid(data, name),
+                "bvid" when kind == "playback" => data.Text(name) is string bv && IsBvid(bv) ? bv : throw Invalid(name),
+                "identity_issue" => data.Text(name) switch
+                {
+                    "bv_unmapped" or "missing_video" or "missing_part" or "previous_source" or "video_conflict"
+                        or "part_conflict" or "duration_mismatch" => data.Text(name),
+                    _ => throw Invalid(name)
+                },
                 "rate" => data.Field(name) is { ValueKind: JsonValueKind.Number } n && n.TryGetDouble(out var rate)
                     && double.IsFinite(rate) && rate > 0 ? rate : throw Invalid(name),
                 "finished" or "liked" or "favorited" or "private" or "present" or "following" or "muted" or "visible"
@@ -276,16 +283,58 @@ internal static class BilibiliDatabase
             ["keys_json"] = keys, ["sync_id"] = sync }, via: "web");
     }
 
+    private static bool IsBvid(string? value) => value is { Length: 12 } && value.StartsWith("BV", StringComparison.Ordinal)
+        && value.All(char.IsAsciiLetterOrDigit);
+
+    // Candidates are optional evidence. A malformed attachment must neither
+    // discard the playback nor carry arbitrary page parameters into the store.
+    private static string? Candidates(JsonElement data)
+    {
+        if (data.Field("candidates") is not { ValueKind: JsonValueKind.Object } candidates) return null;
+        var json = candidates.GetRawText();
+        if (Encoding.UTF8.GetByteCount(json) > 4096) return null;
+        foreach (var source in candidates.EnumerateObject())
+        {
+            var (name, value) = (source.Name, source.Value);
+            if (name is "duration_ms" or "expected_ms")
+            {
+                if (!Positive(value)) return null;
+                continue;
+            }
+            if (name is not ("route" or "initial" or "detail" or "click" or "player" or "stream" or "prefetch" or "heartbeat")
+                || value.ValueKind != JsonValueKind.Object) return null;
+            foreach (var field in value.EnumerateObject())
+            {
+                var (key, item) = (field.Name, field.Value);
+                var valid = key switch
+                {
+                    "aid" or "ep" or "cid" => item.ValueKind == JsonValueKind.String && IsId(item.GetString()),
+                    "bvid" => item.ValueKind == JsonValueKind.String && IsBvid(item.GetString()),
+                    "page" => Positive(item),
+                    _ => false
+                };
+                if (!valid) return null;
+            }
+        }
+        return json;
+
+        static bool Positive(JsonElement item) => item.ValueKind == JsonValueKind.Number && item.TryGetInt64(out var n) && n > 0;
+    }
+
     private static Action<Observation> Playback(JsonElement data, string account)
     {
         var values = Project("playback", data, account);
         if (data.Text("end") is not ("pause" or "seek" or "rate" or "muted" or "visibility" or "source" or "ended" or "leave" or "lost"))
             throw Invalid("end");
         if (Number(data, "ended_at") < Number(data, "started_at")) throw Invalid("ended_at");
+        var issue = data.Text("identity_issue");
+        if (issue != null && Candidates(data) is string candidates) values["identity_candidates_json"] = candidates;
         return o =>
         {
             values["browser_session"] = o.Session;
             o.Round.WriteEvent("playback", o.Time, values, via: "web");
+            if (issue != null)
+                new DriftProbe(o.Round, "playback", observedAt: o.Time).Broken("identity_unresolved." + issue, value: "playback");
         };
     }
 
@@ -315,7 +364,7 @@ internal static class BilibiliDatabase
         if (!DriftProbe.IsName(operation) || field != null && !DriftProbe.IsName(field)) throw Invalid("diagnostic");
         if (evidence == "schema_broken")
         {
-            if (reason is not ("hook" or "invalid_json" or "schema_mismatch" or "identity_unresolved" or "player_not_found"))
+            if (reason is not ("hook" or "invalid_json" or "schema_mismatch" or "player_not_found"))
                 throw Invalid("reason");
             var path = field == null ? reason : $"{reason}.{field}";
             return o => new DriftProbe(o.Round, operation, observedAt: o.Time).Broken(path, value: reason == "hook" ? null : operation);

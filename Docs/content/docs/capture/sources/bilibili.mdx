@@ -15,7 +15,11 @@ description: Chrome 网页里的播放、点赞、投币、收藏、关注、追
 
 播放中每 15 秒保存一次进度。浏览器崩溃等没等到结束消息时，按最后一次保存的进度收尾，记 `end=lost`。
 
-视频和分 P 由地址、播放器请求和视频信息互相核对。视频页中途换源或更换播放器时，等 5 秒仍缺确认信息，若地址和分 P 明确、时长吻合、进度接得上且请求没有冲突，就沿用上一段的视频、分 P 和 `play_id`。仍无法确认时 `cid`、`page`（必要时连 `media_key`）留空，并记一次 `identity_unresolved`。
+视频和分 P 分开确认。例如打开 BV 视频，播放 6 秒后暂停，第 8 秒才收到单 P 详情。扩展先保存地址里的 `bvid`，再核对详情和时长，把 `media_key`、`cid` 和 `page` 补到刚才的播放段。多 P 视频没有足够证据时，分 P 留空。
+
+等 5 秒仍未认全时，扩展把这些段存到浏览器本地，暂停、拖动不会结束等待。同一播放源的详情或播放器请求可以补全前面的段。认全、播完、换源或离开时再写入采集库。崩溃恢复时，已结束的段保留原结束原因。已写入采集库的段不会再追补。
+
+视频页中途换源或更换播放器时，等 5 秒仍缺确认信息，若地址和分 P 明确、时长吻合、进度接得上且请求没有冲突，就沿用上一段的视频、分 P 和 `play_id`。
 
 ## 补读
 
@@ -40,7 +44,17 @@ description: Chrome 网页里的播放、点赞、投币、收藏、关注、追
 | --- | --- |
 | `risk_blocked` | 响应被风控拦下 |
 | `schema_broken` 的 `player_not_found` | 播放已上报，10 秒内找不到播放器 |
-| `schema_broken` 的 `identity_unresolved` | 有一段播放认不出视频或分 P |
+| `schema_broken` 的 `identity_unresolved.<原因>` | 播放段写入时仍认不出视频或分 P，同一构建每种原因报一次 |
+
+每个未认全的 `playback` 段都记 `identity_issue`。用 `identity_candidates_json` 对照地址、初始详情、播放器请求中的候选标识和时长。只记录指定字段，原始地址和请求参数不会写进这里。
+
+| 原因 | 含义 |
+| --- | --- |
+| `bv_unmapped` | 读到了 BV 号，尚未确认对应的 av 号 |
+| `missing_video`、`missing_part` | 缺少确认视频或分 P 的证据 |
+| `previous_source` | 换源后仍可能是上一段的信息 |
+| `video_conflict`、`part_conflict` | 视频或分 P 的证据互相矛盾 |
+| `duration_mismatch` | 播放器时长未知，或与候选分 P 的时长相差超过 2 秒 |
 
 接口名由主机和路径拼成：`api.bilibili.com` 不加前缀，其他主机取子域并去掉 `api.`；`/` 换成 `.`，纯数字、BV 号和长十六进制段换成 `_id`。例如 `https://api.bilibili.com/x/relation/modify` 记作 `x.relation.modify`。`BilibiliDrift.cs` 列出采集和忽略的接口；没列的记 `unknown_variant`，只带参数名、响应键名和类型，不带任何值。
 

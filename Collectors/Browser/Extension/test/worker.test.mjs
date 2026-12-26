@@ -388,7 +388,7 @@ test("Bilibili messages require a matching site, extension and normal top-level 
   const port = await h.ready();
   chrome.runtime.id = "fixture";
   const sender = { id: "fixture", frameId: 0, origin: "https://www.bilibili.com", tab: { id: 7, incognito: false } };
-  const message = { type: "bilibili", version: 2, kind: "schema", data: { schema: { variants: [] } } };
+  const message = { type: "bilibili", version: 3, kind: "schema", data: { schema: { variants: [] } } };
   for (const origin of ["https://x.com", "https://bilibili.com", "http://www.bilibili.com", "https://evilbilibili.com",
     "https://www.bilibili.com.example.test", "https://live.bilibili.com", "https://passport.bilibili.com", "https://pay.bilibili.com"])
     chrome.runtime.onMessage.emit(message, { ...sender, origin });
@@ -759,14 +759,14 @@ test("status reports per-channel deliveries, rejections, read failures and open 
   assert.equal(answered, false);
 });
 
-const bili = (tabId, documentId, kind, data, version = 2) => chrome.runtime.onMessage.emit({
+const bili = (tabId, documentId, kind, data, version = 3) => chrome.runtime.onMessage.emit({
   type: "bilibili", version, kind, data, observedAt: 12345,
 }, { id: chrome.runtime.id, frameId: 0, origin: "https://www.bilibili.com", documentId, tab: { id: tabId, incognito: false } });
 
 test("Bilibili preserves observation time, rejects the old protocol, separates toggles and suppresses sync playback", async t => {
   const h = await syncHarness(t);
   const observation = { operation: "x.web-interface.nav", account: "23", startedAt: 12300 };
-  bili(7, "d", "observation", observation, 1);
+  bili(7, "d", "observation", observation, 2);
   bili(7, "d", "observation", observation);
   const messages = () => deliveries(h.ports[0]).filter(m => m.scope === "bilibili");
   await eventually(() => messages().length);

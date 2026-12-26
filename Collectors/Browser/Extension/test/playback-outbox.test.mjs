@@ -121,3 +121,53 @@ test("Segments of the same open video remain distinct even if a checkpoint arriv
   assert.equal((await box.first()).data.from_ms, 300000);
   assert.deepEqual(await box.active(), []);
 });
+
+test("One late identity completes paused and active segments in the same document exactly once", async () => {
+  const box = await fresh(), key = ["s", 4, "doc"];
+  const pending = { ...start, identity_issue: "missing_part", candidates: { route: { aid: "1" } } };
+  const update = { phase: "identity", account: "3", play_id: start.play_id, ended_at: 18000,
+    media_key: "av:1", cid: "9", page: 1, media: [{ media_key: "av:1", title: "clip" }] };
+  await box.playback(...key, pending);
+  await box.playback(...key, { ...pending, phase: "end", end: "pause", ended_at: 12000 });
+  await box.playback(...key, { ...pending, segment: 2, started_at: 14000, ended_at: 14000 });
+  await box.playback("s", 4, "other", update);
+  await box.playback(...key, { ...update, account: "2" });
+  await box.playback(...key, { ...update, play_id: crypto.randomUUID() });
+  assert.equal(await box.count(), 0);
+  await box.playback(...key, update);
+  await box.playback(...key, update);
+  assert.equal(await box.count(), 1);
+  const row = await box.first();
+  assert.deepEqual([row.observedAtUtcMs, row.data.end, row.data.cid, row.data.media[0].title], [12000, "pause", "9", "clip"]);
+  assert.equal(row.data.identity_issue, undefined);
+  assert.equal(row.data.candidates, undefined);
+  await box.remove(row.sequence);
+  await box.finishPlayback(...key);
+  const last = await box.first();
+  assert.deepEqual([last.observedAtUtcMs, last.data.end, last.data.cid], [14000, "lost", "9"]);
+});
+
+test("Interrupted or explicitly released playback retains the actual end and diagnostic", async () => {
+  for (const recovery of [true, false]) {
+    const box = await fresh(), key = ["s", 4, "doc"];
+    const partial = { ...start, identity_issue: "missing_part", candidates: { route: { aid: "1" } } };
+    await box.playback(...key, partial);
+    await box.playback(...key, { ...partial, phase: "end", end: "seek", ended_at: 12000 });
+    await box.playback(...key, progress);
+    assert.equal(await box.count(), 0);
+    if (recovery) await box.finishPlayback(...key);
+    else await box.playback(...key, { phase: "release", play_id: start.play_id, account: "3", ended_at: 15000 });
+    const row = await box.first();
+    assert.deepEqual([row.observedAtUtcMs, row.data.end, row.data.identity_issue], [12000, "seek", "missing_part"]);
+  }
+});
+
+test("A complete end clears the provisional diagnosis even if the identity message was lost", async () => {
+  const box = await fresh(), key = ["session", 1, "doc"];
+  await box.playback(...key, { ...start, identity_issue: "missing_part", candidates: { player: { aid: "1" } } });
+  await box.playback(...key, { ...end, cid: "9", page: 1 });
+  assert.equal(await box.count(), 1);
+  const row = await box.first();
+  assert.equal(row.data.identity_issue, undefined);
+  assert.equal(row.data.candidates, undefined);
+});

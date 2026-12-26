@@ -169,7 +169,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab || !tabId(sender.tab)) return;
   if (message?.type === "x" && sender.origin === "https://x.com")
     x.observe(sender.tab.id!, message.kind, message.data);
-  if (message?.type !== "bilibili" || message.version !== 2 || !bilibiliOrigin(sender.origin)) return;
+  if (message?.type !== "bilibili" || message.version !== BiliProtocol.Version || !bilibiliOrigin(sender.origin)) return;
   const id = sender.tab.id!, doc = sender.documentId;
   if (message.kind === "playback") {
     if (doc && !queue.owns(id)) playerTask(() => link.playback(id, doc, message.data));

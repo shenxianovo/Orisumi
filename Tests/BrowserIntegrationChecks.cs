@@ -497,6 +497,28 @@ static async Task BilibiliFacts()
         {"issues":[{"evidence":"action_failed","operation":"x.web-interface.archive.like","codes":[-101]}]}
         """);
     Equal("x.web-interface.archive.like codes=-101", Value(db, "SELECT detail FROM _coverage WHERE evidence='action_failed'"), "failure includes code");
+    playback["bvid"] = "BV1xx411c7mD";
+    playback["identity_issue"] = "part_conflict";
+    playback["candidates"] = JsonNode.Parse("""
+        {"route":{"bvid":"BV1xx411c7mD"},"player":{"aid":"8","cid":"9"},"click":{"aid":"8","cid":"10"}}
+        """);
+    await port.Deliver(++seq, "bilibili", "playback", playback);
+    await port.Deliver(++seq, "bilibili", "playback", playback);
+    Equal(2L, Value(db, """
+        SELECT count(*) FROM playback WHERE bvid='BV1xx411c7mD' AND identity_issue='part_conflict'
+          AND json_extract(identity_candidates_json,'$.player.cid')='9' AND cid IS NULL
+        """), "each unresolved segment keeps the candidates");
+    Equal(1L, Value(db, """
+        SELECT count(*) FROM _coverage WHERE evidence='schema_broken' AND json_extract(detail,'$.path')='identity_unresolved.part_conflict'
+          AND detail NOT LIKE '%BV1xx411c7mD%'
+        """), "playback drift contains only the reason and is deduplicated");
+    playback["candidates"]!["player"]!["url"] = "private";
+    await port.Deliver(++seq, "bilibili", "playback", playback);
+    Equal(1L, Value(db, "SELECT count(*) FROM playback WHERE identity_issue='part_conflict' AND identity_candidates_json IS NULL"),
+        "a malformed candidate cannot leak or discard the segment");
+    playback["bvid"] = "BV1xx411c7mD?private";
+    Equal(true, (await port.Deliver(++seq, "bilibili", "playback", playback))["rejected"]?.GetValue<bool>(), "invalid BV");
+    playback["bvid"] = "BV1xx411c7mD";
     playback["rate"] = 0;
     Equal(true, (await port.Deliver(++seq, "bilibili", "playback", playback))["rejected"]?.GetValue<bool>(), "zero playback speed rejected");
     var malformed = JsonNode.Parse("""

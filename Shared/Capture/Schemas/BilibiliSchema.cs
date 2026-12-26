@@ -64,7 +64,10 @@ public static class BilibiliSchema
         new("playback", KindShape.Event, false, "notify", "",
             "播放设置不变的一段连续播放",
             "身份字段可能未知。正常播放时每 15 秒保存进度，中断后只能确认到最后一次保存成功的时刻", [
-            Account with { NotNull = true }, MediaKey, Cid, Page, new("play_id", "TEXT", "播放实例 UUID", NotNull: true),
+            Account with { NotNull = true }, MediaKey, new("bvid", "TEXT", "实际观测到的视频 BV 号，可先于媒体标识确定"), Cid, Page,
+            new("identity_issue", "TEXT", "播放结束时仍无法确认视频或分 P 的原因"),
+            new("identity_candidates_json", "TEXT", "身份未定时各来源的候选标识、分 P 和时长（毫秒），不含原始地址"),
+            new("play_id", "TEXT", "播放实例 UUID", NotNull: true),
             new("browser_session", "TEXT", "原 Chrome 会话 ID", NotNull: true),
             new("tab_id", "INTEGER", "Chrome 标签页 ID", NotNull: true),
             new("started_at", "INTEGER", "区间起点", Unit: "utc_ms", NotNull: true),

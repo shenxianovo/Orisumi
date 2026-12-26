@@ -1564,6 +1564,16 @@
             "notNull": false
           },
           {
+            "name": "bvid",
+            "sqlType": "TEXT",
+            "description": "实际观测到的视频 BV 号，可先于媒体标识确定",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
             "name": "cid",
             "sqlType": "TEXT",
             "description": "视频分 P 的 cid",
@@ -1577,6 +1587,26 @@
             "name": "page",
             "sqlType": "INTEGER",
             "description": "分 P 序号，从 1 开始",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "identity_issue",
+            "sqlType": "TEXT",
+            "description": "播放结束时仍无法确认视频或分 P 的原因",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "identity_candidates_json",
+            "sqlType": "TEXT",
+            "description": "身份未定时各来源的候选标识、分 P 和时长（毫秒），不含原始地址",
             "unit": "",
             "channel": "",
             "together": "",

@@ -7,7 +7,7 @@ const script = name => readFile(new URL("../bin/test-extension/bilibili-" + name
 const [page, bridge] = await Promise.all([script("page"), script("bridge")]);
 const api = "https://api.bilibili.com/";
 const secret = "sensitiveValue";
-const event = "orisumi:bilibili:v2";
+const event = "orisumi:bilibili:v3";
 const like = "x/web-interface/archive/like";
 const nav = "x/web-interface/nav";
 const ok = data => ({ code: 0, data });
@@ -89,7 +89,7 @@ test("Unknown endpoints keep parameter names first, normalize IDs and expose no 
     "https://api.bilibili.com.example.test/a", ...["live", "api.live", "pay", "cm", "data", "passport"]
       .map(host => "https://" + host + ".bilibili.com/view")]) await load(url, Response.json(body));
   assert.equal(events.length, 2);
-  assert.ok(messages.every(m => m.type === "bilibili" && m.version === 2 && m.kind === "schema"));
+  assert.ok(messages.every(m => m.type === "bilibili" && m.version === 3 && m.kind === "schema"));
   assert.doesNotMatch(JSON.stringify([events, messages]), /sensitiveValue|987654321|https:|BV1xx411c7mD|0123456789abcdef/);
 });
 
@@ -205,6 +205,7 @@ test("Bridge reprojects forged signals, excludes old protocol and rejects invali
   const emit = (kind, data, name = event) => document.dispatchEvent(new CustomEvent(name, { detail: { kind, data, observedAt: 1000 } }));
   const send = (path, shape) => emit("schema", { schema: { variants: [{ path, value: "view", shape, extra: secret }] } });
   emit("schema", { schema: { variants: [] } }, "orisumi:bilibili");
+  emit("schema", { schema: { variants: [] } }, "orisumi:bilibili:v2");
   emit("action", { body: secret });
   emit("diagnostic", { evidence: "schema_broken", reason: secret });
   send("request", {});
@@ -273,4 +274,68 @@ test("Bilibili player parameter checks follow the initiating page and preserve r
   delayed.finish(ok(null));
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(messages.filter(m => m.data.evidence === "schema_broken").map(m => m.data.field), ["cid", "aid", "part", "cid"]);
+});
+
+test("The bridge preserves a BV and forwards late metadata without emitting premature drift", () => {
+  const { xhr, document, video, messages, window, tick } = setup();
+  xhr(nav).finish(logged());
+  video.paused = false;
+  video.dispatchEvent(new Event("playing"));
+  tick(5001);
+  const first = messages.at(-1).data;
+  assert.equal(first.bvid, "BV1xx411c7mD");
+  assert.equal(first.candidates.route.bvid, first.bvid);
+  assert.equal(messages.some(m => m.data.reason === "identity_unresolved"), false);
+  window.__INITIAL_STATE__ = { videoData: { aid: 8, bvid: first.bvid, cid: 9, title: "Late",
+    pages: [{ cid: 9, page: 1, part: "Clip", duration: 60 }] } };
+  document.dispatchEvent(new Event("DOMContentLoaded"));
+  const late = messages.at(-1).data;
+  assert.deepEqual([late.phase, late.play_id, late.media[0].title, late.cid], ["identity", first.play_id, "Late", "9"]);
+});
+
+test("One late View completes five held ends and a live segment through the bridge and outbox", async () => {
+  const { IDBFactory } = await import("fake-indexeddb");
+  const { openOutbox } = await import("../bin/test-extension/outbox.js");
+  globalThis.indexedDB = new IDBFactory();
+  const box = await openOutbox();
+  const { messages, video, window, xhr, tick } = setup();
+  xhr(nav).finish(logged());
+  const fire = (name, fields) => {
+    Object.assign(video, fields);
+    video.dispatchEvent(new Event(name));
+  };
+  async function drain() {
+    for (const message of messages.splice(0)) {
+      assert.notEqual(message.kind, "diagnostic");
+      if (message.kind === "playback") await box.playback("session", 5, "doc", message.data);
+    }
+  }
+  fire("playing", { paused: false });
+  tick(5001);
+  for (const currentTime of [6, 12, 18, 24]) {
+    tick(1000);
+    fire("pause", { currentTime, paused: true });
+    fire("playing", { paused: false });
+  }
+  fire("timeupdate", { currentTime: 30 });
+  fire("seeking", { currentTime: 26, seeking: true });
+  fire("seeked", { seeking: false });
+  await drain();
+  assert.equal(await box.count(), 0);
+  xhr("x/web-interface/wbi/view/detail").finish(ok({ View: {
+    aid: 8, bvid: "BV1xx411c7mD", title: "Late", pages: [{ cid: 9, page: 1, duration: 60 }] } }));
+  await drain();
+  assert.equal(await box.count(), 5);
+  video.currentTime = 51;
+  window.dispatchEvent(new Event("pagehide"));
+  await drain();
+  const rows = [];
+  for (let row; (row = await box.first()); await box.remove(row.sequence)) rows.push(row.data);
+  assert.deepEqual(rows.map(r => [r.end, r.from_ms, r.to_ms]), [
+    ["pause", 0, 6000], ["pause", 6000, 12000], ["pause", 12000, 18000], ["pause", 18000, 24000],
+    ["seek", 24000, 30000], ["leave", 26000, 51000],
+  ]);
+  assert.equal(new Set(rows.map(r => r.play_id)).size, 1);
+  assert.ok(rows.every(r => r.bvid === "BV1xx411c7mD" && r.media_key === "av:8" && r.cid === "9" && r.page === 1 &&
+    !r.identity_issue && !r.candidates));
 });

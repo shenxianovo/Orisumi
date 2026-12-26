@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- B 站播放先记已确认的 BV 号，迟到的详情可以补全同一次播放中已暂停或拖动过的片段。仍无法确认视频或分 P 时，每段保留原因和候选信息。[说明](Docs/content/docs/capture/sources/bilibili.mdx#播放)
+
 ## [7.0.0] - 2026-12-26
 
 **升级前请停采并备份。** 旧库需要手动迁到分段契约 3，安装包不自动迁移。桌面端首次从旧清单升级时，请使用[新包里的宿主](https://github.com/shenxianovo/Orisumi/blob/v7.0.0/Docs/content/docs/development/release.mdx#首次安装或从旧清单升级)。所有同步设备都升级后再恢复同步。

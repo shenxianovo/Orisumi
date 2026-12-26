@@ -54,7 +54,7 @@ export function browserConnection(extensionVersion: string | null, onReady: () =
   async function playback(tabId: number, documentId: string, data: Playback) {
     const { outbox, browserSession } = await loadIdentity();
     await outbox.playback(browserSession, tabId, documentId, data);
-    if (data.phase === "end") wake();
+    if (data.phase !== "start" && data.phase !== "progress") wake();
   }
   async function closePlayback(tabId: number) {
     const { outbox, browserSession } = await loadIdentity();
