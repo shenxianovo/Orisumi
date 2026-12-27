@@ -20,6 +20,15 @@ internal static partial class CaptureStatus
     internal static async Task Write(Instance instance, ICollectorJobs jobs, bool json, TextWriter output,
         CancellationToken token, string? baseDirectory = null)
     {
+        var status = await Read(instance, jobs, token, baseDirectory);
+        if (json)
+            output.WriteLine(JsonSerializer.Serialize(status, StatusJson.Default.Status));
+        else
+            WriteText(status, output);
+    }
+
+    internal static async Task<Status> Read(Instance instance, ICollectorJobs jobs, CancellationToken token, string? baseDirectory = null)
+    {
         var store = instance.Store;
         var manifest = ReleaseManifest.ReadInstalled(store);
         var identities = manifest is null
@@ -44,30 +53,33 @@ internal static partial class CaptureStatus
             var run = runs.FirstOrDefault() is { } latest ? latest with { Stream = null } : null;
             var identity = identities.GetValueOrDefault(name);
             var (health, problems) = Assess(name, identity, job, run, now, counts.Broken);
-            collectors.Add(new(name, identity, agent, run, failures, health, problems, runs, recentFailures, counts));
+            collectors.Add(new(name, identity, agent, run, failures, health, problems, runs, recentFailures, counts, job));
         }
 
-        var overallHealth = collectors.Count > 0 && collectors.All(collector => collector.Health == Stopped) ? Stopped
-            : collectors.Any(collector => collector.Health != Ok) ? Attention : Ok;
+        var overallHealth = Overall(collectors.Select(collector => collector.Health));
         var source = manifest?.Source;
         var deployment = source is null ? null : new DeploymentSource(source.Branch, source.Commit, source.Clean);
         var hostIdentity = manifest?.Components.GetValueOrDefault("host")?.Identity ?? Commands.HostBuild;
-        var status = new Status(instance.Name, store.Root, hostIdentity, collectors, now, overallHealth,
+        return new Status(instance.Name, store.Root, hostIdentity, collectors, now, overallHealth,
             manifest?.Version, manifest?.Channel, ShowVersion.Display(manifest, Commands.HostBuild), deployment);
-        if (json)
-            output.WriteLine(JsonSerializer.Serialize(status, StatusJson.Default.Status));
-        else
-            WriteText(status, output);
+    }
+
+    internal static string Overall(IEnumerable<string> healths)
+    {
+        var all = healths.ToArray();
+        return all.Length > 0 && all.All(health => health == Stopped) ? Stopped : all.Any(health => health != Ok) ? Attention : Ok;
     }
 
     // Read failures are evidence, not health: short AX timeouts happen every hour (see capture/index.mdx).
     private static (string Health, List<string> Problems) Assess(string name, string? identity, SavedJob job, RunStatus? run, long now, int broken)
     {
         var problems = new List<string>();
-        var stopped = identity is not null && !job.Supervised;
+        // Registered but not supervised: the Windows supervisor died, or launchd didn't take the job. It is still wanted.
+        var wanted = job.Supervised || job.Registered;
+        var stopped = identity is not null && !wanted;
         if (identity is null) problems.Add("not_installed");
         if (stopped) problems.Add("not_loaded");
-        if (job.Supervised && job.State != "running") problems.Add("not_running");
+        if (wanted && job.State != "running") problems.Add("not_running");
         // A process restarted after a failed exit that has not started a run yet, as when it fails at every start. The
         // browser starts a run only when Chrome connects, so a healthy one can have none.
         if (name != "browser" && job is { State: "running", StartedAtUtcMs: long started } && Failed(job.LastExitCode) &&
@@ -161,16 +173,17 @@ internal static partial class CaptureStatus
         };
     }
 
-    private sealed record Status(string Instance, string Store, string HostIdentity, List<CollectorStatus> Collectors,
+    internal sealed record Status(string Instance, string Store, string HostIdentity, List<CollectorStatus> Collectors,
         long GeneratedAtUtcMs, string Health, string? Version, string? Channel, string DisplayVersion, DeploymentSource? Source);
-    private sealed record DeploymentSource(string? Branch, string Commit, bool Clean);
-    private sealed record CollectorStatus(string Name, string? Identity, AgentStatus Agent, RunStatus? Run, long ReadFailuresLastHour,
-        string Health, List<string> Problems, RunStatus[] RecentRuns, ReadFailure[] RecentReadFailures, CaptureDrift.Counts Drift);
-    private sealed record AgentStatus(string State, int? Pid, JsonValue? LastExitCode);
-    private sealed record RunStatus(long RunId, long StartedAtUtcMs, string? CollectorIdentity, long? ConfirmedUntilUtcMs,
+    internal sealed record DeploymentSource(string? Branch, string Commit, bool Clean);
+    internal sealed record CollectorStatus(string Name, string? Identity, AgentStatus Agent, RunStatus? Run, long ReadFailuresLastHour,
+        string Health, List<string> Problems, RunStatus[] RecentRuns, ReadFailure[] RecentReadFailures, CaptureDrift.Counts Drift,
+        [property: JsonIgnore] SavedJob Job);
+    internal sealed record AgentStatus(string State, int? Pid, JsonValue? LastExitCode);
+    internal sealed record RunStatus(long RunId, long StartedAtUtcMs, string? CollectorIdentity, long? ConfirmedUntilUtcMs,
         long? StoppedAtUtcMs, string? StopReason, string? Error,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Stream);
-    private sealed record ReadFailure(long ObservedAtUtcMs, long RunId, string? Scope, string Error, string Stream);
+    internal sealed record ReadFailure(long ObservedAtUtcMs, long RunId, string? Scope, string Error, string Stream);
 
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower)]
     [JsonSerializable(typeof(Status))]

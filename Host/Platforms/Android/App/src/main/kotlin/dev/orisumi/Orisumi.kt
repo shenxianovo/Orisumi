@@ -12,6 +12,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Handler
@@ -31,10 +32,11 @@ abstract class Orisumi : Application() {
     private val jobs by lazy { getSystemService(JobScheduler::class.java)!! }
     private val ops by lazy { getSystemService(AppOpsManager::class.java)!! }
     private val activity by lazy { getSystemService(ActivityManager::class.java)!! }
-    var onCaptureChanged: ((String?) -> Unit)? = null
+    var onCaptureChanged: (() -> Unit)? = null
 
     override fun onCreate() {
         super.onCreate()
+        Shell.open(this)
         // A force-stop can drop scheduled work while leaving the saved peers intact.
         worker.execute {
             if (requiresMigration()) {
@@ -47,12 +49,19 @@ abstract class Orisumi : Application() {
         ops.startWatchingMode(AppOpsManager.OPSTR_GET_USAGE_STATS, packageName) { _, pkg ->
             if (pkg == packageName) {
                 val denied = !hasAccess()
+                val cutoff = System.currentTimeMillis()
+                if (denied) touchesUntil = cutoff
                 worker.execute {
-                    val problem = read(denied = denied)
-                    main.post { onCaptureChanged?.invoke(problem) }
+                    problem = if (denied) read(cutoff = cutoff, denied = true) else read()
+                    main.post { onCaptureChanged?.invoke() }
                 }
             }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        Shell.follow(this)
     }
 
     private fun hasAccess() = ops.checkOpNoThrow(
@@ -76,12 +85,12 @@ abstract class Orisumi : Application() {
     // Implemented by the .NET host. A worker call completes before the next one starts.
     protected abstract fun capture(end: Long, allowed: Boolean, action: String): String
     protected abstract fun requiresMigration(): Boolean
-    protected abstract fun queryTimeline(begin: Long, end: Long): String?
+    protected abstract fun queryDay(begin: Long, end: Long): String?
     protected abstract fun readConfig(): String?
     protected abstract fun writeConfig(peers: String): String?
     /** Calls [reportProgress] while it runs and [reportPeer] for each peer. Returns what kept it from running to the end. */
-    protected abstract fun runSync(): String?
-    abstract fun cancelSync()
+    protected abstract fun runSync(round: Long): String?
+    protected abstract fun cancelSync(round: Long)
 
     // Network I/O must never hold up a pause or a permission revocation.
     private val network = Executors.newSingleThreadExecutor()
@@ -91,8 +100,15 @@ abstract class Orisumi : Application() {
     internal var onSyncChanged: (() -> Unit)? = null
     internal var progress: SyncProgress? = null
         private set
-    internal var lastRound: SyncRound? = null
-        private set
+    /** The latest round and when each computer last got everything outlive the process. */
+    private val history by lazy { getSharedPreferences("sync", MODE_PRIVATE) }
+
+    /** The latest round, unless it was for other addresses than [peers], the ones set now. */
+    internal fun lastRound(peers: String?): SyncRound? = history.getString("round", null)?.let(SyncRound::read)
+        ?.takeIf { round -> !peers.isNullOrEmpty() && round.peers.all { it.peer in peers.split(',') } }
+
+    /** The time up to which every one of [peers] is known to have everything. */
+    internal fun lastSent(peers: String): Long? = peers.split(',').minOf { history.getLong("sent:$it", 0) }.takeIf { it != 0L }
 
     protected fun reportProgress(peer: String, stage: Int, fraction: Double, records: Long, bytes: Long, speed: Long) {
         val now = SyncProgress(peer, SyncProgress.Stage.entries[stage], fraction.toFloat(), records, bytes, speed)
@@ -129,52 +145,63 @@ abstract class Orisumi : Application() {
         }
     }
 
-    /** The addresses can be saved and still have a problem, when the system takes no background job for them. */
+    /** The addresses can be saved and still have a problem, when the system takes no background job for them. It is one of the phone's words. */
     fun saveSync(peers: String, done: (saved: Boolean, problem: String?) -> Unit) {
         worker.execute {
             val error = writeConfig(peers)
             val problem = error ?: when {
-                peers.isNotBlank() && requiresMigration() -> "地址已保存，请先迁移手机上的旧数据，再开启同步。"
+                peers.isNotBlank() && requiresMigration() -> "problem_migration"
                 scheduleSync(peers.isNotBlank()) -> null
-                else -> "地址已保存，但系统没有安排后台同步，只能手动同步。"
+                else -> "no_job"
             }
             main.post {
-                if (error == null && peers.isBlank()) lastRound = null
                 done(error == null, problem)
             }
         }
     }
 
+    /** The number of the round asked for last. On the main thread, so a round shows and can be stopped before the network thread takes it up. */
+    private var asked = 0L
+
     /** Runs after a round of the background job that has not ended yet. [first] is the peer it will turn to. */
     fun syncNow(first: String, done: () -> Unit) {
+        startRound(first, done)
+    }
+
+    /** The number of the round, or null when one is running already. */
+    fun syncInBackground(done: () -> Unit): Long? = if (progress == null) startRound("", done) else null
+
+    fun stopSync(round: Long = asked) = cancelSync(round)
+
+    private fun startRound(first: String, done: () -> Unit): Long {
+        val number = ++asked
         progress = SyncProgress(first, SyncProgress.Stage.CONNECTING, 0f, 0, 0, 0)
         onSyncChanged?.invoke()
-        startRound(done)
-    }
-
-    /** False when a round is running already. */
-    fun syncInBackground(done: () -> Unit): Boolean {
-        if (progress != null) return false
-        startRound(done)
-        return true
-    }
-
-    private fun startRound(done: () -> Unit) = network.execute {
-        peers.clear()
-        val problem = runSync()
-        val round = SyncRound(System.currentTimeMillis(), peers.toList(), problem)
-        main.post {
-            progress = null
-            if (problem != null || round.peers.isNotEmpty()) lastRound = round
-            onSyncChanged?.invoke()
-            done()
+        network.execute {
+            peers.clear()
+            val problem = runSync(number)
+            val round = SyncRound(System.currentTimeMillis(), peers.toList(), problem)
+            main.post {
+                if (number == asked) progress = null
+                history.edit().apply {
+                    if (problem != null || round.peers.isNotEmpty()) putString("round", round.write())
+                    for (peer in round.peers) if (peer.sent) putLong("sent:${peer.peer}", round.at)
+                }.apply()
+                onSyncChanged?.invoke()
+                done()
+            }
         }
+        return number
     }
 
     // Only the capture worker talks to the reader.
     private val touch by lazy { Touch(this) }
 
     private var closing = false
+
+    /** When a pause was confirmed or access withdrawn that still waits for the worker. The read under way stores no touch after it. */
+    @Volatile private var touchesUntil = Long.MAX_VALUE
+    fun touchesUntil() = touchesUntil
 
     /** Called while [capture] runs, unless it has nothing to record. */
     fun fetchTouches(after: Long): String? = if (closing) touch.stop(after) else touch.fetch(after)
@@ -185,17 +212,19 @@ abstract class Orisumi : Application() {
         return rows
     }
 
+    /** Returns what is wrong with it, as one of the phone's words. */
     private fun read(pause: Boolean? = null, cutoff: Long = System.currentTimeMillis(), denied: Boolean = false): String? {
         if (!getSystemService(UserManager::class.java)!!.isUserUnlocked) return null
         val action = when (pause) { true -> "pause"; false -> "resume"; null -> "read" }
         val allowed = !denied && hasAccess()
         closing = !allowed || pause == true
+        if (closing) touchesUntil = Long.MAX_VALUE
         val result = capture(cutoff, allowed, action)
         if (result == "migration") {
             touch.stop(0)
             schedule(false)
             scheduleSync(false)
-            return "请先迁移手机上的旧数据，再开启采集和同步。"
+            return "problem_migration"
         }
         // A revocation during query invalidates the entire batch.
         val revoked = allowed && !hasAccess()
@@ -207,73 +236,81 @@ abstract class Orisumi : Application() {
         if (closing || result == "paused") touch.stop(0)
         val scheduled = schedule(allowed && !revoked && pause != true && result != "paused")
         return when {
-            result == "error" -> "本次读取失败，已保存的记录仍可查看。"
-            !scheduled -> "系统没有接受后台任务，打开应用时仍会读取。"
-            allowed && pause != true && activity.isBackgroundRestricted ->
-                "系统限制了后台运行，只有打开应用时才会读取。请在系统的应用信息里把省电策略改成「无限制」。"
+            result == "error" -> "problem_read"
+            !scheduled -> "problem_job"
+            allowed && pause != true && activity.isBackgroundRestricted -> "problem_background"
             else -> null
         }
     }
 
-    // Only the worker touches these.
-    private val icons = mutableMapOf<String, Bitmap?>()
+    // Only the worker touches these. A language or a new app changes a name, so they last as long as the process.
+    private val apps = mutableMapOf<Pair<String, String>, App>()
 
-    private fun appIcon(pkg: String): Bitmap? = try {
-        val size = (40 * resources.displayMetrics.density).toInt()
-        Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { bitmap ->
+    private fun app(pkg: String): App {
+        if (pkg.isEmpty()) return App(Shell.phone("unknown_app"), Shell.look.other)
+        val size = 24
+        val pixels = IntArray(size * size)
+        try {
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             packageManager.getApplicationIcon(pkg).run {
                 setBounds(0, 0, size, size)
                 draw(Canvas(bitmap))
             }
+            bitmap.getPixels(pixels, 0, size, 0, 0, size, size)
+        } catch (_: PackageManager.NameNotFoundException) {
+            // Uninstalled, or hidden from this app.
         }
-    } catch (_: PackageManager.NameNotFoundException) {
-        null
+        return App(appName(pkg) ?: pkg, paintOf(pixels, Shell.look.apps, Shell.look.greys) ?: Shell.look.other)
     }
 
-    private fun timeline(day: LocalDate, problem: String?): Timeline? {
+    private fun day(date: LocalDate, problem: String?): Day? {
         val zone = ZoneId.systemDefault()
-        val begin = day.atStartOfDay(zone).toInstant().toEpochMilli()
-        val end = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        val data = JSONObject(queryTimeline(begin, end) ?: return null)
-        val labels = mutableMapOf<String, String>()
-        val rows = data.getJSONArray("events")
-        val entries = List(rows.length()) { i ->
-            val row = rows.getJSONObject(i)
-            val pkg = row.getString("packageName")
-            val name = labels.getOrPut(pkg) { if (pkg.isEmpty()) "" else appName(pkg) ?: pkg }
-            Entry(row.getLong("time"), Kind.valueOf(row.getString("type")), pkg,
-                row.getString("activity"), name, row.getLong("observedAt"))
-        }
-        val gaps = data.getJSONArray("interruptions")
-        val shown = labels.keys.mapNotNull { pkg -> icons.getOrPut(pkg) { appIcon(pkg) }?.let { pkg to it } }.toMap()
-        return Timeline(day, entries, shown, hasAccess(), data.getBoolean("paused"), touch.problem,
-            if (data.isNull("lastRead")) null else data.getLong("lastRead"),
-            List(gaps.length()) { i ->
-                val gap = gaps.getJSONObject(i)
-                Interruption(gap.getLong("from"), gap.getLong("end"), gap.getString("reason"))
-            }, problem)
+        val begin = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val now = System.currentTimeMillis()
+        val data = JSONObject(queryDay(begin, end) ?: return null)
+        fun <T> all(name: String, one: (JSONObject) -> T) = data.getJSONArray(name).let { rows -> List(rows.length()) { one(rows.getJSONObject(it)) } }
+        val uses = all("uses") { Use(it.getLong("from"), it.getLong("end"), it.getString("app")) }
+        return Day(date, begin, end, now.takeIf { it in begin until end },
+            State(hasAccess(), data.getBoolean("paused"), if (data.isNull("lastRead")) null else data.getLong("lastRead"), touch.problem, problem),
+            uses, uses.map { it.app }.distinct().associateWith { pkg -> apps.getOrPut(pkg to Shell.locale.language) { app(pkg) } },
+            data.getLong("usedMs"), data.getInt("switches"), if (data.isNull("taps")) null else data.getLong("taps"),
+            all("gaps") { Gap(it.getLong("from"), it.getLong("end"), it.getString("reason")) })
     }
 
-    fun refresh(day: LocalDate, pause: Boolean?, collect: Boolean, previousProblem: String?, show: (Timeline?) -> Unit) {
+    /** The day last shown, for a screen that is made again, as in another language or paint. */
+    internal var latest: Day? = null
+        private set
+
+    /** What the latest read had to say. Only the worker touches it. */
+    private var problem: String? = null
+
+    /** Shows [day] as it is stored, after a read when it is to [collect] first. Without a day, the problem says why, if it is known. */
+    internal fun refresh(day: LocalDate, collect: Boolean, pause: Boolean? = null, show: (Day?, String?) -> Unit) {
         val cutoff = System.currentTimeMillis()
+        if (pause == true) touchesUntil = cutoff
         worker.execute {
-            val problem = if (collect) read(pause, cutoff) else previousProblem
+            if (collect) problem = read(pause, cutoff)
             val result = try {
-                timeline(day, problem)
+                day(day, problem)
             } catch (e: RuntimeException) {
-                Log.e("Orisumi", "Cannot read local timeline", e)
+                Log.e("Orisumi", "Cannot read the local day", e)
                 null
             }
-            main.post { show(result) }
+            val problem = problem
+            main.post {
+                latest = result
+                show(result, problem)
+            }
         }
     }
 
     fun background(finished: () -> Unit) {
         worker.execute {
-            val problem = read()
+            problem = read()
             main.post {
                 finished()
-                onCaptureChanged?.invoke(problem)
+                onCaptureChanged?.invoke()
             }
         }
     }
@@ -309,22 +346,23 @@ class ClockReceiver : BroadcastReceiver() {
 
 class SyncJob : JobService() {
     private var running: JobParameters? = null
+    private var round: Long? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
         running = params
-        val started = (application as Orisumi).syncInBackground {
+        round = (application as Orisumi).syncInBackground {
             if (running === params) {
                 running = null
                 jobFinished(params, false)
             }
         }
-        if (!started) running = null
-        return started
+        if (round == null) running = null
+        return round != null
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
         running = null
-        (application as Orisumi).cancelSync()
+        round?.let((application as Orisumi)::stopSync)
         return false
     }
 }

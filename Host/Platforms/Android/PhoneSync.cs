@@ -8,6 +8,7 @@ public sealed partial class PhoneApplication
 {
     private readonly object syncLock = new();
     private CancellationTokenSource? syncing;
+    private long running, stopped;
 
     protected override string? ReadConfig()
     {
@@ -19,6 +20,7 @@ public sealed partial class PhoneApplication
     }
 
     // The phone only sends. The other devices hold gigabytes that nothing here can show.
+    // Problems are named by the phone's words in Host/Shell/text.json.
     protected override string? WriteConfig(string peers)
     {
         try
@@ -31,16 +33,21 @@ public sealed partial class PhoneApplication
             }
             return null;
         }
-        catch (InvalidDataException) { return "地址格式不对。只填名称或 IP，不带 http://。"; }
-        catch (Exception e) { Log.Error("Orisumi", e.ToString()); return "没有保存成功，请检查手机的剩余空间。"; }
+        catch (InvalidDataException) { return "peers_invalid"; }
+        catch (Exception e) { Log.Error("Orisumi", e.ToString()); return "not_saved"; }
     }
 
-    public override void CancelSync()
+    // A round can be stopped before it has begun.
+    protected override void CancelSync(long round)
     {
-        lock (syncLock) syncing?.Cancel();
+        lock (syncLock)
+        {
+            stopped = Math.Max(stopped, round);
+            if (running <= round) syncing?.Cancel();
+        }
     }
 
-    protected override string? RunSync()
+    protected override string? RunSync(long round)
     {
         using var stop = new CancellationTokenSource();
         try
@@ -49,7 +56,8 @@ public sealed partial class PhoneApplication
             lock (syncLock)
             {
                 config = SyncConfig.Read(instance.Value);
-                syncing = stop;
+                (syncing, running) = (stop, round);
+                if (round <= stopped) stop.Cancel();
             }
             var peers = PeerSync.Run(instance.Value, config, stop.Token,
                 p => ReportProgress(p.Peer, (int)p.Stage, p.Fraction, p.Records, p.Bytes, p.BytesPerSecond)).GetAwaiter().GetResult();
@@ -57,8 +65,8 @@ public sealed partial class PhoneApplication
                 ReportPeer(p.Peer, p.Outcome, p.Reached, p.Error, p.Records, p.Bytes, p.Milliseconds, p.SendingMilliseconds);
             return null;
         }
-        catch (MigrationRequiredException) { return "请先迁移手机上的旧数据，再开启同步。"; }
-        catch (Exception e) { Log.Error("Orisumi", e.ToString()); return "请检查同步设置和手机的剩余空间。"; }
+        catch (MigrationRequiredException) { return "problem_migration"; }
+        catch (Exception e) { Log.Error("Orisumi", e.ToString()); return "no_round"; }
         finally { lock (syncLock) syncing = null; }
     }
 }

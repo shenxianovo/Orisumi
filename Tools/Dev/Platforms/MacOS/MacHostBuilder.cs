@@ -9,6 +9,7 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
 {
     private const string AppProduct = "OrisumiApp";
     internal const string AppPackage = "Host/Platforms/MacOS/App";
+    private const string ShellDirectory = "Host/Shell";
     internal const string AppIconMaster = AppPackage + "/Icon/AppIcon.png";
 
     public CommandProcess Run => tools.Run;
@@ -46,6 +47,10 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
         var bin = (await Repository.Query("swift", checkout, token, [.. arguments, "--show-bin-path"])).Trim();
         var app = Path.Combine(bin, AppProduct);
         File.Copy(app, HostBundle.AppExecutable(directory, instance));
+        // What the shells share, and the typeface's license, which has to travel with it.
+        var resources = Directory.CreateDirectory(Path.Combine(directory, HostBundle.Name, "Contents", "Resources"));
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(checkout, ShellDirectory)))
+            File.Copy(file, Path.Combine(resources.FullName, Path.GetFileName(file)));
         return app;
     }
 
@@ -105,10 +110,14 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
         foreach (var (source, _) in Repository.CollectorProjects(checkout, Platforms.CurrentRid))
             File.CreateHardLink(HostBundle.CollectorLauncher(directory, instance, source), HostBundle.Executable(directory));
         // Both instances' bundles have the same file name. The system shows a localized name instead only if
-        // CFBundleDisplayName equals the file name.
-        var strings = Directory.CreateDirectory(Path.Combine(bundle, "Contents", "Resources", "en.lproj"));
-        File.WriteAllText(Path.Combine(strings.FullName, "InfoPlist.strings"),
-            $"CFBundleDisplayName = \"{Instance.AppNameFor(instance)}\";\n");
+        // CFBundleDisplayName equals the file name. Having a language here also puts the system's own words in the app,
+        // such as its alerts, in that language.
+        foreach (var language in new[] { "en", "ja", "zh-Hans" })
+        {
+            var strings = Directory.CreateDirectory(Path.Combine(bundle, "Contents", "Resources", $"{language}.lproj"));
+            File.WriteAllText(Path.Combine(strings.FullName, "InfoPlist.strings"),
+                $"CFBundleDisplayName = \"{Instance.AppNameFor(instance)}\";\n");
+        }
         info.Save(Path.Combine(bundle, "Contents", "Info.plist"));
         await Sign(bundle);
 

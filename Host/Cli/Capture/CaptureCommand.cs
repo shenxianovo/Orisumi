@@ -69,8 +69,16 @@ internal static class CaptureCommand
                 : Instance.Resolve(baseDirectory ?? AppContext.BaseDirectory);
             return CaptureStatus.Write(instance, desktop.Jobs(instance), result.GetValue(json), output, token, baseDirectory);
         });
+        var today = new Command("today", "以 JSON 输出本机今天的采集时段、通道和问题，供托盘、菜单栏和窗口显示。");
+        today.SetAction((result, token) =>
+        {
+            var instance = result.GetValue(store) is { } location ? Instance.Open(location)
+                : Instance.Resolve(baseDirectory ?? AppContext.BaseDirectory);
+            return CaptureToday.Write(instance, desktop.Jobs(instance), output, token, baseDirectory);
+        });
         capture.Add(start);
         capture.Add(stop);
         capture.Add(status);
+        capture.Add(today);
     }
 }

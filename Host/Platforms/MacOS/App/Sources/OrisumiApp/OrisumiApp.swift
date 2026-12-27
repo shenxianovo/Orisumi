@@ -10,11 +10,12 @@ struct OrisumiApp: App {
         Window(DevBadge.isDevBuild ? "Orisumi Dev" : "Orisumi", id: "main") {
             AppWindow(model: model, startsInMenuBar: delegate.startsInMenuBar)
         }
-        .defaultSize(width: 860, height: 600)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 940, height: 640)
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(after: .newItem) {
-                Button("Refresh") { Task { await model.refresh() } }
+                Button(Shell.say("refresh")) { Task { await model.refresh() } }
                     .keyboardShortcut("r")
                     .disabled(model.busy)
             }
@@ -30,7 +31,7 @@ struct OrisumiApp: App {
                     Image(systemName: model.health.symbol).renderingMode(.template)
                 }
             }
-            .accessibilityLabel(Text(model.status?.headline ?? model.health.title))
+            .accessibilityLabel(Text(model.today?.sentence ?? Shell.say(model.error == nil ? "reading" : "unreadable")))
         }
         .menuBarExtraStyle(.menu)
     }
@@ -68,14 +69,12 @@ private struct AppMenu: View {
     let model: AppModel
 
     var body: some View {
-        Text(model.status?.headline ?? "Can't read Orisumi's status")
-        if let status = model.status {
-            ForEach(status.collectors) { collector in
-                Text("\(collector.displayName) — \(collector.summary(now: status.generatedAt))")
-            }
+        Text(model.today?.sentence ?? Shell.say(model.error == nil ? "reading" : "unreadable"))
+        if let today = model.today {
+            ForEach(today.sources) { source in Text("\(source.title) — \(source.words)") }
         }
         Divider()
-        Button("Open Orisumi…") {
+        Button(Shell.say("open")) {
             model.windowRequested = true
             NSApp.setActivationPolicy(.regular)
             openWindow(id: "main")
@@ -84,20 +83,20 @@ private struct AppMenu: View {
         .keyboardShortcut("o")
         Button(model.startTitle) { perform(.start) }
             .disabled(!model.mayStart)
-        Button("Stop Capture") {
+        Button(Shell.say("stop")) {
             NSApp.activate()
             let alert = NSAlert()
-            alert.messageText = "Stop capture?"
-            alert.informativeText = stopExplanation
-            alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Stop Capture").hasDestructiveAction = true
+            alert.messageText = Shell.say("stop_title")
+            alert.informativeText = Shell.say("stop_note")
+            alert.addButton(withTitle: Shell.say("cancel"))
+            alert.addButton(withTitle: Shell.say("stop")).hasDestructiveAction = true
             if alert.runModal() == .alertSecondButtonReturn { perform(.stop) }
         }
         .disabled(!model.mayStop)
         Divider()
-        Button("Quit Orisumi") { NSApp.terminate(nil) }
+        Button(Shell.say("quit")) { NSApp.terminate(nil) }
             .keyboardShortcut("q")
-            .help("Capture keeps running.")
+            .help(Shell.say("quit_note"))
     }
 
     private func perform(_ action: CaptureAction) {
@@ -106,7 +105,7 @@ private struct AppMenu: View {
             if !model.windowOpen, let message = model.actionError {
                 NSApp.activate()
                 let alert = NSAlert()
-                alert.messageText = "Capture command failed"
+                alert.messageText = Shell.say("failed")
                 alert.informativeText = message
                 alert.alertStyle = .warning
                 alert.runModal()
@@ -115,5 +114,3 @@ private struct AppMenu: View {
         }
     }
 }
-
-let stopExplanation = "Collectors stop until you start capture again."

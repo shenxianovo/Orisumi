@@ -1,0 +1,27 @@
+{
+  "sources": [
+    { "name": "macos", "paint": "#3a3f46" },
+    { "name": "windows", "paint": "#2f5fe8" },
+    { "name": "browser", "paint": "#16a3a0" },
+    { "name": "claude", "paint": "#ff5a2b" },
+    { "name": "codex", "paint": "#f6f8fa" },
+    { "name": "antigravity", "paint": "#d3457e" },
+    { "name": "valorant", "paint": "#8f2431" },
+    { "name": "vrchat", "paint": "#1d3f73" },
+    { "name": "xiaomi", "paint": "#5f9f38" },
+    { "name": "sync", "paint": "#8a9aa8" }
+  ],
+  "apps": ["#ff5a2b", "#8f2431", "#5f9f38", "#16a3a0", "#5cbcf2", "#2f5fe8", "#8d72e8", "#d3457e", "#ff9fbd"],
+  "greys": ["#3a3f46", "#b9bfc5", "#f6f8fa"],
+  "now": "#f7d800",
+  "ink_on_paint": "#17191c",
+  "other": "#b9bfc5",
+  "dark": {
+    "ink": "#f1f1f3", "paper": "#0b0a0c", "muted": "#9b9aa3", "far": "#141316", "near": "#0b0a0c",
+    "speck": "#ffffff21", "belt": "#ffffff0e", "line": "#ffffff2e", "edge": "#ffffff4d"
+  },
+  "light": {
+    "ink": "#17191c", "paper": "#ffffff", "muted": "#646a72", "far": "#eceeef", "near": "#dfe1e3",
+    "speck": "#0000001c", "belt": "#00000012", "line": "#00000024", "edge": "#00000024"
+  }
+}

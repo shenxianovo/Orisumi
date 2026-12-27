@@ -175,7 +175,7 @@ flowchart LR
 | 日志 | 托管进程追加写 `logs\supervisor.out.log`（启动、退出原因，子进程的启动、退出码、重启和强杀）和 `supervisor.err.log`（启动失败、未处理的异常），只在有变化时写 |
 | 任务操作 | 用 Task Scheduler COM，按 HRESULT 判断，不解析 `schtasks` 的输出：它按界面语言输出（桌面会话是中文，SSH 是英文）。任务和文件夹给当前用户完全控制，不提权也能删 |
 
-Windows 没有原子交换目录，运行中的程序所在目录可以改名，程序文件删不掉。但开着的窗口在 `host\window` 里还开着文件，目录就改不了名，所以替换宿主前先结束本实例的窗口（只显示状态，结束了不丢东西，从托盘再打开）。换入组件时旧目录移到 `app\.retired\`，下次安装删掉已没有程序在运行的。宿主更新后托管进程继续运行旧程序，直到它下次重启。
+Windows 没有原子交换目录，运行中的程序所在目录可以改名，程序文件删不掉。但开着的窗口还占着 `host` 里的字体文件，目录就改不了名，所以替换宿主前先结束本实例的窗口（只显示状态，结束了不丢东西，从托盘再打开）。换入组件时旧目录移到 `app\.retired\`，下次安装删掉已没有程序在运行的。宿主更新后托管进程继续运行旧程序，直到它下次重启。
 
 ## 签名与权限
 
@@ -206,21 +206,35 @@ keytool -genkeypair -keystore ~/.android/orisumi.keystore -storetype PKCS12 -ali
 
 ## GUI
 
-GUI 不含采集逻辑、不读库：状态来自 `capture status --json`，时段和通道来自 `capture coverage`，启停调用 `capture start` / `capture stop`。它从自己所在的 app 找到旁边的 `orisumi` 和所属实例。退出 GUI 不影响采集。macOS 上 GUI 崩溃后由 launchd 重启，从菜单退出则不再启动。窗口除了健康状态还读通道：来源在运行而某个通道断开时，窗口把它算作需要注意；菜单栏和托盘只按 CLI 报的健康状态显示。
+GUI 不含采集逻辑、不读库。Mac 应用和 Windows 托盘的状态、时段和通道来自 `capture today`，启停调用 `capture start` / `capture stop`。它从自己所在的 app 找到旁边的 `orisumi` 和所属实例。退出 GUI 不影响采集。macOS 上 GUI 崩溃后由 launchd 重启，从菜单退出则不再启动。什么算中断、正常空档或问题，都由 `capture today` 判断，界面只管画和措辞：来源在运行而某个通道断开时，它报 `attention` 和 `channel_down`；`capture status` 只看进程，不含这一条。
 
-Windows 上是托盘 `orisumi-app.exe` 和 WinUI 3 窗口 `orisumi-window.exe`，共用 `Host/Platforms/Windows/AppCore`：
+各端共用 `Host/Shell`：
+
+| 文件 | 内容 |
+| --- | --- |
+| `text.json` | 中、日、英文案，按系统首选语言取用，都没有时用英文。`phone` 一组只给手机。CLI 新增代码时在这里补词 |
+| `look.json` | 来源的顺序和颜色、手机上应用的颜色、深浅两套底色 |
+| `Archivo.ttf` | 数字和名称的字体，许可证 `Archivo-OFL.txt` 随包分发 |
+
+`orisumi-dev check Shell` 检查三种语言是否齐全、CLI 的代码是否都有词、有没有没人用的词。
+
+Android 界面用系统自带的 View，色块在 `HourRow` 里画，不依赖 AndroidX 和 Material。应用的颜色取图标里最显眼的色相，归到 `look.json` 里最接近的一种。语言由系统在 `res/values*/language.xml` 声明的几种里选：国行系统的框架里没有日文，应用自己不声明的话，日文会被排到后面。
+
+Mac 窗口用 SwiftUI 的 `Canvas` 画。画布按自身大小占内存，整窗大小的画布约 10 MB，所以底纹和刻度用系统图层，提示只在指着东西时才有；关窗后不保留画面。
+
+Windows 上是托盘 `orisumi-app.exe` 和窗口 `orisumi-window.exe`，共用 `Host/Platforms/Windows/AppCore`：
 
 - 托盘不并进托管进程：采集器在 `KILL_ON_JOB_CLOSE` 的 Job Object 里，托盘退出、崩溃或更新都会连带停掉采集。
-- 窗口是单独的进程，不放进托盘：加载 WinUI 后常驻内存从约 17 MB 涨到 60–80 MB，而冷启动到显示内容只要约 0.2 秒（2026-11-30 实测）。
+- 窗口是单独的进程，不放进托盘：画过一次后，显卡驱动等会留在进程里。托盘的提交内存约 5 MB，窗口约 65 MB；窗口从启动到画出当天约 0.4 秒（2026-12-27 实测）。
 - 托盘由计划任务 `\Orisumi\<实例>\App`（登录触发、不提权）启动，从 SSH 安装也出现在桌面会话里；读到的宿主构建标识和自己不同时，启动新装的程序再退出。
 
-窗口的构建：
+窗口的画面和构建：
 
-- 窗口以非打包模式运行，自带 Windows App SDK 运行时。只引用 `Microsoft.WindowsAppSDK.WinUI`，避免额外带上约 80 MB 的 AI 运行时。
-- 不打包发布时 SDK 不把 `orisumi-window.pri` 和 `*.xbf` 放进发布目录，缺了它们窗口一启动就在 `Microsoft.UI.Xaml.dll` 里崩溃（`0xc000027b`）；项目的 `PublishXamlResources` 补上。
-- NativeAOT 下，WinUI 交回的资源和 presenter 要靠类型名找到 .NET 类型，没保留类型名的只是裸的 `DependencyObject`，转换时抛 `InvalidCastException`。要转换的类型登记在 `Theme.KeepTypes`。Debug 构建不走 AOT，看不出这类问题：改了窗口，要在 `deploy` 后打开装好的程序看一遍。
-- 每显示器 DPI 感知由项目的 `app.manifest` 声明（托盘在代码里设置）。没有它，系统按 96 DPI 绘制窗口再拉伸，缩放过的显示器上会发糊。
-- XAML 编译器只能在 Windows 上运行，Mac 上的 Windows compile 检查跳过窗口。
+- 画面全在 `DayPage` 里，用 Direct2D 和 DirectWrite 画，`Painter` 是对两者的薄封装。对话框和标题栏是系统的，内容不滚动。每行从哪画到哪、名字放哪、指着什么由 `AppCore/DayLayout` 算，在 Mac 上也能测。
+- 系统接口的绑定由 CsWin32 在编译时按 `NativeMethods.txt` 生成，不随包分发。要用新的接口，在这个文件里加一行。
+- 开着的窗口占用 `Archivo.ttf`，更新时要先关掉它才能换宿主目录，安装程序会处理。
+- `AppCore/app.manifest` 给托盘和窗口共用：声明每显示器 DPI 感知，否则缩放过的显示器上会发糊；声明公共控件 6.0，否则对话框是旧式按钮。
+- 窗口不向读屏软件提供内容。
 
 改界面时可以不部署：
 
@@ -230,5 +244,5 @@ swift run --package-path Host/Platforms/MacOS/App OrisumiApp --cli "$HOME/Librar
 
 `--cli`、`--store` 指定要读的宿主和实例。
 
-用 `ORISUMI_SNAPSHOTS=<目录> swift test --package-path Host/Platforms/MacOS/App --filter SnapshotTests` 把窗口（浅色、深色）、菜单栏图标和开发 app 图标渲染成 PNG 来看；不设这个变量时这组测试跳过。窗口会在屏幕上短暂出现，测试截的是它自己的窗口，不需要屏幕录制权限。再设 `ORISUMI_SNAPSHOT_DATA=<目录>` 会多渲染一组真实数据，目录里放 `capture status --json` 和 `capture coverage …` 的输出，分别存成 `status.json`、`coverage.json`。图标原图在仓库根目录 `Assets/`；构建从 `Host/Platforms/MacOS/App/Icon/AppIcon.png` 生成 app 图标和菜单栏用的 `Mascot.png`，开发 app 的图标由 `OrisumiApp --badge-icon` 加上角标。
+用 `ORISUMI_SNAPSHOTS=<目录> swift test --package-path Host/Platforms/MacOS/App --filter SnapshotTests` 把窗口（各种状态、三种语言、浅色和深色）、菜单栏图标和开发 app 图标渲染成 PNG 来看；不设这个变量时这组测试跳过。窗口会在屏幕上短暂出现，测试截的是它自己的窗口，不需要屏幕录制权限。再设 `ORISUMI_SNAPSHOT_DATA=<目录>` 会多渲染一组真实数据，目录里放 `capture today` 的输出 `today.json`。图标原图在仓库根目录 `Assets/`；构建从 `Host/Platforms/MacOS/App/Icon/AppIcon.png` 生成 app 图标和菜单栏用的 `Mascot.png`，开发 app 的图标由 `OrisumiApp --badge-icon` 加上角标。
 

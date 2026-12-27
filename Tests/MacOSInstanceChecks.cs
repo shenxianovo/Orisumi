@@ -247,7 +247,9 @@ async Task BuildBundle()
             Repository.CollectorProjects(checkout, Platforms.CurrentRid).All(item => ReleaseManifest.HashFile(HostBundle.CollectorLauncher(store.Host, "dev", item.Component)) ==
                 ReleaseManifest.HashFile(store.HostExecutable)) &&
             File.Exists(Path.Combine(store.Host, HostBundle.Name, "Contents", "Resources", "AppIcon.icns")) &&
-            File.Exists(Path.Combine(store.Host, HostBundle.Name, "Contents", "Resources", "Mascot.png")), "deploy builds the dev app name, badged icon, menu bar mascot and a launcher for each collector");
+            File.Exists(Path.Combine(store.Host, HostBundle.Name, "Contents", "Resources", "Mascot.png")) &&
+            new[] { "text.json", "look.json", "Archivo.ttf", "Archivo-OFL.txt" }.All(file => File.Exists(Path.Combine(store.Host, HostBundle.Name, "Contents", "Resources", file))),
+            "deploy builds the dev app name, badged icon, menu bar mascot, shared words, looks and typeface, and a launcher for each collector");
     }
     finally { Environment.SetEnvironmentVariable("PATH", path); }
 }

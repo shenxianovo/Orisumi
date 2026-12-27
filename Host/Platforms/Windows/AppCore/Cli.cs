@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -44,8 +43,7 @@ internal sealed record AppConfiguration(string Cli, string? Store, bool Installe
 
     internal string Executable => Path.Combine(Path.GetDirectoryName(Cli)!, "orisumi-app.exe");
 
-    /// The window sits in its own folder beside the host, which keeps WinUI's files apart from the host's.
-    internal string Window => Path.Combine(Path.GetDirectoryName(Cli)!, "window", "orisumi-window.exe");
+    internal string Window => Path.Combine(Path.GetDirectoryName(Cli)!, "orisumi-window.exe");
 
     /// Names one instance for single-instance objects: one icon and one window per instance and user session.
     internal string Key => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes((Store ?? Cli).ToUpperInvariant())))[..16];
@@ -68,20 +66,20 @@ internal sealed record AppConfiguration(string Cli, string? Store, bool Installe
 
 internal sealed class CliException(string message) : Exception(message);
 
-internal sealed class Cli(AppConfiguration configuration)
+/// The limits are in seconds. Without one, a command that hangs would leave the last state on show for good.
+internal sealed class Cli(AppConfiguration configuration, int reading = 15, int acting = 90)
 {
-    internal async Task<CaptureStatus> Status() => Presentation.Parse(await Run("status", "--json"));
+    internal async Task<Today> Today()
+    {
+        var today = App.Today.Parse(await Run("today", reading));
+        // The CLI split the day by the time zone of this moment. This process still has the one it started in.
+        TimeZoneInfo.ClearCachedData();
+        return today;
+    }
 
-    /// This machine's evidence in [from, to), as the window's timeline draws it.
-    internal async Task<CoverageReport> Coverage(long fromUtcMs, long toUtcMs) =>
-        Timeline.Parse(await Run("coverage", "--this-host", "--from", Iso(fromUtcMs), "--to", Iso(toUtcMs)));
+    internal Task Capture(string action) => Run(action, acting);
 
-    private static string Iso(long utcMs) =>
-        DateTimeOffset.FromUnixTimeMilliseconds(utcMs).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
-
-    internal Task Capture(string action) => Run(action);
-
-    private async Task<string> Run(params string[] capture)
+    private async Task<string> Run(string capture, int limit)
     {
         var start = new ProcessStartInfo(configuration.Cli)
         {
@@ -94,24 +92,34 @@ internal sealed class Cli(AppConfiguration configuration)
         };
         if (configuration.Store is { } store) { start.ArgumentList.Add("--store"); start.ArgumentList.Add(store); }
         start.ArgumentList.Add("capture");
-        foreach (var argument in capture) start.ArgumentList.Add(argument);
+        start.ArgumentList.Add(capture);
 
         Process process;
         try { process = Process.Start(start) ?? throw new CliException($"Could not start {configuration.Cli}"); }
         catch (System.ComponentModel.Win32Exception error) { throw new CliException($"Can't run {Path.GetFileName(configuration.Cli)}: {error.Message}"); }
         using (process)
+        using (var over = new CancellationTokenSource(TimeSpan.FromSeconds(limit)))
+        try
         {
             var output = process.StandardOutput.ReadToEndAsync();
             var errors = process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync();
+            await process.WaitForExitAsync(over.Token);
             if (process.ExitCode != 0)
             {
                 // The CLI wraps its error at 80 columns when redirected; one line reads better in a menu or message box.
-                var message = string.Join(' ', (await errors).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                var message = string.Join(' ', (await errors.WaitAsync(over.Token)).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
                 if (message.StartsWith("orisumi: ", StringComparison.Ordinal)) message = message["orisumi: ".Length..];
-                throw new CliException(message.Length > 0 ? message : $"orisumi capture {capture[0]} exited with code {process.ExitCode}");
+                throw new CliException(message.Length > 0 ? message : $"orisumi capture {capture} exited with code {process.ExitCode}");
             }
-            return await output;
+            return await output.WaitAsync(over.Token);
         }
+        catch (OperationCanceledException)
+        {
+            // Not what it started: a supervisor may be among it.
+            try { process.Kill(); }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { } // It has just ended.
+            throw new CliException($"orisumi capture {capture} did not finish within {limit} seconds");
+        }
+        catch (IOException error) { throw new CliException($"orisumi capture {capture}: {error.Message}"); }
     }
 }

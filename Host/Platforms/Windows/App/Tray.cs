@@ -7,7 +7,7 @@ namespace Orisumi.App;
 
 /// The notification-area icon and its menu. Everything runs on the thread that pumps messages; CLI calls run on the
 /// thread pool and post their results back. Like the macOS app it holds no capture logic: status comes from
-/// `capture status --json`, start and stop call `capture start` / `capture stop`, and quitting leaves capture running.
+/// `capture today`, start and stop call `capture start` / `capture stop`, and quitting leaves capture running.
 internal sealed class Tray : IDisposable
 {
     private const uint TrayMessage = Native.WM_APP + 1, InvokeMessage = Native.WM_APP + 2;
@@ -18,6 +18,8 @@ internal sealed class Tray : IDisposable
 
     private readonly AppConfiguration configuration;
     private readonly Cli cli;
+    private readonly Shell shell = Shell.Open(AppContext.BaseDirectory, Native.UiLanguages());
+    private readonly Look look = Look.Open(AppContext.BaseDirectory);
     private readonly string mascot = Path.Combine(AppContext.BaseDirectory, "AppIcon.png");
     private readonly string identity = BuildIdentity.Read(typeof(Tray).Assembly);
     private readonly ConcurrentQueue<Action> posted = new();
@@ -30,8 +32,8 @@ internal sealed class Tray : IDisposable
     private int actions;
     private string? running; // the command in progress: "start", "restart" or "stop"
     private int modal; // a menu or message box is open and runs its own message loop
-    private CaptureStatus? status;
-    private string? statusError;
+    private Today? today;
+    private string? error;
 
     /// Set when an update replaced this program: the caller starts the new one after this one is gone.
     internal bool Replaced { get; private set; }
@@ -44,7 +46,7 @@ internal sealed class Tray : IDisposable
         icons = new TrayIcons(mascot, Tagged(instance));
     }
 
-    private string Title => Presentation.Title(instance);
+    private string Title => Shell.Title(instance);
     private static bool Tagged(string? instance) => instance is not (null or "" or "prod");
 
     internal unsafe void Run()
@@ -134,15 +136,14 @@ internal sealed class Tray : IDisposable
         Native.PostMessageW(window, InvokeMessage, 0, 0);
     }
 
-    private Health Health => status is null ? Health.Unavailable : Presentation.HealthOf(status.Health);
+    private Health Health => today?.Health ?? Health.Unavailable;
 
     private string Headline => running switch
     {
-        "start" => "Starting capture…",
-        "restart" => "Restarting capture…",
-        "stop" => "Stopping capture…",
-        _ => status is not null ? Presentation.Headline(status)
-            : statusError is null ? "Checking status…" : "Can't read Orisumi's status",
+        "start" => shell.Say("starting"),
+        "restart" => shell.Say("restarting"),
+        "stop" => shell.Say("stopping"),
+        _ => today is not null ? shell.Sentence(today) : shell.Say(error is null ? "reading" : "unreadable"),
     };
 
     private void Refresh()
@@ -152,17 +153,17 @@ internal sealed class Tray : IDisposable
         var started = actions;
         _ = Task.Run(async () =>
         {
-            CaptureStatus? result = null;
-            string? error = null;
-            // Any failure, expected or not, shows as the status error; a stuck refresh would hide every later change.
-            try { result = await cli.Status(); }
-            catch (Exception failure) { error = failure.Message; }
+            Today? result = null;
+            string? problem = null;
+            // Any failure, expected or not, shows as the error; a stuck refresh would hide every later change.
+            try { result = await cli.Today(); }
+            catch (Exception failure) { problem = failure.Message; }
             Post(() =>
             {
                 refreshing = false;
                 // A capture command ran meanwhile: this reading may predate it.
                 if (started != actions) { Refresh(); return; }
-                (status, statusError) = (result, error);
+                (today, error) = (result, problem);
                 if (result is not null && result.Instance != instance) ChangeInstance(result.Instance);
                 replacing = Updated();
                 if (!ReplaceWhenIdle()) UpdateIcon();
@@ -180,7 +181,7 @@ internal sealed class Tray : IDisposable
     }
 
     /// An update installs a new host while this program keeps running from the old, moved-away directory.
-    private bool Updated() => configuration.Installed && status?.HostIdentity is { } installed && installed != identity &&
+    private bool Updated() => configuration.Installed && today?.HostIdentity is { } installed && installed != identity &&
         File.Exists(configuration.Executable);
 
     private bool ReplaceWhenIdle()
@@ -199,15 +200,14 @@ internal sealed class Tray : IDisposable
         var action = command == "stop" ? "stop" : "start";
         _ = Task.Run(async () =>
         {
-            string? error = null;
+            string? problem = null;
             try { await cli.Capture(action); }
-            catch (Exception failure) { error = failure.Message; }
+            catch (Exception failure) { problem = failure.Message; }
             Post(() =>
             {
                 running = null;
                 actions++;
-                if (error is not null)
-                    Show($"Couldn't {command} capture.\n\n{error}", Native.MB_ICONWARNING);
+                if (problem is not null) Show($"{shell.Say("failed")}\n\n{problem}", Native.MB_ICONWARNING);
                 Refresh();
             });
         });
@@ -222,26 +222,27 @@ internal sealed class Tray : IDisposable
         uint command;
         try
         {
-            const uint info = Native.MF_STRING | Native.MF_GRAYED;
-            Native.AppendMenuW(menu, File.Exists(configuration.Window) ? Native.MF_STRING : Native.MF_GRAYED, CommandOpen, $"Open {Title}");
+            // A menu takes "&" for the mark of a shortcut key.
+            void Tell(string words) => Native.AppendMenuW(menu, Native.MF_STRING | Native.MF_GRAYED, 0, words.Replace("&", "&&", StringComparison.Ordinal));
+            Native.AppendMenuW(menu, File.Exists(configuration.Window) ? Native.MF_STRING : Native.MF_GRAYED, CommandOpen, Named("open"));
             Native.SetMenuDefaultItem(menu, CommandOpen, 0);
             Native.AppendMenuW(menu, Native.MF_SEPARATOR, 0, null);
-            Native.AppendMenuW(menu, info, 0, Headline);
-            if (status is null && statusError is not null) Native.AppendMenuW(menu, info, 0, Shorten(statusError));
-            if (status is { Collectors.Count: > 0 })
+            Tell(Headline);
+            if (today is null && error is not null) Tell(Shorten(error));
+            if (today is { Collectors.Count: > 0 })
             {
                 Native.AppendMenuW(menu, Native.MF_SEPARATOR, 0, null);
-                foreach (var line in Lines(status, all: true)) Native.AppendMenuW(menu, info, 0, line);
+                foreach (var line in Lines(today, all: true)) Tell(line);
             }
             Native.AppendMenuW(menu, Native.MF_SEPARATOR, 0, null);
-            var supervised = status is not null && Presentation.AnyLoaded(status);
+            var loaded = today is { Loaded: true };
             var idle = running is null;
-            Native.AppendMenuW(menu, status is { Collectors.Count: > 0 } && idle ? Native.MF_STRING : Native.MF_GRAYED,
-                CommandStart, supervised ? "Restart Capture" : "Start Capture");
-            Native.AppendMenuW(menu, supervised && idle ? Native.MF_STRING : Native.MF_GRAYED, CommandStop, "Stop Capture…");
-            Native.AppendMenuW(menu, configuration.Store is null ? Native.MF_GRAYED : Native.MF_STRING, CommandLogs, "Open Logs Folder");
+            Native.AppendMenuW(menu, today is { Collectors.Count: > 0 } && idle ? Native.MF_STRING : Native.MF_GRAYED,
+                CommandStart, shell.Say(loaded ? "restart" : "start"));
+            Native.AppendMenuW(menu, loaded && idle ? Native.MF_STRING : Native.MF_GRAYED, CommandStop, shell.Say("stop") + "…");
+            Native.AppendMenuW(menu, configuration.Store is null ? Native.MF_GRAYED : Native.MF_STRING, CommandLogs, shell.Say("log"));
             Native.AppendMenuW(menu, Native.MF_SEPARATOR, 0, null);
-            Native.AppendMenuW(menu, Native.MF_STRING, CommandQuit, $"Quit {Title}");
+            Native.AppendMenuW(menu, Native.MF_STRING, CommandQuit, Named("quit"));
 
             // Without the foreground the menu would not close when clicking elsewhere.
             Native.SetForegroundWindow(window);
@@ -254,29 +255,29 @@ internal sealed class Tray : IDisposable
             Native.DestroyMenu(menu);
             modal--;
         }
-        Run(command, supervised: status is not null && Presentation.AnyLoaded(status));
+        Run(command, loaded: today is { Loaded: true });
         if (!ReplaceWhenIdle()) UpdateIcon();
     }
 
-    private void Run(uint command, bool supervised)
+    private void Run(uint command, bool loaded)
     {
         switch (command)
         {
             case CommandStart:
-                Perform(supervised ? "restart" : "start");
+                Perform(loaded ? "restart" : "start");
                 break;
             case CommandOpen:
                 OpenWindow();
                 break;
             case CommandStop:
-                if (Show($"Stop capture for {Title}?\n\n{Presentation.StopExplanation}",
+                if (Show($"{shell.Say("stop_title")}\n\n{shell.Say("stop_note")}",
                         Native.MB_YESNO | Native.MB_ICONWARNING | Native.MB_DEFBUTTON2) == Native.IDYES)
                     Perform("stop");
                 break;
             case CommandLogs:
                 var logs = Path.Combine(configuration.Store!, "logs");
                 if (Directory.Exists(logs)) Process.Start(new ProcessStartInfo(logs) { UseShellExecute = true })?.Dispose();
-                else Show($"Logs folder doesn't exist yet.\n\n{logs}", Native.MB_ICONINFORMATION);
+                else Show($"{shell.Code("missing")}\n\n{logs}", Native.MB_ICONINFORMATION);
                 break;
             case CommandQuit:
                 Native.DestroyWindow(window);
@@ -284,20 +285,20 @@ internal sealed class Tray : IDisposable
         }
     }
 
-    /// The window is a program of its own, so the tray stays small while it is closed; a second start brings the open one
+    /// The window is a program of its own, so nothing it needs to draw stays loaded while it is closed; a second start brings the open one
     /// forward. The tray holds the foreground after a click and hands it on.
     private void OpenWindow()
     {
         if (!File.Exists(configuration.Window))
         {
-            Show($"The window isn't installed.\n\n{configuration.Window}", Native.MB_ICONINFORMATION);
+            Show($"{shell.Code("missing")}\n\n{configuration.Window}", Native.MB_ICONINFORMATION);
             return;
         }
         Native.AllowSetForegroundWindow(-1); // ASFW_ANY
         var start = new ProcessStartInfo(configuration.Window) { UseShellExecute = false };
         foreach (var argument in configuration.Arguments) start.ArgumentList.Add(argument);
         try { Process.Start(start)?.Dispose(); }
-        catch (System.ComponentModel.Win32Exception error) { Show($"Couldn't open the window.\n\n{error.Message}", Native.MB_ICONWARNING); }
+        catch (System.ComponentModel.Win32Exception problem) { Show($"{shell.Say("failed")}\n\n{problem.Message}", Native.MB_ICONWARNING); }
     }
 
     /// The window is hidden, so without TOPMOST a box raised later from a finished command sinks behind other windows.
@@ -308,10 +309,12 @@ internal sealed class Tray : IDisposable
         finally { modal--; }
     }
 
-    /// "Codex — No confirmation for 5m" for every source, or only those that aren't fine.
-    private static IEnumerable<string> Lines(CaptureStatus status, bool all) =>
-        status.Collectors.Where(collector => all || Presentation.HealthOf(collector.Health) != Health.Ok)
-            .Select(collector => $"{Presentation.DisplayName(collector.Name)} — {Presentation.Summary(collector, status.GeneratedAtUtcMs)}");
+    /// "Codex — No response" for every source, or only those that aren't fine.
+    private IEnumerable<string> Lines(Today today, bool all) =>
+        today.Collectors.OrderBy(source => look.Order(source.Name)).Where(source => all || source.Health != Health.Ok).Select(source => $"{shell.Source(source.Name)} — {shell.Doing(source)}");
+
+    /// The shared words say "Orisumi"; another instance puts its own name there.
+    private string Named(string key) => shell.Say(key).Replace("Orisumi", Title, StringComparison.Ordinal);
 
     private static string Shorten(string text) => text.Length <= 80 ? text : text[..79] + "…";
 
@@ -319,8 +322,8 @@ internal sealed class Tray : IDisposable
     private string Tooltip()
     {
         var tip = $"{Title}\n{Headline}";
-        if (status is null || running is not null) return tip;
-        foreach (var line in Lines(status, all: false))
+        if (today is null || running is not null) return tip;
+        foreach (var line in Lines(today, all: false))
         {
             if (tip.Length + 1 + line.Length > 127) break;
             tip += "\n" + line;

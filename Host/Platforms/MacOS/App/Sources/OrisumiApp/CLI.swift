@@ -44,15 +44,7 @@ enum CLIError: LocalizedError {
 struct CLI: Sendable {
     let configuration: CLIConfiguration
 
-    func status() async throws -> CaptureStatus {
-        try await decode(CaptureStatus.self, arguments: ["status", "--json"])
-    }
-
-    func coverage(from: Date, to: Date) async throws -> Coverage {
-        try await decode(Coverage.self, arguments: [
-            "coverage", "--this-host", "--from", from.ISO8601Format(), "--to", to.ISO8601Format(.init(includingFractionalSeconds: true)),
-        ])
-    }
+    func today() async throws -> Today { try await decode(Today.self, arguments: ["today"]) }
 
     func capture(_ action: CaptureAction) async throws {
         _ = try await run([action.rawValue])

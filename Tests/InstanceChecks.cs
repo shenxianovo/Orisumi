@@ -881,6 +881,8 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     await Targets("Host/Platforms/Android/App/New.kt", ReleasePlan.Android);
     await Targets("Collectors/Sync/Peer.cs", "win-x64", "osx-arm64", ReleasePlan.Android);
     await Targets("Host/Cli/New.cs", "win-x64", "osx-arm64");
+    await Targets("Host/Shell/text.json", "win-x64", "osx-arm64", ReleasePlan.Android);
+    await Targets("Shared/Query/AndroidStream.cs", "win-x64", "osx-arm64", ReleasePlan.Android);
     await Targets("Viz/Server/Page.cs");
     await Targets("Collectors/Sync/Platforms/Linux/Program.cs");
     await Targets("Shared/Core/Platforms/Linux/Platforms.cs");

@@ -8,6 +8,7 @@ import XCTest
 @MainActor
 final class SnapshotTests: XCTestCase {
     private var directory: URL!
+    private var waiting: [(NSWindow, String)] = []
 
     override func setUpWithError() throws {
         guard let path = ProcessInfo.processInfo.environment["ORISUMI_SNAPSHOTS"] else {
@@ -19,61 +20,59 @@ final class SnapshotTests: XCTestCase {
     }
 
     func testWindow() throws {
-        let attention = try shifted("status")
-        var healthy = attention
-        healthy["health"] = "ok"
-        healthy["collectors"] = (attention["collectors"] as! [[String: Any]]).map { collector in
-            var collector = collector
-            collector["health"] = "ok"
-            collector["problems"] = [String]()
-            collector["agent"] = ["state": "running", "pid": 4242, "last_exit_code": NSNull()]
-            if var run = collector["run"] as? [String: Any] {
-                run["stopped_at_utc_ms"] = NSNull(); run["stop_reason"] = NSNull(); run["error"] = NSNull()
-                run["confirmed_until_utc_ms"] = attention["generated_at_utc_ms"]
-                collector["run"] = run
-            }
-            return collector
+        for language in Shell.words.languages.indices {
+            Shell.language = language
+            let name = Shell.words.languages[language]
+            let fine = try example { _, _ in }, wrong = try example(headline: ("attention", "wrong", 2), Self.wrong)
+            render(window(fine), name: "\(name)-all", appearances: language == 0 ? [.aqua, .darkAqua] : [.darkAqua])
+            render(window(wrong), name: "\(name)-wrong", appearances: language == 0 ? [.aqua, .darkAqua] : [.darkAqua])
+            render(window(wrong, open: "macos"), name: "\(name)-macos", appearances: [.darkAqua])
+            try capture()
         }
-        let coverage: Coverage = try decode(try shifted("coverage"))
-
-        var stopped = attention
-        stopped["health"] = "stopped"
-        stopped["collectors"] = (attention["collectors"] as! [[String: Any]]).map { collector in
-            var collector = collector
-            collector["health"] = "stopped"
-            collector["problems"] = ["not_loaded"]
-            collector["agent"] = ["state": "not_loaded", "pid": NSNull(), "last_exit_code": NSNull()]
-            return collector
+        Shell.language = 0
+        let off = try example(headline: ("stopped", "all_off", 7), loaded: false) { source, now in
+            Self.stop(&source, at: now - 130 * 60_000); source["health"] = "stopped"; source["state"] = "not_loaded"
         }
-        for (name, status) in [("overview-ok", healthy), ("overview-attention", attention), ("overview-stopped", stopped)] {
-            let model = AppModel.preview(status: try decode(status), coverage: coverage)
-            try render(AppWindow(model: model, startsInMenuBar: false), name: name)
-        }
-        let model = AppModel.preview(status: try decode(attention), coverage: coverage)
-        let window = AppWindow(model: model, startsInMenuBar: false, initialSelection: "macos")
-        try render(window, name: "source-macos", size: NSSize(width: 940, height: 1300))
-        try render(AppWindow(model: model, startsInMenuBar: false, initialSelection: "browser"), name: "source-browser",
-                   size: NSSize(width: 940, height: 1300))
-        let error = AppModel.preview(status: nil, coverage: nil,
-                                     error: "The CLI exited with code 1: could not open the store.")
-        try render(AppWindow(model: error, startsInMenuBar: false), name: "error", appearances: [.aqua])
+        render(window(off), name: "off", appearances: [.darkAqua])
+        let fine = try example { _, _ in }
+        for source in ["browser", "codex", "xiaomi"] { render(window(fine, open: source), name: "open-\(source)", appearances: [source == "browser" ? .aqua : .darkAqua]) }
+        render(window(fine), name: "small", size: NSSize(width: 780, height: 600), appearances: [.darkAqua])
+        render(window(try example(Self.wrong), open: "macos"), name: "small-macos", size: NSSize(width: 780, height: 600), appearances: [.darkAqua])
+        render(window(fine), name: "large", size: NSSize(width: 1600, height: 1000), appearances: [.darkAqua])
+        render(AppWindow(model: .preview(nil, error: "无法读取采集状态：store.sqlite 被占用"), startsInMenuBar: false), name: "error", appearances: [.aqua])
+        try capture()
     }
 
-    /// Renders `status.json` and `coverage.json` saved from a real store, when ORISUMI_SNAPSHOT_DATA names their directory.
+    /// Renders `today.json` saved from a real store (`orisumi capture today`), when ORISUMI_SNAPSHOT_DATA names its directory.
     func testRealData() throws {
         guard let path = ProcessInfo.processInfo.environment["ORISUMI_SNAPSHOT_DATA"] else {
-            throw XCTSkip("Set ORISUMI_SNAPSHOT_DATA to a directory with status.json and coverage.json.")
+            throw XCTSkip("Set ORISUMI_SNAPSHOT_DATA to a directory with today.json.")
         }
-        let directory = URL(fileURLWithPath: path, isDirectory: true)
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let status = try decoder.decode(CaptureStatus.self, from: Data(contentsOf: directory.appendingPathComponent("status.json")))
-        let coverage = try decoder.decode(Coverage.self, from: Data(contentsOf: directory.appendingPathComponent("coverage.json")))
-        let model = AppModel.preview(status: status, coverage: coverage)
-        try render(AppWindow(model: model, startsInMenuBar: false), name: "real-overview")
-        for collector in status.collectors {
-            try render(AppWindow(model: model, startsInMenuBar: false, initialSelection: collector.name),
-                       name: "real-\(collector.name)", size: NSSize(width: 940, height: 1300), appearances: [.aqua])
+        Shell.language = 0
+        let today = try decode(Data(contentsOf: URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent("today.json")))
+        render(window(today), name: "real-all")
+        for source in today.collectors { render(window(today, open: source.name), name: "real-\(source.name)", appearances: [.darkAqua]) }
+        try capture()
+    }
+
+    private func window(_ today: Today, open: String? = nil) -> AppWindow { AppWindow(model: .preview(today), startsInMenuBar: false, open: open) }
+
+    private static func stop(_ source: inout [String: Any], at time: Int64) {
+        source["stopped_utc_ms"] = time; source["since_utc_ms"] = NSNull()
+        source["runs"] = (source["runs"] as! [[Int64]]).filter { $0[0] < time }.map { [$0[0], min($0[1], time)] }
+    }
+
+    /// The browser stopped answering two hours ago and the keyboard's permission is gone.
+    private static func wrong(_ source: inout [String: Any], _ now: Int64) {
+        if source["name"] as? String == "browser" {
+            stop(&source, at: now - 128 * 60_000); source["health"] = "attention"; source["state"] = "not_running"
+        } else if source["name"] as? String == "macos" {
+            source["health"] = "attention"; source["state"] = "channel_down"; source["channel"] = "input"
+            source["channels"] = (source["channels"] as! [[String: Any]]).map { channel in
+                guard channel["scope"] as? String == "input" else { return channel }
+                return channel.merging(["down": "permission_denied", "on": Array((channel["on"] as! [[Int64]]).dropLast()),
+                                        "off": [["start": (channel["on"] as! [[Int64]]).last![0], "end": now, "reason": "permission_denied"]]]) { $1 }
+            }
         }
     }
 
@@ -107,49 +106,55 @@ final class SnapshotTests: XCTestCase {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 
-    /// The fixture with every `*_utc_ms` moved so its status was generated just now.
-    private func shifted(_ name: String) throws -> [String: Any] {
-        let status = try JSONSerialization.jsonObject(with: fixtureData("status")) as! [String: Any]
-        let offset = Int64(Date.now.timeIntervalSince1970 * 1000) - (status["generated_at_utc_ms"] as! NSNumber).int64Value
-        func shift(_ value: Any, key: String?) -> Any {
-            if let dictionary = value as? [String: Any] {
-                return Dictionary(uniqueKeysWithValues: dictionary.map { ($0.key, shift($0.value, key: $0.key)) })
-            }
-            if let array = value as? [Any] { return array.map { shift($0, key: key) } }
-            if let key, key.hasSuffix("_utc_ms"), let number = value as? NSNumber, !(number is Bool),
-               number.int64Value > 0 { return number.int64Value + offset }
-            return value
+    /// The fixture, a real day, changed into another state.
+    private func example(headline: (health: String, code: String, count: Int) = ("ok", "all_on", 7), loaded: Bool = true,
+                         _ change: (inout [String: Any], Int64) -> Void) throws -> Today {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "today", withExtension: "json", subdirectory: "Fixtures"))
+        var json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        let now = (json["generated_at_utc_ms"] as! NSNumber).int64Value
+        (json["health"], json["headline"], json["headline_count"], json["loaded"]) = (headline.health, headline.code, headline.count, loaded)
+        json["collectors"] = (json["collectors"] as! [[String: Any]]).map { source in var source = source; change(&source, now); return source }
+        if !loaded {
+            json["breaks"] = (json["breaks"] as! Int) + 1
+            (json["broken_ms"], json["recorded_ms"]) = ((json["broken_ms"] as! Int) + 130 * 60_000, (json["recorded_ms"] as! Int) - 130 * 60_000)
         }
-        return shift(try JSONSerialization.jsonObject(with: fixtureData(name)), key: nil) as! [String: Any]
+        return try decode(JSONSerialization.data(withJSONObject: json))
     }
 
-    private func decode<T: Decodable>(_ object: [String: Any]) throws -> T {
+    private func decode(_ data: Data) throws -> Today {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try decoder.decode(T.self, from: JSONSerialization.data(withJSONObject: object))
+        return try decoder.decode(Today.self, from: data)
     }
 
-    private func fixtureData(_ name: String) throws -> Data {
-        try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures")))
-    }
-
-    private func render<V: View>(_ view: V, name: String, size: NSSize = NSSize(width: 940, height: 660),
-                                 appearances: [NSAppearance.Name] = [.aqua, .darkAqua]) throws {
+    /// Opens a window; `capture` takes them all once they have settled. Words are looked up while drawing, so a
+    /// language is captured before the next is set.
+    private func render<V: View>(_ view: V, name: String, size: NSSize = NSSize(width: 940, height: 640),
+                                 appearances: [NSAppearance.Name] = [.aqua, .darkAqua]) {
         for appearance in appearances {
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                                   styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                                   backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.appearance = NSAppearance(named: appearance)
-            window.contentView = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.contentView = NSHostingView(rootView: view)
             window.setFrame(NSRect(origin: .zero, size: size), display: true)
             window.orderFrontRegardless()
-            for _ in 0..<30 { RunLoop.main.run(until: .now.addingTimeInterval(0.05)) }
+            waiting.append((window, "\(name)-\(appearance == .aqua ? "light" : "dark").png"))
+        }
+    }
+
+    private func capture() throws {
+        for _ in 0..<50 { RunLoop.main.run(until: .now.addingTimeInterval(0.05)) }
+        for (window, file) in waiting {
             let image = try XCTUnwrap(windowImage(window))
             let data = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
-            try data.write(to: directory.appendingPathComponent("\(name)-\(appearance == .aqua ? "light" : "dark").png"))
+            try data.write(to: directory.appendingPathComponent(file))
             window.close()
         }
+        waiting = []
     }
 
     /// A process may read its own windows without Screen Recording permission. The function is

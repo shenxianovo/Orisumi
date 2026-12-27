@@ -2,76 +2,40 @@ import AppKit
 import SwiftUI
 
 struct AppWindow: View {
-    /// Rows the user opened or closed. The others are open while their source needs attention; a source that starts
-    /// needing attention drops its choice and opens.
-    @State private var overrides: [String: Bool]
-    /// The sources that needed attention at the last reading with coverage; without coverage a channel's state is
-    /// unknown, not fine, so a failed reading doesn't count as a recovery.
-    @State private var attended: Set<String> = []
+    /// The source whose channels are shown.
+    @State private var open: String?
     @State private var confirmingStop = false
     @State private var window = WindowIdentity()
     @Bindable var model: AppModel
     let startsInMenuBar: Bool
 
-    init(model: AppModel, startsInMenuBar: Bool, initialSelection source: String? = nil) {
+    init(model: AppModel, startsInMenuBar: Bool, open: String? = nil) {
         self.model = model
         self.startsInMenuBar = startsInMenuBar
-        _overrides = State(initialValue: source.map { [$0: true] } ?? [:])
+        _open = State(initialValue: open)
     }
 
     var body: some View {
         Group {
-            // Without the status there is nothing to show; without coverage only the lanes are missing.
-            if let error = model.statusError {
-                ContentUnavailableView {
-                    Label {
-                        Text("Can't Read Orisumi's Status")
-                    } icon: {
-                        AppIconView(size: 72).grayscale(1).opacity(0.6)
-                    }
-                } description: {
-                    VStack(spacing: 6) {
-                        Text(error)
-                        if let path = model.cliPath {
-                            Text(path).font(.caption.monospaced()).foregroundStyle(.secondary)
-                        }
-                    }
-                    .textSelection(.enabled)
-                } actions: {
-                    Button("Try Again") { Task { await model.refresh() } }
-                        .disabled(model.busy)
+            if !model.windowOpen {
+                // The window outlives being closed; what it drew shouldn't, as it is closed most of the time.
+                Color.clear
+            } else if let error = model.error {
+                Message(title: Shell.say("unreadable"), lines: [error, model.cliPath].compactMap { $0 }) {
+                    Task { await model.refresh() }
                 }
-            } else if let status = model.status {
-                if status.collectors.isEmpty {
-                    ContentUnavailableView {
-                        Label { Text("No Sources Installed") } icon: { AppIconView(size: 72) }
-                    } description: {
-                        Text("Deploy Orisumi with `orisumi-dev deploy`, then start capture.")
-                    }
-                } else {
-                    Overview(status: status, coverage: model.coverage, coverageError: model.coverageError, now: model.timelineNow, expanded: Binding(
-                        get: { Set(status.collectors.filter { overrides[$0.id] ?? attention.contains($0.id) }.map(\.id)) },
-                        set: { open in
-                            for collector in status.collectors
-                            where open.contains(collector.id) != (overrides[collector.id] ?? attention.contains(collector.id)) {
-                                overrides[collector.id] = open.contains(collector.id)
-                            }
-                        }
-                    ), busy: model.busy, retryCoverage: { Task { await model.refresh() } }) {
-                        Task { await model.perform(.start) }
-                    }
+            } else if let today = model.today {
+                if today.collectors.isEmpty { Message(title: today.sentence, lines: []) }
+                else {
+                    DayView(today: today, open: $open, busy: model.busy) { Task { await model.perform(.start) } } stop: { confirmingStop = true }
                 }
             } else {
-                ProgressView("Reading capture status…")
+                Message(title: Shell.say("reading"), lines: [])
             }
         }
-        .onChange(of: attention) { _, new in
-            guard model.coverage != nil else { return }
-            for id in new.subtracting(attended) { overrides[id] = nil }
-            attended = new
-        }
-        .frame(minWidth: 680, minHeight: 440)
-        .toolbar { toolbar }
+        // The first paint reaches under the title bar, where only the window's three buttons are.
+        .ignoresSafeArea()
+        .frame(minWidth: 780, minHeight: 600)
         .background(WindowReference { attached in
             guard window.value !== attached else { return }
             window.value = attached
@@ -98,53 +62,49 @@ struct AppWindow: View {
             guard let window = window.value, notification.object as? NSWindow === window else { return }
             model.windowChanged(open: true, visible: true)
         }
-        .confirmationDialog("Stop capture?", isPresented: $confirmingStop, titleVisibility: .visible) {
-            Button("Stop Capture", role: .destructive) { Task { await model.perform(.stop) } }
+        .confirmationDialog(Shell.say("stop_title"), isPresented: $confirmingStop, titleVisibility: .visible) {
+            Button(Shell.say("stop"), role: .destructive) { Task { await model.perform(.stop) } }
+            Button(Shell.say("cancel"), role: .cancel) {}
         } message: {
-            Text(stopExplanation)
+            Text(Shell.say("stop_note"))
         }
-        .alert("Capture command failed", isPresented: Binding(
+        .alert(Shell.say("failed"), isPresented: Binding(
             get: { model.actionError != nil },
             set: { if !$0 { model.actionError = nil } }
         ), presenting: model.actionError) { _ in
-            Button("OK", role: .cancel) {}
+            Button(Shell.say("ok"), role: .cancel) {}
         } message: { message in
             Text(message)
         }
-    }
-
-    /// Sources that need a look, counting a channel that is down while its source runs.
-    private var attention: Set<String> {
-        guard let status = model.status else { return [] }
-        let day = Calendar.current.dateInterval(of: .day, for: model.timelineNow)!
-        return Set(status.collectors.filter { collector in
-            collector.severity(lanes: model.coverage?.channelLanes(for: collector.name, day: day, now: model.timelineNow, collector: collector) ?? []) > .stopped
-        }.map(\.id))
     }
 
     private func windowOpened(_ window: NSWindow) {
         if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         model.windowChanged(open: true, visible: !window.isMiniaturized)
     }
+}
 
-    @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
-        ToolbarItemGroup {
-            if model.busy {
-                ProgressView().controlSize(.small)
-                    .help("Running capture command")
-                    .accessibilityLabel("Running capture command")
+/// A window with nothing to draw says why.
+private struct Message: View {
+    let title: String
+    let lines: [String]
+    var retry: (() -> Void)?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let side = Shell.look.side(scheme)
+        ZStack(alignment: .topLeading) {
+            Floor(side: side)
+            VStack(alignment: .leading, spacing: 14) {
+                Text(title).font(Shell.wide(26))
+                ForEach(lines, id: \.self) { Text($0).foregroundStyle(side.muted.color).textSelection(.enabled) }
+                if let retry { Button(Shell.say("retry"), action: retry).buttonStyle(PlateStyle(side: side, first: true)) }
             }
-            Menu {
-                Button(model.startTitle) { Task { await model.perform(.start) } }
-                    .disabled(!model.mayStart)
-                Button("Stop Capture…") { confirmingStop = true }
-                    .disabled(!model.mayStop)
-            } label: {
-                Label("Capture", systemImage: "ellipsis.circle")
-            }
-            .help("Start, restart or stop every collector")
+            .frame(maxWidth: 560, alignment: .leading)
+            .padding(.leading, 32).padding(.top, 60)
         }
+        .font(Shell.plain(13))
+        .foregroundStyle(side.ink.color)
     }
 }
 

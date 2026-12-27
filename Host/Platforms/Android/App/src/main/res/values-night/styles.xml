@@ -1,0 +1,5 @@
+<resources>
+    <color name="ground">#0b0a0c</color>
+    <color name="ink">#f1f1f3</color>
+    <bool name="day">false</bool>
+</resources>

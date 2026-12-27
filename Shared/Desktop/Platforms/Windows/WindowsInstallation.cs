@@ -43,7 +43,11 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
         if (!Directory.Exists(destination))
         {
             Directory.Move(staged, destination);
-            return () => Directory.Move(destination, staged);
+            return () =>
+            {
+                EndWindows(destination);
+                Directory.Move(destination, staged);
+            };
         }
         Directory.CreateDirectory(Retired);
         EndWindows(destination);
@@ -53,14 +57,15 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
         catch { Directory.Move(previous, destination); throw; }
         return () =>
         {
-            // The replacement can already be executing when a later component fails.
+            // The replacement can already be executing, and its window open, when a later component fails.
+            EndWindows(destination);
             Directory.Move(destination, Path.Combine(Retired, Guid.NewGuid().ToString("N")));
             Directory.Move(previous, destination);
         };
     }
 
-    // An open window keeps files under host\window open, and Windows then refuses to move the host directory. The
-    // window only shows state, so ending it loses nothing; the person reopens it from the tray.
+    // An open window keeps its font open, and Windows then refuses to move the host directory. The window only shows
+    // state, so ending it loses nothing; the person reopens it from the tray.
     private static void EndWindows(string directory)
     {
         var resolved = DirectoryPaths.Resolve(directory); // Paths can reach the same directory through a link, as AppData does on windows-pc.

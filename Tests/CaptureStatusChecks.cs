@@ -100,7 +100,7 @@ try
     }
     Check(OmitsOnly(command, queries, "install", "update") &&
         OmitsOnly(command.Subcommands.Single(c => c.Name == "capture"), queries.Subcommands.Single(c => c.Name == "capture"),
-            "start", "stop", "status"), "only desktop operations require supervision");
+            "start", "stop", "status", "today"), "only desktop operations require supervision");
     var before = Entries(store.Root);
     Check(await Invoke("describe") == 0, "describe succeeds");
     using var description = JsonDocument.Parse(output.ToString());
@@ -226,6 +226,9 @@ try
     await CheckOverall("ok", 1, []);
     StatusJobs.Collecting = StatusJobs.Collecting with { LastExitCode = JsonValue.Create(1), StartedAtUtcMs = null };
     await CheckOverall("ok", 1, []);
+    // Started and never stopped, but its supervisor is gone.
+    StatusJobs.Collecting = new SavedJob("collecting", true, false, "not_loaded", null, null);
+    await CheckOverall("attention", 1, ["not_running"]);
     StatusJobs.Collecting = null;
     Console.WriteLine("PASS: a process restarted after a failed exit needs attention until it starts a run");
 

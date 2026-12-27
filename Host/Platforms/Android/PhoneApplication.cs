@@ -30,7 +30,7 @@ public sealed partial class PhoneApplication(IntPtr handle, JniHandleOwnership o
             bool? pause = action switch { "pause" => true, "resume" => false, _ => null };
             var paused = AndroidCollector.Capture(instance.Value.Store, end, allowed, pause, Clock(),
                 (from, until) => AndroidCollector.Decode(QueryUsage(from, until)!),
-                after => FetchTouches(after) is { } lines ? AndroidCollector.DecodeTouches(lines) : null);
+                after => FetchTouches(after) is { } lines ? AndroidCollector.DecodeTouches(lines) : null, TouchesUntil);
             return paused ? "paused" : "active";
         }
         catch (MigrationRequiredException) { return "migration"; }
@@ -44,12 +44,11 @@ public sealed partial class PhoneApplication(IntPtr handle, JniHandleOwnership o
     private static DeviceClock Clock() => new(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
         SystemClock.ElapsedRealtimeNanos(), Java.Util.TimeZone.Default!.ID!);
 
-    protected override string? QueryTimeline(long begin, long end)
+    protected override string? QueryDay(long begin, long end)
     {
         try
         {
-            var timeline = UsageTimeline.Read(instance.Value.Store, begin, end);
-            return JsonSerializer.Serialize(timeline, TimelineJson.Default.UsageTimeline);
+            return JsonSerializer.Serialize(PhoneDay.Read(instance.Value.Store, begin, end, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), PhoneDayJson.Default.PhoneDay);
         }
         catch (Exception e)
         {

@@ -1,6 +1,7 @@
 #!/usr/bin/env dotnet
 #:project ../Collectors/Android/Orisumi.Collectors.Android.csproj
-#:include ../Host/Platforms/Android/UsageTimeline.cs
+#:project ../Shared/Query/Orisumi.Query.csproj
+#:include ../Host/Platforms/Android/PhoneDay.cs
 #:property PublishAot=false
 
 using Microsoft.Data.Sqlite;
@@ -31,16 +32,19 @@ try
         AndroidCollector.Capture(store, midnight + offset, allowed, pause,
             new(midnight + offset, (midnight + offset - boot) * 1_000_000, zone),
             (from, end) => Batch(history.Where(e => e.Time >= from && e.Time < end)), _ => null);
-    UsageTimeline Day() => UsageTimeline.Read(store, midnight, midnight + 86_400_000);
+    PhoneDay Day(long now = 40) => PhoneDay.Read(store, midnight, midnight + 86_400_000, midnight + now);
+    (long Time, string Type)[] Events(long from = midnight) => [.. SegmentRows.Read(FactStream.Read(store, "android").Single().Paths,
+        "SELECT occurred_at,type FROM usage WHERE occurred_at >= $from AND occurred_at < $to ORDER BY seq DESC", from, from + 86_400_000)
+        .Select(row => (row.GetInt64(0), row.GetString(1))).OrderByDescending(row => row.Item1)];
     Read(-2);
     Read(2);
     var path = store.LatestSegments("facts", "android", store.ReadSegmentStreamId("facts", "android")!).Single().Path;
-    Check(UsageTimeline.Read(store, midnight - 200, midnight).Events.Length == 1 && Day().Events.Length == 4,
+    Check(Events(midnight - 200).Count(e => e.Time < midnight) == 1 && Events().Length == 4,
         "permission boundary and midnight");
     history.Add(a with { Time = midnight + 1, Type = "SCREEN_OFF", PackageName = "", Activity = "" });
     Read(3);
     Read(4);
-    Check(Day().Events.Select(e => e.Type).SequenceEqual(["SCREEN_OFF", "RESUMED", "PAUSED", "RESUMED", "RESUMED"]),
+    Check(Events().Select(e => e.Type).SequenceEqual(["SCREEN_OFF", "RESUMED", "PAUSED", "RESUMED", "RESUMED"]),
         "late arrival and multiplicity");
     Check(store.FactStreams("android").Count() == 1, "same stream across restarts");
     var next = a with { Time = midnight + 5 };
@@ -51,14 +55,14 @@ try
     try { Read(8); throw new Exception("expected failure"); }
     catch (SqliteException e) when (e.SqliteErrorCode == 19) { }
     Sql("DROP TRIGGER fail");
-    Check(Day().LastRead == lastRead && Day().Events.Length == 5, "transaction rollback");
+    Check(Day().LastRead == lastRead && Events().Length == 5, "transaction rollback");
     Read(9);
-    Check(Day().Events.Length == 7, "retry");
+    Check(Events().Length == 7, "retry");
     using (var rollover = new SegmentStreamWriter(store.Root, AndroidSchema.Schema, "next-month",
         clockUtcMs: () => DateTimeOffset.UtcNow.AddMonths(1).ToUnixTimeMilliseconds()))
         Check(rollover.CurrentPath != path, "month rollover");
     Read(10);
-    Check(Day().Events.Length == 7, "overlap deduplication and timeline across segments");
+    Check(Events().Length == 7, "overlap deduplication and timeline across segments");
     history.AddRange(Enumerable.Range(10, 10).Select(i => a with { Time = midnight + i }));
     Check(Read(11, true) && Read(13), "paused after process restart");
     Read(14, false);
@@ -66,14 +70,16 @@ try
     Read(17, allowed: false);
     Read(19);
     Read(20);
-    Check(Day().Events.Take(4).Select(e => e.Time - midnight).SequenceEqual([19L, 15L, 14L, 10L])
-        && Day().Interruptions.Length == 2, "pause and permission loss");
+    Check(Events().Take(4).Select(e => e.Time - midnight).SequenceEqual([19L, 15L, 14L, 10L])
+        && Day().Gaps.Select(gap => (gap.From - midnight, gap.End - midnight, gap.Reason)).SequenceEqual([(11L, 14L, "interrupted"), (16, 19, "interrupted")]),
+        "pause and permission loss");
     Read(25);
     Read(22);
     Read(30);
-    Check(Day().Interruptions.Length == 2, "small clock correction");
+    Check(Day().Gaps.Length == 2, "small clock correction");
     Read(1);
-    Check(Day().Interruptions[0].Reason == "系统时间回拨", "clock reset");
+    Check(SegmentRows.Read(FactStream.Read(store, "android").Single().Paths, "SELECT 1 FROM _coverage WHERE evidence='clock_rollback'").Count() == 1 && Day().Gaps.Length == 0,
+        "clock reset: the same hours are read again");
     try { AndroidCollector.Capture(store, midnight + 40, true, true, new(midnight + 40, 0, zone), (_, _) => throw new IOException(), _ => null); }
     catch (IOException) { }
     Check(Day().Paused, "failed final read cannot undo pause");
@@ -125,9 +131,19 @@ try
     Job(165);
     Check(Rows("SELECT name FROM app WHERE key='a'").SequenceEqual(["应用甲", "应用甲新名"]), "renamed app");
 
+    var day = PhoneDay.Read(quiet, midnight, midnight + 86_400_000, midnight + 165 * 60_000);
+    Check(day.Uses.Select(use => ((use.From - midnight) / 60_000, (use.End - midnight) / 60_000, use.App)).SequenceEqual([(0L, 121L, ""), (121, 122, "a"), (122, 151, "b"), (151, 165, "a")]) &&
+        day is { UsedMs: 165 * 60_000, Switches: 3, Taps: null, Gaps.Length: 0, Paused: false }, "which app was in front, until the last read");
     Job(180, pause: true);
     Job(195);
+    PhoneDay Until(int minute) => PhoneDay.Read(quiet, midnight - 60_000, midnight + 86_400_000, midnight + minute * 60_000);
+    Check(Until(195) is { Paused: true } off && off.Gaps.Select(gap => ((gap.From - midnight) / 60_000, (gap.End - midnight) / 60_000, gap.Reason))
+        .SequenceEqual([(-1L, 0L, "none"), (180, 195, "interrupted")]), "before capture began and since it paused");
+    (long, long, string)[] Between(int from, int to, int now) => [.. PhoneDay.Read(quiet, midnight + from * 60_000L, midnight + to * 60_000L, midnight + now * 60_000L)
+        .Gaps.Select(gap => ((gap.From - midnight) / 60_000, (gap.End - midnight) / 60_000, gap.Reason))];
+    Check(Between(170, 190, 205).SequenceEqual([(180L, 190L, "interrupted")]), "a day that ended while paused");
     Job(210, pause: false);
+    Check(Between(170, 400, 212).SequenceEqual([(180L, 210L, "interrupted")]), "a pause that has just ended, before the next read");
     Check(Rows($"SELECT run,stop_reason,(confirmed_until_at-{midnight})/60000 FROM _runs").SequenceEqual(["1|completed|180", "2||210"])
         && Rows($"SELECT evidence,(start_at-{midnight})/60000,(end_at-{midnight})/60000 FROM _coverage WHERE mode='replay'").SequenceEqual(["interrupted|180|210"])
         && Rows("SELECT time_zone FROM system WHERE run=2").SequenceEqual(["Asia/Shanghai"]), "a pause ends the run and the next one starts with its own baseline");
@@ -155,6 +171,7 @@ try
     // The touch reader keeps its lines until they are stored, and outlives the app. Times are minutes, IDs count up.
     var pressed = Instance.Create(Path.Combine(temp.FullName, "touch"), "dev").Store;
     var (spool, id, watching, reachable, batch) = (new List<TouchLine>(), 0L, false, true, 2000);
+    double? confirmed = null;
     const long minuteMs = 60_000;
     void Line(string kind, double minute, int? finger = null, double? x = null, int? width = null) => spool.Add(new(++id, kind,
         midnight + (long)(minute * minuteMs), finger, finger == null ? null : 1, x, x, x == null ? null : 80, x + 1, x + 1, width, width * 2, null));
@@ -169,7 +186,7 @@ try
             var lines = spool.Take(batch).ToList();
             if (watching && spool.Count <= batch) lines.Add(new(0, "alive", midnight + (long)(minute * minuteMs), null, null, null, null, null, null, null, null, null, null));
             return [.. lines];
-        });
+        }, () => confirmed is double at ? midnight + (long)(at * minuteMs) : long.MaxValue);
     string[] Stored(string sql)
     {
         using var db = DatabaseSnapshot.Open(pressed.LatestSegments("facts", "android", pressed.ReadSegmentStreamId("facts", "android")!)[^1].Path, SqliteOpenMode.ReadOnly);
@@ -180,11 +197,12 @@ try
         while (rows.Read()) result.Add(string.Join('|', Enumerable.Range(0, rows.FieldCount).Select(i => rows.IsDBNull(i) ? "" : rows.GetValue(i).ToString())));
         return [.. result];
     }
+    long? Taps(double from, double to) => PhoneDay.Read(pressed, midnight + (long)(from * minuteMs), midnight + (long)(to * minuteMs), midnight + (long)(to * minuteMs)).Taps;
     string[] Channel() => Stored($"SELECT available,(at-{midnight})/{minuteMs},coalesce(reason,'') FROM channel WHERE name='touch' ORDER BY seq");
     string[] Presses() => Stored($"SELECT (at-{midnight})/{minuteMs},finger,x FROM touch_press ORDER BY seq");
 
     Touches(0);
-    Check(Channel().Length == 0, "no channel before a reader has run");
+    Check(Channel().Length == 0 && Taps(0, 1) == null, "no channel before a reader has run");
     Start(1);
     Line("screen", 1, width: 1220);
     Line("press", 2, 0, 10);
@@ -215,6 +233,7 @@ try
     Line("press", 62, 0, 7);
     Start(70);
     Touches(75);
+    Check((Taps(2, 3), Taps(3, 10), Taps(63, 69), Taps(71, 74)) == (2, 0, null, 0), "no taps, or nobody to see them");
     Check(Channel()[3..].SequenceEqual(["0|62|reader_lost", "1|70|"]), "a new reader leaves a gap since the last sign of the old one");
     Line("press", 79, 0, 7.5);
     // The worker handles the pause after the user has already confirmed it.
@@ -225,16 +244,28 @@ try
     Touches(80, pause: true);
     Check(Channel()[^1] == "0|80|stopped" && Presses()[^1] == "79|0|7.5", "a pause stores what came before it");
     Check(Stored("SELECT held_ms,up_x,up_y FROM touch_press WHERE x=7.5").SequenceEqual(["||"]), "no lift after a pause");
+    // Confirmed while a read is still under way, a pause holds for that read too.
+    watching = true;
+    Touches(83, pause: false);
+    Line("press", 83.5, 0, 8.1);
+    spool[^1] = spool[^1] with { Held = minuteMs };
+    Line("press", 84.5, 0, 8.2);
+    confirmed = 84;
+    Touches(84.6);
+    confirmed = null;
+    Touches(84, pause: true);
+    Check(Presses()[^1] == "83|0|8.1" && Stored("SELECT held_ms FROM touch_press WHERE x=8.1").SequenceEqual([""]) && Channel()[^1] == "0|83|reader_lost",
+        "a pause confirmed during a read");
     // Not reached by the pause, a reader goes on writing.
     watching = true;
     Line("press", 85, 0, 8);
     Touches(90, pause: false);
     Line("press", 91, 0, 9);
     Touches(95);
-    Check(Presses()[^1] == "91|0|9" && Presses().Length == 12 && Channel()[^1] == "1|90|", "nothing of a pause is stored");
+    Check(Presses()[^1] == "91|0|9" && Presses().Length == 13 && Channel()[^1] == "1|90|", "nothing of a pause is stored");
     SqlAt(pressed, "UPDATE _runs SET collector_identity='older'");
     Touches(100);
-    Check(Stored("SELECT count(DISTINCT run) FROM channel WHERE name='touch' AND available=1").SequenceEqual(["3"]) && Channel()[^1] == "1|95|", "the reader outlives an update");
+    Check(Stored("SELECT count(DISTINCT run) FROM channel WHERE name='touch' AND available=1").SequenceEqual(["4"]) && Channel()[^1] == "1|95|", "the reader outlives an update");
     Touches(50);
     Line("press", 52, 0, 10);
     Touches(55);
@@ -250,7 +281,7 @@ try
         "a failed final read does not extend the new touch channel across revoked access");
     Check(SegmentChecker.Check(pressed.LatestSegments("facts", "android", pressed.ReadSegmentStreamId("facts", "android")!)[^1].Path).Valid, "contract with touches");
     SqlAt(pressed, $"UPDATE _segment SET contract_version={SegmentContract.Version - 1}");
-    try { UsageTimeline.Read(pressed, midnight, midnight + 86_400_000); throw new Exception("old contract accepted by timeline"); }
+    try { PhoneDay.Read(pressed, midnight, midnight + 86_400_000, midnight + 200); throw new Exception("old contract accepted by timeline"); }
     catch (MigrationRequiredException) { }
     try { Touches(105, allowed: false); throw new Exception("old contract accepted while idle"); }
     catch (MigrationRequiredException) { }

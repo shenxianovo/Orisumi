@@ -9,6 +9,6 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="orisumi;orisumi-supervisor;orisumi-dev" />
-    <InternalsVisibleTo Include="InstanceChecks;CaptureStartupChecks;CaptureStatusChecks;WindowsSupervisorChecks" />
+    <InternalsVisibleTo Include="InstanceChecks;CaptureStartupChecks;CaptureStatusChecks;CaptureTodayChecks;WindowsSupervisorChecks" />
   </ItemGroup>
 </Project>

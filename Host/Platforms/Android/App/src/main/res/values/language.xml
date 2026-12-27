@@ -1,0 +1,4 @@
+<resources>
+    <!-- Which column of Host/Shell/text.json to use. The system picks it by the person's languages, which it only does right among languages the app has resources in. -->
+    <string name="language" translatable="false">en</string>
+</resources>

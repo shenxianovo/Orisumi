@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using Orisumi.App;
 
-Native.SetProcessDpiAwarenessContext(-4); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
 AppConfiguration configuration;
 try { configuration = AppConfiguration.Parse(args, Environment.ProcessPath!); }
 catch (ArgumentException error)
@@ -11,15 +10,14 @@ catch (ArgumentException error)
 }
 
 // One icon per instance and user session; a second start (logon task plus a manual one) just leaves.
-using var single = new Mutex(true, $@"Local\Orisumi.App.{configuration.Key}", out var first);
-if (!first) return 0;
-
+// Its name is taken until this is closed, so that comes before the new tray starts.
 bool replaced;
-using (var tray = new Tray(configuration))
+using (new Mutex(true, $@"Local\Orisumi.App.{configuration.Key}", out var first))
 {
+    if (!first) return 0;
+    using var tray = new Tray(configuration);
     tray.Run();
     replaced = tray.Replaced;
 }
-single.ReleaseMutex();
 if (replaced) Process.Start(new ProcessStartInfo(configuration.Executable) { UseShellExecute = false })?.Dispose();
 return 0;

@@ -20,7 +20,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="SourceLauncherChecks;InstanceChecks;ExportChecks;SchemaChecks" />
-    <InternalsVisibleTo Include="CaptureStartupChecks;CaptureStatusChecks;CaptureCoverageChecks;CaptureDriftChecks" />
+    <InternalsVisibleTo Include="CaptureStartupChecks;CaptureStatusChecks;CaptureCoverageChecks;CaptureTodayChecks;CaptureDriftChecks" />
     <InternalsVisibleTo Include="DayChecks;ValorantChecks;XiaomiChecks;SiteQueryChecks;VRChatQueryChecks;SaidChecks;RawChecks;RulesChecks" />
   </ItemGroup>
 </Project>

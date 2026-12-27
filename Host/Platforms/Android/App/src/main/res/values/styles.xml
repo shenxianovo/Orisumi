@@ -1,4 +1,26 @@
 <resources>
-    <!-- Colors follow the wallpaper from Android 12 on, and light or dark follows the system. -->
-    <style name="Orisumi" parent="Theme.Material3Expressive.DynamicColors.DayNight.NoActionBar" />
+    <!-- Dialogs, the calendar and text fields are the system's. Everything else is drawn with the paints in Host/Shell. -->
+    <style name="Orisumi" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowBackground">@color/ground</item>
+        <item name="android:colorAccent">@color/ink</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowLightStatusBar">@bool/day</item>
+        <item name="android:windowLightNavigationBar">@bool/day</item>
+    </style>
+    <style name="Sheet" parent="Orisumi">
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowBackground">@color/ground</item>
+        <item name="android:windowMinWidthMajor">0dp</item>
+        <item name="android:windowMinWidthMinor">0dp</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+        <item name="android:windowAnimationStyle">@android:style/Animation.InputMethod</item>
+    </style>
+    <!-- What the window shows before the first frame: `near` and `ink` in Host/Shell/look.json. -->
+    <color name="ground">#dfe1e3</color>
+    <color name="ink">#17191c</color>
+    <bool name="day">true</bool>
 </resources>

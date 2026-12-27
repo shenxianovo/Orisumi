@@ -1,12 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- What the tray and the window share: finding and calling the CLI, the status and coverage it reports, the words
-       for them, and the mascot icons. -->
+  <!-- What the tray and the window share: finding and calling the CLI, the day it reports with its words, paints and
+       layout, and the mascot icons. -->
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <AssemblyName>Orisumi.AppCore</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../../../Shell/text.json" Link="text.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="orisumi-app" />
     <InternalsVisibleTo Include="orisumi-window" />
     <InternalsVisibleTo Include="WindowsAppChecks" />

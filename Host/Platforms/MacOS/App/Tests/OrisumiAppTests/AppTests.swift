@@ -46,105 +46,89 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(try handle.offset(), 3)
     }
 
-    func testStatusContract() throws {
-        let status: CaptureStatus = try fixture("status")
-        XCTAssertEqual(status.instance, "app_fixture")
-        XCTAssertEqual(status.health, .attention)
-        XCTAssertTrue(status.anyLoaded)
-        XCTAssertEqual(status.versionText, "app_fixture · Orisumi 0.1.0")
-        XCTAssertEqual(status.collectors.map(\.displayName), ["Browser", "Claude Code", "Codex", "macOS"])
-        XCTAssertEqual(status.collectors[0].agent?.lastExitCode?.value, "terminated by signal")
-        XCTAssertNil(status.collectors[2].agent?.lastExitCode)
-        XCTAssertEqual(status.collectors[3].recentRuns.first?.stream, "00000000000000000000000000000004")
-        XCTAssertEqual(status.collectors[3].run?.runId, 2)
-        XCTAssertEqual(status.collectors[3].recentRuns.last?.stopReason, "completed")
-        XCTAssertEqual(status.collectors[3].recentReadFailures.first?.scope, "windows")
+    func testTodayContract() throws {
+        let today = try fixture()
+        XCTAssertEqual(today.health, .ok)
+        XCTAssertTrue(today.loaded)
+        XCTAssertEqual(today.version, "8.0.0")
+        XCTAssertEqual(today.day.hours.count, 9)
+        XCTAssertEqual(today.sources.map(\.name), ["macos", "browser", "claude", "codex", "antigravity", "xiaomi", "sync"], "the computer first")
+        XCTAssertEqual(today.issues.first?.source, "macos")
+        XCTAssertNil(today.sources[0].stoppedUtcMs)
     }
 
-    func testStatusRequiresCurrentHealthAndHistoryFields() throws {
-        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: fixtureData("status")) as? [String: Any])
-        for key in ["display_version", "health", "generated_at_utc_ms"] {
-            var status = json
-            status.removeValue(forKey: key)
-            XCTAssertThrowsError(try decodeStatus(status), key)
+    func testLanguageFollowsThePerson() {
+        let all = ["zh", "ja", "en"]
+        XCTAssertEqual(Shell.pick(["zh-Hans-JP", "en-US"], from: all), 0)
+        XCTAssertEqual(Shell.pick(["fr-FR", "ja-JP", "en"], from: all), 1)
+        XCTAssertEqual(Shell.pick(["ko-KR"], from: all), 2)
+        XCTAssertEqual(Shell.pick([], from: all), 2)
+    }
+
+    func testWords() throws {
+        defer { Shell.language = 2 }
+        Shell.language = 2
+        XCTAssertEqual(Shell.count("wrong", 1), "1 needs attention")
+        XCTAssertEqual(Shell.count("wrong", 2), "2 need attention")
+        XCTAssertEqual(Shell.code("some_new_code"), "Some new code")
+        XCTAssertEqual(Shell.detail("permission_denied"), "No access")
+        XCTAssertNil(Shell.detail("小米云请求失败：TaskCanceledException"), "a collector's own Chinese stays out of other languages")
+        XCTAssertNil(Shell.detail("read_failed ax=-25204 pid=1"))
+        XCTAssertEqual(Shell.spanText(45_000), "45 s")
+        XCTAssertEqual(Shell.spanText(349_565), "6 min")
+        XCTAssertEqual(Shell.spanText(82_655_650), "23.0 h")
+        Shell.language = 0
+        XCTAssertEqual(Shell.detail("小米云请求失败：TaskCanceledException"), "小米云请求失败")
+        XCTAssertEqual(Shell.count("wrong", 1), "1 个来源有问题")
+        let down = try changed { source in
+            guard source["name"] as? String == "macos" else { return }
+            source["state"] = "channel_down"; source["channel"] = "input"; source["health"] = "attention"
+            source["channels"] = (source["channels"] as! [[String: Any]]).map { channel in
+                channel["scope"] as? String == "input" ? channel.merging(["down": "permission_denied"]) { $1 } : channel
+            }
         }
-        for key in ["health", "problems", "recent_runs", "recent_read_failures"] {
-            var status = json
-            var collectors = try XCTUnwrap(json["collectors"] as? [[String: Any]])
-            collectors[0].removeValue(forKey: key)
-            status["collectors"] = collectors
-            XCTAssertThrowsError(try decodeStatus(status), key)
+        XCTAssertEqual(down.sources[0].words, "键盘和鼠标 · 没有权限")
+    }
+
+    func testLayout() throws {
+        let today = try fixture()
+        for size in [CGSize(width: 636, height: 528), CGSize(width: 476, height: 488), CGSize(width: 1500, height: 900)] {
+            for open in [nil] + today.collectors.map(\.name) {
+                let layout = DayLayout(today, size: size, open: open)
+                XCTAssertEqual(layout.rows.count, today.collectors.count)
+                XCTAssertEqual(layout.rows.first?.opened, open != nil)
+                XCTAssertTrue(layout.rows.allSatisfy { $0.tall >= 8 }, "\(open ?? "all") at \(size): \(layout.rows.map(\.tall))")
+                XCTAssertLessThanOrEqual(layout.rows.last!.top + layout.rows.last!.box, size.height - DayLayout.foot + 0.5)
+                for (above, below) in zip(layout.rows, layout.rows.dropFirst()) { XCTAssertLessThan(above.track + above.tall, below.track - 4) }
+            }
         }
     }
 
-    func testConfirmationAfterStatusGenerationShowsNow() throws {
-        let status: CaptureStatus = try fixture("status")
-        let collector = try XCTUnwrap(status.collectors.last)
-        let confirmed = try XCTUnwrap(collector.run?.confirmed)
-        XCTAssertGreaterThan(confirmed, status.generatedAt)
-        XCTAssertEqual(collector.summary(now: status.generatedAt), "Capturing")
-        XCTAssertTrue(collector.diagnostics(now: status.generatedAt).hasSuffix("confirmed now"))
-        XCTAssertEqual(relativeDate(status.generatedAt, to: status.generatedAt), "now")
-    }
+    func testPointing() throws {
+        Shell.language = 2
+        let today = try fixture()
+        let layout = DayLayout(today, size: CGSize(width: 636, height: 528), open: nil), row = layout.rows[0]
+        let tip = try XCTUnwrap(layout.tip(at: CGPoint(x: 100, y: row.track + 10)))
+        XCTAssertEqual(tip.title, "\(Shell.clock(row.source.runs[0][0])) – \(Shell.clock(row.source.runs[0][1]))")
+        XCTAssertEqual(tip.area.height, row.tall)
+        XCTAssertNil(layout.tip(at: CGPoint(x: 630, y: row.track + 10)), "the future says nothing")
+        XCTAssertNil(layout.tip(at: CGPoint(x: 100, y: row.track - 12)))
+        let last = try XCTUnwrap(layout.tip(at: CGPoint(x: layout.x(layout.now) - 3, y: row.track + 10)))
+        XCTAssertTrue(last.title.hasSuffix("now"))
 
-    func testHealthPresentation() throws {
-        XCTAssertEqual(Health.ok.symbol, "record.circle")
-        XCTAssertEqual(Health.attention.symbol, "exclamationmark.circle")
-        XCTAssertEqual(Health.stopped.symbol, "pause.circle")
-        XCTAssertEqual(Health.unavailable.symbol, "questionmark.circle")
-        let status: CaptureStatus = try fixture("status")
-        XCTAssertEqual(status.collectors[0].severity, .failure)
-        XCTAssertEqual(status.severity, .failure)
-        XCTAssertEqual(status.collectors[2].health, .ok)
-        XCTAssertEqual(status.collectors[2].severity, .ok)
-        XCTAssertEqual(try withHealth(status, ["stopped", "stopped", "stopped", "stopped"]).severity, .stopped)
-        XCTAssertEqual(try withHealth(status, ["ok", "stopped", "attention", "ok"]).severity, .warning)
-    }
+        let late = try changed { source in source["runs"] = [[today.day.start + 3_600_000 * 23, today.day.start + 3_600_000 * 23 + 60_000]] }
+        XCTAssertEqual(layout.name(late.collectors[0], wide: 100, all: 100).x, 13, "a source that only just started has its name on the open belt before it")
 
-    func testCoverageLanes() throws {
-        let coverage: Coverage = try fixture("coverage")
-        XCTAssertEqual(coverage.sources.first?.stream, "00000000000000000000000000000001")
-        let midnight = try Date("2026-11-19T16:00:00Z", strategy: .iso8601)
-        let day = DateInterval(start: midnight, duration: 24 * 3600)
-        let now = midnight.addingTimeInterval(23 * 3600)
-        let spans = coverage.runs(in: midnight..<now)
-        XCTAssertEqual(spans.count, 8)
-        XCTAssertEqual(spans.filter { $0.start == midnight }.count, 3)
-        let failed = try XCTUnwrap(spans.first { $0.source == "browser" && $0.runID == 2 })
-        XCTAssertEqual(failed.end, now.addingTimeInterval(-7200))
-        XCTAssertEqual(failed.row.profileId, "Default")
+        let opened = DayLayout(today, size: CGSize(width: 636, height: 528), open: "macos")
+        let windows = try XCTUnwrap(opened.lanes.first { $0.channel.scope == "windows" }), gap = try XCTUnwrap(windows.channel.off.first)
+        XCTAssertEqual(opened.tip(at: CGPoint(x: opened.x(gap.start), y: windows.top + 4))?.more, "Read failed")
 
-        // A failed run keeps its bar; the failure is a tick where it ended.
-        let browser = coverage.lane(for: "browser", day: day, now: now)
-        XCTAssertEqual(browser.map(\.kind), [.on, .on, .failure])
-        XCTAssertEqual(browser.last?.start, failed.end)
-        // A run confirmed seconds ago reaches now; a read failure is an instant.
-        let macOS = coverage.lane(for: "macos", day: day, now: now)
-        XCTAssertEqual(macOS.map(\.kind), [.on, .on, .warning])
-        XCTAssertEqual(macOS[1].end, now)
-        XCTAssertEqual(macOS[2].start, macOS[2].end)
-        XCTAssertTrue(macOS[2].help.contains("\nWindows\n"), "a read failure names its channel: \(macOS[2].help)")
-
-        let lanes = coverage.channelLanes(for: "macos", day: day, now: now)
-        XCTAssertEqual(lanes.map(\.name), ["Windows", "Keyboard & mouse", "Microphone"])
-        XCTAssertEqual(lanes[1].currentProblem, "Keyboard & mouse: Permission denied since \(timeText(lanes[1].marks[0].start, now: now))")
-        let fine = try withHealth(try fixture("status"), ["ok", "ok", "ok", "ok"])
-        let macOSCollector = try XCTUnwrap(fine.collectors.first { $0.name == "macos" })
-        XCTAssertEqual(macOSCollector.severity(lanes: lanes), .warning, "a source with a channel down needs attention")
-        XCTAssertEqual(macOSCollector.severity(lanes: []), .ok)
-        XCTAssertEqual(fine.headline(lanes: ["macos": lanes]), "macOS needs attention")
-        XCTAssertEqual(fine.headline(lanes: [:]), "All 4 sources capturing")
-        let mixed = try withHealth(try fixture("status"), ["attention", "ok", "ok", "ok"])
-        XCTAssertEqual(mixed.headline(lanes: ["macos": lanes]), "2 sources need attention",
-                       "a source that needs attention and one with a channel down are both counted")
-        XCTAssertEqual(lanes[1].marks.map(\.kind), [.warning])
-        XCTAssertEqual(lanes[1].marks.first?.end, now)
-        XCTAssertNil(lanes[0].currentProblem)
-        let tabs = try XCTUnwrap(coverage.channelLanes(for: "browser", day: day, now: now).first)
-        XCTAssertEqual(tabs.name, "Tabs · Default")
-        XCTAssertNil(tabs.currentProblem)
-        XCTAssertEqual(tabs.marks.map(\.kind), [.warning])
-        XCTAssertTrue(coverage.channelLanes(for: "claude", day: day, now: now).isEmpty)
+        let stopped = try changed { source in
+            source["stopped_utc_ms"] = today.day.start + 3_600_000 * 20; source["runs"] = [[today.day.start, today.day.start + 3_600_000 * 20]]
+            source["health"] = "stopped"; source["state"] = "not_loaded"
+        }
+        let after = DayLayout(stopped, size: CGSize(width: 636, height: 528), open: nil)
+        XCTAssertEqual(after.tip(at: CGPoint(x: after.x(after.now) - 6, y: after.rows[1].track + 5))?.more, "Stopped")
     }
 
     func testInstalledDiscoveryResolvesApplicationSymlinkAndHonorsOverrides() throws {
@@ -166,76 +150,19 @@ final class AppTests: XCTestCase {
         XCTAssertThrowsError(try CLIConfiguration(arguments: [], bundle: temp))
     }
 
-    private var decoder: JSONDecoder {
+    private func fixture() throws -> Today { try changed { _ in } }
+
+    /// The fixture, a real day, with its sources changed.
+    private func changed(_ change: (inout [String: Any]) -> Void) throws -> Today {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "today", withExtension: "json", subdirectory: "Fixtures"))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json["collectors"] = try XCTUnwrap(json["collectors"] as? [[String: Any]]).map { source in
+            var source = source
+            change(&source)
+            return source
+        }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return decoder
+        return try decoder.decode(Today.self, from: JSONSerialization.data(withJSONObject: json))
     }
-
-    private func fixture<T: Decodable>(_ name: String) throws -> T {
-        try decoder.decode(T.self, from: fixtureData(name))
-    }
-
-    private func decodeStatus(_ json: [String: Any]) throws -> CaptureStatus {
-        try decoder.decode(CaptureStatus.self, from: JSONSerialization.data(withJSONObject: json))
-    }
-
-    private func fixtureData(_ name: String) throws -> Data {
-        let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"))
-        return try Data(contentsOf: url)
-    }
-
-    func testHeadlines() throws {
-        let status: CaptureStatus = try fixture("status")
-        XCTAssertEqual(status.headline, "Browser needs attention")
-        XCTAssertEqual(try withHealth(status, ["ok", "ok", "ok", "ok"]).headline, "All 4 sources capturing")
-        XCTAssertEqual(try withHealth(status, ["stopped", "stopped", "stopped", "stopped"]).headline, "Capture stopped")
-        XCTAssertEqual(try withHealth(status, ["ok", "stopped", "ok", "ok"]).headline, "Claude Code stopped")
-        XCTAssertEqual(try withHealth(status, ["stopped", "stopped", "ok", "ok"]).headline, "2 of 4 sources stopped")
-        XCTAssertEqual(try withHealth(status, ["attention", "stopped", "ok", "ok"]).headline, "2 sources need attention")
-    }
-
-    func testSentences() throws {
-        let status: CaptureStatus = try fixture("status")
-        let browser = status.collectors[0]
-        XCTAssertEqual(browser.problemSentences(now: status.generatedAt),
-                       ["Not running · terminated by signal", "Last run failed: Browser connection ended unexpectedly."])
-        XCTAssertEqual(browser.summary(now: status.generatedAt), "Not running")
-        XCTAssertEqual(browser.agentText, "Restarting · terminated by signal")
-        XCTAssertEqual(browser.recentIssues.map(\.title), ["Run failed"])
-        XCTAssertEqual(status.collectors[3].recentIssues.map(\.title), ["Windows"])
-        XCTAssertEqual(exitText(try decodeExit("1")), "exited with code 1")
-        XCTAssertEqual(humanized("permission_denied"), "Permission denied")
-        XCTAssertEqual(humanized("some_new_code"), "Some new code")
-    }
-
-    func testVersionText() throws {
-        for (instance, version, text) in [
-            ("prod", "7.0.0", "prod · Orisumi 7.0.0"),
-            ("dev", "dev · 1234abcd", "Orisumi dev · 1234abcd"),
-            ("dev", "6.12.0 (local · 1234abcd)", "dev · Orisumi 6.12.0 (local · 1234abcd)"),
-            ("lab", "dev · 1234abcd", "lab · Orisumi dev · 1234abcd"),
-        ] {
-            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: fixtureData("status")) as? [String: Any])
-            json["instance"] = instance
-            json["display_version"] = version
-            XCTAssertEqual(try decodeStatus(json).versionText, text)
-        }
-    }
-
-    private func withHealth(_ status: CaptureStatus, _ health: [String]) throws -> CaptureStatus {
-        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: fixtureData("status")) as? [String: Any])
-        json["collectors"] = try XCTUnwrap(json["collectors"] as? [[String: Any]]).enumerated().map { index, collector in
-            var collector = collector
-            collector["health"] = health[index]
-            collector["problems"] = health[index] == "ok" ? [] : health[index] == "stopped" ? ["not_loaded"] : ["stale"]
-            return collector
-        }
-        return try decodeStatus(json)
-    }
-
-    private func decodeExit(_ number: String) throws -> ExitCode {
-        try JSONDecoder().decode(ExitCode.self, from: Data(number.utf8))
-    }
-
 }

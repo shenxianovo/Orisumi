@@ -47,7 +47,7 @@ export function Legend({ makeups, shape = "state", lit, onLit }: { makeups: Make
 }
 
 export function makeupText(m: Makeup, shape: Shape) {
-  return m.base ? textures.filter((t) => m[t.key] > 0).map((t) => `${labelOf(t, shape)} ${percent(m[t.key], m.base)}`).join("　") : "没有数据"
+  return m.base ? textures.filter((t) => m[t.key] > 0).map((t) => `${labelOf(t, shape)}\u00a0${percent(m[t.key], m.base)}`).join("　") : "没有数据"
 }
 
 // One column of a table as a slot that is filled as far as the rows have it. A sliver stays visible however rare the state is.
@@ -248,8 +248,8 @@ export function Tips(): ReactNode {
     <div className="pointer-events-none fixed inset-0 z-30 overflow-hidden" aria-hidden>
       <div className="brackets absolute" style={{ left: x0, top: y0, width: x1 - x0, height: y1 - y0, backgroundSize: x1 - x0 < 30 ? "5px 2px, 2px 8px, 5px 2px, 2px 8px, 5px 2px, 2px 8px, 5px 2px, 2px 8px" : undefined }} />
       <svg className="absolute inset-0 size-full"><path d={`M${fx} ${fy}L${tx} ${ty}h${right ? 8 : -8}`} className="fill-none stroke-ink" strokeWidth={1.5} /></svg>
-      <div ref={label} className="absolute w-max max-w-80" style={{ left: Math.max(8, right ? tx + 8 : tx - 8 - size.w), top: up ? ty - size.h + 13 : ty - 13 }}>
-        <p className="flex w-fit max-w-full items-center gap-3 bg-ink px-2 py-[3px] text-[13px] leading-5 text-ground"><b className="font-semibold wrap-anywhere">{t.title}</b>{t.more && <span className="shrink-0 opacity-75">{t.more}</span>}</p>
+      <div ref={label} className="absolute w-max max-w-[min(24rem,100vw-1rem)]" style={{ left: Math.max(8, right ? tx + 8 : tx - 8 - size.w), top: up ? ty - size.h + 13 : ty - 13 }}>
+        <p className="flex w-fit max-w-full flex-wrap gap-x-3 bg-ink px-2 py-[3px] text-[13px] leading-5 text-ground"><b className="font-semibold wrap-anywhere">{t.title}</b>{t.more && <span className="break-keep opacity-75">{t.more}</span>}</p>
         {t.text && <p className="w-fit max-w-full bg-glass px-2 py-1 text-xs wrap-anywhere text-ink">{t.text}</p>}
       </div>
     </div>

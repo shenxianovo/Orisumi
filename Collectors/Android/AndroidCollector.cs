@@ -34,10 +34,11 @@ public static class AndroidCollector
     public static TouchLine[] DecodeTouches(string json) =>
         JsonSerializer.Deserialize(json, TouchJson.Default.TouchLineArray) ?? throw new InvalidDataException("Missing touches");
 
-    public static (bool Paused, long? LastRead) Status(SqliteConnection db)
+    // Through is how far the log was read, by whoever asks for the present.
+    public static (bool Paused, bool Active, long? LastRead, long? Through) Status(SqliteConnection db)
     {
         var state = Read(db);
-        return (state.Paused, state.LastRead);
+        return (state.Paused, state.EnabledFrom != null, state.LastRead, state.Through);
     }
 
     private static Cursor Read(SqliteConnection db)
@@ -58,7 +59,7 @@ public static class AndroidCollector
 
     // touches returns the lines after an ID and forgets the ones before, or null when no reader is running.
     public static bool Capture(Store store, long end, bool allowed, bool? pause, DeviceClock clock, Func<long, long, UsageBatch> query,
-        Func<long, TouchLine[]?> touches)
+        Func<long, TouchLine[]?> touches, Func<long>? touchesUntil = null)
     {
         if (IsIdle(store, allowed, pause) is { } idle) return idle;
         var writer = Open(store);
@@ -79,7 +80,7 @@ public static class AndroidCollector
             {
                 if (continuing && end > state.Through) state = Replay(writer, state, end, clock, query);
                 else if (active && !continuing) state = Enable(writer, state, end, clock);
-                if (state.EnabledFrom is long since) TouchCapture.Read(writer, since, active ? long.MaxValue : end, touches);
+                if (state.EnabledFrom is long since) TouchCapture.Read(writer, since, active ? touchesUntil ?? (() => long.MaxValue) : () => end, touches);
             }
             // A failed final read must not turn a pause or a revocation into a later historical import.
             catch when (!active)

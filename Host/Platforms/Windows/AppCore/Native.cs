@@ -143,9 +143,6 @@ internal static unsafe partial class Native
     internal static partial uint GetDpiForWindow(nint window);
     [LibraryImport("user32")]
     internal static partial int GetSystemMetricsForDpi(int index, uint dpi);
-    [LibraryImport("user32")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static partial bool SetProcessDpiAwarenessContext(nint context);
 
     // shell32
     [LibraryImport("shell32")]
@@ -164,6 +161,22 @@ internal static unsafe partial class Native
     // kernel32
     [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16)]
     internal static partial nint GetModuleHandleW(string? name);
+    [LibraryImport("kernel32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetUserPreferredUILanguages(uint flags, uint* count, char* buffer, uint* length);
+
+    /// The languages Windows shows its own words in, first choice first ("ja-JP"). .NET's cultures are off here
+    /// (InvariantGlobalization), so they can't tell.
+    internal static string[] UiLanguages()
+    {
+        const uint byName = 8; // MUI_LANGUAGE_NAME
+        uint count, length = 0;
+        if (!GetUserPreferredUILanguages(byName, &count, null, &length) || length == 0) return [];
+        var buffer = new char[length];
+        fixed (char* start = buffer)
+            if (!GetUserPreferredUILanguages(byName, &count, start, &length)) return [];
+        return new string(buffer).Split('\0', StringSplitOptions.RemoveEmptyEntries);
+    }
 
     // GDI+ flat API: decodes and scales the PNG; everything else is plain pixel work.
     [LibraryImport("gdiplus")]

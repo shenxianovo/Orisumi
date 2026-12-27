@@ -12,7 +12,7 @@ using Orisumi.Core;
 
 if (args is ["hold", var held])
 {
-    // Stands in for the window: WinUI keeps files under host\window open, which blocks moving the host directory.
+    // Stands in for the window: it keeps its font open, which blocks moving the host directory.
     using var file = File.Open(held, FileMode.OpenOrCreate, FileAccess.Read, FileShare.Read);
     Console.WriteLine("holding");
     await Task.Delay(Timeout.InfiniteTimeSpan);
@@ -161,16 +161,15 @@ async Task CheckActivateWithOpenWindow()
     var built = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!;
     Process Window(string host)
     {
-        var directory = Path.Combine(host, "window");
         foreach (var file in Directory.EnumerateFiles(built, "*", SearchOption.AllDirectories))
         {
-            var target = Path.Combine(directory, Path.GetRelativePath(built, file));
+            var target = Path.Combine(host, Path.GetRelativePath(built, file));
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(file, target);
         }
-        var executable = Path.Combine(directory, WindowsInstallation.WindowExecutable);
-        File.Move(Path.Combine(directory, "WindowsSupervisorChecks.exe"), executable);
-        var process = Process.Start(new ProcessStartInfo(executable, ["hold", Path.Combine(directory, "held")])
+        var executable = Path.Combine(host, WindowsInstallation.WindowExecutable);
+        File.Move(Path.Combine(host, "WindowsSupervisorChecks.exe"), executable);
+        var process = Process.Start(new ProcessStartInfo(executable, ["hold", Path.Combine(host, "held")])
             { UseShellExecute = false, RedirectStandardOutput = true })!;
         Check(process.StandardOutput.ReadLine() == "holding", "window stand-in holds a file");
         return process;
@@ -184,9 +183,12 @@ async Task CheckActivateWithOpenWindow()
     {
         var staged = Directory.CreateDirectory(Path.Combine(mine.Store.App, "staged")).FullName;
         File.WriteAllText(Path.Combine(staged, "marker"), "new");
-        new WindowsInstallation(mine).ActivateDirectory(staged, host);
+        var undo = new WindowsInstallation(mine).ActivateDirectory(staged, host);
         Check(File.ReadAllText(Path.Combine(host, "marker")) == "new" && open.HasExited && !unrelated.HasExited,
             "replacing the host ends only this instance's window");
+        using var reopened = Window(host);
+        undo();
+        Check(!File.Exists(Path.Combine(host, "marker")) && reopened.HasExited && !unrelated.HasExited, "going back ends the window of the new host");
     }
     finally
     {

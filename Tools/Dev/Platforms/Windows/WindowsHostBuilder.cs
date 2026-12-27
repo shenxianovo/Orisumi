@@ -13,11 +13,10 @@ internal sealed class WindowsHostBuilder : IHostBuilder
             version, identity, Platforms.CurrentRid, RunProcess.Dotnet, token);
         await ReleaseBuild.PublishAot(checkout, directory, "app", Repository.AppProject,
             version, identity, Platforms.CurrentRid, RunProcess.Dotnet, token);
-        // WinUI brings a few hundred files of its own; they stay in a folder beside the host's.
-        await ReleaseBuild.PublishAot(checkout, Path.Combine(directory, "window"), "window", Repository.WindowProject,
+        await ReleaseBuild.PublishAot(checkout, directory, "window", Repository.WindowProject,
             version, identity, Platforms.CurrentRid, RunProcess.Dotnet, token);
-        foreach (var file in new[] { WindowsInstallation.AppExecutable, "AppIcon.png", @"window\orisumi-window.exe", @"window\orisumi-window.pri",
-                     @"window\App.xbf", @"window\AppIcon.png", @"window\Microsoft.UI.Xaml.dll" })
+        foreach (var file in new[] { WindowsInstallation.AppExecutable, WindowsInstallation.WindowExecutable, "AppIcon.png", "text.json", "look.json",
+                     "Archivo.ttf", "Archivo-OFL.txt" })
         {
             var path = Path.Combine(directory, file);
             if (!File.Exists(path)) throw new FileNotFoundException($"缺少托盘或窗口发布文件：{path}", path);

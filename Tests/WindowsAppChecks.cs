@@ -4,6 +4,7 @@
 #:property PublishAot=false
 #:property AllowUnsafeBlocks=true
 
+using System.Drawing;
 using Orisumi.App;
 
 // Where the tray finds the CLI and the instance.
@@ -20,187 +21,68 @@ if (OperatingSystem.IsWindows())
         Check(Throws(() => AppConfiguration.Parse(arguments, @"E:\Code\Orisumi\bin\orisumi-app.exe")), $"rejects [{string.Join(' ', arguments)}] from a checkout");
 }
 
-// Words, matching the macOS app.
-Check(Presentation.Title("prod") == "Orisumi" && Presentation.Title("dev") == "Orisumi Dev" && Presentation.Title("lab") == "Orisumi (lab)", "titles");
-Check(Presentation.DisplayName("claude") == "Claude Code" && Presentation.DisplayName("windows") == "Windows" &&
-    Presentation.DisplayName("some_source") == "Some Source", "display names");
-Check(Presentation.Elapsed(0, 42_000) == "42s" && Presentation.Elapsed(0, 5 * 60_000 + 3_000) == "5m" &&
-    Presentation.Elapsed(0, 65 * 60_000) == "1h 5m" && Presentation.Elapsed(0, (51 * 60 + 7) * 60_000) == "2d 3h", "elapsed");
-
-var status = Presentation.Parse("""
-    {"instance":"dev","display_version":"dev · 1234abcd","host_identity":"1234abcd5678","generated_at_utc_ms":1000000,"health":"attention","collectors":[
-      {"name":"browser","health":"ok","problems":[],"agent":{"state":"running","pid":1,"last_exit_code":null},"run":null},
-      {"name":"claude","health":"ok","problems":[],"agent":{"state":"running"},"run":{"run_id":3,"started_at_utc_ms":1,"stopped_at_utc_ms":null}},
-      {"name":"codex","health":"attention","problems":["stale"],"agent":{"state":"running","last_exit_code":"terminated"},
-       "run":{"run_id":4,"started_at_utc_ms":1,"confirmed_until_utc_ms":700000,"stopped_at_utc_ms":null},"read_failures_last_hour":0},
-      {"name":"windows","health":"stopped","problems":["not_loaded"],"agent":{"state":"not_loaded"},"run":null}]}
+// The tray's words, from the file every shell reads, and the day `capture today` reports.
+var today = Today.Parse("""
+    {"instance":"dev","store":"C:\\s","host_identity":"1234abcd5678","display_version":"dev · 1234abcd","generated_at_utc_ms":1000000,
+     "health":"attention","headline":"wrong","headline_count":1,"loaded":true,"day":{"start":0,"end":1,"hours":[0,1]},"collectors":[
+      {"name":"windows","health":"attention","state":"channel_down","channel":"input","channels":[
+        {"scope":"window_title","down":null},{"scope":"input","down":"permission_denied"}]},
+      {"name":"codex","health":"ok","state":"capturing","channel":null,"channels":[]},
+      {"name":"claude","health":"stopped","state":"not_loaded","channel":null,"channels":[]}]}
     """);
-Check(status.HostIdentity == "1234abcd5678" && status.DisplayVersion == "dev · 1234abcd" && Presentation.HealthOf(status.Health) == Health.Attention, "parses the status");
-Check(Presentation.Summary(status.Collectors[0], status.GeneratedAtUtcMs) == "Waiting for browser", "browser without a run waits");
-Check(Presentation.Summary(status.Collectors[1], status.GeneratedAtUtcMs) == "Capturing", "open run captures");
-Check(Presentation.Summary(status.Collectors[2], status.GeneratedAtUtcMs) == "No confirmation for 5m", "stale says for how long");
-Check(Presentation.Summary(status.Collectors[3], status.GeneratedAtUtcMs) == "Stopped", "not loaded is stopped");
-Check(Presentation.Headline(status) == "2 sources need attention", "headline counts sources that aren't fine");
-Check(Presentation.AnyLoaded(status), "a running agent counts as loaded");
+Shell Speaking(params string[] preferred) => Shell.Open("Host/Shell", preferred);
+var english = Speaking("en-US");
+Check(today is { HostIdentity: "1234abcd5678", Health: Health.Attention, Loaded: true } && today.Collectors[2].Health == Health.Stopped, "parses the day");
+Check(Speaking("fr-FR", "ja-JP", "en-US").LanguageName == "ja" && Speaking("zh-Hans-CN").LanguageName == "zh" &&
+    Speaking("ko-KR").LanguageName == "en" && Speaking().LanguageName == "en", "the first of the person's languages, else English");
+Check(english.Sentence(today) == "1 needs attention" && english.Count("wrong", 2) == "2 need attention" &&
+    Speaking("zh-CN").Sentence(today) == "1 个来源有问题", "the headline in words");
+Check(string.Join("|", today.Collectors.Select(english.Doing)) == "Keyboard & mouse · No access|Capturing|Stopped", "what each source is doing");
+Check(english.Code("some_new_code") == "Some new code" && english.Source("some_source") == "Some source", "a code no one has worded stays readable");
+Check(english.Detail("小米云请求失败：Timeout") is null && Speaking("zh-CN").Detail("小米云请求失败：Timeout") == "小米云请求失败" &&
+    english.Detail("permission_denied") == "No access", "a collector's own text shows only to those who read it");
 
-CaptureStatus With(params (string Name, string Health, string State)[] collectors) => new()
-{
-    Health = "ok",
-    Collectors = [.. collectors.Select(c => new Collector
-        { Name = c.Name, Health = c.Health, Problems = c.Health == "stopped" ? ["not_loaded"] : [], Agent = new() { State = c.State } })],
-};
-Check(Presentation.Headline(With()) == "No sources installed", "no sources");
-Check(Presentation.Headline(With(("claude", "ok", "running"))) == "Claude Code capturing", "one source");
-Check(Presentation.Headline(With(("claude", "ok", "running"), ("codex", "ok", "running"))) == "All 2 sources capturing", "all capturing");
-var stopped = With(("claude", "stopped", "not_loaded"), ("codex", "stopped", "not_loaded"));
-Check(Presentation.Headline(stopped) == "Capture stopped" && !Presentation.AnyLoaded(stopped), "all stopped");
-Check(Presentation.Headline(With(("claude", "stopped", "not_loaded"), ("codex", "ok", "running"))) == "Claude Code stopped", "one stopped");
-// The supervisor is down: its sources read `not_loaded` but are still wanted, and Stop must stay available.
-var orphaned = new CaptureStatus { Collectors = [new() { Name = "claude", Health = "attention", Problems = ["not_running"], Agent = new() { State = "not_loaded" } }] };
-Check(Presentation.AnyLoaded(orphaned), "a wanted source counts as loaded while the supervisor is down");
+Check(Shell.Title("prod") == "Orisumi" && Shell.Title("dev") == "Orisumi Dev" && Shell.Title("lab") == "Orisumi (lab)" && Shell.Title(null) == "Orisumi", "titles");
+Check(english.SpanText(0) == "0 min" && english.SpanText(300) == "1 s" && english.SpanText(42_000) == "42 s" && english.SpanText(65 * 60_000) == "1.1 h", "a span takes its largest unit");
 
-// What the window adds: the full status, words for problems, and the day's lanes from coverage.
-var full = Presentation.Parse("""
-    {"instance":"dev","store":"C:\\s","display_version":"5.3.1","host_identity":"abcdef0123","generated_at_utc_ms":1000000,"health":"attention","collectors":[
-      {"name":"claude","identity":"abcdef0123","health":"attention","problems":["not_running"],
-       "agent":{"state":"exited","pid":null,"last_exit_code":3},"run":null,
-       "recent_runs":[{"stream":"c","run_id":2,"started_at_utc_ms":1,"stopped_at_utc_ms":500000,"stop_reason":"failed","error":"disk full"},
-                      {"stream":"c","run_id":1,"started_at_utc_ms":1,"stopped_at_utc_ms":400000,"stop_reason":"failed","error":"disk full"}],
-       "recent_read_failures":[{"stream":"c","observed_at_utc_ms":600000,"run_id":2,"scope":"window_title","error":"denied"}]},
-      {"name":"codex","identity":"1234567890","health":"ok","problems":[],
-       "agent":{"state":"running","pid":42,"last_exit_code":"terminated"},
-       "run":{"run_id":7,"started_at_utc_ms":1,"confirmed_until_utc_ms":940000,"stopped_at_utc_ms":null}}]}
+// The window's day, a real one: the macOS app is tested on the same file.
+var look = Look.Open("Host/Shell");
+var json = File.ReadAllText("Host/Platforms/MacOS/App/Tests/OrisumiAppTests/Fixtures/today.json");
+var day = Today.Parse(json);
+Check(look.Of("claude") == Paint.Parse("#ff5a2b") && look.Of("codex").Bright && !look.Of("macos").Bright && look.Of("some_source") == look.Other &&
+    look.Dark.Speck.Alpha is > 0.12f and < 0.14f, "paints");
+foreach (var size in new SizeF[] { new(476, 488), new(696, 538), new(1500, 900) })
+    foreach (var open in day.Collectors.Select(source => source.Name).Prepend(null))
+    {
+        var one = new DayLayout(day, english, look, size, open);
+        Check(one.Rows.Count == day.Collectors.Count && one.Rows[0].Opened == open is not null, "every source has a row, the opened one is first");
+        Check(one.Rows.TrueForAll(row => row.Tall >= 8), $"{open ?? "all"} at {size} stay tall enough");
+        Check(one.Rows[^1].Top + one.Rows[^1].Box <= size.Height - DayLayout.Foot + 0.5f, $"{open ?? "all"} at {size} keep clear of the hours");
+        Check(one.Rows.Zip(one.Rows.Skip(1)).All(pair => pair.First.Track + pair.First.Tall < pair.Second.Track - 4), $"{open ?? "all"} at {size} don't touch");
+    }
+var closed = new DayLayout(day, english, look, new(636, 528), null);
+var top = closed.Rows[0];
+Check(top.Source.Name == "macos", "the computer comes first");
+var tip = closed.TipAt(new(100, top.Track + 10));
+Check(tip is not null && tip.Title == $"{Shell.Clock(top.Source.Runs[0][0])} – {Shell.Clock(top.Source.Runs[0][1])}" && tip.Area.Height == top.Tall, "a box says from when to when");
+Check(closed.TipAt(new(630, top.Track + 10)) is null && closed.TipAt(new(100, top.Track - 12)) is null, "the future and the floor say nothing");
+Check(closed.TipAt(new(closed.X(closed.Now) - 3, top.Track + 10))!.Title.EndsWith("now", StringComparison.Ordinal), "the last box reaches the present");
+Check(closed.Name(top.Source, 60, 60).OnBox && !closed.Name(top.Source, 700, 700).OnBox, "a name stands on a box it fits on");
+long hour = 3_600_000;
+(float X, bool OnBox) Named(params long[][] runs) => closed.Name(new() { Runs = runs }, 100, 100);
+Check(Named([day.Day.Start + 23 * hour, day.Day.Start + 23 * hour + hour / 2]) == (13, false) && Named([day.Day.Start, day.Day.Start + hour]).X > closed.X(day.Day.Start + hour) &&
+    Named() == (13, false), "beside a short box, where the belt is open");
+var opened = new DayLayout(day, english, look, new(636, 528), "macos");
+var lane = opened.Lanes.Find(one => one.Channel.Scope == "windows")!;
+Check(opened.TipAt(new(opened.X(lane.Channel.Off[0].Start), lane.Top + 4))?.More == "Read failed", "a gap answers before what it interrupts");
+var stoppedDay = Today.Parse($$"""
+    {"generated_at_utc_ms":80000000,"day":{"start":0,"end":86400000,"hours":[0,86400000]},"collectors":[
+      {"name":"claude","health":"stopped","state":"not_loaded","stopped_utc_ms":60000000,"runs":[[0,60000000]]}]}
     """);
-var claude = full.Collectors[0];
-Check(claude.RecentRuns[0].Stream == "c", "status run stream");
-Check(full.Store == @"C:\s" && Presentation.SeverityOf(claude) == Severity.Failure && Presentation.SeverityOf(full) == Severity.Failure, "severity from problems");
-Check(Presentation.ProblemSentences(claude, 1000000).Single() == "Not running · exited with code 3", "a numeric exit code is worded");
-Check(Presentation.AgentText(new Collector { Agent = new() { State = "waiting" } }) == "Restarting", "a collector waiting to restart says so");
-Check(Presentation.AgentText(full.Collectors[1]) == "PID 42" && Presentation.ExitText(full.Collectors[1].Agent!.LastExitCode) == "terminated",
-    "a phrase stays a phrase");
-var issues = Presentation.RecentIssues(claude);
-Check(issues.Count == 2 && issues[0].Title == "Window titles" && issues[1] is { Title: "Run failed", Text: "disk full", Count: 2, AtUtcMs: 500000 },
-    "issues are newest first and a repeat is counted");
-Check(Presentation.Diagnostics(full.Collectors[1], 1000000).EndsWith("· confirmed 1m ago", StringComparison.Ordinal), "diagnostics say when the run was confirmed");
-foreach (var (instance, version, text) in new[]
-{
-    ("prod", "7.0.0", "prod · Orisumi 7.0.0"),
-    ("dev", "dev · 1234abcd", "Orisumi dev · 1234abcd"),
-    ("dev", "6.12.0 (local · 1234abcd)", "dev · Orisumi 6.12.0 (local · 1234abcd)"),
-    ("lab", "dev · 1234abcd", "lab · Orisumi dev · 1234abcd"),
-})
-    Check(Presentation.VersionText(new() { Instance = instance, DisplayVersion = version }) == text, $"the footer reads {text}");
+var after = new DayLayout(stoppedDay, english, look, new(636, 528), null);
+Check(after.TipAt(new(after.X(after.Now) - 6, after.Rows[0].Track + 5))?.More == "Stopped", "after a source stopped, its row says so");
 
-var (dayStart, dayEnd) = Timeline.Day(1796000000000);
-Check(Presentation.Local(dayStart).TimeOfDay == TimeSpan.Zero && dayStart <= 1796000000000 && 1796000000000 < dayEnd &&
-    Presentation.Local(dayEnd).TimeOfDay == TimeSpan.Zero, "the day runs from local midnight to the next");
-const long Minute = 60_000;
-var noon = dayStart + 12 * 60 * Minute;
-long Clock(int minutes) => dayStart + minutes * Minute;
-string Mode(string evidence) => evidence is "completed" or "failed" or "unconfirmed" ? "run" : "channel";
-string Row(string scope, string evidence, long started, long? stopped, long? run, long? confirmed = null, string? detail = null, string? profile = null) =>
-    $$"""{"scope":"{{scope}}","mode":"{{Mode(evidence)}}","started_at_utc_ms":{{started}},"stopped_at_utc_ms":{{stopped?.ToString() ?? "null"}},"evidence":"{{evidence}}","detail":{{(detail is null ? "null" : $"\"{detail}\"")}},"run_id":{{run?.ToString() ?? "null"}},"confirmed_until_utc_ms":{{confirmed?.ToString() ?? "null"}},"profile_id":{{(profile is null ? "null" : $"\"{profile}\"")}}}""";
-var coverage = Timeline.Parse($$"""
-    {"sources":[
-      {"source":"windows","stream":"a","this_host":true,"evidence":[
-        {{Row("windows", "completed", dayStart - 60 * Minute, Clock(300), 1)}},
-        {{Row("windows", "failed", Clock(300) + 30_000, Clock(360), 2, detail: "crashed")}},
-        {{Row("windows", "unconfirmed", Clock(600), null, 3, confirmed: noon - Minute)}},
-        {{Row("window_title", "available", Clock(600), null, 3)}},
-        {{Row("window_title", "unavailable", Clock(650), Clock(660), 3, detail: "elevated_window")}},
-        {{Row("input", "unavailable", Clock(700), null, 3, detail: "listener_unavailable")}},
-        {{Row("afk", "unavailable", Clock(610), Clock(620), 3, detail: "session_paused")}},
-        {{Row("afk", "unavailable", Clock(630), Clock(640), 3, detail: "system_sleep")}},
-        {{Row("afk", "unavailable", Clock(645), Clock(648), 3, detail: "session_inactive")}},
-        {{Row("window_title", "unavailable", Clock(670), Clock(671), 3, detail: "no_focused_window")}},
-        {{Row("foreground", "read_failed", Clock(400), Clock(400), 2, detail: "denied")}}]},
-      {"source":"windows","stream":"b","this_host":false,"evidence":[
-        {{Row("windows", "completed", Clock(0), Clock(700), 9)}}]},
-      {"source":"codex","stream":"c","this_host":true,"evidence":[
-        {{Row("codex", "unconfirmed", Clock(100), null, 4, confirmed: Clock(200))}},
-        {{Row("current_state", "observed", Clock(100), null, 4)}}]},
-      {"source":"browser","stream":"d","this_host":true,"evidence":[
-        {{Row("tabs", "available", Clock(500), null, null, profile: "98e194ef-42e9-4ef7-a50f-99fec435383f")}}]}]}
-    """);
-Check(coverage.Sources[0].Stream == "a", "coverage source stream");
-var lane = Timeline.SourceLane(coverage, "windows", dayStart, dayEnd, noon);
-var on = lane.Where(mark => mark.Kind == MarkKind.On).ToList();
-Check(on.Count == 2 && on[0].Start == dayStart && on[0].End == Clock(360) && on[0].Help == "00:00 – 06:00 · 6h",
-    $"runs that touch within a minute join and clip to the day: {string.Join(", ", on)}");
-Check(on[1].Start == Clock(600) && on[1].End == noon && on[1].Help.Contains("– now", StringComparison.Ordinal), "a recently confirmed run reaches now");
-Check(lane.Single(mark => mark.Kind == MarkKind.Failure) is { Start: var failed } && failed == Clock(360), "a failed run ends with a failure tick");
-Check(lane.Single(mark => mark.Kind == MarkKind.Warning) is { Start: var warned, Help: var warning } && warned == Clock(400) &&
-    warning.EndsWith("\nForeground\ndenied", StringComparison.Ordinal), "a read failure is a warning tick naming its channel");
-Check(!lane.Any(mark => mark.Start == Clock(0) && mark.End == Clock(700)), "another device's copy isn't drawn");
-var codexLane = Timeline.SourceLane(coverage, "codex", dayStart, dayEnd, noon);
-Check(codexLane.Single() is { Start: var codexStart, End: var codexEnd } && codexStart == Clock(100) && codexEnd == Clock(200),
-    "a run unconfirmed for longer than the stale limit ends where it was last confirmed");
-var channels = Timeline.ChannelLanes(coverage, "windows", dayStart, noon);
-Check(string.Join(",", channels.Select(item => item.Scope)) == "window_title,input", "channels in their order; a locked, sleeping or paused session leaves no lane");
-Check(channels[0].CurrentProblem is null && channels[0].Marks.Count(mark => mark.Kind == MarkKind.Warning) == 1 &&
-    channels[0].Marks.Where(mark => mark.Kind == MarkKind.On).Max(mark => mark.End) == noon, "an open available row lasts as long as its run");
-Check(channels[1].CurrentProblem == "Keyboard & mouse: Listener unavailable since 11:40", $"a channel still down is a current problem since it went down: {channels[1].CurrentProblem}");
-var fine = Presentation.Parse("""{"collectors":[{"name":"windows","health":"ok"},{"name":"codex","health":"ok"}]}""");
-Check(Timeline.SeverityOf(fine.Collectors[0], channels) == Severity.Warning && Timeline.SeverityOf(fine.Collectors[1], []) == Severity.Ok,
-    "a source with a channel down needs attention");
-Check(Timeline.Headline(fine, collector => collector.Name == "windows" ? channels : []) == "Windows needs attention" &&
-    Timeline.Headline(fine, _ => []) == "All 2 sources capturing", "the headline counts sources with a channel down");
-var mixed = Presentation.Parse("""{"collectors":[{"name":"windows","health":"ok"},{"name":"codex","health":"attention","problems":["not_running"]}]}""");
-Check(Timeline.Headline(mixed, collector => collector.Name == "windows" ? channels : []) == "2 sources need attention",
-    "a source that failed and one with a channel down are both counted");
-var tabs = Timeline.ChannelLanes(coverage, "browser", dayStart, noon).Single();
-Check(tabs.Name == "Tabs · Profile 98e194ef", "a browser profile is named by its id");
-
-// The portable part also runs on macOS, against the same code that WinUI calls.
-var failures = new List<string>();
-void Expect(bool holds, string message) { if (!holds) failures.Add(message); }
-SourceEvidence Source(string stream, params EvidenceRow[] rows) =>
-    new() { Source = "browser", ThisHost = true, Stream = stream, Evidence = [.. rows] };
-EvidenceRow Event(string scope, string kind, long at, long? end = null, long? confirmed = null) =>
-    new() { Scope = scope, Mode = Mode(kind), Kind = kind, RunId = 1, StartedAtUtcMs = at, StoppedAtUtcMs = end, ConfirmedUntilUtcMs = confirmed };
-List<Lane> EdgeLanes(params SourceEvidence[] sources) =>
-    Timeline.ChannelLanes(new() { Sources = [.. sources] }, sources[0].Source, 0, 1000000);
-var open = Event("browser", "unconfirmed", 1, confirmed: 999999);
-var available = Event("input", "available", 20, 20);
-var down = Event("input", "unavailable", 20);
-foreach (var pair in new[] { new[] { available, down }, new[] { down, available } })
-    Expect(EdgeLanes(new SourceEvidence { Source = "windows", Stream = "a", ThisHost = true,
-        Evidence = [Event("windows", "unconfirmed", 1, confirmed: 999999), .. pair] }).Single().CurrentProblem is not null, "same-millisecond disconnect");
-var timeout = Event("tabs", "snapshot_timeout", 20);
-Expect(EdgeLanes(Source("a", open, timeout, Event("tabs", "delivery_rejected", 30, 30))).Single().CurrentProblem is not null,
-    "open timeout followed by closed event");
-var killed = new CoverageReport { Sources = [Source("a", Event("browser", "unconfirmed", 1))] };
-Expect(Timeline.SourceLane(killed, "browser", 0, 86400000, 1000000).Count == 0, "killed before first confirmation");
-Collector BeforeConfirmation(string state, string stream, params string[] problems)
-{
-    var run = new Run { Stream = stream, RunId = 1, StartedAtUtcMs = 1 };
-    return new Collector { Name = "browser", Agent = new Agent { State = state }, RecentRuns = [run], Run = run, Problems = [.. problems] };
-}
-Expect(Timeline.SourceLane(killed, "browser", 0, 86400000, 1000000, BeforeConfirmation("running", "a")).Single().End == 1000000,
-    "the status run can reach now before its first confirmation");
-foreach (var inactive in new[] { BeforeConfirmation("waiting", "a"), BeforeConfirmation("running", "b"), BeforeConfirmation("running", "a", "restarting") })
-    Expect(Timeline.SourceLane(killed, "browser", 0, 86400000, 1000000, inactive).Count == 0, "only the active stream and run");
-Expect(EdgeLanes(Source("a", Event("browser", "unconfirmed", 1, confirmed: 500), timeout),
-    Source("b", Event("browser", "completed", 1, 800))).Single().Marks.Single().End == 500, "run end belongs to stream");
-var eastern = TimeZoneInfo.FindSystemTimeZoneById(OperatingSystem.IsWindows() ? "Eastern Standard Time" : "America/New_York");
-foreach (var (date, hours, untilSix) in new[] { ("2026-03-08T12:00:00Z", 23, 5), ("2026-11-01T12:00:00Z", 25, 7) })
-{
-    var (start, end) = Timeline.Day(DateTimeOffset.Parse(date).ToUnixTimeMilliseconds(), eastern);
-    Expect(end - start == hours * 3600000, "DST day length");
-    foreach (var hour in new[] { 6, 12, 18 })
-        Expect(Math.Abs(Timeline.TickFraction(hour, start, end, eastern) - (untilSix + hour - 6.0) / hours) < 0.000001,
-            $"{date} {hour}:00 tick");
-    Expect(Timeline.CoverageInterval(end - 250, eastern) == TimeSpan.FromMilliseconds(250), "coverage poll at midnight");
-    Expect(Timeline.CoverageInterval(end, eastern) == TimeSpan.FromMinutes(1), "normal polling resumes");
-}
-// Havana repeats midnight on the fall transition. The day includes both occurrences.
-var havana = TimeZoneInfo.FindSystemTimeZoneById(OperatingSystem.IsWindows() ? "Cuba Standard Time" : "America/Havana");
-var firstMidnight = DateTimeOffset.Parse("2020-11-01T04:00:00Z").ToUnixTimeMilliseconds();
-var repeatedDay = Timeline.Day(firstMidnight + 30 * Minute, havana);
-Expect(repeatedDay.Start == firstMidnight && repeatedDay.End - repeatedDay.Start == 25 * 3600000, "first occurrence of repeated midnight");
-Expect(Timeline.TickFraction(0, repeatedDay.Start, repeatedDay.End, havana) == 0, "midnight tick at start");
-if (failures.Count > 0) throw new Exception(string.Join("\n", failures));
-if (!OperatingSystem.IsWindows()) { Console.WriteLine("Window timeline checks passed."); return; }
+if (!OperatingSystem.IsWindows()) { Console.WriteLine("Window checks passed."); return; }
 
 // The icon: colour, faded gray, the attention dot and the instance tag.
 var mascot = Path.GetFullPath("Host/Platforms/Windows/App/Icon/AppIcon.png");
@@ -247,6 +129,19 @@ try
     running.Get(Health.Stopped, 24);
 }
 finally { moving.Delete(recursive: true); }
+
+// A CLI that hangs, and one that ends while something it started keeps its output open.
+foreach (var body in OperatingSystem.IsWindows()
+    ? new[] { "@ping -n 6 127.0.0.1 >nul", "@start /b ping -n 6 127.0.0.1" } : ["#!/bin/sh\nsleep 6", "#!/bin/sh\nsleep 6 &"])
+{
+    var hanging = Path.Combine(Path.GetTempPath(), $"orisumi-app-check-{Guid.NewGuid():N}.cmd");
+    File.WriteAllText(hanging, body + Environment.NewLine);
+    if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(hanging, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    try { await new Cli(new(hanging, null, false), reading: 1).Today(); throw new Exception("a hanging CLI answered"); }
+    catch (CliException late) { Check(late.Message.Contains("within 1 seconds", StringComparison.Ordinal) && clock.Elapsed < TimeSpan.FromSeconds(4), $"a CLI that hangs: {late.Message}"); }
+    finally { File.Delete(hanging); }
+}
 
 Console.WriteLine("Windows app checks passed.");
 

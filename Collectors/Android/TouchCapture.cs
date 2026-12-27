@@ -34,16 +34,18 @@ internal static class TouchCapture
     }
 
     // Touches cannot be read again later. Whatever the reader did not see is a gap in the channel.
-    internal static void Read(SegmentStreamWriter writer, long enabledFrom, long until, Func<long, TouchLine[]?> fetch)
+    // A pause can be confirmed while this runs, so its time is asked for after each answer.
+    internal static void Read(SegmentStreamWriter writer, long enabledFrom, Func<long> until, Func<long, TouchLine[]?> fetch)
     {
         var state = writer.Run(Cursor, confirm: false);
         while (true)
         {
             var lines = fetch(state.After);
             if (lines == null ? !state.Open : lines.Length == 0) return;
+            var limit = until();
             state = writer.Run(round =>
             {
-                var next = Append(round, state, lines, enabledFrom, until);
+                var next = Append(round, state, lines, enabledFrom, limit);
                 round.SetProgress(Scope, JsonSerializer.Serialize(next, TouchJson.Default.TouchCursor));
                 return next;
             }, confirm: false, failureScope: Scope);

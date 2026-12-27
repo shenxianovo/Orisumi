@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.os.RemoteException
+import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.io.IOException
@@ -82,13 +84,14 @@ internal class Touch(private val context: Context) {
         false
     }
 
-    /** Shizuku announces itself shortly after this process has started. */
+    /** Shizuku announces itself shortly after this process has started. Later there is nothing to wait for. */
     private fun shizukuRuns(): Boolean {
-        if (Shizuku.pingBinder()) return true
+        val left = Process.getStartElapsedRealtime() + 3000 - SystemClock.elapsedRealtime()
+        if (left <= 0 || Shizuku.pingBinder()) return Shizuku.pingBinder()
         val announced = CountDownLatch(1)
         val listener = Shizuku.OnBinderReceivedListener { announced.countDown() }
         Shizuku.addBinderReceivedListenerSticky(listener)
-        announced.await(3, TimeUnit.SECONDS)
+        announced.await(left, TimeUnit.MILLISECONDS)
         Shizuku.removeBinderReceivedListener(listener)
         return Shizuku.pingBinder()
     }

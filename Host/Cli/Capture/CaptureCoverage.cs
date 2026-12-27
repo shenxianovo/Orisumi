@@ -48,10 +48,12 @@ internal static class CaptureCoverage
         }
     }
 
-    private sealed record Evidence(long Run, string Scope, string Mode, long Start, long? Stop, string Kind, string? Detail);
+    internal sealed record Evidence(long Run, string Scope, string Mode, long Start, long? Stop, string Kind, string? Detail);
 
-    private static void Query(Utf8JsonWriter json, string source, FactStream stream, long from, long to)
+    /// What a stream says about [from, to), oldest first: its runs, its channels' states and its reads.
+    internal static (IReadOnlyDictionary<long, FactStream.Run> Runs, List<Evidence> Rows) Read(string source, FactStream stream, long from, long to)
     {
+        // Runs last: one that starts in between is known by the time its channels need it.
         var ctx = SegmentFolder.LoadStreamContext(stream.Paths, from, to);
         var runs = stream.Runs();
         var rows = new List<Evidence>();
@@ -87,8 +89,29 @@ internal static class CaptureCoverage
         }
         foreach (var c in ctx.Coverage)
             Add(new(c.Run, c.Scope, c.Mode, c.Start, c.End is long end ? Math.Max(c.Start, end) : null, c.Evidence, c.Detail));
+        return (runs, [.. rows.OrderBy(r => r.Start).ThenBy(r => r.Scope, StringComparer.Ordinal).ThenBy(r => r.Kind, StringComparer.Ordinal)]);
+
+        void Add(Evidence row)
+        {
+            if (row.Start < to && (row.Stop == null || row.Stop > from || row.Stop == row.Start && row.Start >= from)) rows.Add(row);
+        }
+    }
+
+    /// Which browser and profile a browser run read.
+    internal static (string? Browser, string? Profile) Profile(FactStream.Run run)
+    {
+        if (run.Config == null) return default;
+        using var config = JsonDocument.Parse(run.Config);
+        return (Property("browser"), Property("profileId"));
+
+        string? Property(string name) => config.RootElement.TryGetProperty(name, out var value) ? value.GetString() : null;
+    }
+
+    private static void Query(Utf8JsonWriter json, string source, FactStream stream, long from, long to)
+    {
+        var (runs, rows) = Read(source, stream, from, to);
         var profiles = new Dictionary<long, (string? Browser, string? Profile)>();
-        foreach (var row in rows.OrderBy(r => r.Start).ThenBy(r => r.Scope, StringComparer.Ordinal).ThenBy(r => r.Kind, StringComparer.Ordinal))
+        foreach (var row in rows)
         {
             var run = runs[row.Run];
             json.WriteStartObject();
@@ -102,24 +125,11 @@ internal static class CaptureCoverage
             Number("confirmed_until_utc_ms", run.Confirmed);
             if (source == "browser")
             {
-                if (!profiles.TryGetValue(run.Id, out var profile) && run.Config != null)
-                {
-                    using var config = JsonDocument.Parse(run.Config);
-                    var root = config.RootElement;
-                    profile = (Property("browser"), Property("profileId"));
-                    profiles[run.Id] = profile;
-
-                    string? Property(string name) => root.TryGetProperty(name, out var value) ? value.GetString() : null;
-                }
+                if (!profiles.TryGetValue(run.Id, out var profile)) profiles[run.Id] = profile = Profile(run);
                 json.WriteString("profile_id", profile.Profile);
                 json.WriteString("browser", profile.Browser);
             }
             json.WriteEndObject();
-        }
-
-        void Add(Evidence row)
-        {
-            if (row.Start < to && (row.Stop == null || row.Stop > from || row.Stop == row.Start && row.Start >= from)) rows.Add(row);
         }
 
         void Number(string name, long? value)

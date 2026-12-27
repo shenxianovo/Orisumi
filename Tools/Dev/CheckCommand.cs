@@ -31,6 +31,8 @@ internal static class CheckCommand
             FileCheck("BrowserIntegration"),
             new("DocsContent", [RunFile("DocsContent"), Dotnet(dev, "dev", "docs", "schema", "--check")]),
             FileCheck("CaptureCoverage"),
+            FileCheck("CaptureToday"),
+            FileCheck("Shell"),
             FileCheck("CaptureDrift"),
             FileCheck("Query"),
             FileCheck("Day"),
@@ -88,10 +90,8 @@ internal static class CheckCommand
     private static Task<Step[]> WindowsCompile(string checkout, string temporary, CancellationToken token)
     {
         const string windows = "win-x64";
-        // WinUI's XAML compiler runs only on Windows.
-        return Task.FromResult<Step[]>([.. Repository.ManagedProjects(checkout, windows)
-            .Where(project => project != Repository.WindowProject).Select(project =>
-                Dotnet("build", project, "-c", "Release", "-r", windows, "-p:PublishAot=false", "-warnaserror", "-tl:off"))]);
+        return Task.FromResult<Step[]>([.. Repository.ManagedProjects(checkout, windows).Select(project =>
+            Dotnet("build", project, "-c", "Release", "-r", windows, "-p:PublishAot=false", "-warnaserror", "-tl:off"))]);
     }
 
     private static async Task<Step[]> SourceLauncherSteps(string checkout, string temporary, CancellationToken token)

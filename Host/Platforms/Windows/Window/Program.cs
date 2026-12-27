@@ -1,5 +1,3 @@
-using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml;
 using Orisumi.App;
 
 namespace Orisumi.Gui;
@@ -7,7 +5,6 @@ namespace Orisumi.Gui;
 internal static class Program
 {
     /// Started by the tray with its `--cli` and `--store`; one window per instance and user session.
-    [STAThread]
     private static int Main(string[] args)
     {
         AppConfiguration configuration;
@@ -28,12 +25,19 @@ internal static class Program
             return 0;
         }
 
-        WinRT.ComWrappersSupport.InitializeComWrappers();
-        Application.Start(parameters =>
+        MainWindow window;
+        try { window = new(configuration); }
+        catch (Exception problem)
         {
-            SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
-            _ = new App(configuration, show);
-        });
-        return 0;
+            MainWindow.Record(configuration, problem);
+            Native.MessageBoxW(0, problem.Message, "Orisumi", Native.MB_ICONERROR);
+            return 1;
+        }
+        using (window)
+        {
+            // A second start sets the event and leaves; this one comes forward. Closing the window ends the process.
+            new Thread(() => { while (show.WaitOne()) window.ComeForward(); }) { IsBackground = true }.Start();
+            return window.Run();
+        }
     }
 }

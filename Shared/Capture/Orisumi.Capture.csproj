@@ -12,7 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="Orisumi.Query;orisumi;orisumi-dev" />
-    <InternalsVisibleTo Include="SchemaChecks;CaptureDriftChecks;DayChecks;SaidChecks;XiaomiChecks" />
+    <InternalsVisibleTo Include="Orisumi.Query;Orisumi.App.Android;orisumi;orisumi-dev" />
+    <InternalsVisibleTo Include="SchemaChecks;AndroidChecks;CaptureDriftChecks;CaptureTodayChecks;DayChecks;SaidChecks;XiaomiChecks" />
   </ItemGroup>
 </Project>
