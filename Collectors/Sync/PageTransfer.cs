@@ -313,6 +313,8 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
             // Keep older revisions readable in place until the new revision is installed, so readers never see a gap.
             foreach (var (old, file) in older)
             {
+                // Superseded revisions are omitted from catalog comparisons but still moved here.
+                Catalog.CheckDestination(Store, old);
                 var archive = UniqueArchivePath(Store.SupersededSegmentFile(entry.Category, entry.Source, entry.StreamId, file));
                 Catalog.CheckPath(Store, archive);
                 Directory.CreateDirectory(Path.GetDirectoryName(archive)!);

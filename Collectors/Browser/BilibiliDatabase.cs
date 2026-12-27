@@ -14,7 +14,6 @@ internal static class BilibiliDatabase
 
     internal static Action<Observation> Prepare(string kind, JsonElement data)
     {
-        if (kind == "sync") return Sync(data, "bilibili");
         var writes = new List<Action<Observation>>();
         if (data.Has("schema"))
             writes.Add(SiteSignals.Signal(data.Field("schema"), Schema, kind == "schema" ? null : "bilibili"));
@@ -52,8 +51,8 @@ internal static class BilibiliDatabase
                 Rows("follows", r => Membership(r, account, started, folder: false, operation is "x.relation.modify" or "pgc.web.follow.add"));
                 Rows("comments", Comment);
                 Rows("messages", r => Message(r, account));
-                Rows("actions", r => ActionEvent(r, account));
-                if (data.Has("list") && Flag(data, "invisible") != true) writes.Add(ListRead(data, account));
+                Rows("actions", r => ActionEvent(r, account, operation, started));
+                if (data.Has("list") && Flag(data, "invisible") != true) writes.Add(ListRead(data, account, started));
                 break;
             default: throw Invalid("kind");
         }
@@ -88,7 +87,7 @@ internal static class BilibiliDatabase
         foreach (var field in Kinds[kind].Fields)
         {
             var name = field.Name;
-            if (name is "account" or "browser_session" or "identity_candidates_json") continue;
+            if (name is "account" or "browser_session" or "identity_candidates_json" || name == "started_at" && kind != "playback") continue;
             if (name == "tags_json")
             {
                 if (!data.Has("tags")) continue;
@@ -139,15 +138,16 @@ internal static class BilibiliDatabase
         var values = Project("history_item", row, account);
         return o =>
         {
-            // history_item does not carry. Keep both ordering components across segments.
+            // history_item does not carry. Keep the full ordering cursor across segments.
             var marker = "viewed:" + key;
             if (o.Round.GetProgress(marker) is string last)
             {
-                using var pair = JsonDocument.Parse(last);
-                var time = pair.RootElement[0].GetInt64();
-                if (viewed < time || viewed == time && started < pair.RootElement[1].GetInt64()) return;
+                using var cursor = JsonDocument.Parse(last);
+                var previous = cursor.RootElement;
+                var order = (previous[0].GetInt64(), previous[1].GetInt64(), previous[2].GetInt64());
+                if ((viewed, started, o.Time).CompareTo(order) < 0) return;
             }
-            o.Round.SetProgress(marker, FormattableString.Invariant($"[{viewed},{started}]"));
+            o.Round.SetProgress(marker, FormattableString.Invariant($"[{viewed},{started},{o.Time}]"));
             var noPosition = values.GetValueOrDefault("finished") is 1L && !values.ContainsKey("progress_ms");
             o.Patch("history_item", key, new(values, noPosition ? ["progress_ms"] : null));
         };
@@ -163,14 +163,20 @@ internal static class BilibiliDatabase
         if (delta > 2 || delta > 0 && values.ContainsKey("coins")) throw Invalid("coin_delta");
         return o =>
         {
-            var patch = new Fields { ["account"] = account, ["media_key"] = media };
-            foreach (var field in new[] { "liked", "favorited", "coins", "coined_at" })
-                if (values.TryGetValue(field, out var value) && Accept(o, "engagement", key, field, started))
-                    patch[field] = value;
-            if (delta > 0 && Accept(o, "engagement", key, "coins", started)
-                && o.Round.GetState("engagement", key)?.Values.GetValueOrDefault("coins") is long previous)
-                patch["coins"] = Math.Min(2L, previous + delta);
-            if (patch.Count > 2) o.Patch("engagement", key, new(patch));
+            var request = Request.From(o, started);
+            var sample = new Sample(o, "engagement", key, request, new() { ["account"] = account, ["media_key"] = media });
+            foreach (var field in new[] { "liked", "favorited", "coined_at" })
+                if (values.TryGetValue(field, out var value)) sample.Set(field, value);
+            var previous = sample.Previous?.Values.GetValueOrDefault("coins") as long?;
+            if (delta > 0)
+            {
+                if (previous is long count) sample.Set("coins", Math.Min(2L, count + delta));
+                else request.AcceptCursor(o, "coin-delta:" + key, advance: true);
+            }
+            else if (values.TryGetValue("coins", out var total) &&
+                (previous.HasValue || request.AcceptCursor(o, "coin-delta:" + key)))
+                sample.Set("coins", total);
+            sample.Save();
             if (attention.HasValue && o.Round.GetState("media", media)?.Values.GetValueOrDefault("author_id") is string author)
                 WriteMembership(o, new Fields { ["account"] = account, ["target"] = "mid:" + author,
                     ["following"] = attention.Value ? 1L : 0L }, $"{account}/mid:{author}", started, folder: false);
@@ -183,11 +189,11 @@ internal static class BilibiliDatabase
         var values = Project("folder", row, account);
         return o =>
         {
-            var patch = new Fields { ["account"] = account, ["folder_id"] = values["folder_id"] };
+            var sample = new Sample(o, "folder", key, Request.From(o, started),
+                new() { ["account"] = account, ["folder_id"] = values["folder_id"] });
             foreach (var field in new[] { "name", "private" })
-                if (values.TryGetValue(field, out var value) && Accept(o, "folder", key, field, started))
-                    patch[field] = value;
-            if (patch.Count > 2) o.Patch("folder", key, new(patch));
+                if (values.TryGetValue(field, out var value)) sample.Set(field, value);
+            sample.Save();
         };
     }
 
@@ -202,18 +208,18 @@ internal static class BilibiliDatabase
     private static void WriteMembership(Observation o, Fields values, string key, long started, bool folder, bool action = false)
     {
         var (kind, field, time) = folder ? ("folder_item", "present", "favorited_at") : ("follow", "following", "followed_at");
-        var patch = new Fields(values);
-        var accepted = Accept(o, kind, key, field, started);
-        if (!accepted) patch.Remove(field);
+        var identity = new Fields(values);
+        identity.Remove(field);
+        identity.Remove(time);
+        var sample = new Sample(o, kind, key, Request.From(o, started), identity);
         var present = values[field] is 1L;
-        var knownMember = o.Round.GetState(kind, key)?.Values.GetValueOrDefault(field) is 1L;
-        var sourceTime = present && values.ContainsKey(time);
+        var knownMember = sample.Previous?.Values.GetValueOrDefault(field) is 1L;
+        var accepted = sample.Set(field, values[field]);
         // An explicit addition starts a new membership even if a removal on
         // another device was never observed. A list lacking the time does not.
-        var updateTime = (sourceTime || accepted && (action || !present || !knownMember)) && Accept(o, kind, key, time, started);
-        if (!updateTime || !sourceTime) patch.Remove(time);
-        if (accepted || updateTime)
-            o.Patch(kind, key, new(patch, updateTime && present && !sourceTime ? [time] : null, updateTime && !present ? [time] : null));
+        if (present && values.TryGetValue(time, out var sourceTime)) sample.Set(time, sourceTime);
+        else if (accepted && (action || !present || !knownMember)) sample.Set(time, null, isUnknown: present);
+        sample.Save();
     }
 
     private static Action<Observation> Comment(JsonElement row)
@@ -233,13 +239,15 @@ internal static class BilibiliDatabase
         return State("inbox_message", row, $"{account}/{kind}/{Id(row, "message_id")}", account);
     }
 
-    private static Action<Observation> ActionEvent(JsonElement row, string account)
+    private static Action<Observation> ActionEvent(JsonElement row, string account, string operation, long started)
     {
         var values = Project("action", row, account);
+        values["started_at"] = started;
         var action = row.Text("action");
         var valid = action switch
         {
-            "like" or "unlike" or "coin" or "triple" => values.ContainsKey("media_key"),
+            "like" or "unlike" or "coin" => values.ContainsKey("media_key"),
+            "favorite" when operation == "x.web-interface.archive.like.triple" => values.ContainsKey("media_key"),
             "favorite" or "unfavorite" => values.ContainsKey("media_key") && values.ContainsKey("folder_id"),
             "follow" or "unfollow" => Key(row.Text("target"), "mid"),
             "follow_season" or "unfollow_season" => Key(row.Text("target"), "pgc"),
@@ -257,7 +265,7 @@ internal static class BilibiliDatabase
         };
     }
 
-    private static Action<Observation> ListRead(JsonElement data, string account)
+    private static Action<Observation> ListRead(JsonElement data, string account, long started)
     {
         var list = data.Text("list");
         if (list is not ("history" or "folders" or "folder" or "likes" or "coins" or "seasons" or "followings" or "reply" or "at"))
@@ -280,7 +288,7 @@ internal static class BilibiliDatabase
         var sync = data.Has("syncId") ? Uuid(data, "syncId") : null;
         return o => o.Round.WriteEvent("list_read", o.Time, new Fields {
             ["account"] = account, ["list"] = list, ["folder_id"] = folder, ["first_page"] = first ? 1L : 0L,
-            ["keys_json"] = keys, ["sync_id"] = sync }, via: "web");
+            ["keys_json"] = keys, ["sync_id"] = sync, ["started_at"] = started }, via: "web");
     }
 
     private static bool IsBvid(string? value) => value is { Length: 12 } && value.StartsWith("BV", StringComparison.Ordinal)

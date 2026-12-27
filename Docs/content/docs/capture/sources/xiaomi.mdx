@@ -8,7 +8,7 @@ description: 在一台 Mac 上扫码，从国区运动健康云补读手环和�
 3. 首次登录在实例目录生成 `xiaomi.json`，`from` 为北京时间当天的日期。运行 `orisumi capture start` 启动采集。要停用这一来源，移走该文件并重新运行 `capture start`。开发实例使用 `orisumi-dev`，和生产实例分别登录。
 4. 用 `orisumi events --source xiaomi --kind heart_rate --time-zone Asia/Shanghai` 查心率，去掉 `--kind heart_rate` 查看所有指标。健康记录随事实库[同步](../../overview/devices.mdx#同步)和导出，登录会话和配置只留在本机。
 
-每轮读完等 3 分钟，补读范围见[覆盖与恢复](../recovery.mdx#恢复边界)。要补更早的历史，把 `xiaomi.json` 的 `from` 改为更早的日期（如 `2026-12-01`），重新运行 `capture start`。同一账号只在一台 Mac 上启用，多台分别采集会在查询中重复出现。
+每轮读完等 3 分钟，补读范围见[覆盖与恢复](../recovery.mdx#恢复边界)。要补更早的历史，把 `xiaomi.json` 的 `from` 改为更早的日期（如 `2026-12-01`），重新运行 `capture start`。
 
 ## 怎么读
 
@@ -24,9 +24,9 @@ description: 在一台 Mac 上扫码，从国区运动健康云补读手环和�
 
 `sleep` 的 `at`、`end` 取 `bedtime` 和 `wake_up_time`，`data.stages` 把 `items` 的 `state` 写成名字：2 是 `deep`，3 是 `light`，4 是 `rem`，5 是 `awake`，各自合计与小米给的分期时长一致；其他值写作 `unknown:<state>`。睡眠过程中小米会多次给出同一晚，`bedtime` 不变，醒来时刻和记录时刻越来越晚，查询只取最新一条。中途起来再睡，`bedtime` 不同，算另一条。`day` 把一晚计在醒来那天。
 
-查询的设备是拉取数据的 Mac，`data.sid` 是小米给的记录来源。同一分钟两路计步可能指同一次行走，分来源保留，不相加。
+健康记录的行为设备 `device` 和 `device_name` 为 `null`。拉取记录的 Mac 和原始引用列在 `observed_by`，`data.sid` 保留小米给出的测量来源。同一分钟两路计步可能指同一次行走，分来源保留，不相加。
 
-同一账号、指标、来源和记录时刻的更正追加到 `sample`，`events` 只列最新修订，`day` 按指标统计去掉旧修订后的记录数。原始版本可用 [raw](../../query/raw.mdx) 回查。空白时段无法区分没佩戴、没测到和尚未同步。
+同一测量的更正追加到 `sample`。跨流按账号、指标、传感器 `sid`、记录时刻（睡眠取入睡时刻）和运动标识合并。不同 `sid` 各自保留。同一测量依次按来源更新时间、观测时间、流 ID、序号取最大值。`events` 只列最新修订，`day` 按指标统计去掉旧修订后的记录数。原始版本可用 [raw](../../query/raw.mdx) 回查。空白时段无法区分没佩戴、没测到和尚未同步。
 
 ## 表和字段
 

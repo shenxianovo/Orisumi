@@ -9,7 +9,7 @@ public sealed class MigrationRequiredException(string reason) :
 
 public static class SegmentContract
 {
-    public const int Version = 4;
+    public const int Version = 5;
 
     internal static void CheckVersion(long version, string path)
     {

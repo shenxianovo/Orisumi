@@ -32,7 +32,10 @@ internal static class XCommand
                 var owner = result.GetValue(account);
                 var pid = sub.Options.Contains(post) ? result.GetValue(post) : null;
                 var actor = sub.Options.Contains(user) ? result.GetValue(user) : null;
-                foreach (var item in XQuery.Snapshots(location, list))
+                var devices = FactDevice.Read(location, ["x"]).ToArray();
+                var byStream = FactDevice.ByStream(devices);
+                var names = devices.ToDictionary(d => d.Key, d => d.Name);
+                foreach (var item in XQuery.Snapshots(devices, list))
                 {
                     if (owner != null && owner != item.Account || pid != null && pid != item.PostId ||
                         actor != null && actor != item.User?.UserId &&
@@ -41,8 +44,12 @@ internal static class XCommand
                     {
                         json.WriteString("account", item.Account);
                         json.WriteString("kind", item.Kind);
+                        json.WriteString("device", item.Device);
+                        json.WriteString("device_name", item.Device == null ? null : names[item.Device]);
                         json.WriteString("ref", item.Stamp.Ref.ToString());
                         json.WriteString("read_at", range.Format(item.ReadAt));
+                        if (item.ConfirmedAt is long confirmed) json.WriteString("confirmed_at", range.Format(confirmed));
+                        Observer.Write(json, item.Stamp, byStream);
                         if (item.PostId != null)
                         {
                             json.WriteString("post_id", item.PostId);
@@ -77,12 +84,16 @@ internal static class XCommand
     {
         var counts = new JsonObject();
         var times = new JsonObject();
+        var confirmations = new JsonObject();
         foreach (var (field, metric) in metrics.Values)
         {
             var name = field.EndsWith("_json", StringComparison.Ordinal) ? field[..^5] : field;
             counts[name] = metric.Value is long count ? JsonValue.Create(count) : JsonNode.Parse((string)metric.Value);
             times[name] = range.Format(metric.ReadAt);
+            if (metric.ConfirmedAt is long confirmed) confirmations[name] = range.Format(confirmed);
         }
-        return new() { ["metrics"] = counts, ["metrics_read_at"] = times };
+        var result = new JsonObject { ["metrics"] = counts, ["metrics_read_at"] = times };
+        if (confirmations.Count != 0) result["metrics_confirmed_at"] = confirmations;
+        return result;
     }
 }

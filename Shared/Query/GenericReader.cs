@@ -90,7 +90,9 @@ internal static class GenericReader
                         !p.Value.Type.Equals("BLOB", StringComparison.OrdinalIgnoreCase))
                     .Select(p => p.Key).ToArray();
                 // _fields is indexed by name. Resolve business time in physical column order instead.
-                var times = table.Fields.Length == 1 ? ["at"] : names.Where(table.Fields.Contains).ToArray();
+                // A site action is confirmed at the response. Its optional request time orders observations only.
+                var times = table.Fields.Length == 1 || source is "x" or "bilibili" && table.Kind == "action"
+                    ? ["at"] : names.Where(table.Fields.Contains).ToArray();
                 var columns = times.Select(SegmentDb.Identifier).ToArray();
                 var filter = string.Join(" OR ", columns.Select(c => $"({c} >= $from AND {c} < $to)"));
                 cmd.CommandText = $"SELECT seq,at,{string.Join(',', names.Select(SegmentDb.Identifier))} {table.From} AND ({filter})";

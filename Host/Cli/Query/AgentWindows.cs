@@ -1,3 +1,4 @@
+using Orisumi.Capture.Segments;
 using System.Text.Json.Nodes;
 using Orisumi.Query;
 
@@ -22,6 +23,14 @@ internal sealed class AgentWindows
     };
 
     internal void Add(string source, AgentMetadata metadata) => sessions[source] = metadata.RootsByTitle();
+
+    // A title can identify a local window only if that host cached the conversation.
+    internal void AddChatGpt(IReadOnlyList<FactStream> streams)
+    {
+        var metadata = new AgentMetadata();
+        metadata.Read("chatgpt", [.. streams.Select(s => s.Paths)], folders: false);
+        Add("chatgpt", metadata);
+    }
 
     internal JsonObject? Data(Attention attention) => Find(attention.App, attention.Title) is not { } session ? null
         : new() { ["source"] = session.Source, ["id"] = session.Id };

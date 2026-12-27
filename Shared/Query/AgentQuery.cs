@@ -8,25 +8,36 @@ public sealed record AgentSession(string Root, string Session, string? Title, st
 public sealed record AgentTool(string Root, string Session, string Tool, string Input, long? End = null,
     long? ExitCode = null, string? Server = null, int? Index = null);
 public sealed record AgentTurn(string Session, string? Key);
-public sealed record AgentActivity(string Device, string Source, IEnumerable<Event<AgentSession>> Activity,
+public sealed record AgentActivity(string? Device, string Source, IEnumerable<Event<AgentSession>> Activity,
     IEnumerable<Event<AgentTool>> Tools, IEnumerable<Interval<AgentTurn>> Turns);
 
 public static class AgentQuery
 {
+    internal static readonly string[] Sources = ["claude", "codex", "antigravity", "chatgpt"];
+
+    internal static IEnumerable<(FactDevice? Device, string Source, IReadOnlyList<FactStream> Streams)> Groups(
+        IReadOnlyList<FactDevice> devices)
+    {
+        foreach (var device in devices)
+        foreach (var (source, streams) in device.Sources)
+            if (source != "chatgpt" && Sources.Contains(source)) yield return (device, source, streams);
+        var cloud = FactDevice.Streams(devices, "chatgpt");
+        if (cloud.Length > 0) yield return (null, "chatgpt", cloud);
+    }
+
     public static IEnumerable<AgentActivity> Read(Store store, QueryRange range)
     {
         if (range.From >= range.To) yield break;
-        foreach (var device in FactDevice.Read(store, ["claude", "codex", "antigravity", "chatgpt"]))
-        foreach (var (source, streams) in device.Sources)
+        foreach (var (device, source, streams) in Groups(FactDevice.Read(store, Sources).ToArray()))
         {
             var metadata = new AgentMetadata();
             metadata.Read(source, [.. streams.Select(s => s.Paths)]);
-            yield return new(device.Key, source, Activity(source, streams, metadata, range),
+            yield return new(device?.Key, source, Activity(source, streams, metadata, range),
                 AgentTools.Read(source, streams, metadata, range), AgentTurns.Read(source, streams, range, metadata));
         }
     }
 
-    // Each revision counts as activity. The root owns the title and working directory.
+    // Local activity includes revisions. ChatGPT contributes each visible message on the active path once.
     internal static IEnumerable<Event<AgentSession>> Activity(string source, IReadOnlyList<FactStream> streams,
         AgentMetadata metadata, QueryRange range)
     {
@@ -34,7 +45,7 @@ public static class AgentQuery
         {
             foreach (var message in ChatGptMessages.Read(streams, range, true, null, null, includeText: false))
                 yield return new(message.At, new(message.Session, message.Session, metadata.Get(message.Session).Title, null, null),
-                    new(message.Observed, message.Ref));
+                    message.Stamp);
             yield break;
         }
         var roots = new Dictionary<string, string>();

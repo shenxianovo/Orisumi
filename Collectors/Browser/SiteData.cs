@@ -1,6 +1,6 @@
-using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Orisumi.Capture.Segments;
 using Observation = Orisumi.Collectors.Browser.BrowserDatabase.Observation;
 using Fields = System.Collections.Generic.Dictionary<string, object?>;
 
@@ -29,48 +29,66 @@ internal static class SiteData
         return json;
     }
 
-    internal readonly record struct Request(long At, bool Explicit, bool Persisted = false, long Observed = 0)
+    internal readonly record struct Request(long? Started, long Observed)
     {
-        internal static Request From(Observation o, long started) =>
-            new(started == long.MaxValue ? o.Time : started, started != long.MaxValue, Observed: o.Time);
+        internal static Request From(Observation o, long started) => new(started == long.MaxValue ? null : started, o.Time);
+        internal (long At, long Observed) Order => (Started ?? Observed, Observed);
 
-        internal string Json => string.Create(CultureInfo.InvariantCulture,
-            $"[{At},{(Explicit ? 1 : 0)},{(Persisted ? 1 : 0)},{Observed}]");
+        // Only needed when there is no carried value (e.g. a deleted folder or an unknown coin total).
+        internal bool AcceptCursor(Observation o, string scope, bool advance = false)
+        {
+            if (o.Round.GetProgress(scope) is string json)
+            {
+                using var doc = JsonDocument.Parse(json);
+                var last = doc.RootElement;
+                if (Order.CompareTo((last[0].GetInt64(), last[1].GetInt64())) < 0) return false;
+            }
+            if (advance) o.Round.SetProgress(scope, FormattableString.Invariant($"[{Order.At},{Observed}]"));
+            return true;
+        }
     }
 
-    private static string Marker(string kind, string key, string field) => $"request:{kind}:{key}:{field}";
-
-    internal static Request? LastRequest(Observation o, string kind, string key, string field)
+    // A mixed response can confirm one field, change another and be stale for a third.
+    internal sealed class Sample(Observation o, string kind, string key, Request request, Fields values)
     {
-        var value = o.Round.GetProgress(Marker(kind, key, field));
-        if (value == null) return null;
-        if (long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var at)) return new(at, true, Observed: at);
-        using var doc = JsonDocument.Parse(value);
-        var parts = doc.RootElement;
-        at = parts[0].GetInt64();
-        return new(at, parts[1].GetInt32() == 1, parts[2].GetInt32() == 1, parts.GetArrayLength() == 3 ? at : parts[3].GetInt64());
+        internal SegmentState? Previous { get; } = o.Round.GetState(kind, key);
+        private readonly List<string> unknown = [], cleared = [];
+        private bool changed;
+
+        internal int Compare(string field) => Previous?.LastObservation(field) is { } last
+            ? request.Order.CompareTo((last.RequestedAt ?? last.ObservedAt, last.ObservedAt)) : 1;
+
+        // A null value means an explicit clear unless the source time is unknown.
+        internal bool Set(string field, object? value, bool isUnknown = false)
+        {
+            var order = Compare(field);
+            if (order < 0) return false;
+            var same = isUnknown ? Previous?.Unknown.Contains(field) == true :
+                Previous != null && Previous.Values.TryGetValue(field, out var old) && Equals(value, old);
+            if (same)
+            {
+                if (order > 0) o.Round.ConfirmField(kind, key, field, request.Started, request.Observed);
+                return true;
+            }
+            if (isUnknown) unknown.Add(field);
+            else if (value == null) cleared.Add(field);
+            else values[field] = value;
+            changed = true;
+            return true;
+        }
+
+        internal void Save()
+        {
+            if (!changed) return;
+            if (request.Started == null && Previous?.Values.GetValueOrDefault("started_at") != null)
+                unknown.Add("started_at");
+            o.Patch(kind, key, new(values, unknown, cleared), request.Started, request.Observed);
+        }
     }
 
-    // A stationary observation advances freshness but has no corresponding state patch.
-    internal static bool Accept(Observation o, string kind, string key, string field, long started) =>
-        Accept(o, kind, key, field, Request.From(o, started));
+    internal delegate void WriteSync(Observation observation, bool browserCopy);
 
-    internal static bool Accept(Observation o, string kind, string key, string field, Request request) =>
-        Accept(o, kind, key, field, request, out _);
-
-    internal static bool Accept(Observation o, string kind, string key, string field, Request request, out Request? last)
-    {
-        last = LastRequest(o, kind, key, field);
-        if (last?.At > request.At) return false;
-        request = request with { Persisted = last is { Persisted: true } && last.Value.At == request.At };
-        o.Round.SetProgress(Marker(kind, key, field), request.Json);
-        return true;
-    }
-
-    internal static void MarkPersisted(Observation o, string kind, string key, string field, Request request) =>
-        o.Round.SetProgress(Marker(kind, key, field), (request with { Persisted = true }).Json);
-
-    internal static Action<Observation> Sync(JsonElement data, string site)
+    internal static WriteSync Sync(JsonElement data, string site)
     {
         var sync = Uuid(data, "syncId");
         var trigger = data.Text("trigger");
@@ -91,16 +109,26 @@ internal static class SiteData
                 throw Invalid("urls");
         }
         var urls = Json(data, "urls");
-        return o =>
+        return (o, browserCopy) =>
         {
             // Worker termination between appending the final delivery and removing
             // the recovery record can enqueue a second completion for the same sync.
             var marker = "sync:" + sync;
-            if (o.Round.GetProgress(marker) != null) return;
+            if (o.Round.GetProgress(marker) != null)
+            {
+                if (browserCopy) o.Round.SuppressConfirm();
+                return;
+            }
             o.Round.SetProgress(marker, "1");
-            o.Round.WriteEvent("sync", o.Time, new Fields {
+            var fields = new Fields {
                 ["sync_id"] = sync, ["trigger"] = trigger, ["browser_session"] = o.Session, ["tab_id"] = tab,
-                ["started_at"] = start, ["ended_at"] = end, ["urls_json"] = urls, ["result"] = result }, via: "web");
+                ["started_at"] = start, ["ended_at"] = end, ["urls_json"] = urls, ["result"] = result };
+            if (browserCopy)
+            {
+                fields["site"] = site;
+                fields["profile_id"] = o.Profile;
+            }
+            o.Round.WriteEvent(browserCopy ? "site_sync" : "sync", o.Time, fields, via: "web");
         };
     }
 }

@@ -2,11 +2,31 @@ using Microsoft.Data.Sqlite;
 
 namespace Orisumi.Capture.Segments;
 
-internal readonly record struct FieldProvenance(long Run, long At, long Seq);
+public sealed record FieldObservation(long? RequestedAt, long ObservedAt, long Run)
+{
+    internal (long Request, long Observed) Order => (RequestedAt ?? ObservedAt, ObservedAt);
+}
+
+internal readonly record struct FieldProvenance(long Run, long At, long Seq, long? RequestedAt,
+    FieldObservation? Confirmation = null)
+{
+    internal FieldObservation Latest => Confirmation ?? new(RequestedAt, At, Run);
+}
 
 // An explicitly cleared field is present in Values with a null value. An unmentioned field has no entry.
 public sealed record SegmentState(long Run, long At, IReadOnlyDictionary<string, object?> Values, IReadOnlySet<string> Unknown)
 {
+    public FieldObservation? LastObservation(string field) =>
+        Provenance.TryGetValue(field, out var origin) ? origin.Latest : null;
+
+    internal SegmentState Confirmed(string field, FieldObservation confirmation) => this with
+    {
+        Provenance = new Dictionary<string, FieldProvenance>(Provenance)
+        {
+            [field] = Provenance[field] with { Confirmation = confirmation }
+        }
+    };
+
     internal IReadOnlyDictionary<string, FieldProvenance> Provenance { get; init; } =
         new Dictionary<string, FieldProvenance>();
 }
@@ -23,12 +43,14 @@ internal static class StatePatch
     }
 
     internal static SegmentState Apply(SegmentState? previous, long run, long at, long seq, IReadOnlyDictionary<string, object?> values,
-        IEnumerable<string> unknown, IEnumerable<string> cleared)
+        IEnumerable<string> unknown, IEnumerable<string> cleared, bool sampled = false)
     {
         var known = previous == null ? [] : new Dictionary<string, object?>(previous.Values);
         var missing = previous == null ? [] : new HashSet<string>(previous.Unknown);
         var provenance = previous == null ? [] : new Dictionary<string, FieldProvenance>(previous.Provenance);
-        var mark = new FieldProvenance(run, at, seq);
+        // The request timestamp belongs to this sparse row, never to the last update of the object.
+        long? requestedAt = sampled && values.GetValueOrDefault("started_at") is { } start ? Convert.ToInt64(start) : null;
+        var mark = new FieldProvenance(run, at, seq, requestedAt);
         foreach (var (name, value) in values)
         {
             if (value == null) continue;
@@ -73,19 +95,41 @@ internal static class StatePatch
         using var cmd = db.CreateCommand();
         cmd.CommandText = $"SELECT * FROM {SegmentDb.Identifier(kind.Name)} WHERE seq > $seq ORDER BY seq";
         cmd.Parameters.AddWithValue("$seq", afterSeq);
-        using var r = cmd.ExecuteReader();
-        while (r.Read())
+        using (var r = cmd.ExecuteReader())
+            while (r.Read())
+            {
+                var key = (string)r["key"];
+                var op = (string)r["op"];
+                if (op == "gone") { states.Remove(key); continue; }
+                states.TryGetValue(key, out var previous);
+                var values = new Dictionary<string, object?>();
+                var unknown = SegmentDb.Names(r["unknown"] as string);
+                var cleared = kind.HasCleared ? SegmentDb.Names(r["cleared"] as string) : [];
+                foreach (var f in kind.Fields)
+                    if (r[f.Name] is var value && value != DBNull.Value) values.Add(f.Name, value);
+                states[key] = Apply(previous, (long)r["run"], (long)r["at"], (long)r["seq"], values, unknown, cleared, kind.Observation == "sampled");
+            }
+        RefreshConfirmations(db, kind, states);
+    }
+
+    internal static void RefreshConfirmations(SqliteConnection db, KindSpec kind, Dictionary<string, SegmentState> states)
+    {
+        // Another writer may have changed a confirmation without appending a single row.
+        if (kind.Observation != "sampled" || states.Count == 0) return;
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = $"""
+            SELECT v.key,c.value_seq,c.field,c.requested_at,c.observed_at,c.confirmed_run
+            FROM _confirmed c CROSS JOIN {SegmentDb.Identifier(kind.Name)} v ON v.seq=c.value_seq
+            """;
+        using var rows = cmd.ExecuteReader();
+        while (rows.Read())
         {
-            var key = (string)r["key"];
-            var op = (string)r["op"];
-            if (op == "gone") { states.Remove(key); continue; }
-            states.TryGetValue(key, out var previous);
-            var values = new Dictionary<string, object?>();
-            var unknown = SegmentDb.Names(r["unknown"] as string);
-            var cleared = kind.HasCleared ? SegmentDb.Names(r["cleared"] as string) : [];
-            foreach (var f in kind.Fields)
-                if (r[f.Name] is var value && value != DBNull.Value) values.Add(f.Name, value);
-            states[key] = Apply(previous, (long)r["run"], (long)r["at"], (long)r["seq"], values, unknown, cleared);
+            var key = rows.GetString(0);
+            var field = rows.GetString(2);
+            if (!states.TryGetValue(key, out var state) || !state.Provenance.TryGetValue(field, out var origin) ||
+                origin.Seq != rows.GetInt64(1)) continue;
+            var confirmation = new FieldObservation(rows.Number(3), rows.GetInt64(4), rows.GetInt64(5));
+            if (origin.Confirmation != confirmation) states[key] = state.Confirmed(field, confirmation);
         }
     }
 }

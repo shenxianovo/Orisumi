@@ -51,7 +51,12 @@ try
     {
         cmd.Execute("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)");
         var mainHash = Hash(src);
-        cmd.Execute("UPDATE _runs SET confirmed_until_at=9999999999999,config_json='WAL'");
+        cmd.Execute("""
+            BEGIN;
+            UPDATE _runs SET confirmed_until_at=9999999999999,config_json='WAL';
+            UPDATE _segment SET write_version=write_version+1;
+            COMMIT;
+            """);
         Check(mainHash == Hash(src) && new FileInfo(src + "-wal").Length > 0, "uncheckpointed commit");
         var delta = (await Exchange()).Pull.Transfers.Single(t => t.StreamId == id);
         Check(delta.Outcome == "replaced" && delta.Pages > 0 && delta.Pages < first.Transfers[0].Pages, "incremental pages");
@@ -63,7 +68,7 @@ try
     var old = Hash(dst);
     var interrupted = await Scripted(wire =>
     {
-        var newer = entry with { Progress = entry.Progress with { Seq = entry.Progress.Seq + 1 } };
+        var newer = entry with { Progress = entry.Progress with { WriteVersion = entry.Progress.WriteVersion + 1 } };
         wire.Send(Tag.Catalog, new[] { newer }, SyncJson.Default.EntryArray);
         _ = wire.Receive(Tag.Request, SyncJson.Default.Request);
         wire.Send(Tag.Metadata, new Metadata(8192, 4096, "", false, newer.Progress), SyncJson.Default.Metadata);
@@ -99,6 +104,25 @@ try
     Check(upgraded.Outcome == "superseded" && Hash(archive) == sealedHash && !File.Exists(dst) &&
         new FileInfo(copy2).IsReadOnly && Hash(copy2) == Hash(next), "revision archive");
 
+    // A manual contract migration can leave the superseded r1 beside the active r2.
+    File.Copy(archive, dst);
+    Store.SetReadOnly(dst, false);
+    Update(dst, "DROP TABLE _confirmed; ALTER TABLE _segment DROP COLUMN write_version; UPDATE _segment SET contract_version=4");
+    Store.SetReadOnly(dst, true);
+    Check(!(await Exchange()).Pull.Transfers.Any(t => t.StreamId == id) && Hash(copy2) == Hash(next),
+        "sync ignores a superseded revision that predates field confirmation");
+    var third = a.Store.SegmentFile("facts", "claude", id, new(name.SegmentNo, name.Month, 3));
+    File.Copy(next, third);
+    Store.SetReadOnly(third, false);
+    Update(third, "UPDATE _segment SET revision=3");
+    Store.SetReadOnly(third, true);
+    File.WriteAllBytes(dst + "-journal", []);
+    await Refused(id, "SQLite");
+    Check(File.Exists(dst) && File.Exists(copy2), "unsafe superseded files cannot be archived");
+    File.Delete(dst + "-journal");
+    Check((await Exchange()).Pull.Transfers.Single(t => t.StreamId == id).Outcome == "superseded",
+        "safe older revisions can be archived without reading their schema");
+
     void RefusalFor(Entry offer, string reason)
     {
         try { Catalog.Want(b.Store, host, fast, offer, 0); throw new Exception("unexpectedly accepted " + offer); }
@@ -125,12 +149,12 @@ try
     finally { Directory.Delete(linked.FactsRoot); }
     // A stale sealed r1 with lower progress must NOT overwrite a newer local hot r1.
     var (newerHotId, newerHotPath) = Fixture(b, ClaudeSchema.Schema, false);
-    Update(newerHotPath, "UPDATE _segment SET seq_max=500; UPDATE _runs SET confirmed_until_at=5000");
+    Update(newerHotPath, "UPDATE _segment SET seq_max=500,write_version=50; UPDATE _runs SET confirmed_until_at=5000");
     var staleSealedEntry = Catalog.Read(b.Store).Single(e => e.StreamId == newerHotId) with
     {
         Sealed = true,
         Sha256 = Catalog.Digest(newerHotPath),
-        Progress = new Progress(1, 100, 100)
+        Progress = new Progress(2, 501, 5001, 49)
     };
     RefusalFor(staleSealedEntry, "Older");
     foreach (var invalidConfig in new[] { """{"sources":["../escape"]}""", """{"since_days":0}""" })
@@ -189,7 +213,7 @@ try
         WITH RECURSIVE more(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM more WHERE n<{records})
         INSERT INTO _coverage(seq,run,scope,mode,start_at,end_at,evidence,detail)
         SELECT (SELECT max(seq) FROM _coverage)+n,1,'test','snapshot',1000,1000,'complete',hex(randomblob(500)) FROM more;
-        UPDATE _segment SET seq_max=(SELECT max(seq) FROM _coverage);
+        UPDATE _segment SET seq_max=(SELECT max(seq) FROM _coverage),write_version=write_version+1;
         """);
     Check((await Send()).Result is { Outcome: "completed", Records: 0 }, "nothing new but the log of the rounds");
     Add(300);
@@ -277,10 +301,11 @@ try
     using (var wrong = await listener.AcceptTcpClientAsync(token))
     {
         var wire = new Wire(wrong, new Session("responder", endpoint));
-        wire.Send(Tag.Hello, new Hello(Hello.CurrentProtocol + 1, "dev", "other", "test", SegmentContract.Version), SyncJson.Default.Hello);
-        Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Protocol == 3, "new handshake advertises protocol 3");
+        wire.Send(Tag.Hello, new Hello(3, "dev", "other", "test", SegmentContract.Version), SyncJson.Default.Hello);
+        Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Protocol == 4, "new handshake advertises protocol 4");
     }
-    Check(await wrongProtocol is { Outcome: "refused", Error: "Protocol mismatch" }, "protocol mismatch");
+    Check(await wrongProtocol is { Outcome: "refused", Error: "Protocol mismatch", Samples.Count: 0, Transfers.Count: 0 },
+        "protocol 3 refused before clock and catalog");
     {
         var incomplete = client.Connect(endpoint, fast, token);
         using var socket = await listener.AcceptTcpClientAsync(token);
@@ -288,7 +313,7 @@ try
         wire.Send(Tag.Hello, new Hello(Hello.CurrentProtocol, "dev", "other", "", SegmentContract.Version), SyncJson.Default.Hello);
         Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Identity is { Length: > 0 }, "identity advertised");
         Check(await incomplete is { Outcome: "refused", Error: "Missing peer identity", Samples.Count: 0, Transfers.Count: 0 },
-            "protocol 3 requires a peer identity");
+            "protocol 4 requires a peer identity");
     }
     {
         var incompatible = client.Connect(endpoint, fast, token);
@@ -342,6 +367,7 @@ try
     }
     Console.WriteLine("PASS: invalid names, interrupted page stream, instance mismatch and busy from both roles");
 
+    await ConfirmationChecks();
     await ShareChecks();
     await ResidentChecks();
     var rate = new RateLimiter(1_000_000);
@@ -360,6 +386,65 @@ finally
 {
     foreach (var path in Directory.EnumerateFiles(temp.FullName, "*.sqlite", SearchOption.AllDirectories)) Store.SetReadOnly(path, false);
     temp.Delete(true);
+}
+
+async Task ConfirmationChecks()
+{
+    var source = Instance.Create(Path.Combine(temp.FullName, "confirm-source"), "dev");
+    var sink = Instance.Create(Path.Combine(temp.FullName, "confirm-sink"), "dev");
+    var sender = new SyncEngine(source);
+    var receiver = new SyncEngine(sink);
+    async Task<(Session Pull, Session Offer)> Pull()
+    {
+        var dialing = receiver.Connect(endpoint, fast with { Share = false }, token);
+        var offer = await sender.Respond(await listener.AcceptTcpClientAsync(token), fast, token);
+        var pull = await dialing;
+        Completed(offer);
+        Completed(pull);
+        return (pull, offer);
+    }
+
+    string path;
+    using (var chrome = new SegmentStreamWriter(source.Store.Root, XSchema.Schema, "test", "chrome", clockUtcMs: () => 1000))
+    using (var edge = new SegmentStreamWriter(source.Store.Root, XSchema.Schema, "test", "edge", clockUtcMs: () => 5000))
+    {
+        path = chrome.CurrentPath;
+        Update(path, $"UPDATE _segment SET platform='windows',hardware_uuid='{foreign}',machine_guid=NULL");
+        chrome.Run(r => r.WriteState("engagement", "1/2", "set", 1000, null,
+            new Dictionary<string, object?> { ["account"] = "1", ["post_id"] = "2", ["liked"] = 1L }));
+        void Confirm(long at) => chrome.Run(r =>
+        {
+            r.ConfirmField("engagement", "1/2", "liked", at - 1, at);
+            return true;
+        }, confirm: false);
+        Confirm(2000);
+        edge.Run(_ => true);
+        var first = await Pull();
+        var before = first.Pull.Transfers.Single().Progress!;
+        Check(before is { Run: 2, Seq: 1, AtUtcMs: 5000 } && first.Offer.Sent == 1, "second run owns the maximum timestamp");
+
+        Confirm(3000);
+        var second = await Pull();
+        var transfer = second.Pull.Transfers.Single();
+        Check(transfer is { Mode: "hot_pages", Outcome: "replaced", Pages: > 0 } && second.Offer.Sent == 0 &&
+            transfer.Progress == (before with { WriteVersion = before.WriteVersion + 1 }),
+            "in-place confirmation pulls changed pages without counting new facts");
+        using var copy = DatabaseSnapshot.OpenStandalone(sink.Store.LatestSegments("facts", "x", chrome.StreamId).Single().Path);
+        using var read = copy.CreateCommand();
+        Check(read.Scalar("SELECT observed_at FROM _confirmed WHERE field='liked' AND requested_at=2999 AND confirmed_run=1") is 3000L,
+            "updated confirmation arrived from the older run");
+        Check((await Pull()).Pull.Transfers.Count == 0, "unchanged write version is silent");
+    }
+
+    // Isolate the confirmation from the redundant upper bound maintained by the writer.
+    Update(path, "UPDATE _segment SET observed_time_max=1000");
+    Seal(path);
+    var sealedEntry = Catalog.Read(source.Store).Single();
+    var recent = fast with { SinceDays = 1 };
+    Check(sealedEntry.MaxTimeMs == 3000 && Catalog.Want(sink.Store, host, recent, sealedEntry, 86_400_000L + 3000) &&
+        !Catalog.Want(sink.Store, host, recent, sealedEntry, 86_400_000L + 3001),
+        "since_days includes the last confirmation at the cutoff");
+    Console.WriteLine("PASS: confirmation-only delta across overlapping runs and sealed confirmation cutoff");
 }
 
 async Task ShareChecks()
@@ -589,7 +674,7 @@ Wire Greet(TcpClient socket)
 
 static void Seal(string path)
 {
-    Update(path, "PRAGMA journal_mode=DELETE; UPDATE _segment SET sealed_at=2000");
+    Update(path, "PRAGMA journal_mode=DELETE; UPDATE _segment SET sealed_at=2000,write_version=write_version+1");
     Store.SetReadOnly(path, true);
 }
 

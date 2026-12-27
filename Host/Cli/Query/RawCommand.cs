@@ -65,13 +65,14 @@ internal static class RawCommand
     private static Command State(Option<string?> store, JsonOutput output)
     {
         var (table, device, from, to, zone) = (TableArgument(), DeviceOption(), RangeOptions.FromOption(), RangeOptions.ToOption(), RangeOptions.ZoneOption());
-        var key = new Option<string?>("--key") { Description = "只折叠一个对象，默认这段时间里的全部对象。" };
-        var command = new Command("state", "把状态表的稀疏行折叠成每个字段的取值区间，输出 JSON Lines。") { table, device, key, from, to, zone };
+        var key = new Option<string?>("--key") { Description = "只读一个对象，保留完整历史。" };
+        var limit = new Option<int>("--limit") { Description = "未指定 --key 时，抽样表最多列出几个对象，最近观测优先。", DefaultValueFactory = _ => RawQuery.DefaultSampleLimit };
+        var command = new Command("state", "按流还原字段的连续区间或抽样观测与最后已知值，输出 JSON Lines。") { table, device, key, from, to, zone, limit };
         command.SetAction(result =>
         {
             var range = QueryRange.Parse(result.GetValue(from), result.GetValue(to), result.GetValue(zone));
             RawQuery.State(output, Location(result, store), result.GetRequiredValue(table), range,
-                result.GetValue(device), result.GetValue(key));
+                result.GetValue(device), result.GetValue(key), result.GetValue(limit));
         });
         return command;
     }

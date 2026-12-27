@@ -18,6 +18,7 @@
     "channel": "采集通道的可用与中断状态",
     "_coverage": "快照、缺口与读取失败记录",
     "_runs": "采集器每次运行的起止时间和确认进度",
+    "_confirmed": "抽样字段当前值的最后一次确认，每个值和字段原地更新",
     "_progress": "读取游标等采集进度，原地更新"
   },
   "sharedFields": {
@@ -42,6 +43,15 @@
     "_segment.observed_time_max": "最晚观测时间",
     "_segment.seq_min": "段内最小写入序号",
     "_segment.seq_max": "段内最大写入序号",
+    "_segment.write_version": "段内单调递增的写事务版本号",
+    "_confirmed.value_seq": "本段写入该值的状态行序号",
+    "_confirmed.field": "确认的字段名",
+    "_confirmed.requested_at": "确认请求开始时间，未知时按 observed_at 排序",
+    "_confirmed.observed_at": "确认时的观测时间",
+    "_confirmed.confirmed_run": "取得确认的运行 ID",
+    "_confirmed.inherited": "是否从上一段结转（1）。本段再次确认后置为 0，延迟投递也按写入段区分",
+    "_kinds.observation": "观测方式，continuous 为连续观测，sampled 为离散抽样，event 为事件",
+    "_kinds.identity_scope": "对象身份适用范围，device 为设备，profile 为浏览器配置，account 为账号，global 为服务全局",
     "_kinds.name": "业务表名",
     "_kinds.shape": "表的形态，state 为状态，event 为事件",
     "_kinds.carry": "跨段时是否继承状态（0/1）",
@@ -642,7 +652,7 @@
         "shape": "event",
         "keyMeaning": "",
         "description": "本浏览器中经 B 站确认的操作",
-        "limitations": "每个收藏夹的变化各记一行，一键三连记一行",
+        "limitations": "每个收藏夹的变化各记一行，三连按成功项分记，默认收藏可无收藏夹 ID",
         "fields": [
           {
             "name": "account",
@@ -655,9 +665,19 @@
             "notNull": true
           },
           {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
             "name": "action",
             "sqlType": "TEXT",
-            "description": "操作类型，含 like/unlike、coin、triple、favorite/unfavorite、follow/unfollow、follow_season/unfollow_season、comment/reply/comment_delete",
+            "description": "操作类型，含 like/unlike、coin、favorite/unfavorite、follow/unfollow、follow_season/unfollow_season、comment/reply/comment_delete",
             "unit": "",
             "channel": "",
             "together": "",
@@ -823,6 +843,16 @@
         "limitations": "各字段独立更新，列表里找不到某项时保留已有值",
         "fields": [
           {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
             "name": "account",
             "sqlType": "TEXT",
             "description": "当前账号的 mid",
@@ -892,6 +922,16 @@
         "limitations": "列表中缺失不能证明已删除",
         "fields": [
           {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
             "name": "account",
             "sqlType": "TEXT",
             "description": "当前账号的 mid",
@@ -940,6 +980,16 @@
         "description": "媒体与收藏夹的归属关系",
         "limitations": "只在明确移除时确认不再属于该收藏夹",
         "fields": [
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
           {
             "name": "account",
             "sqlType": "TEXT",
@@ -999,6 +1049,16 @@
         "description": "当前账号关注的 UP 主或追的剧集",
         "limitations": "列表只能确认已关注的对象",
         "fields": [
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
           {
             "name": "account",
             "sqlType": "TEXT",
@@ -1296,6 +1356,16 @@
         "description": "当前账号列表的一页",
         "limitations": "保留响应顺序，缺失不能证明已移除",
         "fields": [
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
           {
             "name": "account",
             "sqlType": "TEXT",
@@ -2162,6 +2232,115 @@
             "name": "error",
             "sqlType": "TEXT",
             "description": "拒收原因",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          }
+        ]
+      },
+      {
+        "name": "site_sync",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "站点后台补读",
+        "limitations": "按浏览器配置、网址和起止时间识别后台访问",
+        "fields": [
+          {
+            "name": "site",
+            "sqlType": "TEXT",
+            "description": "补读站点，x 或 bilibili",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "profile_id",
+            "sqlType": "TEXT",
+            "description": "扩展安装对应的配置 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "sync_id",
+            "sqlType": "TEXT",
+            "description": "刷新 UUID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "trigger",
+            "sqlType": "TEXT",
+            "description": "触发方式，alarm 为定时，manual 为手动",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "browser_session",
+            "sqlType": "TEXT",
+            "description": "Chrome 会话 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "tab_id",
+            "sqlType": "INTEGER",
+            "description": "后台 Chrome 标签页 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "刷新开始时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "ended_at",
+            "sqlType": "INTEGER",
+            "description": "刷新结束时间",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "urls_json",
+            "sqlType": "TEXT",
+            "description": "导航到的 HTTPS 网址组成的 JSON 数组",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "result",
+            "sqlType": "TEXT",
+            "description": "刷新结果，取值为 anchor_reached、anchor_missing、empty、failed、risk_blocked、skipped_no_account 或 skipped_no_window",
             "unit": "",
             "channel": "",
             "together": "",
@@ -5804,6 +5983,16 @@
         "limitations": "各列表与统计读取时间可能不同",
         "fields": [
           {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
             "name": "account",
             "sqlType": "TEXT",
             "description": "当前账号的用户 ID",
@@ -5925,7 +6114,17 @@
           {
             "name": "post_id",
             "sqlType": "TEXT",
-            "description": "目标帖或新发布帖子的 ID",
+            "description": "目标帖或新发布帖子的 ID，转发时为原帖 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "repost_id",
+            "sqlType": "TEXT",
+            "description": "本次转发成功后返回的转发帖 ID",
             "unit": "",
             "channel": "",
             "together": "",
@@ -6031,6 +6230,16 @@
         "limitations": "删除操作得到确认时写入 gone",
         "fields": [
           {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
             "name": "account",
             "sqlType": "TEXT",
             "description": "当前账号的用户 ID",
@@ -6069,6 +6278,16 @@
         "description": "帖子与书签文件夹的归属关系",
         "limitations": "只在明确移除时确认不再属于该收藏夹",
         "fields": [
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
           {
             "name": "account",
             "sqlType": "TEXT",
@@ -6118,6 +6337,16 @@
         "description": "本人关注和被关注的关系",
         "limitations": "按明确关系标志、名单和本机确认的操作更新，名单缺项不表示取关",
         "fields": [
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "观测到该关系的登录账号，可能是任一端",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
           {
             "name": "follower_id",
             "sqlType": "TEXT",
@@ -6394,6 +6623,16 @@
         "description": "本人帖子的互动与展示数",
         "limitations": "计数可能包含不可见的用户，缺失的字段不能作零处理",
         "fields": [
+          {
+            "name": "started_at",
+            "sqlType": "INTEGER",
+            "description": "请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
           {
             "name": "post_id",
             "sqlType": "TEXT",
@@ -6978,7 +7217,7 @@
         "name": "sample",
         "shape": "event",
         "keyMeaning": "",
-        "description": "小米运动健康记录的一个版本，按账号、指标、运动键、sid 和来源时间识别，睡眠用 content 中的 bedtime 代替来源时间。优先取 updated_at 最新的版本，相同时在同一个流里取 seq 最大的，不同的流之间取 at 最晚的",
+        "description": "小米运动健康记录的一个版本，按账号、指标、运动键、sid 和来源时间识别，睡眠用 content 中的 bedtime 代替来源时间。优先取 updated_at 最新的版本，相同时依次按 at、流 ID、seq 取最大值",
         "limitations": "云端快照可能延迟或修订，sid 可能重复。缺测不能当作零，来源不提供删除通知",
         "fields": [
           {

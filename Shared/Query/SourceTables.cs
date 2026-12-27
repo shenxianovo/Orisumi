@@ -11,7 +11,7 @@ internal static class SourceTables
         ["macos"] = Desktop,
         ["windows"] = Desktop,
         ["android"] = ["app", "system"],
-        ["browser"] = ["visit", "page", "download", "bookmark", "tab", "window", "browser"],
+        ["browser"] = ["visit", "page", "site_sync", "download", "bookmark", "tab", "window", "browser"],
         ["claude"] = ["event", "session"],
         ["chatgpt"] = ["message", "conversation"],
         ["codex"] = ["item", "thread"],
@@ -21,7 +21,7 @@ internal static class SourceTables
         ["xiaomi"] = ["sample"],
         ["x"] = ["tweet", "user", "engagement", "inbox_message", "folder_item",
             "post_reaction", "follow", "post_metrics", "account_metrics"],
-        ["bilibili"] = ["media", "part", "user", "history_item", "engagement", "folder_item", "comment", "inbox_message"]
+        ["bilibili"] = ["media", "part", "user", "history_item", "engagement", "folder_item", "follow", "comment", "inbox_message"]
     };
 
     internal static bool Interprets(string source, string table) =>

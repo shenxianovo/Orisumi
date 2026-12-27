@@ -22,14 +22,14 @@ internal static class AgentEvents
             events.Accompanying.AddRange(AgentTurns.Read(source, streams, range, metadata).Select(AccompanyingFact.Agent));
         if (!sessions && !messages) return;
 
-        var lines = SaidMessages.Lines(events.Facts, source, streams, metadata, range, replies: messages, agents: false);
+        var lines = SaidMessages.Lines(source == "chatgpt" ? null : events.Facts, source, streams, metadata, range, replies: messages, agents: false);
         if (messages)
         {
             if (sessions) lines = lines.ToArray();
             foreach (var line in lines)
             {
                 var m = line.Message;
-                events.Add(source, "message", m.At, m.Text, new(m.Observed, m.Ref), new()
+                events.Add(source, "message", m.At, m.Text, m.Stamp, new()
                 {
                     ["role"] = m.Reply ? "assistant" : "user", ["session"] = line.Root, ["title"] = line.Info.Title,
                     ["cwd"] = line.Info.Cwd, ["via"] = line.Via

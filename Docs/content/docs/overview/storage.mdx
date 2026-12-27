@@ -44,6 +44,10 @@ description: 存储目录的位置与结构，以及每个来源写哪个流。
 
 ## 内置表
 
+- `_kinds.observation` 和 `identity_scope` 分别说明[观测方式与身份范围](../capture/index.mdx#原则)，两者都参与结构校验。
+- `_confirmed` 按本段的 `(value_seq, field)` 指向写入该字段值的状态行，记录最后确认的请求时间、观测时间和运行。结转后改指新段的基线行，带上确认运行并标记 `inherited = 1`。本段收到新的确认后重置为 0，即使扩展延迟投递的观测早于本段创建时间。
+- `_segment.write_version` 是段内事务版本。即使最大事实序号不变，也能识别新提交。
+
 以下只列各表专有的字段，通用字段见[公共列](#公共列)。每个分段都带这些表，记录结构、运行、覆盖和进度，怎么用来判断缺口见[覆盖与恢复](../capture/recovery.mdx)。
 
 <SchemaTables of="shared" />

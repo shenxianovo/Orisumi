@@ -18,7 +18,7 @@ public sealed record FieldSpec(string Name, string SqlType, string Description, 
         SqlType.Contains("CLOB", StringComparison.OrdinalIgnoreCase);
 }
 
-public sealed record KindSpec(string Name, KindShape Shape, bool Carry, string Mode, string KeyMeaning,
+public sealed record KindSpec(string Name, KindShape Shape, string Observation, string IdentityScope, bool Carry, string Mode, string KeyMeaning,
     string Description, string Limitations, IReadOnlyList<FieldSpec> Fields, bool HasCleared = false, bool MinimalEnvelope = false)
 {
     public IReadOnlyList<FieldSpec> Fields
@@ -82,6 +82,8 @@ public sealed record StreamSchema(string Category, string Source, IReadOnlyList<
         foreach (var k in Kinds)
         {
             if (!tables.Add(k.Name) || k.Name.StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase) || !Enum.IsDefined(k.Shape) || (k.MinimalEnvelope && k.Shape != KindShape.Event) ||
+                (k.Shape == KindShape.Event ? k.Observation != "event" : k.Observation is not ("continuous" or "sampled")) ||
+                k.IdentityScope is not ("device" or "profile" or "account" or "global") ||
                 (k.HasCleared && k.Shape != KindShape.State) || (k.Shape == KindShape.Event && k.Carry))
                 throw new ArgumentException($"Invalid kind declaration: {k.Name}");
             SegmentDb.Identifier(k.Name);
@@ -115,6 +117,8 @@ public sealed record StreamSchema(string Category, string Source, IReadOnlyList<
                 Add(k.Ddl);
                 Add(k.Name);
                 Add(k.ShapeText);
+                Add(k.Observation);
+                Add(k.IdentityScope);
                 Add(k.Carry ? "1" : "0");
                 Add(k.Mode);
                 Add(k.KeyMeaning);
@@ -146,9 +150,12 @@ internal static class SegmentSchema
             segment_no INTEGER NOT NULL CHECK(segment_no >= 1), revision INTEGER NOT NULL CHECK(revision >= 1),
             schema_hash TEXT NOT NULL, platform TEXT NOT NULL, hardware_uuid TEXT, machine_guid TEXT,
             created_at INTEGER NOT NULL, sealed_at INTEGER, event_time_min INTEGER, event_time_max INTEGER,
-            observed_time_min INTEGER, observed_time_max INTEGER, seq_min INTEGER, seq_max INTEGER);
+            observed_time_min INTEGER, observed_time_max INTEGER, seq_min INTEGER, seq_max INTEGER,
+            write_version INTEGER NOT NULL DEFAULT 0 CHECK(write_version >= 0));
         CREATE TABLE _kinds (
             name TEXT PRIMARY KEY, shape TEXT NOT NULL CHECK(shape IN ('state','event')),
+            observation TEXT NOT NULL CHECK(observation IN ('continuous','sampled','event')),
+            identity_scope TEXT NOT NULL CHECK(identity_scope IN ('device','profile','account','global')),
             carry INTEGER NOT NULL CHECK(carry IN (0,1)), mode TEXT NOT NULL, key_meaning TEXT NOT NULL,
             description TEXT NOT NULL, limitations TEXT NOT NULL);
         CREATE TABLE _fields (
@@ -160,6 +167,11 @@ internal static class SegmentSchema
             stop_reason TEXT CHECK(stop_reason IN ('completed','failed')), error TEXT, collector_identity TEXT,
             host_json TEXT, config_json TEXT, CHECK((stopped_at IS NULL) = (stop_reason IS NULL)),
             CHECK((stop_reason IS 'failed') = (error IS NOT NULL)));
+        CREATE TABLE _confirmed (
+            value_seq INTEGER NOT NULL, field TEXT NOT NULL, requested_at INTEGER, observed_at INTEGER NOT NULL,
+            confirmed_run INTEGER NOT NULL REFERENCES _runs(run),
+            inherited INTEGER NOT NULL DEFAULT 0 CHECK(inherited IN (0,1)), PRIMARY KEY(value_seq, field)
+        ) WITHOUT ROWID;
         CREATE TABLE _coverage (
             seq INTEGER PRIMARY KEY, run INTEGER NOT NULL REFERENCES _runs(run), scope TEXT NOT NULL, mode TEXT NOT NULL,
             start_at INTEGER NOT NULL, end_at INTEGER, evidence TEXT NOT NULL, detail TEXT);
@@ -176,7 +188,7 @@ internal static class SegmentSchema
         foreach (var k in schema.Kinds)
         {
             cmd.Execute(k.Ddl);
-            cmd.InsertRow("_kinds", k.Name, k.ShapeText, k.Carry, k.Mode, k.KeyMeaning, k.Description, k.Limitations);
+            cmd.InsertRow("_kinds", k.Name, k.ShapeText, k.Observation, k.IdentityScope, k.Carry, k.Mode, k.KeyMeaning, k.Description, k.Limitations);
             for (var i = 0; i < k.Fields.Count; i++)
             {
                 var f = k.Fields[i];
@@ -189,7 +201,7 @@ internal static class SegmentSchema
     {
         var kinds = new List<KindSpec>();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT name,shape,carry,mode,key_meaning,description,limitations FROM _kinds ORDER BY name";
+        cmd.CommandText = "SELECT name,shape,observation,identity_scope,carry,mode,key_meaning,description,limitations FROM _kinds ORDER BY name";
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
@@ -213,8 +225,8 @@ internal static class SegmentSchema
                 list.Add(new(field, rows.GetString(2), rows.GetString(3), rows.GetString(4), rows.GetString(5),
                     rows.GetString(6), rows.GetString(7), shape == KindShape.Event && columns.TryGetValue(field, out var c) && c.NotNull));
             }
-            kinds.Add(new(name, shape, r.GetBoolean(2), r.GetString(3), r.GetString(4), r.GetString(5),
-                r.GetString(6), list, shape == KindShape.State && columns.ContainsKey("cleared"),
+            kinds.Add(new(name, shape, r.GetString(2), r.GetString(3), r.GetBoolean(4), r.GetString(5),
+                r.GetString(6), r.GetString(7), r.GetString(8), list, shape == KindShape.State && columns.ContainsKey("cleared"),
                 shape == KindShape.Event && !columns.ContainsKey("via")));
         }
         return new(category, source, kinds);

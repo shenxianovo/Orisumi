@@ -126,7 +126,7 @@ public static class SegmentFolder
         long? prevSegNo = null;
         foreach (var (path, segNo) in Ordered(segmentPaths))
         {
-            var contiguous = prevSegNo == null || segNo == prevSegNo.Value + 1;
+            var contiguous = segNo == (prevSegNo ?? 0) + 1;
             prevSegNo = segNo;
             using var db = SegmentDb.Open(path);
             using var cmd = db.CreateCommand();

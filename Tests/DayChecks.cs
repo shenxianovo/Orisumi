@@ -59,6 +59,20 @@ try
     var store = new Store(temp.FullName);
     var from = day.From;
     var now = from - 86_400_000;
+    var siteStore = new Store(Path.Combine(temp.FullName, "local-sites"));
+    using (var x = new SegmentStreamWriter(siteStore.Root, XSchema.Schema, "fixture", clockUtcMs: () => from))
+        x.Run(r => r.WriteEvent("action", from + 1, Fields(("account", "7"), ("action", "like"), ("post_id", "10"))));
+    using (var b = new SegmentStreamWriter(siteStore.Root, BilibiliSchema.Schema, "fixture", clockUtcMs: () => from))
+        b.Run(r => r.WriteEvent("playback", from + 5, Fields(("account", "7"), ("play_id", "v"), ("browser_session", "s"),
+            ("tab_id", 1), ("started_at", from + 2), ("ended_at", from + 5), ("from_ms", 0), ("to_ms", 3),
+            ("rate", 1.0), ("muted", 0), ("visible", 1), ("end", "pause"))));
+    var siteDay = DayQuery.Read(siteStore, day);
+    var siteHost = siteDay.Devices.Single();
+    Check(siteDay.Accounts.Count == 0 && siteHost.Rows["bilibili"]["playback"] == 1 && siteHost.Rows["x"]["like"] == 1,
+        "direct site evidence belongs only to the recording device");
+    var localSiteEvents = EventQuery.Read(siteStore, day, [], ["action", "playback"], null).ToArray();
+    Check(localSiteEvents.Length == 2 && localSiteEvents.All(e => e.Device == siteHost.Key && e.ObservedBy.Single().Ref == e.Ref),
+        "playback and confirmed action without request time keep the local host");
     var phoneStore = PhoneChecks(temp.FullName, day);
     var phoneDay = (await Lines(phoneStore, "overview", "--from", "2026-11-01", "--to", "2026-11-01", "--time-zone", "America/New_York")).Single();
     Equal(1, phoneDay.GetProperty("phone").GetProperty("touches").GetInt32(), "overview counts phone touches");
@@ -799,6 +813,13 @@ try
     Check(gapUnknown.Length > 0 && gapUnknown.All(e => !e.TryGetProperty("ref", out _)),
         "unknown in a missing segment does not point at an outage that already recovered");
 
+    var parked = Path.Combine(temp.FullName, "gap-first.sqlite");
+    File.Move(gapSegs[0].Path, parked);
+    var prefix = (await Lines(gapStore, "overview", "--time-zone", "UTC", "--from", "2026-03-15", "--to", "2026-03-15")).Single();
+    Check(prefix.GetProperty("missing").EnumerateArray().Select(e => e.GetString()).SequenceEqual([
+        $"{platform}/{gapStreamId}/segment 000001", $"{platform}/{gapStreamId}/segment 000002"]), "dated overview reports missing prefix");
+    File.Move(parked, gapSegs[0].Path);
+
     // P1-4: Earlier segment with mismatched host identity is refused.
     Store.SetReadOnly(gapSegs[0].Path, false);
     using (var badHost = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = gapSegs[0].Path, Pooling = false }.ToString()))
@@ -818,7 +839,7 @@ try
 
     // The excluded desktop source is unreadable. Time columns in this source are deliberately not alphabetical.
     var schema = new StreamSchema("facts", "fixture", [
-        new("sample", KindShape.Event, false, "notify", "", "", "", [
+        new("sample", KindShape.Event, "event", "device", false, "notify", "", "", "", [
             new("started_at", "INTEGER", "", "utc_ms"), new("ended_at", "INTEGER", "", "utc_ms"),
             new("note", "TEXT", ""), new("payload", "BLOB", "")])
     ]);
@@ -850,8 +871,9 @@ try
         var start = from + 1_000;
         var end = start + 20_000;
         var config = $$"""{"browser":"edge","profileId":"{{profile}}","browserSession":"{{session}}","extensionIdentity":"fixture"}""";
+        var xSync = Guid.NewGuid().ToString();
         using (var x = new SegmentStreamWriter(target.Root, XSchema.Schema, "fixture", profile, config, clockUtcMs: () => end))
-            x.Run(r => r.WriteEvent("sync", end, Fields(("sync_id", Guid.NewGuid().ToString()), ("trigger", "alarm"),
+            x.Run(r => r.WriteEvent("sync", end, Fields(("sync_id", xSync), ("trigger", "alarm"),
                 ("browser_session", session), ("tab_id", 17), ("started_at", start), ("ended_at", end),
                 ("urls_json", $"""["{bookmarks}","{likes}"]"""), ("result", "anchor_reached"))));
         const string bilibili = "https://www.bilibili.com/history";
@@ -861,7 +883,8 @@ try
                 ("urls_json", $"""["{bilibili}"]"""), ("result", "failed"))));
         // History can arrive well after the sync tab has closed.
         var observed = end + 60_000;
-        using (var browser = new SegmentStreamWriter(target.Root, BrowserSchema.Schema, "fixture", clockUtcMs: () => observed))
+        var legacy = BrowserSchema.Schema with { Kinds = BrowserSchema.Schema.Kinds.Where(k => k.Name != "site_sync").ToArray() };
+        using (var browser = new SegmentStreamWriter(target.Root, legacy, "fixture", clockUtcMs: () => observed))
             browser.Run(r =>
             {
                 long Visit(string id, string owner, string url, long at, string product = "edge") => r.WriteEvent("visit", observed,
@@ -885,9 +908,9 @@ try
                 Visit("4", other, home, start + 2);
                 return Visit("5", profile, likes, end + 1);
             });
-        var daily = DayQuery.Read(target, day).Single().Visits;
+        var daily = DayQuery.Read(target, day).Devices.Single().Visits;
         var filtered = await Lines(target, ["events", .. dates, "--source", "browser", "--kind", "visit"]);
-        var counted = DayQuery.Read(target, day).Single();
+        var counted = DayQuery.Read(target, day).Devices.Single();
         Check(counted.BookmarksAdded == 3 && counted.BookmarksUsed == 3, "bookmark deduplication preserves browser identity");
         Check(daily.Select(v => (v.Value.Browser, v.Value.Profile, v.Value.Url)).ToHashSet().SetEquals([
             ("chrome", profile, bookmarks), ("edge", other, bookmarks), ("edge", profile, home), ("edge", profile, likes)])
@@ -898,6 +921,15 @@ try
         var clippedVisits = await Lines(target, "events", "--source", "browser", "--kind", "visit",
             "--from", day.Format(end), "--to", day.Format(end + 2));
         Equal(end + 1, At(clippedVisits.Single(), "at"), "sync started before query and ended at its lower bound");
+
+        // With both schemas present the browser's own completion wins for its sync ID.
+        using (var browser = new SegmentStreamWriter(target.Root, BrowserSchema.Schema, "fixture", profile, config, clockUtcMs: () => observed + 1))
+            browser.Run(r => r.WriteEvent("site_sync", observed + 1, Fields(("site", "x"), ("profile_id", profile),
+                ("sync_id", xSync), ("trigger", "alarm"), ("browser_session", session), ("started_at", start), ("ended_at", end),
+                ("urls_json", $"""["{bookmarks}"]"""), ("result", "anchor_reached"))));
+        var mixed = BrowserQuery.Visits(target, day).ToArray();
+        Check(mixed.Any(v => v.At == end && v.Value.Url == likes) && mixed.All(v => v.Value.Url != bilibili),
+            "prefer the browser completion and still apply older Bilibili syncs");
     }
 
     async Task CheckPresenceBoundaries()
@@ -1311,7 +1343,7 @@ static Store PhoneChecks(string root, DayRange day)
         }
         return store;
     }
-    DayDevice Read(Store store) => DayQuery.Read(store, day).Single();
+    DayDevice Read(Store store) => DayQuery.Read(store, day).Devices.Single();
     string Minutes(long at) => ((at - from) / (double)minute).ToString("0.##", CultureInfo.InvariantCulture);
     string Presence(Store store) => string.Join(' ', Read(store).Summary.Presence.Select(p => $"{p.State}:{Minutes(p.Start)}-{Minutes(p.End)}"));
     string Attention(Store store) => string.Join(' ', Read(store).Summary.Attention
@@ -1412,7 +1444,7 @@ static Store PhoneChecks(string root, DayRange day)
         Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
         if (!File.Exists(copy)) File.Copy(file, copy);
     }
-    var both = DayQuery.Read(desk, day).ToArray();
+    var both = DayQuery.Read(desk, day).Devices.ToArray();
     Check(both.Length == 2 && both.Single(d => d.HasDesktop).Summary is { Remote: 0, Active: 30 * minute } alone && alone.Attention.All(a => a.Remote == null) &&
         EventQuery.Read(desk, day, [], ["attention"], null).All(e => e.Data["remote"] == null), "a phone in use is not what a remote window shows");
     return usual;

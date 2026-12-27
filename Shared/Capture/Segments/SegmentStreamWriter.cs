@@ -22,7 +22,7 @@ public sealed class SegmentStreamWriter : IDisposable
     private readonly object sync = new();
     private bool stopped;
     private string? cachedPath;
-    private long cachedSeq, priorSeq, priorRun;
+    private long cachedSeq, cachedWriteVersion, priorSeq, priorRun;
     private Dictionary<string, Dictionary<string, SegmentState>> live = [];
     private HashSet<(long Run, string Channel)> unavailableChannels = [];
 
@@ -71,11 +71,14 @@ public sealed class SegmentStreamWriter : IDisposable
                 """, latest, collectorIdentity, hostJson, configJson) != null;
             RunId = Resumed ? latest : checked(latest + 1);
             // The earlier process left it open on purpose. It ended with its last confirmed round.
-            if (resumable && !Resumed)
-                cmd.Execute("UPDATE _runs SET stopped_at=coalesce(confirmed_until_at,started_at),stop_reason='completed' WHERE run=$p0 AND stopped_at IS NULL", latest);
             if (!Resumed)
-                cmd.Execute("INSERT INTO _runs(run,started_at,collector_identity,host_json,config_json) VALUES($p0,$p1,$p2,$p3,$p4)",
-                    RunId, now, collectorIdentity, hostJson, configJson);
+                cachedWriteVersion = Commit(db, write =>
+                {
+                    if (resumable)
+                        write.Execute("UPDATE _runs SET stopped_at=coalesce(confirmed_until_at,started_at),stop_reason='completed' WHERE run=$p0 AND stopped_at IS NULL", latest);
+                    write.Execute("INSERT INTO _runs(run,started_at,collector_identity,host_json,config_json) VALUES($p0,$p1,$p2,$p3,$p4)",
+                        RunId, now, collectorIdentity, hostJson, configJson);
+                });
         }
         catch { writerLock.Dispose(); throw; }
     }
@@ -116,10 +119,24 @@ public sealed class SegmentStreamWriter : IDisposable
         catch (Exception) { /* Preserve the original read failure. */ }
     }
 
+    private static long Commit(SqliteConnection db, Action<SqliteCommand> write)
+    {
+        long version = 0;
+        db.Transaction(cmd =>
+        {
+            // A replay may suppress the heartbeat and write nothing. Progress and confirmation writes still count.
+            var before = cmd.Scalar("SELECT total_changes()");
+            write(cmd);
+            version = (long)(cmd.Scalar("UPDATE _segment SET write_version=write_version+1 WHERE total_changes()<>$p0 RETURNING write_version", before)
+                ?? cmd.Scalar("SELECT write_version FROM _segment")!);
+        });
+        return version;
+    }
+
     private void Write(SqliteConnection db, Action<SegmentRound> capture, bool confirm, long? observedThrough)
     {
         SegmentRound? round = null;
-        db.Transaction(cmd =>
+        cachedWriteVersion = Commit(db, cmd =>
         {
             round = new(cmd, kinds, RunId, cachedSeq, schema.Source, collectorIdentity, clock, live, unavailableChannels, scopedWriter);
             capture(round);
@@ -139,9 +156,8 @@ public sealed class SegmentStreamWriter : IDisposable
             {
                 using var gate = Store.WaitLock(gatePath);
                 using var db = OpenCurrent(clock(), stopping: true);
-                using var cmd = db.CreateCommand();
-                cmd.Execute("UPDATE _runs SET stopped_at=$p0,stop_reason=$p1,error=$p2 WHERE run=$p3",
-                    clock(), error == null ? "completed" : "failed", error?.Message, RunId);
+                Commit(db, cmd => cmd.Execute("UPDATE _runs SET stopped_at=$p0,stop_reason=$p1,error=$p2 WHERE run=$p3",
+                    clock(), error == null ? "completed" : "failed", error?.Message, RunId));
             }
             finally { stopped = true; writerLock.Dispose(); }
         }
@@ -375,7 +391,7 @@ public sealed class SegmentStreamWriter : IDisposable
                 {
                     // Skip optional compaction when busy; committing sealed_at last avoids concurrent readers seeing sealed_at mid-VACUUM.
                 }
-                old.Transaction(write =>
+                Commit(old, write =>
                 {
                     UpdateSequenceBounds(write);
                     write.Execute("UPDATE _segment SET sealed_at=$p0", now);
@@ -446,19 +462,31 @@ public sealed class SegmentStreamWriter : IDisposable
             unavailableChannels = [];
             cachedPath = CurrentPath;
         }
-        cmd.CommandText = "SELECT seq_max, observed_time_min, observed_time_max FROM _segment";
+        cmd.CommandText = "SELECT seq_max, observed_time_min, observed_time_max, write_version FROM _segment";
         long? headerMax, obsMin, obsMax;
+        long version;
         using (var row = cmd.ExecuteReader())
         {
             row.Read();
             headerMax = row.Number(0);
             obsMin = row.Number(1);
             obsMax = row.Number(2);
+            version = row.GetInt64(3);
         }
-        if (headerMax == null || obsMin == null || obsMax == null)
+        if (!switched && (headerMax == null || obsMin == null || obsMax == null))
+        {
             headerMax = UpdateSequenceBounds(cmd).Max;
+            version = (long)cmd.Scalar("SELECT write_version FROM _segment")!;
+        }
         var max = Math.Max(priorSeq, headerMax ?? 0);
-        if (!switched && max == cachedSeq) return;
+        if (!switched && max == cachedSeq)
+        {
+            if (version == cachedWriteVersion) return;
+            // No state or channel rows were appended. Only confirmations can change the live values' provenance.
+            foreach (var (name, states) in live) StatePatch.RefreshConfirmations(db, kinds[name], states);
+            cachedWriteVersion = version;
+            return;
+        }
         var channels = new ChannelHistory();
         channels.Append(db);
         foreach (var (name, states) in live)
@@ -470,6 +498,7 @@ public sealed class SegmentStreamWriter : IDisposable
         unavailableChannels = channels.Groups.Where(g => g.Value.LastOrDefault(c => c.Available.HasValue)?.Available == 0)
             .Select(g => g.Key).ToHashSet();
         cachedSeq = Math.Max(cachedSeq, max);
+        cachedWriteVersion = version;
     }
 
     private static (long? Min, long? Max, long? ObsMin, long? ObsMax) ComputeSequenceBounds(SqliteCommand cmd)
@@ -480,7 +509,9 @@ public sealed class SegmentStreamWriter : IDisposable
         var tables = new List<string> { "_coverage", "channel" };
         using (var rows = cmd.ExecuteReader())
             while (rows.Read()) tables.Add(rows.GetString(0));
-        long? min = null, max = null, obsMin = null, obsMax = null;
+        long? min = null, max = null;
+        var obsMin = cmd.Scalar("SELECT min(observed_at) FROM _confirmed") as long?;
+        var obsMax = cmd.Scalar("SELECT max(observed_at) FROM _confirmed") as long?;
         foreach (var name in tables)
         {
             var table = SegmentDb.Identifier(name);
@@ -503,13 +534,13 @@ public sealed class SegmentStreamWriter : IDisposable
     {
         var bounds = ComputeSequenceBounds(cmd);
         cmd.Execute("""
-            UPDATE _segment SET seq_min=$p0, seq_max=$p1,
+            UPDATE _segment SET seq_min=$p0, seq_max=$p1, write_version=write_version+$p4,
               observed_time_min=CASE WHEN $p2 IS NULL THEN observed_time_min ELSE min(coalesce(observed_time_min,$p2),$p2) END,
               observed_time_max=CASE WHEN $p3 IS NULL THEN observed_time_max ELSE max(coalesce(observed_time_max,$p3),$p3) END
             WHERE seq_min IS NOT $p0 OR seq_max IS NOT $p1
               OR ($p2 IS NOT NULL AND (observed_time_min IS NULL OR observed_time_min > $p2))
               OR ($p3 IS NOT NULL AND (observed_time_max IS NULL OR observed_time_max < $p3))
-            """, bounds.Min, bounds.Max, bounds.ObsMin, bounds.ObsMax);
+            """, bounds.Min, bounds.Max, bounds.ObsMin, bounds.ObsMax, cmd.Transaction == null ? 1 : 0);
         return bounds;
     }
 
@@ -525,7 +556,7 @@ public sealed class SegmentStreamWriter : IDisposable
         {
             using var cmd = db.CreateCommand();
             if (predecessor != null) cmd.Execute("ATTACH DATABASE $p0 AS old", new Uri(predecessor).AbsoluteUri + "?immutable=1");
-            db.Transaction(write =>
+            Commit(db, write =>
             {
                 SegmentSchema.Create(write, schema);
                 write.Execute("""
@@ -558,7 +589,8 @@ public sealed class SegmentStreamWriter : IDisposable
             while (rows.Read()) referencedRuns.Add(rows.GetInt64(0));
         }
 
-        var stateCarries = new List<(string Kind, string Key, long Run, long At, Dictionary<string, object?> Values, List<string> Unknown, List<string> Cleared)>();
+        var stateCarries = new List<(string Kind, string Key, long Run, long At, Dictionary<string, object?> Values, List<string> Unknown,
+            List<string> Cleared, Dictionary<string, FieldObservation> Confirmations)>();
         var oldKinds = SegmentSchema.Read(db, schema.Category, schema.Source).Kinds;
         foreach (var old in oldKinds.Where(k => k.Carry))
         {
@@ -567,6 +599,7 @@ public sealed class SegmentStreamWriter : IDisposable
             if (cachedPath == predecessor && cachedSeq == predecessorMax && live.TryGetValue(old.Name, out var cached))
             {
                 states = cached;
+                StatePatch.RefreshConfirmations(db, old, states);
             }
             else
             {
@@ -578,7 +611,7 @@ public sealed class SegmentStreamWriter : IDisposable
             foreach (var (key, state) in states)
             {
                 if (!shouldCarry(kind.Name, key, state.Values)) continue;
-                // Group surviving fields by originating (Run, At) so carry preserves both run attribution and observation timestamps.
+                // Two responses can arrive in the same millisecond. Preserve each originating sparse row separately.
                 var surviving = new List<(string Name, FieldProvenance Prov)>();
                 foreach (var (name, prov) in state.Provenance)
                 {
@@ -590,7 +623,7 @@ public sealed class SegmentStreamWriter : IDisposable
                     surviving.Add((name, prov));
                 }
                 var emittedAny = false;
-                foreach (var group in surviving.GroupBy(f => (f.Prov.Run, f.Prov.At)).OrderBy(g => g.Key.Run).ThenBy(g => g.Key.At))
+                foreach (var group in surviving.GroupBy(f => f.Prov.Seq).OrderBy(g => g.Key))
                 {
                     var presentNames = group.Select(f => f.Name).ToHashSet();
                     // Drop any together group made incomplete by schema changes.
@@ -613,8 +646,21 @@ public sealed class SegmentStreamWriter : IDisposable
                         }
                     }
                     if (values.Count == 0 && unknown.Count == 0 && cleared.Count == 0) continue;
-                    referencedRuns.Add(group.Key.Run);
-                    stateCarries.Add((kind.Name, key, group.Key.Run, group.Key.At, values, unknown, cleared));
+                    var origin = group.First().Prov;
+                    var confirmations = new Dictionary<string, FieldObservation>();
+                    if (kind.Observation == "sampled")
+                    {
+                        if (origin.RequestedAt is { } request && fieldsByName.ContainsKey("started_at"))
+                            values["started_at"] = request;
+                        foreach (var (name, prov) in group)
+                        {
+                            if (!presentNames.Contains(name) || prov.Confirmation is not { } confirmation) continue;
+                            referencedRuns.Add(confirmation.Run);
+                            confirmations.Add(name, confirmation);
+                        }
+                    }
+                    referencedRuns.Add(origin.Run);
+                    stateCarries.Add((kind.Name, key, origin.Run, origin.At, values, unknown, cleared, confirmations));
                     emittedAny = true;
                 }
                 // Preserve live objects even when all fields are empty or channel-invalidated, so subsequent
@@ -622,7 +668,7 @@ public sealed class SegmentStreamWriter : IDisposable
                 if (!emittedAny)
                 {
                     referencedRuns.Add(state.Run);
-                    stateCarries.Add((kind.Name, key, state.Run, state.At, [], [], []));
+                    stateCarries.Add((kind.Name, key, state.Run, state.At, [], [], [], []));
                 }
             }
         }
@@ -663,6 +709,8 @@ public sealed class SegmentStreamWriter : IDisposable
         {
             var round = new SegmentRound(cmd, kinds, item.Run, lastSeq, schema.Source, collectorIdentity, clock, baseline);
             lastSeq = round.WriteState(item.Kind, item.Key, "carry", item.At, null, item.Values, item.Unknown, item.Cleared);
+            foreach (var (name, confirmation) in item.Confirmations)
+                round.SaveConfirmation(lastSeq, name, confirmation, inherited: true);
             round.SaveBounds();
         }
     }

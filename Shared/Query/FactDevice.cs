@@ -16,6 +16,15 @@ internal sealed class FactDevice(string key, string? name, FactStream first)
 
     internal bool IsThisHost(HostIdentity host) => Sources.Values.Any(streams => streams.Any(s => s.Host.IsThisHost(host)));
 
+    internal static FactStream[] Streams(IEnumerable<FactDevice> devices, string source) =>
+        [.. devices.SelectMany(d => d.Sources.GetValueOrDefault(source) ?? []).OrderBy(s => s.Id, StringComparer.Ordinal)];
+
+    internal static Dictionary<(string Source, string Stream), FactDevice> ByStream(IEnumerable<FactDevice> devices) =>
+        (from device in devices
+         from source in device.Sources
+         from stream in source.Value
+         select (source.Key, stream.Id, device)).ToDictionary(item => (item.Key, item.Id), item => item.device);
+
     internal static IEnumerable<FactDevice> Read(Store store, string[]? sources = null)
     {
         var devices = new Dictionary<string, FactDevice>(StringComparer.Ordinal);

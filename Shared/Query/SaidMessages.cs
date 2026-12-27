@@ -7,14 +7,17 @@ using Orisumi.Capture.Storage;
 namespace Orisumi.Query;
 
 internal sealed record SaidMessage(string Session, string Key, long At, bool Reply, string? Via, string Text,
-    FactRef Ref, long Observed, bool Anchor, bool Sidechain = false, bool Automation = false,
-    bool Dispatched = false);
+    FactStamp Stamp, bool Anchor, bool Sidechain = false, bool Automation = false,
+    bool Dispatched = false)
+{
+    internal FactRef Ref => Stamp.Ref;
+}
 
 internal static class SaidMessages
 {
-    internal sealed record Line(SaidMessage Message, string Device, string? DeviceName, string Root, AgentMetadata.Session Info, string? Via, bool Visible);
+    internal sealed record Line(SaidMessage Message, string? Device, string? DeviceName, string Root, AgentMetadata.Session Info, string? Via, bool Visible);
 
-    internal static IEnumerable<Line> Lines(FactDevice device, string source, IReadOnlyList<FactStream> streams, AgentMetadata metadata,
+    internal static IEnumerable<Line> Lines(FactDevice? device, string source, IReadOnlyList<FactStream> streams, AgentMetadata metadata,
         QueryRange range, bool replies, bool agents, FactRef? anchor = null, HashSet<string>? family = null)
     {
         foreach (var item in Read(source, streams, metadata, range, replies || anchor != null, agents || anchor != null, anchor, family))
@@ -27,7 +30,7 @@ internal static class SaidMessages
             var via = agent == null ? message.Via : "agent:" + agent;
             var visible = (replies || !message.Reply) && (agents || agent == null);
             if (visible || message.Anchor)
-                yield return new(message, device.Key, device.Name, root, metadata.Get(root), message.Reply ? null : via, visible);
+                yield return new(message, device?.Key, device?.Name, root, metadata.Get(root), message.Reply ? null : via, visible);
         }
     }
 
@@ -94,7 +97,7 @@ internal static class SaidMessages
             if (reply ? !replies : !r.GetBoolean(11) || !r.GetBoolean(8) && !(agents && (sidechain || metadata.Root(session) != session))) continue;
             var address = new FactRef("claude", stream.Id, r.GetInt64(3));
             yield return new(session, r.GetString(1), r.GetInt64(2), reply, r.Text(5), PartsText(r.GetString(7)),
-                address, r.GetInt64(9), address == anchor, Sidechain: sidechain, Dispatched: r.GetBoolean(10));
+                new(r.GetInt64(9), address), address == anchor, Sidechain: sidechain, Dispatched: r.GetBoolean(10));
         }
     }
 
@@ -116,7 +119,7 @@ internal static class SaidMessages
             var text = r.Text(7) is { } parts ? PartsText(parts) : "";
             var automation = false;
             if (!reply) text = CodexInput(text, out automation);
-            yield return new(session, key, at, reply, via, text, address, r.GetInt64(8), address == anchor,
+            yield return new(session, key, at, reply, via, text, new(r.GetInt64(8), address), address == anchor,
                 Automation: automation, Dispatched: via == "exec");
         }
     }
@@ -155,7 +158,7 @@ internal static class SaidMessages
                 if (end >= start) text = text[start..end].Trim();
             }
             yield return new(step.Conversation, step.Index.ToString(CultureInfo.InvariantCulture), step.At, reply, step.Source,
-                text, address, step.FirstObserved, match);
+                text, new(step.FirstObserved, address), match);
         }
     }
 

@@ -26,7 +26,7 @@ internal sealed class ReadRequest
         ["raw/tables"] = [],
         ["raw/values"] = ["table", "field", "device", "where", "from", "to", "time-zone", "limit"],
         ["raw/rows"] = ["table", "device", "where", "from", "to", "time-zone", "limit", "after"],
-        ["raw/state"] = ["table", "device", "key", "from", "to", "time-zone"],
+        ["raw/state"] = ["table", "device", "key", "from", "to", "time-zone", "limit"],
     };
 
     internal static bool Supports(string name) => Routes.ContainsKey(name);
@@ -64,7 +64,7 @@ internal sealed class ReadRequest
         if (Raw && allowed.Contains("from"))
         {
             rawRange = QueryRange.Parse(Get("from"), Get("to"), Get("time-zone"), name == "raw/state");
-            limit = Number("limit", name == "raw/values" ? 20 : 100);
+            limit = Number("limit", name switch { "raw/values" => 20, "raw/state" => RawQuery.DefaultSampleLimit, _ => 100 });
         }
         zone = rawRange?.Zone ?? QueryRange.ResolveZone(Get("time-zone"));
         if (Raw || !allowed.Contains("from")) return;
@@ -121,7 +121,7 @@ internal sealed class ReadRequest
                 RawQuery.Rows(output, store, Get("table")!, rawRange!, Get("device"), All("where"), limit, Get("after"));
                 break;
             case "raw/state":
-                RawQuery.State(output, store, Get("table")!, rawRange!, Get("device"), Get("key"));
+                RawQuery.State(output, store, Get("table")!, rawRange!, Get("device"), Get("key"), limit);
                 break;
             default:
                 throw new InvalidOperationException(name);

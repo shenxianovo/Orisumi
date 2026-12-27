@@ -7,14 +7,17 @@ namespace Orisumi.Cli;
 
 internal static class DayJson
 {
-    public static void Write(JsonOutput output, Store store, DayRange day) =>
-        Write(output, day, DayQuery.Read(store, day)
-            .OrderByDescending(device => device.ThisHost).ThenBy(device => device.Key, StringComparer.Ordinal));
+    public static void Write(JsonOutput output, Store store, DayRange day)
+    {
+        var report = DayQuery.Read(store, day);
+        Write(output, day, report.Devices
+            .OrderByDescending(device => device.ThisHost).ThenBy(device => device.Key, StringComparer.Ordinal), report.Accounts);
+    }
 
-    internal static void Write(JsonOutput output, DayRange day, IEnumerable<DayDevice> devices)
-        => output.WriteObject(json => Fields(json, day, devices), new JsonWriterOptions { Indented = true });
+    internal static void Write(JsonOutput output, DayRange day, IEnumerable<DayDevice> devices, IEnumerable<DayAccount>? accounts = null)
+        => output.WriteObject(json => Fields(json, day, devices, accounts ?? []), new JsonWriterOptions { Indented = true });
 
-    private static void Fields(Utf8JsonWriter json, DayRange day, IEnumerable<DayDevice> devices)
+    private static void Fields(Utf8JsonWriter json, DayRange day, IEnumerable<DayDevice> devices, IEnumerable<DayAccount> accounts)
     {
         json.WriteString("date", day.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         json.WriteString("time_zone", day.Zone.Id);
@@ -96,20 +99,7 @@ internal static class DayJson
                     agent.WriteTo(json);
                 }
             });
-            Array("agent_sessions", device.Sessions.OrderBy(session => session.Start), session =>
-            {
-                json.WriteString("source", session.Source);
-                json.WriteString("id", session.Id);
-                json.WriteString("title", session.Title);
-                json.WriteString("cwd", session.Cwd);
-                json.WriteString("git_branch", session.Branch);
-                Time("start", session.Start);
-                Time("end", session.End);
-                json.WriteString("first_ref", session.First.Ref.ToString());
-                json.WriteString("last_ref", session.Last.ToString());
-                json.WriteNumber("prompts", session.Prompts);
-                json.WriteNumber("subagents", session.Subagents);
-            });
+            Sessions(json, day, device.Sessions);
             Array("visits", device.Visits.OrderBy(visit => visit.At), entry =>
             {
                 var (at, visit, stamp) = entry;
@@ -166,6 +156,8 @@ internal static class DayJson
         }
         json.WriteEndArray();
 
+        WriteAccounts(json, accounts, overview: false);
+
         void Time(string field, long milliseconds) => json.WriteString(field, day.Format(milliseconds));
 
         void Interval(VRChatSpan span)
@@ -201,6 +193,50 @@ internal static class DayJson
             }
             json.WriteEndArray();
         }
+    }
+
+    internal static void WriteAccounts(Utf8JsonWriter json, IEnumerable<DayAccount> accounts, bool overview)
+    {
+        json.WriteStartArray("accounts");
+        foreach (var account in accounts.OrderBy(a => a.Source, StringComparer.Ordinal).ThenBy(a => a.Account, StringComparer.Ordinal))
+        {
+            json.WriteStartObject();
+            json.WriteString("source", account.Source);
+            json.WriteString("account", account.Account);
+            json.WriteStartObject("rows");
+            foreach (var (kind, count) in account.Rows.OrderBy(p => p.Key, StringComparer.Ordinal)) json.WriteNumber(kind, count);
+            json.WriteEndObject();
+            if (account.Sessions.Count > 0)
+            {
+                json.WriteNumber("prompts", account.Sessions.Sum(s => s.Prompts));
+                if (!overview) Sessions(json, account.Day, account.Sessions);
+            }
+            json.WriteEndObject();
+        }
+        json.WriteEndArray();
+    }
+
+    private static void Sessions(Utf8JsonWriter json, DayRange day, IEnumerable<DaySession> sessions)
+    {
+        json.WriteStartArray("agent_sessions");
+        foreach (var session in sessions.OrderBy(s => s.Start).ThenBy(s => s.Id, StringComparer.Ordinal))
+        {
+            json.WriteStartObject();
+            json.WriteString("source", session.Source);
+            json.WriteString("id", session.Id);
+            json.WriteString("title", session.Title);
+            json.WriteString("cwd", session.Cwd);
+            json.WriteString("git_branch", session.Branch);
+            json.WriteString("start", day.Format(session.Start));
+            json.WriteString("end", day.Format(session.End));
+            Observer.Write(json, session.ObservedBy);
+            json.WriteString("first_ref", session.First.Ref.ToString());
+            json.WriteString("last_ref", session.Last.ToString());
+            json.WriteNumber("prompts", session.Prompts);
+            json.WriteNumber("subagents", session.Subagents);
+            json.WriteEndObject();
+        }
+        json.WriteEndArray();
     }
 
     internal static void WriteRows(Utf8JsonWriter json, DayDevice device)

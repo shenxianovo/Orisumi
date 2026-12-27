@@ -30,10 +30,9 @@ await RejectedDelivery();
 await TabFocus();
 await Tabs();
 await BookmarksAndDownloads();
+await XLocalCapture();
 await XFieldProgress();
-await XPriorEngagement();
 await XResponseOrder();
-await XPriorFollows();
 await XAudience();
 await BilibiliSignals();
 await BilibiliFacts();
@@ -152,11 +151,20 @@ static async Task EdgeCapture()
     await port.Deliver(4, "history", "range", range);
     long sequence = 4;
     foreach (var (site, url) in new[] { ("x", "https://x.com/me/likes"), ("bilibili", "https://www.bilibili.com/history") })
-        await port.Deliver(++sequence, site, "sync", new JsonObject
+    {
+        var sync = new JsonObject
         {
             ["syncId"] = Guid.NewGuid(), ["trigger"] = "alarm", ["startedAt"] = 900, ["endedAt"] = 1100,
             ["urls"] = new JsonArray(url), ["result"] = "empty"
-        });
+        };
+        await port.Deliver(++sequence, site, "sync", sync);
+        using var browser = fixture.Database();
+        var version = Value(browser, "SELECT write_version FROM _segment");
+        var confirmed = Value(browser, "SELECT confirmed_until_at FROM _runs WHERE stopped_at IS NULL");
+        await port.Deliver(++sequence, site, "sync", sync);
+        Equal(version, Value(browser, "SELECT write_version FROM _segment"), $"{site} duplicate sync leaves browser version unchanged");
+        Equal(confirmed, Value(browser, "SELECT confirmed_until_at FROM _runs WHERE stopped_at IS NULL"), $"{site} duplicate sync leaves browser run unchanged");
+    }
 
     using var db = fixture.Database();
     var prefix = $"edge/{fixture.Hello.ProfileId}/";
@@ -177,6 +185,21 @@ static async Task EdgeCapture()
     var visit = BrowserQuery.Visits(new Store(fixture.Store), new(TimeZoneInfo.Utc, 0, 2000)).Single();
     Equal("edge", visit.Value.Browser, "Edge visit after excluding both site syncs");
     Equal("https://example.test", visit.Value.Url, "preserve unrelated simultaneous visit");
+    using var replica = new Fixture();
+    var copy = Path.Combine(replica.Store, Path.GetRelativePath(fixture.Store, fixture.SitePath("browser")));
+    Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+    using (var destination = new SqliteConnection($"Data Source={copy};Pooling=False"))
+    {
+        destination.Open();
+        db.BackupDatabase(destination);
+    }
+    var local = BrowserQuery.Visits(new Store(replica.Store), new(TimeZoneInfo.Utc, 0, 2000)).Single();
+    Equal(visit.Value, local.Value, "a browser-only replica excludes both site syncs");
+    Equal(2L, Value(db, "SELECT count(*) FROM site_sync"), "each sync_id is recorded once across repeated completions");
+    Equal(2L, Value(db, $"""
+        SELECT count(DISTINCT site) FROM site_sync WHERE profile_id='{fixture.Hello.ProfileId}'
+        AND browser_session='{fixture.Hello.BrowserSession}' AND trigger='alarm' AND result='empty'
+        """), "site syncs retain site, profile and session");
     Console.WriteLine("PASS: Edge browser facts and site run configuration");
 }
 
@@ -480,13 +503,13 @@ static async Task BilibiliFacts()
     using var fixture = new Fixture();
     await using var port = await fixture.Connect();
     long seq = 0;
-    async Task Observe(string operation, int started, string json, bool replay = false)
+    async Task Observe(string operation, int started, string json, bool replay = false, long? observedAt = null)
     {
         var data = JsonNode.Parse(json)!;
         data["account"] = "1";
         data["operation"] = operation;
         data["startedAt"] = started;
-        var reply = await port.Deliver(++seq, "bilibili", "observation", data);
+        var reply = await port.Deliver(++seq, "bilibili", "observation", data, observedAt: observedAt);
         Equal(null, reply["rejected"], $"accepted {operation}");
         if (replay) await port.Deliver(seq, "bilibili", "observation", data);
     }
@@ -497,7 +520,8 @@ static async Task BilibiliFacts()
          "parts":[{"media_key":"av:8","cid":"33","page":1}],
          "history":[{"business":"archive","oid":"8","viewed_at":400,"media_key":"av:8","progress_ms":3,"finished":false,"device_type":3}]}
         """, replay: true);
-    await Observe(history, 700, """{"history":[{"business":"archive","oid":"8","viewed_at":600,"finished":true}]}""");
+    await Observe(history, 700, """{"history":[{"business":"archive","oid":"8","viewed_at":600,"finished":true}]}""", observedAt: 720);
+    await Observe(history, 700, """{"history":[{"business":"archive","oid":"8","viewed_at":600,"progress_ms":9}]}""", observedAt: 710);
     await Observe(history, 650, """{"history":[{"business":"archive","oid":"8","viewed_at":600,"progress_ms":2}]}""");
     await Observe(history, 750, """{"history":[{"business":"archive","oid":"8","viewed_at":500,"progress_ms":8}]}""");
     await Observe("x.web-interface.archive.relation", 500, """
@@ -545,12 +569,17 @@ static async Task BilibiliFacts()
     var path = fixture.SitePath("bilibili");
     using var db = fixture.Database(path);
     Equal(0L, Value(db, "SELECT count(*) FROM _coverage"), "accepted Bilibili messages");
+    Equal(0L, Value(db, "SELECT count(*) FROM history_item WHERE progress_ms=9"), "history breaks equal request time ties by observation");
+    Equal(600L, Value(db, "SELECT started_at FROM action WHERE action='like'"), "Bilibili action keeps its outer request start");
     Equal("400,600", Value(db, "SELECT group_concat(viewed_at,',' ORDER BY seq) FROM history_item"), "rewatch and stale history");
     Equal("progress_ms", Value(db, "SELECT unknown FROM history_item WHERE finished=1"), "finished without a position cannot retain the old progress");
     Equal(1L, Value(db, "SELECT count(*) FROM list_read WHERE keys_json='[\"archive:8\"]'"), "duplicate list delivery");
     Equal(1L, Value(db, "SELECT count(*) FROM media JOIN user USING(obs) JOIN part USING(obs) JOIN history_item USING(obs)"), "single observation");
     Equal("0", Value(db, "SELECT group_concat(liked) FROM engagement"), "unchanged newer like observation");
     Equal("1,2", Value(db, "SELECT group_concat(coins,',' ORDER BY seq) FROM engagement"), "coin deltas capped and unknown totals omitted");
+    Equal(500L, Value(db, "SELECT started_at FROM list_read"), "Bilibili list keeps its request start");
+    Equal(800L, Value(db, "SELECT requested_at FROM _confirmed c JOIN engagement e ON e.seq=c.value_seq WHERE c.field='liked' AND liked=0"),
+        "unchanged Bilibili field is confirmed");
     Equal("new", Value(db, "SELECT group_concat(name) FROM folder"), "folder respects request order");
     Equal(3L, Value(db, "SELECT count(*) FROM action WHERE folder_id IS NOT NULL"), "one action for each folder, even after replay");
     Equal(2L, Value(db, "SELECT count(*) FROM folder_item WHERE unknown='favorited_at'"), "new favorites have no source time");
@@ -560,6 +589,18 @@ static async Task BilibiliFacts()
     Equal("9876543210987654321", Value(db, "SELECT source_id FROM inbox_message WHERE key='1/reply/7'"), "message reply ID is exact");
     Equal(1L, Value(db, "SELECT count(*) FROM playback WHERE rate=1.5 AND cid IS NULL AND [end]='lost'"), "fractional playback and replay");
     Equal("risk_blocked", Value(db, "SELECT group_concat(result) FROM sync"), "sync completion wins over replayed interruption");
+    await Observe("x.web-interface.archive.like.triple", 901, """
+        {"engagements":[{"media_key":"av:88","favorited":true}],"actions":[{"action":"favorite","media_key":"av:88"}]}
+        """);
+    Equal("favorite", Value(db, "SELECT group_concat(action) FROM action WHERE media_key='av:88' AND folder_id IS NULL"),
+        "a favorites-only triple records just the successful operation");
+    await Observe("x.v3.fav.resource.list", 902, """{"items":[{"media_key":"av:8","folder_id":"4","present":true,"favorited_at":810}]}""");
+    await Observe("x.v3.fav.folder.created.list-all", 903, """{"folders":[{"folder_id":"4","name":"new","private":true}]}""");
+    await Observe("x.relation.modify", 904, """{"follows":[{"target":"mid:2","following":false}]}""");
+    Equal("favorited_at,present", Value(db, "SELECT group_concat(field,',' ORDER BY field) FROM _confirmed WHERE requested_at=902"), "folder item confirmations");
+    Equal("name,private", Value(db, "SELECT group_concat(field,',' ORDER BY field) FROM _confirmed WHERE requested_at=903"), "folder confirmations");
+    Equal("followed_at,following", Value(db, "SELECT group_concat(field,',' ORDER BY field) FROM _confirmed WHERE requested_at=904"), "cleared time confirmation");
+    Equal(0L, Value(db, "SELECT count(*) FROM _progress WHERE scope LIKE 'request:%'"), "no per-field progress for carried Bilibili values");
     var check = SegmentChecker.Check(path);
     Equal(true, check.Valid, string.Join(", ", check.Errors));
 
@@ -713,106 +754,118 @@ static async Task XInteractions()
     Equal("direct quote", tweets["234"].Values["text"], "direct quote preserved");
     Equal(false, tweets.ContainsKey("345"), "nested quotes outside the direct relationship are excluded");
     Equal("123", tweets["567"].Values["retweet_of_id"], "viewer's repost has its own publication time and identity");
+    var repost = XQuery.Read(new Store(fixture.Store), new(TimeZoneInfo.Utc, 0, 2000)).Single(e => e.Value.Id == "567" && e.Value.Kind == "post");
+    Equal("repost", repost.Value.Type, "repost type");
+    Equal(true, repost.Value.Device != null, "confirmed repost identifies the local host");
+    var actionSeq = (long)Value(x, "SELECT seq FROM action WHERE action='repost' AND post_id='123' AND repost_id='567'")!;
+    Equal(true, repost.Stamp!.Observations.Any(s => s.Ref.Seq == actionSeq), "repost includes the action reference");
     Console.WriteLine("PASS: X field-level freshness, cross-device corrections, related content, actions and account isolation");
 }
 
-static async Task XPriorEngagement()
+static async Task XLocalCapture()
 {
-    using var fixture = new Fixture();
-    var store = new Store(fixture.Store);
-    await using (var port = await fixture.Connect())
+    using (var isolated = new Fixture())
     {
-        await port.Deliver(1, "x", "action", JsonNode.Parse("""{"account":"1","action":"unlike","postId":"31","startedAt":5}""")!);
-        await port.Deliver(2, "x", "list_read", JsonNode.Parse("""
-            {"account":"1","list":"likes","postIds":["32"],"firstPage":true,"startedAt":10}
-            """)!);
+        await using var browser = await isolated.Connect();
+        await browser.Deliver(1, "x", "page", JsonNode.Parse("""
+            {"account":"7","startedAt":5,"posts":[],"users":[{"id":"8","viewerFollows":true},{"id":"9","followsViewer":true}]}
+            """)!, observedAt: 6);
+        var onlyFollows = new Store(isolated.Store);
+        Equal("8", XQuery.Snapshots(onlyFollows, "following").SingleOrDefault()?.User?.UserId,
+            "a relationship-only page identifies the viewer without posts or profile counts");
+        Equal("9", XQuery.Snapshots(onlyFollows, "followers").Single().User?.UserId, "incoming relationship keeps viewer identity");
+    }
+    using var other = new Fixture();
+    string peerId;
+    using (var peer = new SegmentStreamWriter(other.Store, XSchema.Schema, "peer"))
+    {
+        peerId = peer.StreamId;
+        peer.Run(r =>
+        {
+            foreach (var (key, flag) in new[] { ("2/41", 0L), ("2/51", 1L) })
+                r.WriteState("engagement", key, "set", 11, "web", new Dictionary<string, object?> {
+                    ["liked"] = flag, ["bookmarked"] = flag, ["started_at"] = 10L });
+            foreach (var (key, flag) in new[] { ("2/42", 0L), ("2/52", 1L) })
+                r.WriteState("follow", key, "set", 11, "web", new Dictionary<string, object?> {
+                    ["present"] = flag, ["started_at"] = 10L });
+            r.WriteState("account_metrics", "2", "set", 11, "web", new Dictionary<string, object?> {
+                ["account"] = "2", ["followers"] = 6L, ["started_at"] = 10L });
+            r.WriteState("post_metrics", "45", "set", 11, "web", new Dictionary<string, object?> {
+                ["post_id"] = "45", ["like_count"] = 6L, ["started_at"] = 10L });
+            return r.WriteState("tweet", "53", "set", 11, "web", new Dictionary<string, object?> { ["author_id"] = "2" });
+        });
+    }
+
+    async Task<string> Capture(int copyAfter)
+    {
+        using var fixture = new Fixture();
+        var store = new Store(fixture.Store);
+        await using var port = await fixture.Connect();
+        void CopyAfter(int step)
+        {
+            if (copyAfter != step) return;
+            var target = store.StreamDirectory("facts", "x", peerId);
+            Directory.CreateDirectory(target);
+            File.Copy(other.XPath, Path.Combine(target, Path.GetFileName(other.XPath)));
+        }
+        CopyAfter(0);
+        await port.Deliver(1, "x", "page", JsonNode.Parse("""
+            {"account":"2","startedAt":5,"viewer":{"id":"2","followers":5},"posts":[
+             {"id":"45","content":{"author":{"id":"2"},"text":"mine","textComplete":true,"metrics":{"likes":5}}},{"id":"41","liked":true,"bookmarked":true}],"users":[{"id":"42","viewerFollows":true}]}
+            """)!, observedAt: 6);
+        CopyAfter(1);
+        await port.Deliver(2, "x", "page", JsonNode.Parse("""
+            {"account":"2","startedAt":20,"viewer":{"id":"2","followers":5},"posts":[
+             {"id":"45","content":{"author":{"id":"2"},"text":"mine","textComplete":true,"metrics":{"likes":5}}},{"id":"41","liked":true,"bookmarked":true},{"id":"43","liked":false},{"id":"51","liked":false}],
+             "users":[{"id":"42","viewerFollows":true},{"id":"52","viewerFollows":false}]}
+            """)!, observedAt: 21);
         await port.Deliver(3, "x", "list_read", JsonNode.Parse("""
-            {"account":"1","list":"bookmarks","postIds":["33"],"firstPage":true,"startedAt":10}
+            {"account":"2","startedAt":10,"list":"likes","firstPage":true,"postIds":["43"]}
             """)!);
-        await port.Deliver(4, "x", "page", JsonNode.Parse("""
-            {"account":"1","startedAt":15,"posts":[{"id":"32","liked":false},{"id":"34","liked":false}]}
+        await port.Deliver(4, "x", "people", JsonNode.Parse("""
+            {"account":"2","postId":"53","list":"likers","firstPage":true,"users":[{"id":"54"}]}
             """)!);
-        Equal(false, XQuery.Snapshots(store, "likes").Any(), "negative page removes a list-only like");
-
-        using var other = new Fixture();
-        string target;
-        using (var peer = new SegmentStreamWriter(other.Store, XSchema.Schema, "peer"))
-        {
-            target = store.StreamDirectory("facts", "x", peer.StreamId);
-            peer.Run(r =>
-            {
-                r.WriteState("engagement", "1/31", "set", 11, "web", new Dictionary<string, object?> {
-                    ["liked"] = 1L, ["started_at"] = 10L });
-                r.WriteEvent("action", 11, new Dictionary<string, object?> {
-                    ["account"] = "1", ["action"] = "bookmark", ["post_id"] = "35", ["started_at"] = 10L });
-                return r.WriteEvent("list_read", 11, new Dictionary<string, object?> {
-                    ["account"] = "1", ["list"] = "likes", ["post_ids"] = """["36"]""", ["first_page"] = 1L, ["started_at"] = 10L });
-            });
-        }
-        Directory.CreateDirectory(target);
-        File.Copy(other.XPath, Path.Combine(target, Path.GetFileName(other.XPath)));
-        Equal("31,36", string.Join(",", XQuery.Snapshots(store, "likes").Select(row => row.PostId).Order()), "peer positives arrived");
         await port.Deliver(5, "x", "page", JsonNode.Parse("""
-            {"account":"1","startedAt":20,"posts":[{"id":"31","liked":false},{"id":"35","bookmarked":false},
-                {"id":"36","liked":false},{"id":"31","liked":false}]}
+            {"account":"2","quoteId":"53","posts":[{"id":"55","content":{"author":{"id":"54"},"quotedId":"53","text":"q","textComplete":true}}]}
             """)!);
-        Equal(false, XQuery.Snapshots(store, "likes").Any(), "a stationary local negative supersedes the newly synced like");
-        Equal("33", XQuery.Snapshots(store, "bookmarks").Single().PostId, "a negative flag supersedes a peer bookmark action");
-    }
-    await using var next = await fixture.Connect();
-    for (var i = 0; i < 3; i++)
-        await next.Deliver(6 + i, "x", "page", JsonNode.Parse($$"""
-            {"account":"1","startedAt":{{25 + i}},"posts":[{"id":"31","liked":false},{"id":"33","bookmarked":false}]}
+        await port.Deliver(6, "x", "people", JsonNode.Parse("""
+            {"account":"2","list":"following","firstPage":true,"users":[{"id":"80"}]}
             """)!);
-    Equal(false, XQuery.Snapshots(store, "bookmarks").Any(), "list-only bookmark in the active segment survives reconnection until canceled");
-    var path = store.LatestSegments("facts", "x", store.ReadSegmentStreamId("facts", "x")!)[^1].Path;
-    using var db = fixture.Database(path);
-    Equal("5,20", Value(db, "SELECT group_concat(started_at,',' ORDER BY seq) FROM engagement WHERE key='1/31' AND liked=0"),
-        "only one confirmation for the same peer like");
-    Equal(0L, Value(db, "SELECT count(*) FROM engagement WHERE key='1/34'"), "unrelated negative post is still skipped");
-
-    // Bidirectional cross-device confirmation: local positive at 5, peer cancels at 10, local confirms positive at 20.
-    // Also unknown negative at 20 followed by a stale list_read at 10 must not resurrect the post.
-    await next.Deliver(10, "x", "page", JsonNode.Parse("""
-        {"account":"2","startedAt":5,"posts":[{"id":"41","liked":true,"bookmarked":true}],"users":[{"id":"42","viewerFollows":true}]}
-        """)!);
-    await next.Deliver(11, "x", "page", JsonNode.Parse("""
-        {"account":"2","startedAt":20,"posts":[{"id":"43","liked":false}]}
-        """)!, observedAt: 21);
-    using (var peerFixture = new Fixture())
-    {
-        string peerTarget;
-        using (var peer = new SegmentStreamWriter(peerFixture.Store, XSchema.Schema, "peer"))
+        CopyAfter(6);
+        var path = store.LatestSegments("facts", "x", store.ReadSegmentStreamId("facts", "x")!)[^1].Path;
+        using var db = fixture.Database(path);
+        Equal(0L, Value(db, "SELECT count(*) FROM engagement WHERE key='2/51'"), "a peer like does not make a stranger known");
+        Equal(0L, Value(db, "SELECT count(*) FROM follow WHERE key='2/52'"), "a peer follow does not make a stranger known");
+        Equal(0L, Value(db, "SELECT count(*) FROM people_read WHERE post_id='53'"), "peer author cannot establish ownership");
+        Equal(0L, Value(db, "SELECT count(*) FROM inbox_message"), "peer author cannot establish an incoming quote");
+        Equal(21L, Value(db, "SELECT at FROM engagement WHERE key='2/43' AND liked=0 AND started_at=20"),
+            "skipped negative preserves original observation time");
+        Equal(1L, Value(db, "SELECT count(*) FROM engagement WHERE key='2/41'"), "a peer cancellation never forces a new row");
+        Equal(20L, Value(db, "SELECT requested_at FROM _confirmed c JOIN engagement e ON e.seq=c.value_seq WHERE e.key='2/41' AND c.field='liked'"),
+            "local like at 5 re-observed at 20 despite peer unlike at 10");
+        Equal(true, XQuery.Snapshots(store, "likes").Any(x => x.PostId == "41"), "a confirmed like supersedes the peer unlike");
+        Equal(true, XQuery.Snapshots(store, "following").Any(x => x.User?.UserId == "42"), "a confirmed follow supersedes the peer unfollow");
+        Equal(5L, XQuery.Snapshots(store, "metrics").Single().Counts!.Count("like_count"), "post counter reverts to five");
+        Equal(5L, XQuery.Snapshots(store, "account").Single().Counts!.Count("followers"), "account counter reverts to five");
+        var timeline = XQuery.Read(store, new(TimeZoneInfo.Utc, 0, 100)).Where(x => x.Value.Id is "41" or "42")
+            .Select(x => $"{x.Value.Kind}/{x.Value.Id}/{x.At}/{x.Value.After}").Order(StringComparer.Ordinal);
+        Equal("bookmark/41/21/10,follow/42/21/10,like/41/21/10", string.Join(",", timeline),
+            "confirmed reactions and follows reappear after cancellation");
+        return string.Join("|", new[] { "engagement", "follow", "_confirmed", "people_read" }.Select(table =>
         {
-            peerTarget = store.StreamDirectory("facts", "x", peer.StreamId);
-            peer.Run(r =>
-            {
-                r.WriteState("engagement", "2/41", "set", 11, "web", new Dictionary<string, object?> {
-                    ["liked"] = 0L, ["bookmarked"] = 0L, ["started_at"] = 10L });
-                return r.WriteState("follow", "2/42", "set", 11, "web", new Dictionary<string, object?> {
-                    ["present"] = 0L, ["started_at"] = 10L });
-            });
-        }
-        Directory.CreateDirectory(peerTarget);
-        File.Copy(peerFixture.XPath, Path.Combine(peerTarget, Path.GetFileName(peerFixture.XPath)));
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = $"SELECT * FROM {table} ORDER BY 1,2";
+            using var rows = cmd.ExecuteReader();
+            var values = new List<string>();
+            while (rows.Read())
+                values.Add(string.Join(",", Enumerable.Range(0, rows.FieldCount).Select(i => rows.GetValue(i))));
+            return string.Join(";", values);
+        }));
     }
-    Equal(false, XQuery.Snapshots(store, "likes").Any(row => row.Account == "2"), "peer unlike took effect before local confirmation");
-    Equal(false, XQuery.Snapshots(store, "bookmarks").Any(row => row.Account == "2"), "peer unbookmark took effect before local confirmation");
-    Equal(false, XQuery.Snapshots(store, "following").Any(row => row.Account == "2"), "peer unfollow took effect before local confirmation");
-    await next.Deliver(12, "x", "page", JsonNode.Parse("""
-        {"account":"2","startedAt":20,"posts":[{"id":"41","liked":true,"bookmarked":true}],"users":[{"id":"42","viewerFollows":true}]}
-        """)!);
-    await next.Deliver(13, "x", "list_read", JsonNode.Parse("""
-        {"account":"2","startedAt":10,"list":"likes","firstPage":true,"postIds":["43"]}
-        """)!);
-    Equal("41", string.Join(",", XQuery.Snapshots(store, "likes").Where(row => row.Account == "2").Select(row => row.PostId)),
-        "stationary positive supersedes peer unlike, and skipped negative blocks stale likes list");
-    Equal("41", string.Join(",", XQuery.Snapshots(store, "bookmarks").Where(row => row.Account == "2").Select(row => row.PostId)),
-        "stationary positive supersedes peer unbookmark");
-    Equal("42", string.Join(",", XQuery.Snapshots(store, "following").Where(row => row.Account == "2").Select(row => row.User!.UserId)),
-        "stationary positive supersedes peer unfollow");
-    Equal(21L, Value(db, "SELECT at FROM engagement WHERE key='2/43' AND liked=0 AND started_at=20"),
-        "skipped negative confirmation preserves original observation time");
+
+    var local = await Capture(6);
+    Equal(local, await Capture(1), "peer arriving between requests cannot change local facts");
+    Equal(local, await Capture(0), "peer already present cannot change local facts");
 }
 
 static async Task XFieldProgress()
@@ -845,14 +898,19 @@ static async Task XFieldProgress()
         await Send("action", """{"account":"8","startedAt":10,"action":"unfollow","user":{"id":"23"}}""");
         await Send("people", """{"account":"8","startedAt":10,"list":"following","firstPage":true,"users":[{"id":"24"}]}""");
     }
-    Equal(1L, Value(db, "SELECT count(*) FROM engagement WHERE key='8/21' AND liked=0 AND started_at=20 AND bookmarked IS NULL"),
-        "a bookmark update cannot hide a newer unlike from a stale list");
-    Equal("1:1:2", Value(db, "SELECT sum(liked)||':'||sum(bookmarked)||':'||count(*) FROM engagement WHERE key='8/22' AND started_at=20"),
-        "late cancellations preserve each newer positive once");
-    Equal(21L, Value(db, "SELECT at FROM engagement WHERE key='8/22' AND liked=1 AND started_at=20"),
-        "late unlike at 40 preserves the observation at 21");
-    Equal("8/23:1,8/24:0", Value(db, "SELECT group_concat(key||':'||present,',' ORDER BY seq) FROM follow WHERE started_at=20"),
-        "late unfollow and late stranger list each confirm once");
+    Equal(1L, Value(db, """
+        SELECT count(*) FROM engagement e JOIN _confirmed c ON e.seq=c.value_seq
+        WHERE e.key='8/21' AND e.liked=0 AND e.started_at=5 AND c.field='liked' AND c.requested_at=20
+        """), "a bookmark update cannot hide a newer unlike from a stale list");
+    Equal("bookmarked,liked", Value(db, """
+        SELECT group_concat(c.field,',' ORDER BY c.field) FROM engagement e JOIN _confirmed c ON e.seq=c.value_seq
+        WHERE e.key='8/22' AND e.liked=1 AND e.bookmarked=1 AND c.requested_at=20 AND c.observed_at=21
+        """), "late cancellations preserve each newer positive and its original observation");
+    Equal(0L, Value(db, "SELECT count(*) FROM engagement WHERE key='8/22' AND started_at>1"), "no duplicate confirmations");
+    Equal(20L, Value(db, "SELECT requested_at FROM follow f JOIN _confirmed c ON f.seq=c.value_seq WHERE f.key='8/23' AND present=1"),
+        "stationary follow survives stale unfollow");
+    Equal(21L, Value(db, "SELECT at FROM follow WHERE key='8/24' AND present=0 AND started_at=20"),
+        "late stranger list restores the skipped observation");
     Equal(0L, Value(db, "SELECT count(*) FROM follow WHERE key='8/25'"), "unlisted strangers stay out of storage");
 
     await Send("page", """{"account":"8","startedAt":1,"posts":[{"id":"26","liked":true},{"id":"27","liked":true}]}""");
@@ -863,28 +921,16 @@ static async Task XFieldProgress()
         await Send("list_read", """{"account":"8","startedAt":10,"list":"likes","firstPage":true,"postIds":["26","27"]}""");
         await Send("people", """{"account":"8","startedAt":10,"list":"followers","firstPage":true,"users":[{"id":"28"}]}""");
     }
-    Equal(2L, Value(db, "SELECT count(*) FROM engagement WHERE key IN ('8/26','8/27') AND liked=0 AND unknown='started_at'"),
-        "unknown start clears the preceding start on changes and confirmations");
-    Equal(3L, Value(db, "SELECT count(*) FROM engagement WHERE key IN ('8/26','8/27') AND liked=0"), "no repeated confirmations");
+    Equal(1L, Value(db, "SELECT count(*) FROM engagement WHERE key='8/26' AND liked=0 AND unknown='started_at'"),
+        "unknown start clears the preceding start on changes");
+    Equal(1L, Value(db, """
+        SELECT count(*) FROM engagement e JOIN _confirmed c ON e.seq=c.value_seq
+        WHERE e.key='8/27' AND liked=0 AND c.requested_at IS NULL AND c.observed_at>10
+        """), "a confirmation without a request time uses observation order");
+    Equal(2L, Value(db, "SELECT count(*) FROM engagement WHERE key IN ('8/26','8/27') AND liked=0"), "no repeated confirmations");
     Equal(1L, Value(db, "SELECT count(*) FROM follow WHERE key='28/8' AND present=0 AND started_at IS NULL"),
         "unknown start stays absent on late incoming lists");
-    var store = new Store(fixture.Store);
-    Equal("22", XQuery.Snapshots(store, "likes").Single().PostId, "late likes lists and unlike preserve newer flag values");
-    Equal("21,22", string.Join(",", XQuery.Snapshots(store, "bookmarks").Select(row => row.PostId).Order()), "late unbookmark");
-    Equal("23", XQuery.Snapshots(store, "following").Single().User!.UserId, "late unfollow and stranger list");
-    Equal(false, XQuery.Snapshots(store, "followers").Any(), "skipped negative supersedes the late incoming list");
-    Equal("[20,1,1,21]", Value(db, "SELECT value_json FROM _progress WHERE scope='request:engagement:8/21:liked'"), "explicit cursor");
-    Equal("[0,1]", Value(db, "SELECT json_array(json_extract(value_json,'$[1]'),json_extract(value_json,'$[2]')) FROM _progress WHERE scope='request:engagement:8/27:liked'"),
-        "implicit cursor marked persisted");
-
-    // Legacy integer cursors have no evidence that the matching flag was written.
-    Execute(db, "UPDATE _progress SET value_json='30' WHERE scope='request:engagement:8/21:liked'");
-    await Send("action", """{"account":"8","action":"like","postId":"21","startedAt":25}""");
-    Equal(1L, Value(db, "SELECT count(*) FROM engagement WHERE key='8/21' AND liked=0 AND started_at=30"), "legacy request cursor");
-    Equal("[30,1,1,30]", Value(db, "SELECT value_json FROM _progress WHERE scope='request:engagement:8/21:liked'"), "legacy cursor upgraded");
-    Execute(db, "UPDATE _progress SET value_json='[35,1,0]' WHERE scope='request:engagement:8/21:liked'");
-    await Send("action", """{"account":"8","action":"like","postId":"21","startedAt":32}""");
-    Equal(35L, Value(db, "SELECT at FROM engagement WHERE key='8/21' AND liked=0 AND started_at=35"), "three-part cursor uses start as observation");
+    Equal(0L, Value(db, "SELECT count(*) FROM _progress WHERE scope LIKE 'request:%'"), "no request cursors for carried fields");
 }
 
 static async Task XResponseOrder()
@@ -914,10 +960,23 @@ static async Task XResponseOrder()
     Equal("800,1001,1002", Value(db, "SELECT group_concat(started_at,',' ORDER BY seq) FROM engagement"),
         "only changed engagement flags record request time");
     Equal(1006L, Value(db, "SELECT started_at FROM list_read"), "list records request time");
+    await Send("folders", """{"account":"1","startedAt":1010,"folders":[{"id":"3","name":"now"}]}""");
+    await Send("action", """{"account":"1","startedAt":1009,"action":"folder_delete","folderId":"3"}""");
+    Equal(1L, Value(db, "SELECT count(*) FROM folder"), "stale delete blocked by stationary confirmation");
+    await Send("action", """{"account":"1","startedAt":1011,"action":"folder_delete","folderId":"3"}""");
+    await Send("folders", """{"account":"1","startedAt":1010,"folders":[{"id":"3","name":"stale"}]}""");
+    Equal("gone", Value(db, "SELECT op FROM folder ORDER BY seq DESC LIMIT 1"), "deletion blocks late folder snapshots");
     Equal("now", Value(db, "SELECT group_concat(name) FROM folder"), "reversed folder responses");
     Equal("0", Value(db, "SELECT group_concat(present) FROM folder_item"), "an older list cannot restore membership");
 
-    // The negative at 20 advances only the progress cursor until a stale list or action conflicts.
+    await Send("page", """{"account":"1","startedAt":1100,"posts":[{"id":"40","liked":false}]}""");
+    await Send("page", """{"account":"1","startedAt":1099,"posts":[{"id":"40","liked":true,"bookmarked":false}]}""");
+    Equal(0L, Value(db, "SELECT count(*) FROM engagement WHERE key='1/40'"), "a stale positive cannot persist an unrelated negative");
+    await Send("list_read", """{"account":"1","startedAt":1101,"list":"likes","firstPage":true,"postIds":["41"]}""");
+    await Send("page", """{"account":"1","startedAt":1102,"posts":[{"id":"41","liked":false}]}""");
+    Equal("1,0", Value(db, "SELECT group_concat(liked,',' ORDER BY seq) FROM engagement WHERE key='1/41'"), "a local list establishes a known relation");
+
+    // Stationary observations stay on the original state rows, even when a stale event arrives.
     await Send("page", """
         {"account":"7","startedAt":1,"posts":[{"id":"11","liked":true},{"id":"12","bookmarked":true}],
          "users":[{"id":"13","viewerFollows":true},{"id":"14","followsViewer":true},{"id":"15","viewerFollows":true}]}
@@ -936,17 +995,24 @@ static async Task XResponseOrder()
     await Send("people", """{"account":"7","startedAt":10,"list":"verified_followers","firstPage":true,"users":[{"id":"14"}]}""");
     await Send("action", """{"account":"7","startedAt":10,"action":"follow","user":{"id":"15"}}""");
     await Send("action", """{"account":"7","startedAt":11,"action":"like","postId":"11"}""");
-    Equal("7/11,7/12", Value(db, "SELECT group_concat(key,',' ORDER BY seq) FROM engagement WHERE started_at=20 AND coalesce(liked,bookmarked)=0"),
-        "late positive records confirm each negative once");
-    Equal("7/13,14/7,7/15", Value(db, "SELECT group_concat(key,',' ORDER BY seq) FROM follow WHERE started_at=20 AND present=0"),
-        "late people lists and actions confirm both directions");
+    Equal("7/11,7/12", Value(db, """
+        SELECT group_concat(key,',' ORDER BY seq) FROM engagement e JOIN _confirmed c ON e.seq=c.value_seq
+        WHERE requested_at=20 AND coalesce(liked,bookmarked)=0
+        """), "late positive records preserve each negative");
+    Equal("7/13,14/7,7/15", Value(db, """
+        SELECT group_concat(key,',' ORDER BY seq) FROM follow f JOIN _confirmed c ON f.seq=c.value_seq
+        WHERE requested_at=20 AND present=0
+        """), "late people lists and actions preserve both directions");
 
     await Send("page", """{"account":"7","startedAt":1,"posts":[{"id":"18","liked":true,"bookmarked":true}]}""");
     await Send("page", """{"account":"7","startedAt":5,"posts":[{"id":"18","liked":false,"bookmarked":false}]}""");
     await Send("page", """{"account":"7","startedAt":20,"posts":[{"id":"18","liked":false,"bookmarked":false}]}""");
     foreach (var list in new[] { "likes", "bookmarks" })
         await Send("list_read", $$"""{"account":"7","startedAt":10,"list":"{{list}}","firstPage":true,"postIds":["18"]}""");
-    Equal("0:0:2", Value(db, "SELECT sum(liked)||':'||sum(bookmarked)||':'||count(*) FROM engagement WHERE key='7/18' AND started_at=20"),
+    Equal(2L, Value(db, """
+        SELECT count(*) FROM engagement e JOIN _confirmed c ON e.seq=c.value_seq
+        WHERE key='7/18' AND liked=0 AND bookmarked=0 AND requested_at=20
+        """),
         "neither stale list revives the other flag on the same post");
 
     await Send("page", """{"account":"7","startedAt":10,"posts":[{"id":"16","liked":true}],"users":[{"id":"17","viewerFollows":true}]}""");
@@ -1016,88 +1082,11 @@ static async Task XAudience()
     Equal("4,5", Value(db, "SELECT group_concat(like_count,',' ORDER BY seq) FROM post_metrics"), "no stationary or late metric patches");
     Equal(1L, Value(db, "SELECT count(*) FROM post_metrics WHERE impression_count=0 AND reply_count IS NULL"), "zero and missing counts");
     Equal(1L, Value(db, "SELECT count(*) FROM account_metrics WHERE followers=4 AND posts=5"), "owner counters");
+    Equal("followers,impression_count,posts", Value(db, """
+        SELECT group_concat(field,',' ORDER BY field) FROM _confirmed WHERE requested_at=810
+        """), "stationary profile and post metrics confirm independently of changed counters");
     Equal(1L, Value(db, "SELECT count(*) FROM tweet WHERE in_reply_to_user_id='9' AND article_text='body' AND json_extract(media_json,'$[0].variants[0].bitrate')=500"), "rich content");
     Equal(1L, Value(db, "SELECT count(*) FROM user WHERE avatar_url='https://example.org/u' AND bio='a'"), "profile");
-}
-
-static async Task XPriorFollows()
-{
-    using var fixture = new Fixture();
-    var legacy = XSchema.Schema with
-    {
-        Kinds = XSchema.Schema.Kinds.Select(k => k.Name == "follow" ? k with { Carry = false } : k).ToArray()
-    };
-    using (var archive = new SegmentStreamWriter(fixture.Store, legacy, "archive"))
-        archive.Run(r => r.WriteState("follow", "17/98", "set", 990, "export", new Dictionary<string, object?> {
-            ["follower_id"] = "17", ["followed_id"] = "98" }));
-
-    await using var port = await fixture.Connect();
-    var store = new Store(fixture.Store);
-    var paths = store.LatestSegments("facts", "x", store.ReadSegmentStreamId("facts", "x")!);
-    Equal(2, paths.Count, "schema change rolls over the import");
-    using var db = fixture.Database(paths[^1].Path);
-    Equal(0L, Value(db, "SELECT count(*) FROM follow"), "legacy follows were not carried");
-    await port.Deliver(1, "x", "page", JsonNode.Parse("""
-        {"account":"17","startedAt":1000,"posts":[],"users":[{"id":"100","viewerFollows":false},{"id":"98","viewerFollows":false}]}
-        """)!);
-
-    // A peer stream arrives after the first negative observation on this same connection.
-    using var other = new Fixture();
-    string target;
-    using (var peer = new SegmentStreamWriter(other.Store, XSchema.Schema, "peer"))
-    {
-        peer.Run(r =>
-        {
-            foreach (var id in new[] { "99", "104", "105", "106" })
-                r.WriteState("follow", "17/" + id, "set", 1000, "web", new Dictionary<string, object?> {
-                    ["follower_id"] = "17", ["followed_id"] = id, ["present"] = 1L, ["started_at"] = 995L });
-            return 0;
-        });
-        target = store.StreamDirectory("facts", "x", peer.StreamId);
-    }
-    Directory.CreateDirectory(target);
-    var copy = Path.Combine(target, Path.GetFileName(other.XPath));
-    File.Copy(other.XPath, copy);
-    await port.Deliver(2, "x", "page", JsonNode.Parse("""
-        {"account":"17","startedAt":1010,"posts":[],"users":[{"id":"99","viewerFollows":false},{"id":"104","viewerFollows":false},
-         {"id":"105","viewerFollows":false},{"id":"106","viewerFollows":false}]}
-        """)!);
-    // A later sync replaces the same file. Only the peer's latest positive states count.
-    using (var peer = new SegmentStreamWriter(other.Store, XSchema.Schema, "peer"))
-        peer.Run(r =>
-        {
-            r.WriteEvent("people_read", 1016, new Dictionary<string, object?> {
-                ["account"] = "17", ["list"] = "following", ["first_page"] = 1L, ["user_ids"] = """["104"]""", ["started_at"] = 1015L });
-            r.WriteEvent("action", 1016, new Dictionary<string, object?> {
-                ["account"] = "17", ["action"] = "follow", ["user_id"] = "105", ["started_at"] = 1015L });
-            r.WriteState("follow", "17/106", "set", 2000, "export", new Dictionary<string, object?> { ["read_at"] = 1015L });
-            r.WriteState("follow", "17/103", "set", 1035, "web", new Dictionary<string, object?> {
-                ["follower_id"] = "17", ["followed_id"] = "103", ["present"] = 1L, ["started_at"] = 1030L });
-            foreach (var id in new[] { "101", "102" })
-                r.WriteState("follow", "17/" + id, "set", 1011, "web", new Dictionary<string, object?> {
-                    ["follower_id"] = "17", ["followed_id"] = id, ["present"] = 1L });
-            return r.WriteState("follow", "17/102", "set", 1012, "web", new Dictionary<string, object?> { ["present"] = 0L });
-        });
-    var modified = File.GetLastWriteTimeUtc(copy);
-    File.Copy(other.XPath, copy, overwrite: true);
-    File.SetLastWriteTimeUtc(copy, modified.AddSeconds(2));
-    await port.Deliver(3, "x", "page", JsonNode.Parse("""
-        {"account":"17","startedAt":1020,"posts":[],"users":[{"id":"101","viewerFollows":false},{"id":"102","viewerFollows":false},
-         {"id":"104","viewerFollows":false},{"id":"105","viewerFollows":false},{"id":"106","viewerFollows":false}]}
-        """)!);
-    Equal("17/98:0:1000,17/99:0:1010,17/101:0:1020", Value(db,
-        "SELECT group_concat(key||':'||present||':'||started_at,',' ORDER BY seq) FROM follow WHERE key NOT IN ('17/104','17/105','17/106')"),
-        "record negatives for the non-carried import and newly synced follow, skip the stranger");
-    foreach (var id in new[] { "104", "105", "106" })
-        Equal("1010,1020", Value(db, $"SELECT group_concat(started_at,',' ORDER BY seq) FROM follow WHERE key='17/{id}' AND present=0"),
-            "peer list, action and import read time must each supersede the first negative");
-    foreach (var (seq, started) in new[] { (4, 1020), (5, 1040), (6, 1050) })
-        await port.Deliver(seq, "x", "page", JsonNode.Parse($$"""
-            {"account":"17","startedAt":{{started}},"posts":[],"users":[{"id":"103","viewerFollows":false}]}
-            """)!, observedAt: 1040 + seq * 10);
-    Equal("0:1020,0:1040", Value(db, "SELECT group_concat(present||':'||started_at,',' ORDER BY seq) FROM follow WHERE key='17/103'"),
-        "only the second negative supersedes the peer follow at 1030");
-    Equal(false, XQuery.Snapshots(store, "following").Any(), "local negatives supersede all peer confirmations");
 }
 
 static async Task XTextRollover()

@@ -4,15 +4,23 @@ using Orisumi.Query;
 namespace Orisumi.Cli;
 
 internal sealed record DaySession(string Source, string Id, string? Title, string? Cwd, string? Branch,
-    long Start, long End, long Prompts, int Subagents, FactStamp First, FactRef Last);
+    long Start, long End, long Prompts, int Subagents, FactStamp First, FactRef Last)
+{
+    internal IReadOnlyList<Observer> ObservedBy { get; init; } = [];
+}
 
 internal static class AgentSessions
 {
-    private sealed record Event(long At, long Observed, FactRef Ref);
+    private sealed record Event(long At, FactStamp Stamp)
+    {
+        internal FactRef Ref => Stamp.Ref;
+        internal long Observed => Stamp.At;
+    }
 
     private sealed class Session
     {
         internal Event? First, Last;
+        internal List<FactStamp>? Observations;
         internal long Prompts;
         internal HashSet<string> Children { get; } = [];
         internal (long At, string? Branch)? ClaudeBranch;
@@ -48,13 +56,14 @@ internal static class AgentSessions
         foreach (var line in messages)
         {
             var m = line.Message;
-            if (!m.Reply) Include(line.Root, new(m.At, m.Observed, m.Ref)).Prompts++;
+            if (!m.Reply) Include(line.Root, new(m.At, m.Stamp)).Prompts++;
         }
 
         // Session activity includes non-message events and child sessions, even when there are no prompts.
         foreach (var (at, item, stamp) in AgentQuery.Activity(source, streams, metadata, range))
         {
-            var session = Include(item.Root, new(at, stamp!.At, stamp.Ref));
+            var session = Include(item.Root, new(at, stamp!));
+            if (source == "chatgpt") (session.Observations ??= []).Add(stamp!);
             if (overview) continue;
             if (item.Root != item.Session) session.Children.Add(item.Session);
             else if (source == "claude" && item.Branch != null && !(session.ClaudeBranch?.At > at))
@@ -68,7 +77,8 @@ internal static class AgentSessions
             var first = session.First!;
             var last = session.Last!;
             yield return new(source, root, info.Title, info.Cwd, branch, first.At, last.At, session.Prompts,
-                session.Children.Count, new(first.Observed, first.Ref), last.Ref);
+                session.Children.Count, session.Observations == null ? first.Stamp :
+                    first.Stamp.WithObservations(session.Observations), last.Ref);
         }
     }
 }

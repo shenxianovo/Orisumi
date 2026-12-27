@@ -10,7 +10,7 @@ internal static class DayCommand
     {
         var date = new Option<string?>("--date") { Description = "查询日期（YYYY-MM-DD），默认今天。" };
         var zone = RangeOptions.ZoneOption();
-        var command = new Command("day", "按设备汇总一天的活动，输出 JSON。") { date, zone };
+        var command = new Command("day", "按设备和账号汇总一天的活动，输出 JSON。") { date, zone };
         command.SetAction(result =>
         {
             var day = DayRange.Create(result.GetValue(date), result.GetValue(zone));

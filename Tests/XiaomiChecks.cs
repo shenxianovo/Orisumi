@@ -6,6 +6,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Collectors.Xiaomi;
@@ -212,8 +213,73 @@ try
         "the consumer can group corrected episodes without counting the two-hour gap");
     long Nights(long first) => DayQuery.Read(store,
             new DayRange(DateOnly.FromDateTime(DateTime.UnixEpoch.AddSeconds(first)), TimeZoneInfo.Utc, first * 1000, (first + 86400) * 1000))
-        .Single().Rows.GetValueOrDefault("xiaomi")?.GetValueOrDefault("sleep") ?? 0;
+        .Accounts.SingleOrDefault(a => a.Source == "xiaomi")?.Rows.GetValueOrDefault("sleep") ?? 0;
     Check((Nights(third - 86400), Nights(third)) == (0, 2), "day counts a night once, on the day of waking");
+    // Two caches, both writing the same service revision at different observation times.
+    var at = range.To + 100;
+    var sensorRange = new QueryRange(TimeZoneInfo.Utc, at, at + 100);
+    long Measurement(SegmentRound r, string metric, string sid, long observed, int value) =>
+        r.WriteEvent("sample", observed, new Dictionary<string, object?>
+        {
+            ["account"] = account, ["metric"] = metric, ["sid"] = sid, ["sampled_at"] = at, ["updated_at"] = at,
+            ["content"] = JsonSerializer.Serialize(new Dictionary<string, int> { [metric == "steps" ? "steps" : "bpm"] = value })
+        });
+    using (var writer = Open())
+        writer.Run(r =>
+        {
+            Measurement(r, "heart_rate", "A", at + 1, 85);
+            Measurement(r, "steps", "A", at + 1, 4);
+            return Measurement(r, "steps", "B", at + 2, 9);
+        });
+    File.Delete(store.SegmentPointerFile("facts", "xiaomi"));
+    string peerPath, peerId;
+    using (var peer = Open())
+    {
+        peerPath = peer.CurrentPath;
+        peerId = peer.StreamId;
+        peer.Run(r =>
+        {
+            Measurement(r, "heart_rate", "A", at + 3, 79);
+            Measurement(r, "heart_rate", "A", at + 3, 80);
+            Measurement(r, "heart_rate", "A", at + 2, 99);
+            Measurement(r, "heart_rate", "B", at + 1, 95);
+            return Measurement(r, "steps", "A", at + 1, 6);
+        });
+    }
+    using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = peerPath, Pooling = false }.ToString()))
+    {
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            UPDATE _segment SET platform='windows',hardware_uuid='test-peer',machine_guid='test-peer';
+            UPDATE _runs SET host_json='{"hostName":"health-peer"}'
+            """;
+        cmd.ExecuteNonQuery();
+    }
+    var readings = XiaomiQuery.HeartRate(store, sensorRange).ToArray();
+    Check(readings.Length == 2 && readings.All(s => s.Value.Source.Device == null) &&
+        readings.Single(s => s.Value.Source.Sid == "A").Value.Bpm == 80 &&
+        readings.Single(s => s.Value.Source.Sid == "B").Value.Bpm == 95, "heart rate merges devices by SID and observed time before seq");
+    var expectedSteps = string.CompareOrdinal(peerId, stream.Id) > 0 ? 6 : 4;
+    var steps = XiaomiQuery.Steps(store, sensorRange).ToDictionary(s => s.Value.Source.Sid!);
+    Check(steps.Count == 2 && steps["A"].Value.Steps == expectedSteps && steps["B"].Value.Steps == 9,
+        "step streams tie on service and observation times, retain different SIDs");
+    var mergedEvents = EventQuery.Read(store, sensorRange, ["xiaomi"], ["heart_rate", "steps"], null).ToArray();
+    Check(mergedEvents.Length == 4 && mergedEvents.All(e => e.Device == null), "health events are global per source account");
+    var pulse = mergedEvents.Single(e => e.Kind == "heart_rate" && e.Data["sid"]!.GetValue<string>() == "A");
+    var winning = readings.Single(s => s.Value.Source.Sid == "A").Stamp!;
+    Check(pulse.Ref == winning.Ref.ToString() && pulse.ObservedBy.Count == 2 &&
+        pulse.ObservedBy.Select(o => o.Device).Distinct().Count() == 2 &&
+        pulse.ObservedBy.Select(o => o.Ref).SequenceEqual(winning.Observations.Take(2).Select(o => o.Ref.ToString())) &&
+        winning.Observations.Select(o => o.At).SequenceEqual([at + 1, at + 2, at + 3, at + 3]),
+        "heart rate preserves all revisions and outputs only the first reference per observer");
+    foreach (var overview in new[] { false, true })
+    {
+        var report = DayQuery.Read(store, sensorRange, overview);
+        var health = report.Accounts.Single(a => a.Source == "xiaomi");
+        Check(health.Account == account && health.Rows["heart_rate"] == 2 && health.Rows["steps"] == 2 &&
+            report.Devices.All(d => !d.Rows.ContainsKey("xiaomi")), "one daily count per health sample under its account");
+    }
     Console.WriteLine("PASS: Xiaomi protocol, paging, recovery, drift, rollover, backfill, auth and query");
 }
 finally { temp.Delete(true); }

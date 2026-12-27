@@ -4,9 +4,21 @@ using Orisumi.Query;
 
 namespace Orisumi.Cli;
 
+internal sealed record DayReport(List<DayDevice> Devices, List<DayAccount> Accounts, string[] Missing);
+
+internal sealed class DayAccount(DayRange day, string source, string? account)
+{
+    internal DayRange Day => day;
+    internal string Source => source;
+    internal string? Account => account;
+    internal Dictionary<string, long> Rows { get; } = [];
+    internal List<DaySession> Sessions { get; } = [];
+    internal void Count(string kind) => Rows[kind] = Rows.GetValueOrDefault(kind) + 1;
+}
+
 internal static class DayQuery
 {
-    internal static IEnumerable<DayDevice> Read(Store store, QueryRange range, bool overview = false)
+    internal static DayReport Read(Store store, QueryRange range, bool overview = false)
     {
         var titles = TitleRules.Read(store);
         var host = HostIdentity.Read();
@@ -14,15 +26,50 @@ internal static class DayQuery
             .ToDictionary(d => d.Facts.Key);
         foreach (var days in devices.Values) days.Read(titles);
         var facts = devices.Values.Select(d => d.Facts).ToArray();
+        var accounts = new Dictionary<(DateOnly, string, string?), DayAccount>();
+        DayAccount AccountAt(long at, string source, string? id)
+        {
+            var key = (range.DateAt(at), source, id);
+            if (!accounts.TryGetValue(key, out var account))
+                accounts.Add(key, account = new(range as DayRange ?? DayRange.At(range, at), source, id));
+            return account;
+        }
+
+        void Site(long at, string source, string? device, string? account, string kind)
+        {
+            if (device != null) devices[device].At(at).Count(source, kind);
+            else AccountAt(at, source, account).Count(kind);
+        }
         foreach (var (at, item, _) in SiteActivities.X(facts, range))
-            devices[item.Device].At(at).Count("x", item.Kind);
+            Site(at, "x", item.Device, item.Account, item.Kind);
         foreach (var (at, item, _) in SiteActivities.Bilibili(facts, range))
-            devices[item.Device].At(at).Count("bilibili", item.Kind);
+            Site(at, "bilibili", item.Device, item.Account, item.Kind);
+        foreach (var (id, record) in XiaomiQuery.Latest(FactDevice.Streams(facts, "xiaomi"), range, null))
+            if (range.Contains(record.Time)) AccountAt(record.Time, "xiaomi", id.Account).Count(id.Metric);
+        if (FactDevice.Streams(facts, "chatgpt") is { Length: > 0 } chats)
+        {
+            var byStream = FactDevice.ByStream(facts);
+            var metadata = new AgentMetadata();
+            metadata.Read("chatgpt", [.. chats.Select(s => s.Paths)], folders: !overview);
+            var messages = SaidMessages.Lines(null, "chatgpt", chats, metadata, range, replies: true, agents: false).ToArray();
+            foreach (var line in messages) AccountAt(line.Message.At, "chatgpt", null).Count("message");
+            foreach (var session in AgentSessions.Read("chatgpt", chats, range, metadata, messages, overview))
+            {
+                var account = AccountAt(session.Start, "chatgpt", null);
+                account.Sessions.Add(overview ? session : session with { ObservedBy = Observer.Resolve(session.First, byStream) });
+                account.Count("session");
+            }
+        }
 
         var results = devices.Values.SelectMany(d => d.Results).ToList();
         foreach (var day in results.Where(d => d.HasDesktop).GroupBy(d => d.Day.Date))
             RemoteDesktop.Resolve(day.Select(d => d.Summary), deduct: true);
-        return results;
+        var missing = (from hostFacts in facts
+                       from source in hostFacts.Sources
+                       from stream in source.Value
+                       from gap in stream.Missing
+                       select $"{source.Key}/{stream.Id}/{gap}").Order(StringComparer.Ordinal).ToArray();
+        return new(results, [.. accounts.Values], missing);
     }
 }
 
@@ -80,15 +127,21 @@ internal sealed class DeviceDays(FactDevice facts, bool thisHost, QueryRange ran
                     foreach (var stream in streams) phone.Read(stream);
                     break;
                 case "browser": Browser(streams, titles); break;
-                case "claude" or "codex" or "antigravity" or "chatgpt": Agent(source, streams); break;
+                case "claude" or "codex" or "antigravity": Agent(source, streams); break;
+                case "chatgpt":
+                    if (!overview) agents.AddChatGpt(streams);
+                    continue;
+                case "x" or "xiaomi": continue;
+                case "bilibili":
+                    foreach (var stream in streams)
+                    foreach (var row in SegmentRows.Read(stream.Paths,
+                        "SELECT started_at FROM playback WHERE started_at >= $from AND started_at < $to", range.From, range.To))
+                        At(row.GetInt64(0)).Count(source, "playback");
+                    continue;
                 case "vrchat": DayVRChat.Read(streams, this); break;
                 case "valorant":
                     foreach (var (_, _, at, kind) in ValorantQuery.Entries(streams, range, null).Keys)
                         At(at).Count(source, kind);
-                    break;
-                case "xiaomi":
-                    foreach (var (id, record) in XiaomiQuery.Latest(streams, range, null))
-                        if (record.Time < range.To) At(record.Time).Count(source, id.Metric);
                     break;
             }
             foreach (var (axis, at, _) in GenericReader.Entries(source, streams, range, kind => !SourceTables.Interprets(source, kind)))

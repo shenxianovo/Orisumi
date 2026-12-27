@@ -110,6 +110,7 @@ export function Detail({ row, table, ofObject }: { row: Row; table: Table; ofObj
       {shown.error && <p className="text-pulse">读取原文失败：{shown.error.message}</p>}
       <div className={`grid gap-3 ${shown.data?.raw !== undefined ? "lg:grid-cols-2" : ""}`}>
         <Values values={whole} row={row} cut={shown.data ? undefined : row.cut} table={table} day={day} ofObject={ofObject} />
+        {shown.data?.confirmed && <Json value={shown.data.confirmed} title="字段最后确认" />}
         {shown.data?.raw !== undefined && <Json value={shown.data.raw} title="raw_zstd 解压内容" />}
       </div>
     </div>

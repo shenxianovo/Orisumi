@@ -11,7 +11,9 @@ public static class SaidQuery
         bool replies, bool agents, string? around, int context)
     {
         var anchor = around == null ? null : FactRef.Parse(around);
-        var lines = Lines(store, range, sources, session, replies, agents, anchor);
+        var devices = FactDevice.Read(store).ToArray();
+        var byStream = FactDevice.ByStream(devices);
+        var lines = Lines(devices, range, sources, session, replies, agents, anchor);
         // ChatGPT context follows the branch even if the server's creation times are out of order.
         if (anchor?.Source != "chatgpt")
             lines = lines.OrderBy(line => line.Message.At).ThenBy(line => line.Device, StringComparer.Ordinal)
@@ -27,15 +29,16 @@ public static class SaidQuery
         return selected.Where(line => line.Visible || line.Message.Anchor)
             .Select(line => new SaidEntry(line.Message.At, line.Device, line.DeviceName, line.Message.Ref.Source,
                 line.Root, line.Info.Title, line.Info.Cwd, line.Message.Reply ? "assistant" : "user", line.Via,
-                line.Message.Text, line.Message.Ref.ToString()));
+                line.Message.Text, line.Message.Ref.ToString(),
+                line.Device == null ? Observer.Resolve(line.Message.Stamp, byStream) : []));
     }
 
-    private static IEnumerable<SaidMessages.Line> Lines(Store store, QueryRange range, string[] sources, string? session, bool replies, bool agents, FactRef? anchor)
+    private static IEnumerable<SaidMessages.Line> Lines(IReadOnlyList<FactDevice> devices, QueryRange range,
+        string[] sources, string? session, bool replies, bool agents, FactRef? anchor)
     {
-        foreach (var device in FactDevice.Read(store))
-        foreach (var (source, streams) in device.Sources)
+        foreach (var (device, source, streams) in AgentQuery.Groups(devices))
         {
-            if (source is not ("claude" or "codex" or "antigravity" or "chatgpt") || sources.Length > 0 && !sources.Contains(source)) continue;
+            if (sources.Length > 0 && !sources.Contains(source)) continue;
             string? anchorSession = null;
             if (anchor != null)
             {

@@ -13,6 +13,7 @@ export type Part = {
 export type Shape = "state" | "event" | "shared"
 export type Table = {
   table: string; shape: Shape; mode: string; key_meaning: string; description: string; limitations: string
+  observation?: "continuous" | "sampled" | "event"; identity_scope?: "device" | "profile" | "account" | "global"
   fields: Field[]; parts: Part[]
 }
 export type Scalar = string | number | { bytes: number }
@@ -24,9 +25,12 @@ export type Values = {
 }
 export type Row = { cursor: string; ref?: string; device: string; segment: string; row: Record<string, Scalar>; cut?: Record<string, number> }
 export type Span = {
-  device: string; ref: string; run: number; key: string; field: string; from: number; to: number; at: number
+  device: string; ref: string; run: number; key: string; field: string; at: number
   value?: Scalar; length?: number; state?: "unknown" | "cleared"
-}
+} & (
+  | { observation?: "continuous"; from: number; to: number }
+  | { observation: "sampled"; requested_at?: number; confirmed_at?: number; confirmed_requested_at?: number; confirmed_run?: number; last_known: boolean; total?: number; truncated?: boolean }
+)
 
 // `day` is a date, or a month as its dates begin: "2026-11".
 export type Filter = { where: string[]; day?: string; device?: string }
@@ -72,9 +76,9 @@ export const daysOf = (table: Table, { where, device }: Filter) => ({
 export const pageSize = 100
 export const readRows = async (table: string, filter: Filter, after?: string, signal?: AbortSignal) =>
   lines<Row>(await read(`/api/raw/rows?${query({ table, ...ranged(filter), limit: String(pageSize), after })}`, signal))
-export const readState = async (table: string, range: { device?: string; from: string; to?: string; key?: string }, signal?: AbortSignal) =>
-  lines<Span>(await read(`/api/raw/state?${query({ table, ...range, "time-zone": zone })}`, signal))
-export const readShown = async (ref: string) => lines<{ row: Record<string, unknown>; raw?: unknown }>(await read(`/api/show?${query({ ref })}`))[0]
+export const readState = async (table: string, range: { device?: string; from: string; to?: string; key?: string; limit?: number }, signal?: AbortSignal) =>
+  lines<Span>(await read(`/api/raw/state?${query({ table, ...range, limit: range.limit?.toString(), "time-zone": zone })}`, signal))
+export const readShown = async (ref: string) => lines<{ row: Record<string, unknown>; raw?: unknown; confirmed?: Record<string, unknown> }>(await read(`/api/show?${query({ ref })}`))[0]
 
 // What one field's rows hold. `silent` is NULL that no list explains: not mentioned in a state row, not recorded in an event.
 export type Makeup = { base: number; value: number; empty: number; unknown: number; cleared: number; silent: number }

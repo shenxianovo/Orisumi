@@ -34,8 +34,8 @@ try
         new("window", "TEXT", "window title", Channel: "windows"),
         new("bytes", "INTEGER", "byte count", Unit: "B", Together: "size"),
         new("total", "INTEGER", "expected bytes", Unit: "B", Together: "size")];
-    var focus = new KindSpec("focus", KindShape.State, true, "notify", "object ID", "focus changes", "", fields, HasCleared: true);
-    var eventKind = new KindSpec("visit", KindShape.Event, false, "log", "", "visits", "",
+    var focus = new KindSpec("focus", KindShape.State, "continuous", "device", true, "notify", "object ID", "focus changes", "", fields, HasCleared: true);
+    var eventKind = new KindSpec("visit", KindShape.Event, "event", "device", false, "log", "", "visits", "",
         [new("url", "TEXT", "URL", NotNull: true)], MinimalEnvelope: true);
     var schema = new StreamSchema("facts", "browser", [focus, eventKind]);
     {
@@ -122,6 +122,10 @@ try
         using (var writer = Resume(december + 4, "2")) Check(!writer.Resumed && writer.RunId == first + 2, "a stopped run is not resumed");
         Check(SegmentChecker.Check(resumed).Valid, "resumed run contract");
     }
+    Check(schema.SchemaHash != (schema with { Kinds = [focus with { Observation = "sampled" }, eventKind] }).SchemaHash &&
+        schema.SchemaHash != (schema with { Kinds = [focus with { IdentityScope = "account" }, eventKind] }).SchemaHash,
+        "observation and identity scope are part of the schema hash");
+    Confirmations(Path.Combine(temp.FullName, "confirm"), 1000, december);
     var store = new Store(Path.Combine(temp.FullName, "store"));
     var pointer = store.SegmentPointerFile(schema.Category, schema.Source);
     Check(Path.GetFileName(pointer) == "facts.browser.json", "pointer names follow category and source");
@@ -209,12 +213,14 @@ try
         var filtered = SegmentFolder.FoldField([old, hot], SegmentFolder.LoadStreamContext([old, hot], december, now),
             "focus", "window", december, now, (r, i) => r.GetString(i), "?", "finished");
         Check(filtered.Count == 0, "filtered state ends at the last confirmed predecessor interval");
-        var cold = Spans([hot], "window", december, now);
+        var cold = Spans([hot], "window", start, now);
+        Check(cold.Single().Start == december && cold.Single().ObservedAt == start + 5,
+            "a missing prefix bounds carry at segment creation and retains the original observation");
         var stitched = Spans([old, hot], "window", december, now);
         Check(stitched.SequenceEqual(Spans([hot, old], "window", december, now)) &&
-            cold is [{ Value: "back", End: var end }] && end == december + 10 && cold[0].At == start + 5 &&
+            cold is [{ Value: "back", End: var end }] && end == december + 10 && cold[0].At == december &&
             cold[0].Seq == (long)Sql(hot, "SELECT seq FROM focus WHERE op='carry' AND window='back'")! &&
-            stitched.Single() == (cold[0] with { Seq = window[^1].Seq }), "same span, carry versus original provenance");
+            stitched.Single() == (cold[0] with { Seq = window[^1].Seq, At = start + 5 }), "same span, carry versus original provenance");
         Check(Spans([hot], "process", december, now).Count == 0 && Spans([old, hot], "process", december, now).Count == 0,
             "invalidated pre-outage field is not resurrected after rollover");
     }
@@ -229,6 +235,8 @@ try
     await Cli(missing, true, 1);
 
     Damage("ALTER TABLE focus ADD COLUMN extra TEXT", "column");
+    Damage("UPDATE _kinds SET identity_scope='global'", "schema_hash");
+    Damage("UPDATE _kinds SET observation='sampled' WHERE shape='event'", "Invalid kind");
     Damage("UPDATE _segment SET schema_hash='invalid'", "schema_hash");
     Damage("UPDATE focus SET unknown='bogus' WHERE seq=(SELECT min(seq) FROM focus)", "unknown");
     Damage("UPDATE focus SET unknown='window' WHERE window='A'", "unknown");
@@ -431,7 +439,7 @@ try
 
         // 3. Multi-profile scoped ReconcileSnapshot, cross-run baseline & provenance, SnapshotState unknown/cleared,
         //    BLOB cloning, REAL float/double equality (P1 #4, #5, #6, #8, P2 #19)
-        var extraKind = new KindSpec("item", KindShape.State, true, "snapshot", "id", "extra", "",
+        var extraKind = new KindSpec("item", KindShape.State, "continuous", "device", true, "snapshot", "id", "extra", "",
             [new("label", "TEXT", "label", Channel: "lbl"),
              new("count", "INTEGER", "count", Together: "pair"),
              new("cap", "INTEGER", "cap", Together: "pair"),
@@ -567,9 +575,9 @@ try
         var chEvolStore = new Store(Path.Combine(temp.FullName, "ch-evol"));
         var eNow = start;
         var sV1 = new StreamSchema("facts", "browser",
-            [new KindSpec("focus", KindShape.State, true, "notify", "k", "v1", "", [new("f", "TEXT", "f", Channel: "")])]);
+            [new KindSpec("focus", KindShape.State, "continuous", "device", true, "notify", "k", "v1", "", [new("f", "TEXT", "f", Channel: "")])]);
         var sV2 = new StreamSchema("facts", "browser",
-            [new KindSpec("focus", KindShape.State, true, "notify", "k", "v2", "", [new("f", "TEXT", "f", Channel: "Y")])]);
+            [new KindSpec("focus", KindShape.State, "continuous", "device", true, "notify", "k", "v2", "", [new("f", "TEXT", "f", Channel: "Y")])]);
         string eSeg1, eSeg2;
         using (var ew1 = new SegmentStreamWriter(chEvolStore.Root, sV1, "v1", clockUtcMs: () => eNow))
         {
@@ -673,7 +681,7 @@ try
         {
             // Mixed channels inside a together group must be rejected at schema declaration time.
             var badSchema = new StreamSchema("facts", "browser",
-                [new KindSpec("mixed", KindShape.State, true, "notify", "k", "bad", "",
+                [new KindSpec("mixed", KindShape.State, "continuous", "device", true, "notify", "k", "bad", "",
                     [new("a", "INTEGER", "a", Channel: "X", Together: "g"), new("b", "INTEGER", "b", Channel: "", Together: "g")])]);
             Throws<ArgumentException>(() => _ = badSchema.SchemaHash);
 
@@ -681,7 +689,7 @@ try
             var ncStore = new Store(Path.Combine(temp.FullName, "nocarry-ch"));
             var ncNow = start;
             var ncSchema = new StreamSchema("facts", "browser",
-                [new KindSpec("ephemeral", KindShape.State, false, "notify", "k", "nc", "", [new("v", "TEXT", "v", Channel: "X")])]);
+                [new KindSpec("ephemeral", KindShape.State, "continuous", "device", false, "notify", "k", "nc", "", [new("v", "TEXT", "v", Channel: "X")])]);
             using (var ncw = new SegmentStreamWriter(ncStore.Root, ncSchema, "nc", clockUtcMs: () => ncNow))
             {
                 ncw.Run(r => { r.WriteChannel(ncNow, "X", 0); return 0; });
@@ -899,7 +907,7 @@ try
 
             // GetState/GetStates must return defensive copies of BLOB fields so mutation + rollback cannot corrupt state.
             var blobSchema = new StreamSchema("facts", "blobtest", [
-                new("item", KindShape.State, true, "poll", "id", "Blob state", "Test", [
+                new("item", KindShape.State, "continuous", "device", true, "poll", "id", "Blob state", "Test", [
                     new("raw", "BLOB", "Payload bytes")])]);
             var blobStore = new Store(Path.Combine(temp.FullName, "blob-copy"));
             var blNow = start;
@@ -942,6 +950,117 @@ finally
 {
     foreach (var f in temp.EnumerateFiles("*", SearchOption.AllDirectories).Where(f => f.IsReadOnly)) Store.SetReadOnly(f.FullName, false);
     temp.Delete(true);
+}
+
+static void Confirmations(string root, long start, long nextMonth)
+{
+    var clock = start;
+    using var a = new SegmentStreamWriter(root, XSchema.Schema, "test", "a", clockUtcMs: () => clock);
+    using var b = new SegmentStreamWriter(root, XSchema.Schema, "test", "b", clockUtcMs: () => clock);
+    var path = a.CurrentPath;
+    long Read(string sql) => (long)Sql(path, sql)!;
+    long Version() => Read("SELECT write_version FROM _segment");
+    var version = Version();
+    a.Run(r => { r.SuppressConfirm(); return 0; });
+    Check(Version() == version && Read("SELECT count(confirmed_until_at) FROM _runs") == 0,
+        "a suppressed, empty round leaves both versions and heartbeats alone");
+    var liked = a.Run(r =>
+    {
+        var seq = r.WriteState("engagement", "a/p", "set", start + 4, null, V(("started_at", (int)start), ("liked", 1L)));
+        r.WriteState("engagement", "a/p", "set", start + 4, null, V(("started_at", start + 2), ("bookmarked", 1L)));
+        Check(r.GetState("engagement", "a/p")!.LastObservation("liked")?.RequestedAt == start,
+            "the initial request belongs to the value row even before SQLite normalizes integers");
+        return seq;
+    });
+    var max = Read("SELECT seq_max FROM _segment");
+    Check(Version() == ++version, "two rows advance the write version once");
+    b.Run(r =>
+    {
+        r.ConfirmField("engagement", "a/p", "liked", start - 1, start + 10);
+        Check(r.GetState("engagement", "a/p")!.LastObservation("liked") == new FieldObservation(start, start + 4, a.RunId),
+            "a late response cannot supersede the initial request");
+        r.ConfirmField("engagement", "a/p", "liked", start + 6, start + 7);
+        return 0;
+    }, confirm: false);
+    Check(Version() == ++version && Read("SELECT seq_max FROM _segment") == max, "confirm-only commit");
+    b.Run(r =>
+    {
+        r.ConfirmField("engagement", "a/p", "liked", start + 8, start + 9);
+        r.ConfirmField("engagement", "a/p", "liked", start + 8, start + 8);
+        r.ConfirmField("engagement", "a/p", "liked", start + 7, start + 12);
+        return 0;
+    }, confirm: false);
+    var last = new FieldObservation(start + 8, start + 9, b.RunId);
+    Check(Version() == ++version && Read("SELECT count(*) FROM _confirmed") == 1 &&
+        Read("SELECT value_seq FROM _confirmed") == liked && Read("SELECT observed_time_max FROM _segment") == last.ObservedAt,
+        "confirmation updates in place, ordered by request then observation");
+    Throws<OperationCanceledException>(() => a.Run<int>(r =>
+    {
+        Check(r.GetState("engagement", "a/p")!.LastObservation("liked") == last, "peer refresh without seq change");
+        r.ConfirmField("engagement", "a/p", "liked", null, start + 20);
+        throw new OperationCanceledException();
+    }));
+    Check(Version() == version && Read("SELECT observed_at FROM _confirmed") == last.ObservedAt, "rollback preserves version and confirmation");
+    a.Run(r =>
+    {
+        Check(r.GetState("engagement", "a/p")!.LastObservation("liked") == last, "rollback discards pending confirmations");
+        r.SetProgress("before-rollover", "1");
+        r.SuppressConfirm();
+        return 0;
+    });
+    Check(Version() == ++version, "progress-only commit");
+    b.Run(r => { r.ConfirmField("engagement", "a/p", "bookmarked", null, start + 11); return 0; });
+    version = Version();
+    b.Stop();
+    Check(Version() == ++version, "stop advances version");
+    clock = nextMonth;
+    a.Run(r =>
+    {
+        var state = r.GetState("engagement", "a/p")!;
+        Check(state.LastObservation("liked") == last &&
+            state.LastObservation("bookmarked") == new FieldObservation(null, start + 11, b.RunId),
+            "carry remaps both confirmations, including the final update from a stopped peer");
+        return 0;
+    });
+    Valid(path);
+    void DamageConfirmation(string update, string expected)
+    {
+        var copy = Path.Combine(root, Guid.NewGuid() + ".sqlite");
+        File.Copy(path, copy);
+        Store.SetReadOnly(copy, false);
+        Sql(copy, "PRAGMA foreign_keys=OFF; " + update, true);
+        Check(SegmentChecker.Check(copy).Errors.Any(e => e.Contains(expected)), update);
+    }
+    DamageConfirmation("UPDATE _confirmed SET observed_at=-1", "_confirmed");
+    DamageConfirmation("UPDATE _confirmed SET confirmed_run=123456", "confirmed_run");
+    DamageConfirmation("UPDATE _confirmed SET value_seq=123456", "value_seq");
+    DamageConfirmation("UPDATE _confirmed SET field='missing'", "_confirmed field");
+    DamageConfirmation("UPDATE _confirmed SET field='reposted'", "_confirmed field");
+    DamageConfirmation($"UPDATE _confirmed SET requested_at={start - 1} WHERE field='liked'", "_confirmed order");
+    DamageConfirmation($"UPDATE _confirmed SET requested_at={start},observed_at={start + 3} WHERE field='liked'", "_confirmed order");
+    DamageConfirmation("UPDATE _confirmed SET inherited=1", "_confirmed.inherited");
+    path = a.CurrentPath;
+    Check(Read($"""
+        SELECT count(*) FROM engagement e JOIN _confirmed c ON e.seq=c.value_seq JOIN _runs r ON c.confirmed_run=r.run
+        WHERE e.op='carry' AND c.inherited=1 AND e.at={start + 4} AND e.run={a.RunId} AND r.stopped_at IS NOT NULL AND
+            ((e.liked=1 AND c.field='liked' AND e.started_at={start}) OR
+             (e.bookmarked=1 AND c.field='bookmarked' AND e.started_at={start + 2}))
+        """) == 2, "same-millisecond requests retain distinct started_at and original run");
+    a.Run(r =>
+    {
+        // An extension can deliver a pre-rollover observation after the new segment opened.
+        r.ConfirmField("engagement", "a/p", "bookmarked", null, start + 12);
+        r.WriteState("engagement", "a/p", "set", clock, null, V(("liked", 0L), ("started_at", clock)));
+        r.ConfirmField("engagement", "a/p", "liked", clock + 1, clock + 2);
+        return 0;
+    });
+    Check(Read("SELECT count(*) FROM _confirmed WHERE inherited=0") == 2 &&
+        Read("SELECT observed_at FROM _confirmed WHERE field='bookmarked' AND inherited=0") == start + 12,
+        "both a new confirmation on a carry and one on a set row are local");
+    Check(Read("SELECT count(*) FROM _confirmed WHERE field='liked'") == 2 &&
+        Read("SELECT min(observed_at) FROM _confirmed WHERE field='liked'") == last.ObservedAt,
+        "changing a value freezes its previous confirmation");
+    Valid(path);
 }
 
 static void Valid(string path)

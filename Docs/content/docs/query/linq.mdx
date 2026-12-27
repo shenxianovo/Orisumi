@@ -39,7 +39,7 @@ foreach (var pc in DesktopQuery.Read(store, range))
 
 - **桌面**　`DesktopQuery.Read` 按设备返回 macOS 和 Windows 数据，区间裁到查询范围。`States` 保留可能重叠的系统状态，`Presence` 按[在席优先级](./day.mdx#presence)处理。`Foreground` 记录焦点，睡眠时也可能保留。`Status` 为 `None` 表示没有前台进程，`Unknown` 表示读不到。`Processes` 是前台和音频引用的进程资料，允许用稍后补到的信息识别归属。`Audio` 保留远控客户端和归属未知的会话。`Active == false` 表示观测到停止输出，通道中断见 `Outages`，没有记录时不能断言静音。
 - **小米**　`XiaomiQuery` 取同一测量的最新修订，保留账号与传感器标识。`Sleep` 返回与范围相交的完整报告、分期和整段的血氧、心率变异性、呼吸率，跨日查询可能看到同一段；小米没给或写作 0 的指标为空。分设备分析时要区分拉取数据的电脑和测量设备。
-- **原始状态**　`RawQuery.ReadState` 对事实库中的状态表返回逐字段区间，区分已知值、未知和明确清空，保留原值及引用。还原规则见 [raw](./raw.mdx)。
+- **原始状态**　`RawQuery.ReadState` 对事实库中的状态表返回逐字段连续区间或抽样观测，区分已知值、未知和明确清空，保留原值及引用。还原规则见 [raw](./raw.mdx)。
 
 对两组各自有序且内部不重叠的区间，用 `Intervals.Align` 按双方端点切分，任一侧有值就保留。区间会重叠时，`Intervals.Overlay` 在每个时刻取优先级最高的一段，默认取开始最晚的一段。要保留所有重叠组合，用 `OverlapJoin`。
 

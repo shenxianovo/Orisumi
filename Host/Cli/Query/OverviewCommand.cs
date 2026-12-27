@@ -11,7 +11,7 @@ internal static class OverviewCommand
         var from = RangeOptions.FromOption();
         var to = RangeOptions.ToOption();
         var zone = RangeOptions.ZoneOption();
-        var command = new Command("overview", "列出全库来源与时间范围，指定区间时按日期和设备输出 JSON Lines。") { from, to, zone };
+        var command = new Command("overview", "列出全库来源与时间范围，指定区间时按日输出设备与账号汇总的 JSON Lines。") { from, to, zone };
         command.SetAction(result =>
         {
             var location = new Store(result.GetValue(store) ?? Instance.DefaultRoot());

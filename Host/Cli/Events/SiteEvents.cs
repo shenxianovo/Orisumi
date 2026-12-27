@@ -5,17 +5,15 @@ namespace Orisumi.Cli;
 
 internal static class SiteEvents
 {
-    internal static void Read(Dictionary<string, EventSink> devices, QueryRange range)
+    internal static void Read(FactDevice[] facts, Dictionary<string, EventSink> devices, EventSink shared)
     {
-        if (devices.Count == 0) return;
-        var filter = devices.Values.First();
-        var facts = devices.Values.Select(d => d.Facts).ToArray();
-        if (filter.Emits("x"))
-            foreach (var entry in SiteActivities.X(facts, range, filter.Wants))
-                EmitX(devices[entry.Value.Device], entry);
-        if (filter.Emits("bilibili"))
-            foreach (var entry in SiteActivities.Bilibili(facts, range, filter.Wants))
-                EmitBilibili(devices[entry.Value.Device], entry);
+        EventSink Sink(string? device) => device == null ? shared : devices[device];
+        if (shared.Emits("x"))
+            foreach (var entry in SiteActivities.X(facts, shared.Range, shared.Wants))
+                EmitX(Sink(entry.Value.Device), entry);
+        if (shared.Emits("bilibili"))
+            foreach (var entry in SiteActivities.Bilibili(facts, shared.Range, shared.Wants))
+                EmitBilibili(Sink(entry.Value.Device), entry);
     }
 
     private static void EmitX(EventSink events, Event<XQuery.Activity> entry)
@@ -31,6 +29,7 @@ internal static class SiteEvents
         if (a.QuotedId != null) data["quoted_id"] = a.QuotedId;
         if (a.Mentions != null) data["mentions"] = JsonNode.Parse(a.Mentions);
         if (a.Media != null) data["media"] = JsonNode.Parse(a.Media);
+        if (a.After is long after) data["after"] = events.Range.Format(after);
         switch (a.Kind)
         {
             case "follow" or "unfollow":
@@ -38,6 +37,7 @@ internal static class SiteEvents
                 break;
             case "post":
                 data["client"] = a.Client;
+                if (a.ActionRef != null) data["action_ref"] = a.ActionRef.ToString();
                 data["type"] = a.Type;
                 if (a.TargetAuthor is { } author)
                 {
@@ -54,7 +54,6 @@ internal static class SiteEvents
                 break;
             default:
                 data["author"] = Who(a.Author);
-                if (a.After is long after) data["after"] = events.Range.Format(after);
                 break;
         }
         events.Add("x", a.Kind, at, a.Summary, stamp, data);
@@ -87,9 +86,10 @@ internal static class SiteEvents
                 break;
             case "coin": data["coins"] = a.Coins; break;
             case "favorite": data["folder"] = a.Folder; break;
-            default: if (a.After is long after) data["after"] = events.Range.Format(after); break;
+            case "follow" or "unfollow": data["target"] = a.Target; break;
         }
         data["account"] = a.Account;
+        if (a.After is long after) data["after"] = events.Range.Format(after);
         data["media_key"] = a.MediaKey;
         data["title"] = a.Title;
         data["url"] = a.Url;

@@ -7,7 +7,13 @@ description: orisumi day 按设备读出一天在不在、注意力在哪、做�
 orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 ```
 
-读存储里所有来源的所有库（本机的和其他设备的副本），按[派生与规则](./index.mdx)读成时间段，每台设备输出一份，本机排第一。默认是本机时区的今天。一天从当地零点到下一个零点，夏令时那天是 23 或 25 小时；今天截到现在。时间都带查询时区的偏移，时长单位是毫秒。
+读存储里所有来源的所有库（本机的和其他设备的副本），按[派生与规则](./index.mdx)读成时间段，本机活动在 `devices` 里按设备输出，本机排第一。默认是本机时区的今天。一天从当地零点到下一个零点，夏令时那天是 23 或 25 小时；今天截到现在。时间都带查询时区的偏移，时长单位是毫秒。
+
+## 账号活动
+
+手机看 B站被两台电脑补读，顶层 `accounts` 对应账号的 `rows.watch` 只加一次，两台电脑都不计。能确定行为设备的站点动作和本机播放归该设备的 `rows`。设备的 `streams` 仍列出它观测过的流，便于检查缺段。
+
+`accounts` 每项含 `source`、`account` 和按活动种类计数的 `rows`。X、B站按账号汇总，运动健康按账号和指标统计。ChatGPT 缓存没有可用账号标识，`account` 为 `null`，跨设备合并后列消息数、会话数、`prompts` 和 [`agent_sessions`](#agent_sessions)。
 
 ## 每台设备
 
@@ -19,7 +25,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `summary` | `observed_ms`、扣除远控后的 `active_ms`、其中靠[估算](#presence)的 `active_estimated_ms`、`remote_ms`、`unknown_ms`；`apps` 按活跃时长排的应用；`titles` 按应用和标题汇总，只列前台满 1 分钟的 |
 | `presence` | 在不在，见下 |
 | `attention` | 前台在看什么，见下 |
-| `agent_sessions` | 这天有事件的 Claude、Codex、ChatGPT、Antigravity 会话 |
+| `agent_sessions` | 这天有事件的 Claude、Codex、Antigravity 会话 |
 | `visits` / `downloads` | 本机产生的[网页访问](#visits)／这天开始的下载 |
 | `vrchat` | 这天的 VRChat 启动、房间和同场玩家，见下；没有就省略 |
 | `rows` | 没有专用读取器的来源（如 `sync`）和保留原始计数的表（如 `audio_session`）这天各时间字段的行数，见[来源读取器](./index.mdx#来源读取器) |

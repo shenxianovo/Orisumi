@@ -3,7 +3,7 @@ title: 派生与规则
 description: 怎么从观测库读出时间段、按设备合并，以及读时生效的规则。
 ---
 
-观测库只记初值和变化，见[采集开发](../capture/index.mdx#原则)。查询把它们读成时间段，按设备合在一起，再用人或 Agent 写的规则整理。派生结果随时能从观测库和规则原样重建。
+查询按[观测方式](../capture/index.mdx#原则)还原连续区间、抽样状态或事件，按设备、账号或全局对象合并，再用人或 Agent 写的规则整理。派生结果随时能从观测库和规则原样重建。
 
 例如，两段睡眠之间隔了 20 分钟。区间并集会保留这个空档。要把两段归到同一晚，由使用这些区间的页面或分析程序决定允许间隔多久。
 
@@ -23,13 +23,15 @@ description: 怎么从观测库读出时间段、按设备合并，以及读时�
 
 ## 时间段
 
-一个值从它那一行开始成立，到下面最早的一个为止：
+连续观测的值从它那一行开始成立，到下面最早的一个为止：
 
 1. 同一次运行里同一事物的下一次变化；
 2. 运行结束：`_runs.stopped_at`，没有就用 `confirmed_until_at`（崩溃或还在跑的运行只确认到那里）；
 3. 依赖通道的事实，到同一次运行里该通道 `available = 0`，恢复后等新的初值。
 
 再截到查询范围。不在任何运行里的时间是未观测，不沿用上一个值。`Shared/Capture/Segments/SegmentFolder.cs` 负责跨段还原，`Shared/Query/Intervals.cs` 负责区间的叠加、对齐与求交。
+
+抽样值只表示曾在某个时刻读到。快照读取原行和段首 `carry` 基线，按字段补入 `_confirmed` 的最后确认点。跨流先按 `started_at` 排序，缺失时依次取导出记录的 `read_at`、本地观测时间 `at`，平局再比较 `at`。时间线不把结转或继承的同一次确认算作新事件。两次相同观测之间若有别处的明确取消，后一观测能证明又出现过。
 
 ## 来源读取器
 
@@ -39,7 +41,7 @@ description: 怎么从观测库读出时间段、按设备合并，以及读时�
 
 `Host/Cli/Day` 负责 `day` 和指定区间的 `overview`，`Host/Cli/Events` 负责连续时间线。无参 `overview` 直接读取全库目录。
 
-`Shared/Query/SourceTables.cs` 登记派生结果覆盖的表，供 `raw` 的 `has_reader` 和命令行共用。其余表走 `GenericReader.cs`，按段内 `_fields` 中每个 `unit = utc_ms` 的字段和 `at` 统计落在区间的行数，跳过 `carry`。这些统计列在 `rows` 里。
+`Shared/Query/SourceTables.cs` 登记派生结果覆盖的表，供 `raw` 的 `has_reader` 和命令行共用。其他本机表走 `GenericReader.cs`，按段内 `_fields` 中每个 `unit = utc_ms` 的字段和 `at` 统计落在区间的行数，跳过 `carry`。这些统计列在 `rows` 里。
 
 - **行数不是次数**：通用读取不认对象，采集器重建流后重放的行会再计一次。
 - **有读取器的来源，剩下的表默认不进 `events`**：作为[伴随事实](./day.mdx#presence)输入的 `audio_session`、`turn` 保留通用读取。Codex、Claude 的 `usage`、`turn` 每天上千行，会把时间线撑大一倍；用 `--kind <表名>` 点名才列。
@@ -55,7 +57,11 @@ description: 怎么从观测库读出时间段、按设备合并，以及读时�
 
 ## 设备
 
-查询按[建流主机的设备键](../overview/devices.mdx#读出设备)归组，本机流和同步来的副本遵循同一规则。[`rule/devices`](#设备规则) 把几个设备键并成一台或给它起名；没有规则时，设备名取组内最近一次主机观测的主机名。缺失的中间分段号会列在输出的 `streams[].missing` 中，不在缺段处盲目延续旧状态。
+本机活动按[建流主机的设备键](../overview/devices.mdx#读出设备)归组，本机流和同步来的副本遵循同一规则。[`rule/devices`](#设备规则) 把几个设备键并成一台或给它起名；没有规则时，设备名取组内最近一次主机观测的主机名。
+
+`device` 和 `device_name` 表示行为设备。X、B站的本机操作和本机播放有直接证据，账号历史、推断互动、收到的回复、ChatGPT 云消息和小米健康记录无法定位具体设备时两项都为 `null`。云端活动的 `observed_by` 按观测时间、引用排序，每台观测设备只留最早一条，每项含观测主机的 `device`、`device_name` 和原始 `ref`。顶层 `ref` 指向主要证据。原始行的设备仍指记录它的主机。
+
+部分副本先查 [`overview`](./overview.mdx) 的 `missing` 或 [`day`](./day.mdx) 的 `devices[].streams[].missing`，两者都列出缺失的前缀和中间段号。缺段前的连续状态不延续到缺段后。`events`、`x` 和 `said` 只输出结果行。
 
 ## 规则
 

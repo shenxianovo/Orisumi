@@ -14,9 +14,9 @@ internal static class Tracks
     // Order within each lane, including ties between two sites' likes and between two devices.
     private sealed class Lane(QueryRange range)
     {
-        private readonly List<(string Device, string Ref, Point Point)> points = [];
+        private readonly List<(string? Device, string Ref, Point Point)> points = [];
 
-        internal void Add(string device, string kind, long at, FactStamp stamp, string? url, string text,
+        internal void Add(string? device, string kind, long at, FactStamp stamp, string? url, string text,
             string note, string? of = null, long? after = null, bool? phone = null)
         {
             var reference = stamp.Ref.ToString();
@@ -57,7 +57,7 @@ internal static class Tracks
                     break;
                 case "follow" or "unfollow":
                     x.Add(a.Device, a.Kind, at, stamp!, a.Url, Words(Name(a.Author), a.Author.Handle == null ? a.Id : "@" + a.Author.Handle),
-                        a.Kind == "follow" ? "关注" : "取消关注");
+                        a.Kind == "follow" ? "关注" : "取消关注", after: a.After);
                     break;
                 case "received":
                     x.Add(a.Device, a.Kind, at, stamp!, a.Url, text, Received(a.Type, Name(a.Author)), a.TargetText);
@@ -87,11 +87,15 @@ internal static class Tracks
                             ? $"看到 {Math.Floor((double)progress / length * 100 + 0.5)}%" : null;
                     Add(title, Words(a.Author, seen, phone ? "手机" : null), phone: phone);
                     break;
+                case "follow" or "unfollow":
+                    bilibili.Add(a.Device, a.Kind, at, stamp!, a.Url, title, a.Kind == "follow" ? "关注" : "取消关注", after: a.After);
+                    break;
                 case "coin":
                     Add(title, Words(a.Coins is null or 0 ? "投币" : $"投币 {a.Coins}", a.Author));
                     break;
                 case "favorite":
-                    Add(title, Words(string.IsNullOrEmpty(a.Folder) ? "收藏" : $"收藏到 {a.Folder}", a.Author));
+                    bilibili.Add(a.Device, a.Kind, at, stamp!, a.Url, title,
+                        Words(string.IsNullOrEmpty(a.Folder) ? "收藏" : $"收藏到 {a.Folder}", a.Author), after: a.After);
                     break;
                 case "comment":
                     Add(Body(), Words(a.To?.Author is { Length: > 0 } name ? $"回复 {name}" : "评论", a.Title), a.To?.Text);

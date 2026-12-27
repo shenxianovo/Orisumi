@@ -8,7 +8,7 @@ namespace Orisumi.Query;
 // A night is reported again while it goes on, each time under a later waking, so its bedtime tells it from other nights.
 public static class XiaomiQuery
 {
-    public sealed record SampleSource(string Device, string Account, string? Sid);
+    public sealed record SampleSource(string? Device, string Account, string? Sid);
     public sealed record HeartRateSample(SampleSource Source, long? Bpm, long? UpdatedAt);
     public sealed record StepSample(SampleSource Source, long? Steps, long? UpdatedAt);
     public sealed record StressSample(SampleSource Source, long? Stress, long? UpdatedAt);
@@ -55,14 +55,15 @@ public static class XiaomiQuery
         Store store, QueryRange range, string metric)
     {
         if (range.From >= range.To) yield break;
-        foreach (var device in FactDevice.Read(store, ["xiaomi"]))
-        foreach (var (id, record) in Latest(device.Sources["xiaomi"], range, m => m == metric))
-            yield return (new(device.Key, id.Account, id.Sid), record, JsonNode.Parse(record.Content));
+        var streams = FactStream.Read(store, "xiaomi").ToArray();
+        foreach (var (id, record) in Latest(streams, range, m => m == metric))
+            yield return (new(null, id.Account, id.Sid), record, JsonNode.Parse(record.Content));
     }
 
     internal static Dictionary<Key, Reading> Latest(IReadOnlyList<FactStream> streams, QueryRange range, Func<string, bool>? wants)
     {
         var latest = new Dictionary<Key, Reading>();
+        var observations = new Dictionary<Key, List<FactStamp>>();
         // Sleep is filed under the time of waking, so a night under way at the end of the range is filed after it.
         foreach (var stream in streams)
         foreach (var row in SegmentRows.Read(stream.Paths, """
@@ -77,9 +78,22 @@ public static class XiaomiQuery
             var id = new Key(row.GetString(2), metric, row.Text(4), start, row.Text(10));
             var stamp = new FactStamp(row.GetInt64(1), new("xiaomi", stream.Id, row.GetInt64(0)));
             var updated = row.Number(6);
-            if (latest.TryGetValue(id, out var old) && (Nullable.Compare(old.Updated, updated) > 0 ||
-                old.Updated == updated && FactStamp.Latest(old.Stamp, stamp) == old.Stamp)) continue;
+            if (latest.TryGetValue(id, out var old))
+            {
+                if (!observations.TryGetValue(id, out var rows)) observations.Add(id, rows = [old.Stamp]);
+                rows.Add(stamp);
+                var order = Nullable.Compare(updated, old.Updated);
+                if (order == 0) order = stamp.At.CompareTo(old.Stamp.At);
+                if (order == 0) order = string.CompareOrdinal(stream.Id, old.Stamp.Ref.Stream);
+                if (order == 0) order = stamp.Ref.Seq.CompareTo(old.Stamp.Ref.Seq);
+                if (order <= 0) continue;
+            }
             latest[id] = new(stamp, time, updated, row.Text(7), row.Number(8), content);
+        }
+        foreach (var (id, rows) in observations)
+        {
+            var reading = latest[id];
+            latest[id] = reading with { Stamp = reading.Stamp.WithObservations(rows) };
         }
         return latest;
     }

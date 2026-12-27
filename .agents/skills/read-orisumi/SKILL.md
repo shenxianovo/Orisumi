@@ -9,10 +9,10 @@ description: 读 Orisumi 采集的个人数据，回答这个人做了什么、�
 
 | 要什么 | 用 |
 |---|---|
-| 全库有哪些设备、来源和日期；一段时间里每天每台设备的活动量 | `orisumi overview`；`orisumi overview --from T --to T` |
+| 全库有哪些设备、来源和日期；指定区间每天的设备活动量及单列的 `accounts` 账号汇总 | `orisumi overview`；`orisumi overview --from T --to T` |
 | 一段时间里各设备、各来源先后发生了什么；跨月找同一样东西出现在哪些时刻 | `orisumi events --from T --to T`；加 `--match <URL、ID 或文字>` |
 | X 的点赞/转帖者、关注与粉丝、书签/点赞清单和最新互动统计 | `orisumi x <reactions\|followers\|following\|likes\|bookmarks\|metrics\|account>` |
-| 一天里每台设备在不在、前台在看什么、有哪些会话和访问 | `orisumi day --date D` |
+| 一天里各设备的在席、前台、会话与访问，以及 `accounts` 中的云端活动 | `orisumi day --date D` |
 | 本人对各家助手说的话，`--replies` 带上回复 | `orisumi said --from T --to T` |
 | 一条记录的原始行（含 `said` 去掉的包装和上下文）；它在对话里的前后文 | `orisumi show <ref>`；`orisumi said --around <ref> --replies` |
 | 哪段时间有采集、哪里断了 | `orisumi capture coverage --from <时刻> --to <时刻>` |
@@ -31,4 +31,6 @@ description: 读 Orisumi 采集的个人数据，回答这个人做了什么、�
 7. 数据里没有的（目的、在别处做的事）留空，不拿前后的记录去补。
 8. 助手会话自带解释，会把叙事全拉过去。先问：这天要是没跟助手说话，还能从哪几行讲出来？
 
-每个判断都附上依据：引用消息或原始行时附 `ref`，读者能用 `orisumi show` 回查；引用 `day` 的结果时写明设备、日期和时段。不要编造 ref。
+`day` 分开读 `devices` 和 `accounts`。带日期的 `overview` 在有账号活动时另列一行 `device=null` 的 `accounts` 汇总。活动的 `device` 为空表示无法确定行为设备，用 `observed_by` 回查各观测主机和原始引用。同一条手机观看被两台电脑补读，也只算一次。
+
+每个判断都附上依据。引用消息或原始行时附 `ref`，读者能用 `orisumi show` 回查。引用 `day` 时写明设备或来源与账号、日期和时段。不要编造 ref。

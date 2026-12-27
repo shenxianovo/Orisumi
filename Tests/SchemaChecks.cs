@@ -48,7 +48,7 @@ try
         ["android"] = 5,
         ["antigravity"] = 3,
         ["bilibili"] = 14,
-        ["browser"] = 8,
+        ["browser"] = 9,
         ["chatgpt"] = 2,
         ["claude"] = 5,
         ["codex"] = 5,
@@ -89,6 +89,23 @@ try
             foreach (var column in SegmentDb.Columns(db, table).Keys)
                 Check(SegmentDescriptions.Column(table, column).Length > 0, $"missing description for {table}.{column}");
         Check(Number(db, "SELECT count(*) FROM _kinds") == count, $"{schema.Source} kinds");
+        foreach (var kind in schema.Kinds)
+        {
+            var expectedScope = schema.Source switch
+            {
+                "browser" => "profile",
+                "chatgpt" => "global",
+                "x" when kind.Name is "tweet" or "user" or "post_metrics" => "global",
+                "bilibili" when kind.Name is "media" or "part" or "user" or "comment" => "global",
+                "x" or "bilibili" or "xiaomi" => "account",
+                _ => "device"
+            };
+            var observation = kind.Shape == KindShape.Event ? "event" :
+                schema.Source is "x" or "bilibili" or "chatgpt" || kind.Name is "app" or "thread" or "conversation" or "page"
+                ? "sampled" : "continuous";
+            Check(Number(db, $"SELECT count(*) FROM _kinds WHERE name='{kind.Name}' AND observation='{observation}' AND identity_scope='{expectedScope}'") == 1,
+                $"{schema.Source}.{kind.Name} observation and identity scope");
+        }
         if (schema.Source == "browser")
             Check(Number(db, """
                 SELECT count(*) FROM _kinds WHERE
@@ -96,7 +113,7 @@ try
                     (name='bookmark' AND key_meaning='<browser>/<profile_id>/<bookmark_id>') OR
                     (name='page' AND key_meaning='<browser>/<profile_id>/<url>')
                 """) == 3, "browser object keys include the browser and profile");
-        Check(Number(db, "SELECT contract_version FROM _segment") == SegmentContract.Version &&
+        Check(SegmentContract.Version == 5 && Number(db, "SELECT contract_version FROM _segment") == SegmentContract.Version &&
             !SegmentDb.Columns(db, "_kinds").ContainsKey("version"), "current contract stores no per-kind version");
     }
     Console.WriteLine($"PASS: all {schemas.Length} declared stream schemas pass drift, registration and segment contract checks");

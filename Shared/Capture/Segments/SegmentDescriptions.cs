@@ -11,6 +11,7 @@ internal static class SegmentDescriptions
         ["channel"] = "采集通道的可用与中断状态",
         ["_coverage"] = "快照、缺口与读取失败记录",
         ["_runs"] = "采集器每次运行的起止时间和确认进度",
+        ["_confirmed"] = "抽样字段当前值的最后一次确认，每个值和字段原地更新",
         ["_progress"] = "读取游标等采集进度，原地更新"
     };
 
@@ -50,6 +51,15 @@ internal static class SegmentDescriptions
         ["_segment.observed_time_max"] = "最晚观测时间",
         ["_segment.seq_min"] = "段内最小写入序号",
         ["_segment.seq_max"] = "段内最大写入序号",
+        ["_segment.write_version"] = "段内单调递增的写事务版本号",
+        ["_confirmed.value_seq"] = "本段写入该值的状态行序号",
+        ["_confirmed.field"] = "确认的字段名",
+        ["_confirmed.requested_at"] = "确认请求开始时间，未知时按 observed_at 排序",
+        ["_confirmed.observed_at"] = "确认时的观测时间",
+        ["_confirmed.confirmed_run"] = "取得确认的运行 ID",
+        ["_confirmed.inherited"] = "是否从上一段结转（1）。本段再次确认后置为 0，延迟投递也按写入段区分",
+        ["_kinds.observation"] = "观测方式，continuous 为连续观测，sampled 为离散抽样，event 为事件",
+        ["_kinds.identity_scope"] = "对象身份适用范围，device 为设备，profile 为浏览器配置，account 为账号，global 为服务全局",
         ["_kinds.name"] = "业务表名",
         ["_kinds.shape"] = "表的形态，state 为状态，event 为事件",
         ["_kinds.carry"] = "跨段时是否继承状态（0/1）",
@@ -101,7 +111,7 @@ internal static class SegmentDescriptions
         状态列为 NULL 且未列入 unknown 或 cleared 时沿用上次值。空文本 '' 是已知值。
         两个列表用逗号分隔字段名，无字段时为 NULL。列出的业务字段为 NULL。
         完整快照只写变化和消失，随后在 _coverage 记一个点。读取失败也记在 _coverage。
-        按段号和 seq 顺序折叠，跨段时跳过重复基线。字段有效期止于下次变化、对象消失或运行结束
+        按段号和 seq 顺序折叠，跨段时跳过重复基线。抽样字段的再次确认见 _confirmed。连续观测字段有效期止于下次变化、对象消失或运行结束
         （stopped_at，缺失时取 confirmed_until_at），再与查询的左闭右开区间和通道可用区间取交集。
         仅凭采集器在运行不能确定通道可用。
         """ + "\n\n" + string.Join("\n", Tables.Concat(Columns).Concat(SharedFields).Select(p => $"{p.Key}  {p.Value}")) +

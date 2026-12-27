@@ -61,10 +61,17 @@ test("Bilibili like, coin and triple describe only successful changes and use th
   const triple = (like, coin, fav, multiply) =>
     project("x.web-interface.archive.like.triple", { aid }, { like, coin, fav, multiply });
   const all = triple(true, true, true, 1);
-  assert.deepEqual(all.actions, [{ action: "triple", media_key, coins: 1 }]);
+  assert.deepEqual(all.actions, [
+    { action: "like", media_key }, { action: "coin", media_key, coins: 1 }, { action: "favorite", media_key },
+  ]);
   assert.deepEqual(all.engagements, [{ media_key, coin_delta: 1, liked: true, favorited: true }]);
-  assert.deepEqual(triple(false, false, true, 0).engagements, [{ media_key, favorited: true }]);
+  const favorite = triple(false, false, true, 0);
+  assert.deepEqual(favorite.actions, [{ action: "favorite", media_key }]);
+  assert.deepEqual(favorite.engagements, [{ media_key, favorited: true }]);
+  assert.deepEqual(triple(true, false, false, 2).actions, [{ action: "like", media_key }]);
+  assert.deepEqual(triple(false, true, false, 2).actions, [{ action: "coin", media_key, coins: 2 }]);
   assert.deepEqual(triple(false, false, false, 0), {});
+  assert.throws(() => triple(false, false, 1, 0), { field: "fav" });
 });
 
 test("Bilibili one favorite operation expands per folder and removal alone cannot clear global favorite", () => {

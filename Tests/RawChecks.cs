@@ -47,7 +47,81 @@ try
             return 0;
         });
 
+    // Edge only confirms Chrome's sample. The object outlives both runs.
+    var observed = start;
+    SegmentStreamWriter Browser(string name) => new(store.Root, XSchema.Schema, name, name, clockUtcMs: () => observed);
+    using (var chrome = Browser("chrome"))
+    {
+        chrome.Run(r => r.WriteState("engagement", "a/p", "set", observed, null, Fields(("liked", 1L), ("started_at", observed - 50))));
+        // Two independent fields, with the earlier request delivered last.
+        chrome.Run(r => r.WriteState("engagement", "a/order", "set", observed, null, Fields(("liked", 1L), ("started_at", start - 10))));
+        chrome.Run(r => r.WriteState("engagement", "a/order", "set", observed + 1, null, Fields(("bookmarked", 1L), ("started_at", start - 30))));
+        chrome.Run(r => r.WriteState("engagement", "a/gap", "set", observed, null, Fields(("liked", 1L))));
+    }
+    observed += 2000;
+    long edgeRun;
+    using (var edge = Browser("edge"))
+    {
+        edgeRun = edge.RunId;
+        edge.Run(r => { r.ConfirmField("engagement", "a/p", "liked", observed - 100, observed); return 0; });
+        observed = now;
+        edge.Run(r => r.WriteState("engagement", "a/p", "set", observed, null, Fields(("bookmarked", 1L))));
+        edge.Run(r => r.WriteState("engagement", "a/gap", "set", observed, null, Fields(("liked", 0L))));
+        observed += 1000;
+        edge.Run(r => { r.ConfirmField("engagement", "a/p", "liked", null, observed); return 0; });
+        observed += 1000;
+        edge.Run(r => r.WriteState("engagement", "a/p", "gone", observed, null, null));
+        observed += 32 * 86_400_000L;
+        edge.Run(r => r.WriteState("engagement", "a/gap", "set", observed, null, Fields(("bookmarked", 1L))));
+    }
+    static string Instant(long t) => DateTimeOffset.FromUnixTimeMilliseconds(t).ToString("O");
+    Task<JsonElement[]> Samples(long from, long to) => Lines("raw", "state", "x.engagement", "--key", "a/p", "--from", Instant(from), "--to", Instant(to));
+    var liked = (await Samples(start + 2500, start + 2501)).Single(s => Text(s, "field") == "liked");
+    Check(Text(liked, "observation") == "sampled" && !liked.TryGetProperty("from", out _) && !liked.TryGetProperty("to", out _) &&
+        liked.GetProperty("at").GetInt64() == start && liked.GetProperty("requested_at").GetInt64() == start - 50 &&
+        liked.GetProperty("value").GetInt32() == 1 && liked.GetProperty("confirmed_at").GetInt64() == start + 2000 &&
+        liked.GetProperty("confirmed_requested_at").GetInt64() == start + 1900 &&
+        liked.GetProperty("run").GetInt64() != edgeRun && liked.GetProperty("confirmed_run").GetInt64() == edgeRun, "sample survives reconnect");
+    var confirmed = (await Lines("show", Text(liked, "ref")!)).Single().GetProperty("confirmed").GetProperty("liked");
+    Check(confirmed.GetProperty("requested_at").GetInt64() == start + 1900 && confirmed.GetProperty("observed_at").GetInt64() == start + 2000 &&
+        confirmed.GetProperty("confirmed_run").GetInt64() == edgeRun, "show opens the field's confirmation");
+    Check(!(await Samples(start, start + 2000)).Single(s => Text(s, "field") == "liked").TryGetProperty("confirmed_at", out _), "exclusive confirmation bound");
+    var carried = (await Samples(start, now + 1001)).Single(s => Text(s, "field") == "liked");
+    Check(carried.GetProperty("last_known").GetBoolean() && carried.GetProperty("confirmed_at").GetInt64() == now + 1000 &&
+        (await Lines("show", Text(carried, "ref")!)).Single().GetProperty("confirmed").GetProperty("liked").GetProperty("requested_at").ValueKind == JsonValueKind.Null,
+        "carry updates a sample without duplicating it");
+    Check((await Samples(now + 2000, now + 3000)).Length == 0, "gone discards last known fields");
+    Check(!(await Samples(start, now + 3000)).Any(s => s.GetProperty("last_known").GetBoolean()), "gone retires previous samples");
+    var removal = (await Lines("raw", "rows", "x.engagement", "--where=key=a/p", "--where=op=gone")).Single();
+    Check(removal.GetProperty("row").GetProperty("at").GetInt64() == now + 2000 && Text(removal, "ref") != null,
+        "the sampled object view can locate a disappearance even without any live fields");
+
+    async Task<JsonElement[]> Requests() => (await Lines("raw", "state", "x.engagement", "--key", "a/order",
+        "--from", Instant(start), "--to", Instant(observed + 1))).Where(row => Text(row, "field") == "started_at").ToArray();
+    var requests = await Requests();
+    Check(requests.Length == 2 && requests.Single(r => r.GetProperty("last_known").GetBoolean()).GetProperty("value").GetInt64() == start - 30,
+        "contiguous carries repeat the per-field request metadata without adding observations");
+
+    using (var browser = Writer(BrowserSchema.Schema))
+        browser.Run(r =>
+        {
+            for (var i = 0; i <= 1000; i++) r.WriteState("page", $"url/{i}", "set", start + i, null, Fields(("title", $"Page {i}")));
+            r.ConfirmField("page", "url/1", "title", null, start + 2000);
+            r.WriteState("page", "gone", "set", start, null, Fields(("title", "gone")));
+            return r.WriteState("page", "gone", "gone", start + 3000, null, null);
+        });
+    var recent = await Lines("raw", "state", "browser.page", "--from", Instant(start + 4000));
+    Check(recent.Length == 1000 && Text(recent[0], "key") == "url/1" && Text(recent[1], "key") == "url/1000" &&
+        recent[0].GetProperty("total").GetInt32() == 1001 && recent[0].GetProperty("truncated").GetBoolean(),
+        "unkeyed samples are limited and ordered by last observation including confirmations, without gone objects");
+    var onePage = (await Lines("raw", "state", "browser.page", "--from", Instant(start + 4000), "--limit", "1")).Single();
+    Check(Text(onePage, "key") == "url/1" && onePage.GetProperty("truncated").GetBoolean(), "explicit sample limit");
+    Check((await Lines("raw", "state", "browser.page", "--from", Instant(start + 4000), "--key", "url/0")).Length == 1,
+        "a key outside the default limit remains directly accessible");
+
     var tables = await Lines("raw", "tables");
+    var engagement = tables.Single(t => Text(t, "table") == "x.engagement");
+    Check(Text(engagement, "observation") == "sampled" && Text(engagement, "identity_scope") == "account", "observation and scope");
     var window = tables.Single(t => Text(t, "table") == "macos.window");
     Check(Text(window, "shape") == "state" && window.GetProperty("has_reader").GetBoolean() &&
         Text(window.GetProperty("fields").EnumerateArray().Single(f => Text(f, "name") == "title"), "channel") == "window_title",
@@ -130,7 +204,7 @@ try
     var next = DateTimeOffset.Parse("2026-11-02T00:00:00-05:00").ToUnixTimeMilliseconds();
     var future = DateTimeOffset.Parse("2099-01-01T12:00:00Z").ToUnixTimeMilliseconds();
     using (var writer = Writer(new("facts", "sample",
-        [new("item", KindShape.Event, false, "log", "", "samples", "",
+        [new("item", KindShape.Event, "event", "device", false, "log", "", "samples", "",
             [new("n", "INTEGER", ""), new("stamp", "INTEGER", "", "ns"), new("score", "REAL", ""),
              new("label", "TEXT", ""), new("data", "BLOB", ""), new("expires", "INTEGER", "", "utc_ms")])])))
         writer.Run(r =>
@@ -195,11 +269,31 @@ try
     foreach (var s in span)
         Check(s.GetProperty("at").GetInt64() == (await Lines("show", Text(s, "ref")!)).Single().GetProperty("row").GetProperty("at").GetInt64(),
             "at is the time on the row that ref opens");
+    var prefix = Directory.EnumerateFiles(temp.FullName, "000001-*.sqlite", SearchOption.AllDirectories).Single(f => f.Contains("windows"));
+    Store.SetReadOnly(prefix, false);
+    File.Delete(prefix);
+    var missing = InventoryQuery.Read(store).SelectMany(d => d.Sources).Single(s => s.Source == "windows").Missing;
+    Check(missing.Length == 2 && missing[0].EndsWith("/segment 000001") && missing[1].EndsWith("/segment 000002"), "only segment 3 is present");
+    var xFiles = store.LatestSegments("facts", "x", store.FactStreams("x").Single());
+    var moved = Path.Combine(temp.FullName, "middle.sqlite");
+    Store.SetReadOnly(xFiles[1].Path, false);
+    File.Move(xFiles[1].Path, moved);
+    var afterGap = RawQuery.ReadState(store, "x.engagement", new(TimeZoneInfo.Utc, observed, observed + 1), key: "a/gap");
+    Check(afterGap.Single(s => s.Value.Field == "liked").Value.Value is 0L, "a new carry value after a gap replaces stale evidence");
+    File.Move(moved, xFiles[1].Path);
+    Store.SetReadOnly(xFiles[0].Path, false);
+    File.Delete(xFiles[0].Path);
+    var currentRequest = (await Requests()).Single(r => r.GetProperty("last_known").GetBoolean());
+    Check(currentRequest.GetProperty("value").GetInt64() == start - 30, "a prefix carry restores started_at by write order");
+    var latest = carried.GetProperty("confirmed_at").GetInt64();
+    Check((await Samples(latest, latest + 1)).Single(s => Text(s, "field") == "liked").GetProperty("confirmed_at").GetInt64() == latest,
+        "carry alone restores a sample with its confirmation");
 
     var device = Text(parts[0], "device")!;
     Check((await Lines("raw", "rows", "macos.window", "--device", device)).Length == 8, "one device");
     foreach (var (message, invalid) in new (string, string[])[]
     {
+        ("--limit", ["raw", "state", "browser.page", "--limit", "0"]),
         ("没有这张表", ["raw", "rows", "macos.nothing"]), ("表名写成", ["raw", "rows", "window"]), ("只有状态表", ["raw", "state", "codex.item"]),
         ("只有状态表", ["raw", "state", "macos._runs", "--from", "2026-07-01"]), ("没有这台设备", ["raw", "rows", "macos.window", "--device", "x"]),
         ("--where", ["raw", "rows", "macos.window", "--where=title"]), ("状态只有", ["raw", "rows", "macos.window", "--where=title:gone"]),

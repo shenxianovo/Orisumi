@@ -42,7 +42,7 @@
     messages: optional(array(object({ kind: oneOf("reply", "at"), message_id: id, sender_id: ref, happened_at: count,
       oid: ref, oid_type: count, media_key: key, source_id: ref, target_id: ref, root_id: parent,
       source_text: content, target_text: content, title: content }))),
-    actions: optional(array(object({ action: oneOf("like", "unlike", "coin", "triple", "favorite", "unfavorite",
+    actions: optional(array(object({ action: oneOf("like", "unlike", "coin", "favorite", "unfavorite",
       "follow", "unfollow", "follow_season", "unfollow_season", "comment", "reply", "comment_delete"),
       media_key: key, target: optional(target), folder_id: ref, comment_id: ref, coins: count }))),
   });

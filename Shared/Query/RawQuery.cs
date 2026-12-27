@@ -3,6 +3,7 @@ using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
@@ -66,7 +67,7 @@ public static class RawQuery
             var kind = kinds.GetValueOrDefault(name);
             string[] declaration = kind == null
                 ? [name, "shared", "", "", SegmentDescriptions.Tables[name], ""]
-                : [name, kind.ShapeText, kind.Mode, kind.KeyMeaning, kind.Description, kind.Limitations];
+                : [name, kind.ShapeText, kind.Mode, kind.KeyMeaning, kind.Description, kind.Limitations, kind.Observation, kind.IdentityScope];
             var fields = SegmentDb.Columns(db, name).Select(c =>
             {
                 var f = kind?.Fields.FirstOrDefault(f => f.Name == c.Key);
@@ -102,7 +103,7 @@ public static class RawQuery
         var newest = parts.OrderBy(p => p.Segment.File.Month).ThenBy(p => p.Segment.CreatedAt).Reverse().ToArray();
         var table = newest[0].Table;
         json.WriteString("table", name);
-        foreach (var (key, value) in new[] { "shape", "mode", "key_meaning", "description", "limitations" }.Zip(newest[0].Declaration.Skip(1)))
+        foreach (var (key, value) in new[] { "shape", "mode", "key_meaning", "description", "limitations", "observation", "identity_scope" }.Zip(newest[0].Declaration.Skip(1)))
             json.WriteString(key, value);
         json.WriteBoolean("has_reader", SourceTables.Interprets(table.Source, table.Name));
         json.WriteStartArray("fields");
@@ -449,22 +450,46 @@ public static class RawQuery
 
     private static readonly object Unknown = new();
 
+    public const int DefaultSampleLimit = 1000;
+
     public enum FieldStatus { Known, Unknown, Cleared }
     public sealed record FieldState(string Device, EntityKey Entity, string Field, FieldStatus Status, object? Value);
 
-    public static IEnumerable<Interval<FieldState>> ReadState(Store store, string table, QueryRange range,
-        string? device = null, string? key = null)
+    // Continuous readings have bounds. Samples have no inferred duration, even within one run.
+    public sealed record StateReading(FieldState Value, FactStamp Stamp, long? Start = null, long? End = null,
+        long? RequestedAt = null, FieldObservation? Confirmation = null, bool LastKnown = false, int? Total = null, bool Truncated = false);
+
+    public static IEnumerable<StateReading> ReadState(Store store, string table, QueryRange range,
+        string? device = null, string? key = null, int limit = DefaultSampleLimit)
     {
+        if (limit <= 0) throw new ArgumentException("--limit 需要正整数。");
         var (source, segments) = RawTable.Find(store, table, device);
-        if (!segments.Any(s =>
+        string? Observation(RawSegment s)
         {
             using var db = SegmentDb.Open(s.Path);
             using var cmd = db.CreateCommand();
-            return cmd.Scalar("SELECT 1 FROM _kinds WHERE name=$p0 AND shape='state'", source.Name) != null;
-        })) throw new ArgumentException($"只有状态表能折叠：{source.Source}.{source.Name}");
-        foreach (var group in segments.GroupBy(s => s.Stream))
+            return cmd.Scalar("SELECT observation FROM _kinds WHERE name=$p0 AND shape='state'", source.Name) as string;
+        }
+        var declared = segments.Select(s => (Segment: s, Observation: Observation(s))).Where(p => p.Observation != null).ToArray();
+        if (declared.Length == 0) throw new ArgumentException($"只有状态表能折叠：{source.Source}.{source.Name}");
+        if (range.From >= range.To) yield break;
+        var sampled = declared.Where(p => p.Observation == "sampled").Select(p => p.Segment).ToArray();
+        if (sampled.Length > 0)
         {
-            var paths = group.Key.RunSegments(range.From, range.To);
+            if (key == null)
+            {
+                foreach (var reading in RecentSamples(source, sampled, range, limit)) yield return reading;
+            }
+            else
+            {
+                foreach (var group in sampled.GroupBy(s => s.Stream))
+                foreach (var reading in Samples(source, group, range, [key])) yield return reading;
+            }
+        }
+        foreach (var group in declared.Where(p => p.Observation == "continuous").GroupBy(p => p.Segment.Stream, p => p.Segment))
+        {
+            var stream = group.Key;
+            var paths = stream.RunSegments(range.From, range.To).Intersect(group.Select(s => s.Path)).ToList();
             if (paths.Count == 0) continue;
             var fields = new List<string>();
             foreach (var path in paths)
@@ -480,27 +505,172 @@ public static class RawQuery
             {
                 var status = span.IsCleared ? FieldStatus.Cleared :
                     ReferenceEquals(span.Value, Unknown) ? FieldStatus.Unknown : FieldStatus.Known;
-                var id = new EntityKey(source.Source, group.Key.Id, span.Run, source.Name, span.Key);
-                yield return new(span.Start, span.End,
+                var id = new EntityKey(source.Source, stream.Id, span.Run, source.Name, span.Key);
+                yield return new(
                     new(group.First().Device.Key, id, field, status, status == FieldStatus.Known ? span.Value : null),
-                    new(span.ObservedAt, new(source.Source, group.Key.Id, span.Seq)) { EffectiveAt = span.At });
+                    new(span.ObservedAt, new(source.Source, stream.Id, span.Seq)) { EffectiveAt = span.At }, span.Start, span.End);
             }
         }
     }
 
-    public static void State(JsonOutput output, Store store, string table, QueryRange range, string? device, string? key)
+    // Rank keys before loading any payloads. Limit whole objects across all streams so a moment
+    // never shows only some fields of a selected object.
+    private static IEnumerable<StateReading> RecentSamples(RawTable table, RawSegment[] segments, QueryRange range, int limit)
     {
-        foreach (var span in ReadState(store, table, range, device, key))
+        var latest = new Dictionary<(string Stream, string Key), long>();
+        foreach (var segment in segments)
+        {
+            using var db = SegmentDb.Open(segment.Path);
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = $"""
+                SELECT v.key,v.op,v.at,(SELECT max(observed_at) FROM _confirmed WHERE value_seq=v.seq AND observed_at<$to)
+                FROM {SegmentDb.Identifier(table.Name)} v WHERE v.at<$to ORDER BY v.seq
+                """;
+            cmd.Parameters.AddWithValue("$to", range.To);
+            using var rows = cmd.ExecuteReader();
+            while (rows.Read())
+            {
+                SegmentDb.ReadCancellation.Value.ThrowIfCancellationRequested();
+                var id = (segment.Stream.Id, rows.GetString(0));
+                var at = rows.GetInt64(2);
+                if (rows.GetString(1) == "gone")
+                {
+                    if (at <= range.From) latest.Remove(id);
+                    continue;
+                }
+                latest[id] = Math.Max(latest.GetValueOrDefault(id), Math.Max(at, rows.Number(3) ?? at));
+            }
+        }
+        var selected = latest.OrderByDescending(p => p.Value).ThenBy(p => p.Key.Stream, StringComparer.Ordinal)
+            .ThenBy(p => p.Key.Key, StringComparer.Ordinal).Take(limit).Select(p => p.Key).ToArray();
+        var groups = segments.ToLookup(s => s.Stream.Id);
+        var readings = selected.GroupBy(id => id.Stream)
+            .SelectMany(group => Samples(table, groups[group.Key], range, group.Select(id => id.Key)))
+            .ToLookup(s => (s.Value.Entity.Stream, s.Value.Entity.Key));
+        foreach (var id in selected)
+        foreach (var reading in readings[id])
+            yield return reading with { Total = latest.Count, Truncated = latest.Count > limit };
+    }
+
+    private static IEnumerable<StateReading> Samples(RawTable table, IEnumerable<RawSegment> segments, QueryRange range, IEnumerable<string> keys)
+    {
+        var current = new Dictionary<string, Dictionary<string, StateReading>>();
+        var history = new List<StateReading>();
+        // Keep the value already known on entering the range, plus each subsequent change.
+        void Retire(StateReading sample, long at)
+        {
+            if (at > range.From || sample.Stamp.At >= range.From || sample.Confirmation?.ObservedAt >= range.From)
+                history.Add(sample);
+        }
+
+        var name = SegmentDb.Identifier(table.Name);
+        var selected = new JsonArray(keys.Select(k => (JsonNode?)k).ToArray()).ToJsonString();
+        const string filter = " AND v.key IN (SELECT value FROM json_each($keys))";
+        int? previousSegment = null;
+        foreach (var segment in segments.OrderBy(s => s.File.SegmentNo))
+        {
+            var contiguous = previousSegment + 1 == segment.File.SegmentNo;
+            previousSegment = segment.File.SegmentNo;
+            using var db = SegmentDb.Open(segment.Path);
+            using var cmd = db.CreateCommand();
+            cmd.Execute("BEGIN");
+            var fields = RawTable.Units(db, table.Name);
+            var hasCleared = SegmentDb.Columns(db, table.Name).ContainsKey("cleared");
+            var confirmations = new Dictionary<(long Seq, string Field), FieldObservation>();
+            cmd.Parameters.AddWithValue("$keys", selected);
+            cmd.Parameters.AddWithValue("$to", range.To);
+            cmd.CommandText = $"""
+                SELECT c.value_seq,c.field,c.requested_at,c.observed_at,c.confirmed_run
+                FROM _confirmed c JOIN {name} v ON v.seq=c.value_seq WHERE c.observed_at<$to{filter}
+                """;
+            using (var rows = cmd.ExecuteReader())
+                while (rows.Read())
+                    confirmations.Add((rows.GetInt64(0), rows.GetString(1)), new(rows.Number(2), rows.GetInt64(3), rows.GetInt64(4)));
+
+            cmd.CommandText = $"SELECT * FROM {name} v WHERE v.at<$to{filter} ORDER BY v.seq";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var id = (string)r["key"];
+                var at = (long)r["at"];
+                var op = (string)r["op"];
+                if (op == "gone")
+                {
+                    if (current.Remove(id, out var previous))
+                        foreach (var old in previous.Values) Retire(old, at);
+                    continue;
+                }
+                if (!current.TryGetValue(id, out var state)) current.Add(id, state = []);
+                var entity = new EntityKey(table.Source, segment.Stream.Id, (long)r["run"], table.Name, id);
+                var seq = (long)r["seq"];
+                var stamp = new FactStamp(at, new(table.Source, segment.Stream.Id, seq));
+                var requested = fields.ContainsKey("started_at") ? r["started_at"] as long? : null;
+                var unknown = SegmentDb.Names(r["unknown"] as string);
+                var cleared = hasCleared ? SegmentDb.Names(r["cleared"] as string) : [];
+                foreach (var field in fields.Keys)
+                {
+                    // A carry repeats each field's own request time. Only replay these in original
+                    // sequence order when the preceding segment is unavailable.
+                    if (contiguous && op == "carry" && field == "started_at") continue;
+                    object? value = r[field];
+                    if (value is DBNull) value = null;
+                    var status = unknown.Contains(field) ? FieldStatus.Unknown :
+                        cleared.Contains(field) ? FieldStatus.Cleared : FieldStatus.Known;
+                    if (value == null && status == FieldStatus.Known) continue;
+                    var confirmation = confirmations.GetValueOrDefault((seq, field));
+                    if (state.TryGetValue(field, out var old))
+                    {
+                        // A gap may hide a change. Collapse only copies of the same observation.
+                        if (op == "carry" && old.Stamp.At == at && old.Value.Entity.Run == entity.Run &&
+                            old.RequestedAt == requested && old.Value.Status == status &&
+                            System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(old.Value.Value, value))
+                        {
+                            if (confirmation == null || confirmation == old.Confirmation) continue;
+                        }
+                        else Retire(old, at);
+                    }
+                    state[field] = new(new(segment.Device.Key, entity, field, status, value),
+                        stamp, RequestedAt: requested, Confirmation: confirmation);
+                }
+            }
+        }
+        return history.Concat(current.Values.SelectMany(s => s.Values).Select(s => s with { LastKnown = true }))
+            .OrderBy(s => s.Value.Entity.Key, StringComparer.Ordinal).ThenBy(s => s.Stamp.Ref.Seq);
+    }
+
+    public static void State(JsonOutput output, Store store, string table, QueryRange range, string? device, string? key, int limit = DefaultSampleLimit)
+    {
+        foreach (var span in ReadState(store, table, range, device, key, limit))
             output.WriteObject(json =>
             {
                 var field = span.Value;
                 json.WriteString("device", field.Device);
-                json.WriteString("ref", span.Stamp!.Ref.ToString());
+                json.WriteString("ref", span.Stamp.Ref.ToString());
                 json.WriteNumber("run", field.Entity.Run);
                 json.WriteString("key", field.Entity.Key);
                 json.WriteString("field", field.Field);
-                json.WriteNumber("from", span.Start);
-                json.WriteNumber("to", span.End);
+                if (span.Start is { } from && span.End is { } to)
+                {
+                    json.WriteNumber("from", from);
+                    json.WriteNumber("to", to);
+                }
+                else
+                {
+                    json.WriteString("observation", "sampled");
+                    json.WriteBoolean("last_known", span.LastKnown);
+                    if (span.Total is int total)
+                    {
+                        json.WriteNumber("total", total);
+                        json.WriteBoolean("truncated", span.Truncated);
+                    }
+                    if (span.RequestedAt is { } start) json.WriteNumber("requested_at", start);
+                    if (span.Confirmation is { } confirmation)
+                    {
+                        json.WriteNumber("confirmed_at", confirmation.ObservedAt);
+                        if (confirmation.RequestedAt is { } request) json.WriteNumber("confirmed_requested_at", request);
+                        json.WriteNumber("confirmed_run", confirmation.Run);
+                    }
+                }
                 json.WriteNumber("at", span.Stamp.At);
                 if (field.Status == FieldStatus.Cleared) json.WriteString("state", "cleared");
                 else if (field.Status == FieldStatus.Unknown) json.WriteString("state", "unknown");

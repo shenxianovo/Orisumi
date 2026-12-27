@@ -4,6 +4,7 @@
 
 using System.CommandLine;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Cli;
@@ -536,6 +537,90 @@ try
     Check(merged.Select(m => Str(m, "text")).SequenceEqual(["voice\n[document]", "newer answer"]), "A rebuilt stream cannot overwrite newer content or erase earlier links");
     var rootSession = chatEvents.First(e => Str(e, "kind") == "session");
     Check(Str(rootSession.GetProperty("data"), "last_ref") == revision, "Session and dialogue must point to the same revision");
+    // A second host cached the same prompt but has a different page on the active branch.
+    var localRef = Str(cloud.Single(), "ref")!;
+    File.Delete(store.SegmentPointerFile("facts", "chatgpt"));
+    string peerRef, peerPath;
+    now += 1000;
+    using (var peer = Writer(ChatGptSchema.Schema))
+    {
+        peerPath = peer.CurrentPath;
+        var seq = peer.Run(r =>
+        {
+            Set(r, "conversation", "cloud", ("detail_at", now - 10_000), ("current_message", "u"));
+            return Set(r, "message", "cloud/u", ("role", "user"), ("created_at", midnight + 15 * 86_400_000L),
+                ("content", """{"parts":[{"type":"audio_transcript","text":"voice"},{"type":"document"}]}"""));
+        });
+        peerRef = $"chatgpt/{peer.StreamId}/{seq}";
+    }
+    using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = peerPath, Pooling = false }.ToString()))
+    {
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            UPDATE _segment SET platform='windows',hardware_uuid='test-peer',machine_guid='test-peer';
+            UPDATE _runs SET host_json='{"hostName":"chat-peer"}'
+            """;
+        cmd.ExecuteNonQuery();
+    }
+    var combined = await Run(0, ["said", .. dialogueDates, "--source", "chatgpt"]);
+    Check(combined.Length == 1, "one ChatGPT message per conversation and message ID across devices");
+    void CheckCloud(JsonElement line)
+    {
+        Check(Str(line, "device") == null && Str(line, "device_name") == null && Str(line, "ref") == localRef,
+            "a shared prompt has no known behavior device and keeps the first address");
+        var seen = line.GetProperty("observed_by").EnumerateArray().ToArray();
+        Check(seen.Select(s => Str(s, "ref")).SequenceEqual([localRef, peerRef]) &&
+            seen.Select(s => Str(s, "device")).Distinct().Count() == 2 && Str(seen[1], "device_name") == "chat-peer",
+            "both observation devices and their exact refs in observation order");
+    }
+    CheckCloud(combined[0]);
+    foreach (var address in new[] { peerRef, localRef })
+    {
+        var context = await Run(0, "said", "--around", address, "--replies");
+        Check(context.Select(m => Str(m, "text")).SequenceEqual(["voice\n[document]", "newer answer"]),
+            "either observer ref resolves the merged branch and newest body");
+        CheckCloud(context[0]);
+    }
+    var branch = await Run(0, "said", "--around", otherBranch, "--replies");
+    Check(branch.Select(m => Str(m, "text")).SequenceEqual(["voice\n[document]", "other branch"]),
+        "a second host's active head leaves the other branch addressable");
+    CheckCloud(branch[0]);
+    var combinedEvents = await Run(0, ["events", .. dialogueDates, "--source", "chatgpt"]);
+    Check(combinedEvents.Count(e => Str(e, "kind") == "message") == 2 &&
+        combinedEvents.Count(e => Str(e, "kind") == "session") == 1, "cloud events and sessions are emitted once");
+    CheckCloud(combinedEvents.Single(e => Str(e, "kind") == "message" && Str(e.GetProperty("data"), "role") == "user"));
+    var combinedRange = new QueryRange(TimeZoneInfo.Utc, midnight, now + 1);
+    var activity = AgentQuery.Read(store, combinedRange).Single(a => a.Source == "chatgpt");
+    Check(activity.Device == null && activity.Activity.Count() == 2, "agent activity shares the global ChatGPT tree");
+    foreach (var summary in new[] { false, true })
+    {
+        var report = DayQuery.Read(store, combinedRange, summary);
+        var chat = report.Accounts.Single(a => a.Source == "chatgpt");
+        Check(chat.Account == null && chat.Rows["message"] == 2 && chat.Rows["session"] == 1 &&
+            chat.Sessions.Single().Prompts == 1 && report.Devices.All(d => !d.Rows.ContainsKey("chatgpt")),
+            "merged ChatGPT messages and sessions count once outside device totals");
+    }
+    // All three versions share one service timestamp. The final answer repeats the first one.
+    File.Delete(store.SegmentPointerFile("facts", "chatgpt"));
+    using (var variants = Writer(ChatGptSchema.Schema))
+    {
+        var first = variants.Run(r =>
+        {
+            Set(r, "conversation", "variants", ("current_message", "m"), ("detail_at", now));
+            long Body(string text) => Set(r, "message", "variants/m", ("created_at", midnight + 15 * 86_400_000L), ("role", "user"),
+                ("updated_at", midnight + 15 * 86_400_000L + 2), ("content", $$$"""{"parts":[{"type":"text","text":"{{{text}}}"}]}"""));
+            var first = Body("original");
+            now++;
+            Body("alternate");
+            now++;
+            Body("original");
+            return first;
+        });
+        var entry = (await Run(0, ["said", .. dialogueDates, "--session", "variants"])).Single();
+        Check(Str(entry, "text") == "original" && Str(entry, "ref") == $"chatgpt/{variants.StreamId}/{first}",
+            "a winning body cites its earliest identical version even across a competing variant");
+    }
     Console.WriteLine("PASS: said transcripts, root sessions, context and raw fact addresses");
 
     async Task<JsonElement[]> Run(int code, params string[] args)

@@ -1,16 +1,16 @@
 ---
 title: 原始表
-description: orisumi raw 按分段的自描述读任意一张表：有哪些字段、填了多少、都是什么值，以及折叠后的状态。
+description: orisumi raw 按分段自描述查看字段、填充情况、原始行、连续区间与抽样观测。
 ---
 
 ```sh
 orisumi raw tables
 orisumi raw values <来源>.<表> [--field <字段>]… [--limit N] [条件]
 orisumi raw rows <来源>.<表> [--limit N] [--after <cursor>] [条件]
-orisumi raw state <来源>.<表> [--key <对象>] [--device <设备键>] [--from T] [--to T] [--time-zone <IANA 时区>]
+orisumi raw state <来源>.<表> [--limit N] [--key <对象>] [--device <设备键>] [--from T] [--to T] [--time-zone <IANA 时区>]
 ```
 
-按各段的 `_kinds`、`_fields` 读取原始行，不去重、不套规则。`values` 把各条流的行加在一起数，`state` 每条流各自折叠。查采集写得对不对、一个字段能不能用时用它；想知道人做了什么，用 [`day`](./day.mdx)、[`events`](./events.mdx)。只读采集事实，规则用 [`orisumi rules`](./index.mdx#规则)。
+按各段的 `_kinds`、`_fields` 读取原始行。`values` 把各条流的行加在一起数，`state` 按流还原字段，`device` 指写入这条流的观测设备。查采集写得对不对、一个字段能不能用时用它。想知道人做了什么，用 [`day`](./day.mdx)、[`events`](./events.mdx)。只读采集事实，规则用 [`orisumi rules`](./index.mdx#规则)。
 
 输出都是 JSON Lines，时间是 UTC 毫秒。
 
@@ -43,7 +43,7 @@ orisumi raw rows bilibili.folder_item --where favorited_at:2026-11-01..2026-11-3
 
 一行一张表：声明、字段声明、`has_reader`（有没有[来源读取器](./index.mdx#来源读取器)登记读它；只当伴随事实输入的表不算），和 `parts`。`parts` 一项一个分段，`fields` 里每个字段是 `[有值, 其中为空, 读不到, 明确清空]` 的行数；这里没有的字段，在那个分段里不存在或者那个分段没有行。一个分段只属于一个月（同一个月可以有几段），所以逐月比较就能看出字段从哪个月开始填、哪个月开始读不到。
 
-表和字段各取最近包含它的分段，说明是段里存的原文。每段都有的 `channel`、`_coverage`、`_runs`、`_progress` 也列出，`shape` 是 `shared`。
+表和字段各取最近包含它的分段，说明是段里存的原文。来源表列出[观测方式与身份范围](../capture/index.mdx)（`observation`、`identity_scope`）。每段都有的 `channel`、`_coverage`、`_runs`、`_progress` 也列出，`shape` 是 `shared`。`_confirmed` 不通过 `raw rows` 直接查询，确认时间见 `raw state` 和 `show`。
 
 ## `values`
 
@@ -65,9 +65,16 @@ orisumi raw rows bilibili.folder_item --where favorited_at:2026-11-01..2026-11-3
 
 ## `state`
 
-只用于状态表。一行是一个对象的一个字段在一段时间里的值，按[时间段](./index.mdx#时间段)的规则折叠，区间截到查询范围（默认今天）。`at` 和 `ref` 是写下这个值的那一行。没有 `value` 时，`state` 说明是 `unknown` 还是 `cleared`。
+只用于状态表，默认查今天。一行对应一个对象的一个字段，`at` 是观测时间，`ref` 指向存值的行。没有 `value` 时，`state` 说明是 `unknown` 还是 `cleared`。
 
-范围取一毫秒，就是整张表在那一刻的样子：
+- **连续观测**按运行和通道折叠成[时间段](./index.mdx#时间段)，`from`、`to` 截到查询范围。
+- **抽样观测**（`observation: "sampled"`）列出范围起点已有的值和范围内的观测点，不推算持续时间。跨运行沿用最后已知值，结转副本合并，`gone` 清除对象。`last_known: true` 标出截至查询上界仍是最后已知值的行。
+
+抽样表不指定 `--key` 时，默认列出最近观测的 1000 个对象，`--limit N` 可改上限。按流和对象键计数，最后确认也参与排序。每个入选对象保留范围内的全部字段记录，每行的 `total` 是截断前的对象总数，`truncated` 表示是否截断。指定 `--key` 或查询连续表时不截断。
+
+例如 Chrome 先读到点赞，Edge 后来再次读到同一值，`at`、`run` 保留首次观测，`confirmed_at`、`confirmed_run` 给出最后确认。请求开始时间已知时分别有 `requested_at` 和 `confirmed_requested_at`。每段每个值只存最后一次确认，超出查询上界的确认会略过。用 `orisumi show <ref>` 查看该行当前的 `confirmed`，按字段列出 `requested_at`、`observed_at`、`confirmed_run`。
+
+查询某一时刻可取一毫秒的范围。
 
 ```sh
 orisumi raw state browser.tab --from 2026-12-16T22:00:00+09:00 --to 2026-12-16T22:00:00.001+09:00

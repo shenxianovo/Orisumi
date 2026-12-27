@@ -1,7 +1,7 @@
 namespace Orisumi.Query;
 
-public sealed record SaidEntry(long At, string Device, string? DeviceName, string Source, string Session,
-    string? Title, string? Cwd, string Role, string? Via, string Text, string Ref)
+public sealed record SaidEntry(long At, string? Device, string? DeviceName, string Source, string Session,
+    string? Title, string? Cwd, string Role, string? Via, string Text, string Ref, IReadOnlyList<Observer> ObservedBy)
 {
     public void Write(JsonOutput output, QueryRange range) => output.WriteObject(json =>
     {
@@ -16,5 +16,6 @@ public sealed record SaidEntry(long At, string Device, string? DeviceName, strin
         json.WriteString("via", Via);
         json.WriteString("text", Text);
         json.WriteString("ref", Ref);
+        Observer.Write(json, ObservedBy);
     });
 }

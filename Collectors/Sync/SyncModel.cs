@@ -5,12 +5,7 @@ using Orisumi.Core;
 
 namespace Orisumi.Collectors.Sync;
 
-internal sealed record Progress(long Run, long Seq, long? AtUtcMs) : IComparable<Progress>
-{
-    public int CompareTo(Progress? other) => other == null ? 1 :
-        Run != other.Run ? Run.CompareTo(other.Run) :
-        Seq != other.Seq ? Seq.CompareTo(other.Seq) : Nullable.Compare(AtUtcMs, other.AtUtcMs);
-}
+internal sealed record Progress(long Run, long Seq, long? AtUtcMs, long WriteVersion);
 
 internal sealed record Entry(string Category, string Source, string StreamId, int SegmentNo, int Revision, string Month,
     string Platform, string? HardwareUuid, string? MachineGuid, Progress Progress, long Size, bool Sealed, string? Sha256, long? MaxTimeMs)
@@ -24,7 +19,7 @@ internal sealed record Signal;
 internal sealed record CatalogEnd(string? Refused = null);
 internal sealed record Hello(int Protocol, string Instance, string DeviceKey, string Identity, int Contract)
 {
-    internal const int CurrentProtocol = 3;
+    internal const int CurrentProtocol = 4;
 }
 internal sealed record Clock(long T1, long T2 = 0, long T3 = 0);
 internal sealed record Sample(long T1, long T2, long T3, long T4);

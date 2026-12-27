@@ -5,10 +5,12 @@ using Orisumi.Core;
 
 namespace Orisumi.Query;
 
-internal sealed record SiteRow(string Device, FactStamp Stamp, string Key, Dictionary<string, object?> Fields)
+internal sealed record SiteRow(string? Device, FactStamp Stamp, string Key, Dictionary<string, object?> Fields,
+    long Run, bool Baseline = false, bool Confirmation = false)
 {
     internal long At => Stamp.At;
-    internal long Started => Number("started_at") ?? At;
+    internal long Started => Number("started_at") ?? Number("read_at") ?? At;
+    internal long ReadAt => Number("read_at") ?? At;
     internal string? Text(string name) => Fields.GetValueOrDefault(name) as string;
     internal long? Number(string name) => Fields.GetValueOrDefault(name) as long?;
 }
@@ -36,24 +38,58 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
             .Select(r => r.GetString(0)).ToHashSet();
     }
 
-    internal IEnumerable<SiteRow> Rows(string table, params string[] fields)
+    internal IEnumerable<SiteRow> Rows(string table, params string[] fields) => ReadRows(table, fields, points: false);
+
+    // A confirmation concerns exactly one field. Never move another field from the same sparse row to that time.
+    internal IEnumerable<SiteRow> Points(string table, params string[] fields) => ReadRows(table, fields, points: true);
+
+    private IEnumerable<SiteRow> ReadRows(string table, string[] fields, bool points)
     {
         var kind = schema.Kinds.Single(k => k.Name == table);
         var state = kind.Shape == KindShape.State;
-        var columns = state ? "key,unknown," + (kind.HasCleared ? "cleared" : "NULL") : "NULL,NULL,NULL";
-        var sql = $"SELECT seq,at,{columns},{string.Join(',', fields)} FROM {table}" +
-            (state ? " WHERE op='set'" : "") + " ORDER BY seq";
-        foreach (var device in devices)
-        foreach (var stream in device.Sources[source])
-        foreach (var r in SegmentRows.Read(stream.Paths, sql))
+        var columns = state ? "key,unknown," + (kind.HasCleared ? "cleared" : "NULL") + ",op" : "NULL,NULL,NULL,NULL";
+        if (points)
+            fields = [.. fields, .. kind.Fields.Where(f => f.Name is "started_at" or "read_at").Select(f => f.Name)];
+        var confirmation = points
+            ? "c.field,c.requested_at,c.observed_at,c.confirmed_run,c.inherited"
+            : "NULL,NULL,NULL,NULL,NULL";
+        var sql = $"SELECT seq,at,run,{columns},{confirmation},{string.Join(',', fields)} FROM {table}" +
+            (points ? " LEFT JOIN _confirmed c ON c.value_seq=seq WHERE op IN ('set','carry')" : state ? " WHERE op='set'" : "") +
+            " ORDER BY seq";
+        foreach (var (device, stream) in devices.SelectMany(d => d.Sources[source].Select(s => (d, s))).OrderBy(x => x.s.Id, StringComparer.Ordinal))
         {
-            var stamp = new FactStamp(r.GetInt64(1), new(source, stream.Id, r.GetInt64(0)));
-            var patch = new Dictionary<string, object?>();
-            for (var i = 0; i < fields.Length; i++)
-                if (!r.IsDBNull(i + 5)) patch[fields[i]] = r.GetValue(i + 5);
-            foreach (var name in SegmentDb.Names(r.Text(3))) patch[name] = null;
-            foreach (var name in SegmentDb.Names(r.Text(4))) patch[name] = null;
-            yield return new(device.Key, stamp, r.Text(2) ?? "", patch);
+            int? previous = null;
+            foreach (var path in stream.Paths)
+            {
+                var number = SegmentFileName.Parse(Path.GetFileName(path))!.Value.SegmentNo;
+                var contiguous = previous + 1 == number;
+                previous = number;
+                SiteRow? row = null;
+                foreach (var r in SegmentRows.Read([path], sql))
+                {
+                    var seq = r.GetInt64(0);
+                    if (row?.Stamp.Ref.Seq != seq)
+                    {
+                        var stamp = new FactStamp(r.GetInt64(1), new(source, stream.Id, seq));
+                        var patch = new Dictionary<string, object?>();
+                        for (var i = 0; i < fields.Length; i++)
+                            if (!r.IsDBNull(i + 12)) patch[fields[i]] = r.GetValue(i + 12);
+                        foreach (var name in SegmentDb.Names(r.Text(4)).Concat(SegmentDb.Names(r.Text(5))))
+                            if (fields.Contains(name)) patch[name] = null;
+                        row = new(table == "action" ? device.Key : null, stamp, r.Text(3) ?? "", patch, r.GetInt64(2), r.Text(6) == "carry");
+                        if (!row.Baseline || !contiguous) yield return row;
+                    }
+                    if (r.Text(7) is not string field || !row.Fields.TryGetValue(field, out var value)) continue;
+                    var time = (Started: r.Number(8), Observed: r.GetInt64(9));
+                    // Delivery may lag rollover. Only the stored flag tells whether the confirmation
+                    // came from the previous segment or was accepted in this one.
+                    var inherited = r.GetInt64(11) == 1;
+                    if (inherited && contiguous) continue;
+                    yield return new(null, new(time.Observed, row.Stamp.Ref), row.Key,
+                        new() { [field] = value, ["started_at"] = time.Started }, r.GetInt64(10),
+                        Baseline: inherited, Confirmation: true);
+                }
+            }
         }
     }
 
@@ -61,10 +97,13 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
     internal Dictionary<string, SiteRow> Details(string table, params string[] fields)
     {
         var items = new Dictionary<string, SiteRow>();
-        foreach (var row in Rows(table, fields).OrderBy(r => r.At))
+        var rows = schema.Kinds.Single(k => k.Name == table).Carry ? Points(table, fields) : Rows(table, fields);
+        foreach (var row in rows.OrderBy(r => r.Started).ThenBy(r => r.At))
         {
             if (items.TryAdd(row.Key, row)) continue;
             var item = items[row.Key];
+            if (row.Stamp.Ref.Stream != item.Stamp.Ref.Stream)
+                items[row.Key] = item with { Stamp = item.Stamp.WithObservations([row.Stamp]) };
             var truncated = row.Number("text_complete") == 0 && item.Number("text_complete") == 1;
             foreach (var (name, value) in row.Fields)
                 if (!truncated || name is not ("text" or "text_complete")) item.Fields[name] = value;
@@ -73,7 +112,7 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
     }
 
     internal sealed record Reaction(SiteRow Row, string Account, string Kind, string Id, long? After);
-    private sealed record Signal(SiteRow Row, string Account, string Kind, string Id, bool Present,
+    internal sealed record Signal(SiteRow Row, string Account, string Kind, string Id, bool Present,
         bool Action = false, long? After = null, bool ConfirmationOnly = false);
 
     private IEnumerable<Signal> Signals(IEnumerable<SiteRow> actions, IEnumerable<SiteRow> engagements)
@@ -82,7 +121,7 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
         foreach (var row in actions)
         {
             var action = row.Text("action")!;
-            if (action is not ("like" or "unlike" or "triple" or "bookmark" or "unbookmark")) continue;
+            if (action is not ("like" or "unlike" or "bookmark" or "unbookmark")) continue;
             signals.Add(new(row, row.Text("account")!, action.Contains("bookmark") ? "bookmark" : "like",
                 row.Text(source == "x" ? "post_id" : "media_key")!, !action.StartsWith("un", StringComparison.Ordinal), Action: true));
         }
@@ -93,11 +132,9 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
             if (row.Number("bookmarked") is long mark) signals.Add(new(row, key[0], "bookmark", key[1], mark == 1));
         }
         // A cancellation can date a reappearance even on an unconnected list page.
-        var canceled = source == "x"
-            ? signals.Where(s => !s.Present).Select(s => (s.Account, s.Kind, s.Id)).ToHashSet() : null;
+        var canceled = signals.Where(s => !s.Present).Select(s => (s.Account, s.Kind, s.Id)).ToHashSet();
         signals.AddRange(Lists(canceled));
-        // Stable order on ties: action, changed flag, list.
-        return signals.OrderBy(s => s.Row.Started);
+        return signals;
     }
 
     private sealed class ReactionSpan(long? canceled)
@@ -106,10 +143,12 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
         internal Signal? Action { get; private set; }
         internal Signal? Selected => Action ?? First;
         private List<long>? listBounds;
+        internal List<FactStamp> Observations { get; } = [];
 
         internal void Observe(Signal signal)
         {
             if (signal.ConfirmationOnly && canceled == null && First == null) return;
+            Observations.Add(signal.Row.Stamp);
             if (signal.Action) Action ??= signal;
             else if (First == null || signal.Row.At < First.Row.At) First = signal;
             if (signal.After is long bound) (listBounds ??= []).Add(bound);
@@ -126,11 +165,18 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
         }
     }
 
-    internal IEnumerable<Reaction> Reactions(IEnumerable<SiteRow> actions, IEnumerable<SiteRow> engagements)
+    internal IEnumerable<Reaction> Reactions(IEnumerable<SiteRow> actions, IEnumerable<SiteRow> engagements) =>
+        Reactions(Signals(actions, engagements));
+
+    internal static IEnumerable<Signal> Ordered(IEnumerable<Signal> signals) =>
+        signals.OrderBy(s => s.Row.Started).ThenBy(s => s.Row.At)
+            .ThenBy(s => s.Row.Stamp.Ref.Stream, StringComparer.Ordinal).ThenBy(s => s.Row.Stamp.Ref.Seq);
+
+    internal IEnumerable<Reaction> Reactions(IEnumerable<Signal> signals)
     {
         // Request order determines the active period. Clip only after choosing its first observation.
         var spans = new Dictionary<(string Account, string Kind, string Id), ReactionSpan>();
-        foreach (var signal in Signals(actions, engagements))
+        foreach (var signal in Ordered(signals))
         {
             var key = (signal.Account, signal.Kind, signal.Id);
             spans.TryGetValue(key, out var span);
@@ -149,8 +195,9 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
         {
             if (span.Selected is not { } selected || !Range.Contains(selected.Row.At) || !Wants(selected.Kind)) return null;
             var after = selected.Action ? null : span.LowerBound(selected.Row.At);
-            if (!selected.Action && after == null) return null;
-            return new(selected.Row, selected.Account, selected.Kind, selected.Id, after);
+            if (selected.Row.Baseline || !selected.Action && after == null) return null;
+            var row = selected.Row with { Stamp = selected.Row.Stamp.WithObservations(span.Observations) };
+            return new(row, selected.Account, selected.Kind, selected.Id, after);
         }
     }
 
@@ -160,11 +207,11 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
     }
 
     // Lists run newest first, so whatever stands above an entry that an earlier refresh reached was added after that refresh began.
-    private IEnumerable<Signal> Lists(HashSet<(string Account, string Kind, string Id)>? canceled)
+    private IEnumerable<Signal> Lists(HashSet<(string Account, string Kind, string Id)> canceled)
     {
         var column = source == "x" ? "post_ids" : "keys_json";
         string[] fields = ["account", "list", "first_page", "sync_id", column];
-        var pages = Rows("list_read", source == "x" ? [.. fields, "started_at"] : fields)
+        var pages = Rows("list_read", [.. fields, "started_at"])
             .Where(r => r.Text("list") is "likes" or "bookmarks")
             .OrderBy(r => r.Started);
         foreach (var group in pages.GroupBy(r => (Account: r.Text("account")!, List: r.Text("list")!)))
@@ -173,17 +220,17 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
             var reached = new Dictionary<string, List<(SiteRow First, SiteRow Page)>>();
             var emittedPrefix = new HashSet<string>();
             // Devices refresh on their own, and a person may scroll the list meanwhile.
-            var refreshes = new Dictionary<(string Stream, string? Sync), Refresh>();
+            var refreshes = new Dictionary<(string Stream, long Run, string? Sync), Refresh>();
             foreach (var page in group)
             {
-                var reader = (page.Stamp.Ref.Stream, page.Text("sync_id"));
+                var reader = (page.Stamp.Ref.Stream, page.Run, page.Text("sync_id"));
                 if (page.Number("first_page") == 1) refreshes[reader] = new(page, []);
-                if (!refreshes.TryGetValue(reader, out var refresh) && source != "x") continue;
+                refreshes.TryGetValue(reader, out var refresh);
                 using var ids = JsonDocument.Parse(page.Text(column)!);
                 foreach (var item in ids.RootElement.EnumerateArray())
                 {
                     var id = item.GetString()!;
-                    if (canceled?.Contains((group.Key.Account, kind, id)) == true)
+                    if (canceled.Contains((group.Key.Account, kind, id)))
                         yield return new(page, group.Key.Account, kind, id, true, ConfirmationOnly: true);
                     if (refresh == null) continue;
                     if (!reached.TryGetValue(id, out var visits)) reached[id] = visits = [];
@@ -199,7 +246,7 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
                     foreach (var signal in refresh.Prefix)
                     {
                         emittedPrefix.Add(signal.Id);
-                        yield return signal with { After = earlier.Started };
+                        yield return signal with { After = earlier.Number("started_at") };
                     }
                 }
             }
@@ -207,7 +254,7 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
             // Replay actual pages, including the ones reached before the prefix was known.
             foreach (var id in emittedPrefix)
             {
-                if (canceled?.Contains((group.Key.Account, kind, id)) == true) continue;
+                if (canceled.Contains((group.Key.Account, kind, id))) continue;
                 foreach (var (_, page) in reached[id])
                     yield return new(page, group.Key.Account, kind, id, true, ConfirmationOnly: true);
             }

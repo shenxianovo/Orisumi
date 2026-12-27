@@ -134,13 +134,19 @@ function bilibiliFacts(player: ReturnType<typeof bilibiliPlayer>) {
       case "x.web-interface.archive.like.triple": {
         const media_key = av();
         const triple = operation.endsWith(".triple");
-        const like = biliRequired(bool(data?.like), "like");
-        const coin = !triple || biliRequired(bool(data.coin), "coin");
-        const fav = triple && biliRequired(bool(data.fav), "fav");
+        const succeeded = (field: string) => {
+          if (typeof data?.[field] !== "boolean") throw new BiliMismatch(field);
+          return data[field] === true;
+        };
+        const like = triple ? succeeded("like") : biliRequired(bool(data?.like), "like");
+        const coin = !triple || succeeded("coin");
+        const fav = triple && succeeded("fav");
         if (!like && !coin && !fav) break;
         const coins = coin ? positive(triple ? data.multiply : Number(p.multiply)) : undefined;
         if (coin && (!coins || coins > 2)) throw new BiliMismatch("multiply");
-        action(triple ? "triple" : "coin", { media_key, coins });
+        if (triple && like) action("like", { media_key });
+        if (coin) action("coin", { media_key, coins });
+        if (fav) action("favorite", { media_key });
         add("engagements", { media_key, coin_delta: coins, liked: like || undefined, favorited: fav || undefined });
         attach(out, media_key);
         break;

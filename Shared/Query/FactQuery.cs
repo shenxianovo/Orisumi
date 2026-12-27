@@ -69,6 +69,7 @@ public static class FactQuery
                     if (times.Contains(name)) json.WriteString(name + "_local", QueryRange.Format(r.GetInt64(i), local));
                 }
                 json.WriteEndObject();
+                WriteConfirmations(json, db, address.Seq);
                 if (raw != null)
                 {
                     json.WritePropertyName("raw");
@@ -78,6 +79,26 @@ public static class FactQuery
             return true;
         }
         return false;
+    }
+
+    private static void WriteConfirmations(Utf8JsonWriter json, SqliteConnection db, long seq)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT field,requested_at,observed_at,confirmed_run FROM _confirmed WHERE value_seq=$seq ORDER BY field";
+        cmd.Parameters.AddWithValue("$seq", seq);
+        using var rows = cmd.ExecuteReader();
+        if (!rows.Read()) return;
+        json.WriteStartObject("confirmed");
+        do
+        {
+            json.WriteStartObject(rows.GetString(0));
+            if (rows.IsDBNull(1)) json.WriteNull("requested_at");
+            else json.WriteNumber("requested_at", rows.GetInt64(1));
+            json.WriteNumber("observed_at", rows.GetInt64(2));
+            json.WriteNumber("confirmed_run", rows.GetInt64(3));
+            json.WriteEndObject();
+        } while (rows.Read());
+        json.WriteEndObject();
     }
 
     private static List<string> Names(SqliteConnection db, string sql, string? kind = null)

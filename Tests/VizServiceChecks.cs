@@ -121,7 +121,10 @@ try
             Watch(at, 1000);
             Watch(before, 2000);
             Watch(after, 3000);
-            return Watch(after, 1000, "2");
+            Watch(after, 1000, "2");
+            r.WriteState("folder_item", "1/2/av:7", "set", after, null, new Dictionary<string, object?> { ["present"] = 0 });
+            return r.WriteState("folder_item", "1/2/av:7", "set", after + 86_400_000, null,
+                new Dictionary<string, object?> { ["present"] = 1 });
         });
     using (var writer = new SegmentStreamWriter(store.Root, BrowserSchema.Schema, "fixture", clockUtcMs: () => at))
         foreach (var browser in new[] { "chrome", "" })
@@ -269,7 +272,17 @@ try
     Check((await Watches("2026-07-31", "2026-07-31")).SequenceEqual([before]), "05:50 replaces the previous evening's progress");
     Check((await Watches("2026-08-01", "2026-08-01")).SequenceEqual([after, after]), "same media and time on two accounts at 06:10");
     Check((await Watches("2026-07-31", "2026-08-01")).SequenceEqual([before, after, after]), "one last watch per history key and 06:00 day");
+    var favorite = (await Page("tracks", "?from=2026-08-02&to=2026-08-02&time-zone=Asia%2FShanghai"))
+        .GetProperty("bilibili").EnumerateArray().Single();
+    Check(favorite.GetProperty("after").GetInt64() == after, "inferred favorite keeps the previous removal time");
     await Expect("show", "?ref=codex/00000000000000000000000000000000/1", 502);
+    var state = await Get("raw/state", "?table=bilibili.history_item&from=2026-08-02&to=2026-08-02&limit=1");
+    Check(state is FileContentHttpResult samples &&
+        Encoding.UTF8.GetString(samples.FileContents.Span).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray() is { Length: > 1 } points &&
+        points.All(p => p.GetProperty("key").GetString() == "1/archive:7") &&
+        points[0].GetProperty("total").GetInt32() == 2 && points[0].GetProperty("truncated").GetBoolean(),
+        "the raw moment endpoint returns all fields of one object with truncation metadata");
     var rowsQuery = await Get("raw/rows", "?table=codex.item&where=thread%3D%40file&where=kind%3Ditem_completed");
     Check(rowsQuery is FileContentHttpResult result && Encoding.UTF8.GetString(result.FileContents.Span).Contains("@file"),
         "repeated filters and literal values");

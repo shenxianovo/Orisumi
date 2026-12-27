@@ -43,17 +43,76 @@ try
     long Set(SegmentRound r, int t, string kind, string key, params (string, object?)[] fields) =>
         r.WriteState(kind, key, "set", start + t, null, Fields(fields));
     void List(SegmentRound r, int t, string ids, int first = 1, string list = "likes") => r.WriteEvent("list_read", start + t,
-        Fields(("account", "1"), ("list", list), ("first_page", first), ("post_ids", ids)));
-    void Sync(SegmentRound r, string url) => r.WriteEvent("sync", start + 30, Fields(("sync_id", "s"), ("trigger", "alarm"),
-        ("browser_session", "b"), ("started_at", start), ("ended_at", start + 30), ("urls_json", $"""["{url}"]"""), ("result", "empty")));
+        Fields(("account", "1"), ("list", list), ("first_page", first), ("started_at", start + t), ("post_ids", ids)));
+    void Sync(SegmentRound r, string site, string url, bool browser = false)
+    {
+        var fields = Fields(("sync_id", site + "-sync"), ("trigger", "alarm"), ("browser_session", "b"),
+            ("started_at", start), ("ended_at", start + 30), ("urls_json", $"""["{url}"]"""), ("result", "empty"));
+        if (browser) { fields["site"] = site; fields["profile_id"] = "p"; }
+        r.WriteEvent(browser ? "site_sync" : "sync", start + 30, fields);
+    }
     const string xUrl = "https://x.com/me/likes", biliUrl = "https://www.bilibili.com/history";
     var beforeSix = start + 350 * 60_000;
     var afterSix = start + 370 * 60_000;
     var observed = afterSix + 600_000;
     string postRef = "", watchRef = "", tripleRef = "";
+    var mainStore = store;
+    store = new Store(Path.Combine(temp.FullName, "bilibili-actions"));
+    Write(BilibiliSchema.Schema, (r, _) =>
+    {
+        void Act(int request, int response, string action, string? target = null, string? media = null,
+            string? folder = null, int? coins = null) => r.WriteEvent("action", start + response,
+                Fields(("account", "1"), ("action", action), ("started_at", start + request), ("target", target),
+                    ("media_key", media), ("folder_id", folder), ("coins", coins)));
+        Act(9, 10, "follow", target: "mid:7");
+        Act(9, 10, "favorite", media: "av:8", folder: "2");
+        Act(9, 10, "coin", media: "av:9", coins: 1);
+        Set(r, 11, "engagement", "1/av:9", ("coins", 2), ("coined_at", start + 10));
+        Act(20, 21, "like", media: "av:10");
+        Set(r, 21, "engagement", "1/av:10", ("started_at", start + 20), ("liked", 1));
+        Act(10, 40, "unlike", media: "av:10");
+        r.ConfirmField("engagement", "1/av:10", "liked", start + 49, start + 50);
+        Act(59, 60, "unfollow", target: "mid:7");
+        Set(r, 60, "folder_item", "1/2/av:8", ("present", 0));
+        Set(r, 60, "follow", "1/mid:11", ("following", 0));
+    });
+    Write(BilibiliSchema.Schema, (r, _) =>
+    {
+        Set(r, 130, "follow", "1/mid:7", ("following", 1), ("followed_at", start + 120));
+        Set(r, 130, "folder_item", "1/2/av:8", ("present", 1), ("favorited_at", start + 120));
+    }, peer: true);
+    async Task<JsonElement[]> Cli(params string[] args)
+    {
+        using var lines = new StringWriter();
+        Check(await Commands.Parse(Commands.Create(null, lines), ["--store", store.Root, ..args])
+            .InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0, $"CLI {args[0]}");
+        return lines.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonSerializer.Deserialize<JsonElement>(l)).ToArray();
+    }
+    string[] biliArgs = ["events", "--source", "bilibili", "--from", "2026-07-02", "--to", "2026-07-02", "--time-zone", "Asia/Tokyo"];
+    var biliEvents = await Cli(biliArgs);
+    var followsOnly = await Cli([..biliArgs, "--kind", "follow"]);
+    Check(followsOnly.Select(e => e.GetRawText()).SequenceEqual(biliEvents.Where(e => e.GetProperty("kind").GetString() == "follow")
+        .Select(e => e.GetRawText())), "explicit follow uses only the derived reader, excluding negative rows");
+    Check((await Cli("raw", "tables")).Single(t => t.GetProperty("table").GetString() == "bilibili.follow")
+        .GetProperty("has_reader").GetBoolean(), "follow table is covered by the Bilibili reader");
+    var interactions = BilibiliQuery.Read(store, range).OrderBy(e => e.At).ToArray();
+    Check(interactions.Where(e => e.Value.Kind == "like").Select(e => e.At).SequenceEqual([start + 21]),
+        "a late unlike response does not split a newer like from its confirmation");
+    Check(EventQuery.Read(store, range, ["bilibili"], ["action"], null).Any(e => e.At == start + 40 && e.Data["action"]!.ToString() == "unlike"),
+        "raw action time is the response, not the start");
+    foreach (var kind in new[] { "follow", "favorite" })
+    {
+        var periods = interactions.Where(e => e.Value.Kind == kind).ToArray();
+        Check(periods.Length == 2 && periods[0].At == start + 10 && periods[0].Value.Device != null &&
+            periods[1].At == start + 120 && periods[1].Value.Device == null,
+            $"a removal separates the earlier local {kind} from a later account action");
+    }
+    Check(interactions.Single(e => e.Value.Kind == "coin").Value.Coins == 1, "coin action amount overrides a later cumulative balance");
+    store = mainStore;
+
     var legacy = XSchema.Schema with
     {
-        Kinds = XSchema.Schema.Kinds.Select(k => k.Name is "engagement" or "list_read"
+        Kinds = XSchema.Schema.Kinds.Select(k => k.Name == "engagement"
             ? k with { Fields = k.Fields.Where(f => f.Name != "started_at").ToArray() } : k).ToArray()
     };
     Write(legacy, (r, stream) =>
@@ -89,16 +148,16 @@ try
             ("user_ids", """["2","5"]"""), ("started_at", start + 10)));
         foreach (var user in new[] { "2", "5" })
             Set(r, 30, "follow", "1/" + user, ("follower_id", "1"), ("followed_id", user), ("present", 1), ("started_at", start + 10));
-        // Same-millisecond reversal omits unchanged started_at in the sparse row; folding preserves start+10.
+        // Both sparse patches belong to the same request, even though the responses arrived at different times.
         Set(r, 31, "follow", "1/6", ("follower_id", "1"), ("followed_id", "6"), ("present", 1), ("started_at", start + 10));
-        Set(r, 35, "follow", "1/6", ("present", 0));
+        Set(r, 35, "follow", "1/6", ("present", 0), ("started_at", start + 10));
         Set(r, 12, "post_metrics", "30", ("post_id", "30"), ("like_count", 2), ("reply_count", 0), ("read_at", start),
             ("non_public_json", """{"clicks":4}"""), ("organic_json", """{"views":9}"""));
         // Two devices page through the same list at once.
         List(r, -40, """["90"]""", list: "bookmarks");
         List(r, 50, """["91","92"]""", list: "bookmarks");
         List(r, 52, """["93","90"]""", 0, "bookmarks");
-        Sync(r, xUrl);
+        Sync(r, "x", xUrl);
     });
     Write(XSchema.Schema, (r, _) =>
     {
@@ -111,6 +170,8 @@ try
         Set(r, 18, "tweet", "40", ("post_id", "40"), ("created_at", start + 9), ("author_id", "2"), ("text", "@me hi"), ("in_reply_to_id", "30"));
         // A second device only saw the mention, without the reply context.
         Set(r, 19, "inbox_message", "1/40", ("account", "1"), ("post_id", "40"), ("kind", "mention"));
+        // A late import observed at 12 but read at 0 cannot override the newer live count at 10.
+        Set(r, 10, "post_metrics", "30", ("post_id", "30"), ("reply_count", 1));
         Set(r, 20, "post_metrics", "30", ("post_id", "30"), ("like_count", 3));
         Set(r, 21, "post_reaction", "1/30/like/2", ("account", "1"), ("post_id", "30"), ("user_id", "2"), ("kind", "like"));
         Set(r, 21, "follow", "1/2", ("present", 0), ("started_at", start + 20));
@@ -126,11 +187,12 @@ try
     {
         const string key = "1/archive:7";
         void Likes(int t, int first, string ids) => r.WriteEvent("list_read", start + t,
-            Fields(("account", "1"), ("list", "likes"), ("first_page", first), ("keys_json", ids)));
+            Fields(("account", "1"), ("list", "likes"), ("first_page", first), ("started_at", start + t - 2), ("keys_json", ids)));
         Likes(-1, 1, """["av:1"]""");
         Likes(1, 1, """["av:3"]""");
         Likes(2, 0, """["av:2","av:1","av:4"]""");
         var triple = r.WriteEvent("action", start + 4, Fields(("action", "triple"), ("account", "1"), ("media_key", "av:7"), ("coins", 2)));
+        Set(r, 4, "engagement", "1/av:7", ("favorited", 1));
         tripleRef = $"bilibili/{stream}/{triple}";
         Set(r, 24, "engagement", "1/av:7", ("account", "1"), ("media_key", "av:7"), ("coined_at", start + 3), ("coins", 2));
         Set(r, 25, "folder", "1/8", ("account", "1"), ("folder_id", "8"), ("name", "Music"));
@@ -138,6 +200,7 @@ try
         r.WriteState("folder_item", "1/8/av:7", "set", start + 27, null, Fields(("present", 0)), clearedFields: ["favorited_at"]);
         r.WriteEvent("action", start + 28, Fields(("action", "favorite"), ("account", "1"), ("media_key", "av:7"), ("folder_id", "8")));
         r.WriteEvent("action", start + 29, Fields(("action", "coin"), ("account", "1"), ("media_key", "ep:3"), ("coins", 1)));
+        r.WriteEvent("action", start + 6, Fields(("account", "1"), ("action", "reply"), ("comment_id", "9")));
         Set(r, 30, "comment", "9", ("rpid", "9"), ("media_key", "av:7"), ("author_id", "1"), ("text", "ok"), ("created_at", start + 5), ("parent_id", "10"));
         Set(r, 31, "comment", "10", ("rpid", "10"), ("author_id", "2"), ("text", "parent"), ("created_at", start + 4));
         Set(r, 32, "inbox_message", "1/at/11", ("account", "1"), ("kind", "at"), ("message_id", "11"), ("media_key", "cv:1"),
@@ -145,7 +208,7 @@ try
         // Added again today, but the first list read afterwards only has the folder it has been in for months.
         r.WriteEvent("action", start + 33, Fields(("action", "favorite"), ("account", "1"), ("media_key", "av:50")));
         Set(r, 34, "folder_item", "1/8/av:50", ("account", "1"), ("folder_id", "8"), ("media_key", "av:50"), ("favorited_at", start - 90 * day), ("present", 1));
-        Sync(r, biliUrl);
+        Sync(r, "bilibili", biliUrl);
         r.WriteState("history_item", key, "set", beforeSix, null, Fields(("account", "1"), ("business", "archive"),
             ("media_key", "av:7"), ("page", 2), ("viewed_at", beforeSix), ("progress_ms", 100), ("device_type", 5), ("finished", 0)));
         var seq = r.WriteState("history_item", key, "set", observed, null, Fields(("viewed_at", afterSix)));
@@ -165,6 +228,8 @@ try
     }, peer: true);
     Write(BrowserSchema.Schema, (r, _) =>
     {
+        Sync(r, "x", xUrl, browser: true);
+        Sync(r, "bilibili", biliUrl, browser: true);
         foreach (var (id, at, url) in new[] { ("1", 10, xUrl), ("2", 20, biliUrl), ("3", 40, xUrl) })
             r.WriteEvent("visit", start + 50, Fields(("browser", "chrome"), ("profile_id", "p"), ("visit_id", id), ("url", url),
                 ("visited_at", start + at), ("is_local", 1), ("transition", "link")));
@@ -179,13 +244,7 @@ try
             e.Data["to"]!["id"]!.ToString() == "20" && e.Data["to"]!["handle"]!.ToString() == "other"), "post types, text and cross-device targets");
     var received = Kind("x", "received").Single();
     Check(Kind("x", "unfollow").Single().Data["user"]!["handle"]!.ToString() == "other", "explicit unfollow");
-    async Task<JsonElement[]> ListX(params string[] args)
-    {
-        using var lines = new StringWriter();
-        Check(await Commands.Parse(Commands.Create(null, lines), ["--store", store.Root, "x", ..args])
-            .InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0, "X snapshot CLI");
-        return lines.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonSerializer.Deserialize<JsonElement>(l)).ToArray();
-    }
+    Task<JsonElement[]> ListX(params string[] args) => Cli(["x", .. args]);
     static void Person(JsonElement row, string kind, string field, string id)
     {
         Check(row.GetProperty("kind").GetString() == kind &&
@@ -200,6 +259,10 @@ try
     Person((await ListX("followers", "--user", "@other")).Single(), "follower", "user", "2");
     Person((await ListX("following", "--user", "3")).Single(), "following", "user", "3");
     Person((await ListX("account", "--account", "1")).Single(), "account", "user", "1");
+    Check(following["3"].GetProperty("device").GetString() != null &&
+        following["5"].GetProperty("device").ValueKind == JsonValueKind.Null &&
+        reaction.GetProperty("device_name").ValueKind == JsonValueKind.Null &&
+        reaction.GetProperty("observed_by").GetArrayLength() > 0, "snapshot ownership requires a confirmed local action");
     Check(following.Keys.Order().SequenceEqual(["3", "4", "5", "6"]),
         "a late list response or sparse same-ms patch cannot undo a newer state on another device");
     Check(DateTimeOffset.Parse(following["5"].GetProperty("read_at").GetString()!).ToUnixTimeMilliseconds() == start + 30,
@@ -223,7 +286,7 @@ try
             new[] { "non_public", "organic" }.All(key => DateTimeOffset.Parse(times.GetProperty(key).GetString()!).ToUnixTimeMilliseconds() == start &&
                 !counts.TryGetProperty(key + "_json", out _) && !times.TryGetProperty(key + "_json", out _)), "metric names and read times");
     }
-    Check(metrics.GetProperty("like_count").GetInt64() == 3 && metrics.GetProperty("reply_count").GetInt64() == 0 &&
+    Check(metrics.GetProperty("like_count").GetInt64() == 3 && metrics.GetProperty("reply_count").GetInt64() == 1 &&
         posts["post"].Data["metrics"]!["like_count"]!.ToString() == "3", "latest sparse metrics, not accumulated");
     Check(received.Summary == "hi" && received.Data["post"]!["text"]!.ToString() == posts["post"].Summary, "incoming reply");
     var likes = Kind("x", "like");
@@ -249,16 +312,23 @@ try
         watch[1].At == start + day && watch[1].Data["progress_ms"] == null && watch[1].Data["finished"]!.GetValue<bool>() &&
         watch.All(e => e.Data["client"]!.ToString() == "phone" && e.Data["author"]!.ToString() == "Up" &&
             e.Summary == "Title" && e.Data["url"]!.ToString().EndsWith("/video/BV7")), "daily watch, earliest device, sparse revisions and unknown");
+    Check(watch[0].Device == null && watch[0].DeviceName == null &&
+        watch[0].ObservedBy.Select(o => o.Device).Distinct().Count() == 2 && watch[0].ObservedBy[0].Ref == watchRef,
+        "a phone history item is observed on both computers, attributed to neither");
     var coins = Kind("bilibili", "coin");
     var favorites = Kind("bilibili", "favorite");
     var biliLikes = Kind("bilibili", "like");
-    Check(biliLikes.Select(e => e.At - start).SequenceEqual([1, 2, 4]) && biliLikes.Take(2).All(e =>
-        e.Data["after"]!.ToString() == range.Format(start - 1)), "Bilibili paged likes use the previous first page");
+    Check(biliLikes.Select(e => e.At - start).SequenceEqual([1, 2]) && biliLikes.All(e =>
+        e.Data["after"]!.ToString() == range.Format(start - 3)), "Bilibili paged likes use the previous first page");
     Check(coins.Length == 3 && coins[0].At == start + 3 && coins[0].Data["coins"]!.ToString() == "2" && coins[1].Summary == "ep:3" &&
         coins[1].Data["url"]!.ToString().EndsWith("/bangumi/play/ep3") && favorites.Select(e => e.At - start).SequenceEqual([3, 28, 33]) &&
         favorites.Take(2).All(e => e.Data["folder"]!.ToString() == "Music") && coins[0].Ref == tripleRef && favorites[0].Ref == tripleRef &&
         coins[2].Data["coins"]?.ToString() == "1",
         "triple, source times, clear and action fallbacks");
+    Check(coins[0].Device != null && favorites[0].Device == coins[0].Device &&
+        Kind("bilibili", "comment").Single().Device == coins[0].Device && Kind("bilibili", "received").Single().Device == null &&
+        likes[2].Device != null && likes[0].Device == null && received.Device == null && received.ObservedBy.Count == 2,
+        "only actions proven by local events have a device");
     Check(Kind("bilibili", "comment").Single().Data["to"]!["text"]!.ToString() == "parent" &&
         Kind("bilibili", "received").Single().Data["type"]!.ToString() == "mention", "comment and mention");
     Check(events.All(e => !e.Kind.Contains('_') && e.Kind is not ("action" or "sync" or "media" or "tweet" or "user")),
@@ -274,17 +344,23 @@ try
     using var detail = new StringWriter();
     Check(await Commands.Create(null, detail).Parse(["--store", store.Root, "day", "--date", "2026-07-02", "--time-zone", "Asia/Tokyo"])
         .InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0, "day");
-    var devices = JsonSerializer.Deserialize<JsonElement>(detail.ToString()).GetProperty("devices").EnumerateArray()
+    var report = JsonSerializer.Deserialize<JsonElement>(detail.ToString());
+    var devices = report.GetProperty("devices").EnumerateArray()
         .ToDictionary(d => d.GetProperty("device").GetString()!);
-    foreach (var group in events.GroupBy(e => (e.Device, e.Source, e.Kind, Date: range.Format(e.At)[..10])))
+    Check(devices.Values.All(d => !d.GetProperty("rows").TryGetProperty("bilibili", out var b) ||
+        !b.TryGetProperty("watch", out _)), "shared watches are excluded from device counts");
+    foreach (var group in events.GroupBy(e => (e.Device, e.Source, e.Kind, Date: range.Format(e.At)[..10],
+        Account: e.Device == null ? e.Data["account"]!.ToString() : null)))
     {
-        var (device, source, kind, date) = group.Key;
-        var counts = rows.Single(d => d.GetProperty("date").GetString() == date && d.GetProperty("device").GetString() == device)
-            .GetProperty("rows").GetProperty(source);
+        var (device, source, kind, date, account) = group.Key;
+        JsonElement Counts(JsonElement row) => device != null ? row.GetProperty("rows").GetProperty(source) :
+            row.GetProperty("accounts").EnumerateArray().Single(a => a.GetProperty("source").GetString() == source &&
+                a.GetProperty("account").GetString() == account).GetProperty("rows");
+        var counts = Counts(rows.Single(d => d.GetProperty("date").GetString() == date && d.GetProperty("device").GetString() == device));
         Check(counts.GetProperty(kind).GetInt32() == group.Count() && !counts.EnumerateObject().Any(p => p.Name.StartsWith("tweet.") ||
             p.Name.StartsWith("history_item.")), "overview " + kind);
         if (date == "2026-07-02")
-            Check(devices[device].GetProperty("rows").GetProperty(source).GetProperty(kind).GetInt32() == group.Count(), "day " + kind);
+            Check(Counts(device == null ? report : devices[device]).GetProperty(kind).GetInt32() == group.Count(), "day " + kind);
     }
 
     // A requests at 10, B cancels at 20, A receives the old page at 30.
@@ -302,7 +378,7 @@ try
         Page("likes", 10, 30, """["74","80","71"]""");
         Page("bookmarks", 10, 30, """["71","33"]""");
         Set(r, 30, "engagement", "7/70", ("liked", 1), ("started_at", start + 10));
-        Set(r, 31, "engagement", "7/70", ("bookmarked", 1)); // same request, sparse timestamp
+        Set(r, 31, "engagement", "7/70", ("bookmarked", 1), ("started_at", start + 10));
         r.WriteEvent("action", start + 32, Fields(("account", "7"), ("action", "like"), ("post_id", "72"), ("started_at", start + 30)));
         Page("bookmarks", 30, 33, """["73"]""");
     });
@@ -419,6 +495,9 @@ try
         "a list after its anchor can still be the earliest confirmation after a cancellation");
     Check(!merged["105"].Any(), "no inverted interval on clock skew");
     Check(merged["107"].Select(e => e.At - start).Order().SequenceEqual([12L, 15L]), "distinct actions split a positive span");
+    var renewed = (await ListX("likes", "--account", "8", "--post", "107")).Single();
+    Check(DateTimeOffset.Parse(renewed.GetProperty("read_at").GetString()!).ToUnixTimeMilliseconds() == start + 15 &&
+        !renewed.TryGetProperty("confirmed_at", out _), "a distinct positive action starts a new snapshot period");
     foreach (var (list, first) in new[] { ("likes", firstLike), ("following", firstFollow) })
     {
         var current = (await ListX(list, "--account", "8")).ToDictionary(row => list == "likes"
@@ -429,6 +508,148 @@ try
         if (list == "following") Check(!current.ContainsKey("111"), "confirmed local negative supersedes a peer follow");
         Check(!current.ContainsKey("103") && !current.ContainsKey("104"), "stale list and explicitly unknown start for " + list);
     }
+    // Two ordinary browser sessions have no sync ID. The continuation belongs to Chrome's first page.
+    store = new Store(Path.Combine(temp.FullName, "memberships"));
+    using (var chrome = new SegmentStreamWriter(store.Root, BilibiliSchema.Schema, "web", "chrome", config, clockUtcMs: () => start))
+    using (var edge = new SegmentStreamWriter(store.Root, BilibiliSchema.Schema, "web", "edge", config, clockUtcMs: () => start))
+    {
+        void Page(SegmentStreamWriter writer, string account, int? request, int response, int first, string ids) =>
+            writer.Run(r => r.WriteEvent("list_read", start + response, Fields(("account", account), ("list", "likes"),
+                ("first_page", first), ("started_at", start + request), ("keys_json", ids))));
+        Page(chrome, "1", 1, 5, 1, """["av:1"]""");
+        Page(chrome, "1", 6, 7, 1, """["av:2"]""");
+        Page(edge, "1", 8, 9, 1, """["av:3"]""");
+        Page(chrome, "1", 10, 11, 0, """["av:1"]""");
+        Page(edge, "2", null, 5, 1, """["av:4"]""");
+        Page(edge, "2", 10, 11, 1, """["av:5","av:4"]""");
+        chrome.Run(r =>
+        {
+            r.WriteEvent("action", start + 12, Fields(("account", "1"), ("action", "triple"), ("media_key", "av:90")));
+            Set(r, 12, "engagement", "1/av:90", ("favorited", 1));
+            r.WriteEvent("action", start + 13, Fields(("account", "1"), ("action", "favorite"), ("media_key", "av:91")));
+            r.WriteEvent("action", start + 15, Fields(("account", "1"), ("action", "follow"), ("target", "mid:10")));
+            Set(r, 16, "follow", "1/mid:10", ("following", 1), ("followed_at", start + 14));
+            Set(r, 20, "follow", "1/mid:9", ("following", 1));
+            Set(r, 20, "folder_item", "1/10/av:11", ("present", 1));
+            Set(r, 20, "engagement", "1/av:12", ("liked", 1));
+            return 0;
+        });
+        edge.Run(r =>
+        {
+            r.ConfirmField("follow", "1/mid:9", "following", start + 40, start + 41);
+            r.ConfirmField("folder_item", "1/10/av:11", "present", start + 40, start + 41);
+            r.ConfirmField("engagement", "1/av:12", "liked", start + 40, start + 41);
+            return 0;
+        });
+    }
+    Write(BilibiliSchema.Schema, (r, _) =>
+    {
+        Set(r, 31, "follow", "1/mid:9", ("following", 0), ("started_at", start + 30));
+        Set(r, 31, "folder_item", "1/10/av:11", ("present", 0), ("started_at", start + 30));
+        Set(r, 31, "engagement", "1/av:12", ("liked", 0), ("started_at", start + 30));
+    }, peer: true);
+    var changes = BilibiliQuery.Read(store, range).OrderBy(e => e.At).ToArray();
+    Check(changes.Where(e => e.At < start + 12).Single().Value is { Kind: "like", MediaKey: "av:2" } prefix &&
+        prefix.After == start + 1, "same-stream connections never mix pages and missing request time supplies no bound");
+    var partial = changes.Where(e => e.Value.MediaKey is "av:90" or "av:91").ToArray();
+    Check(partial.Length == 2 && partial.All(e => e.Value.Kind == "favorite" && e.Value.Device != null),
+        "a historical favorite-only triple and a split favorite never imply a like or coin");
+    var direct = changes.Single(e => e.Value.Target == "mid:10");
+    Check(direct.At == start + 14 && direct.Value.Device != null && direct.Stamp!.Observations.Count == 2,
+        "a local follow and service timestamp describe one action");
+    var again = changes.Where(e => e.At == start + 41).ToArray();
+    Check(again.Select(e => e.Value.Kind).Order().SequenceEqual(["favorite", "follow", "like"]) &&
+        again.All(e => e.Value.Device == null && e.Value.After == start + 30), "Bilibili confirmations after a peer removal");
+
+    store = new Store(Path.Combine(temp.FullName, "repeated-reads"));
+    Write(XSchema.Schema, (r, _) =>
+    {
+        for (var i = 1; i <= 20; i++) List(r, i, """["30"]""", list: "bookmarks");
+        Set(r, 1, "account_metrics", "1", ("followers", 3));
+        r.ConfirmField("account_metrics", "1", "followers", start + 2, start + 3);
+        Set(r, 10, "account_metrics", "1", ("posts", 42));
+    });
+    Write(XSchema.Schema, (r, _) =>
+    {
+        List(r, 21, """["30"]""", list: "bookmarks");
+        List(r, 22, """["30"]""", list: "bookmarks");
+    }, peer: true);
+    var repeated = (await ListX("bookmarks")).Single();
+    var observers = repeated.GetProperty("observed_by").EnumerateArray().ToArray();
+    Check(observers.Length == 2 && observers[0].GetProperty("ref").GetString() == repeated.GetProperty("ref").GetString() &&
+        observers.All(o => o.GetProperty("ref").GetString()!.EndsWith("/1", StringComparison.Ordinal)) &&
+        DateTimeOffset.Parse(repeated.GetProperty("confirmed_at").GetString()!).ToUnixTimeMilliseconds() == start + 22,
+        "repeated lists cite just the first observation on each device and the latest confirmation");
+    var accountStats = (await ListX("account")).Single();
+    Check(!accountStats.TryGetProperty("confirmed_at", out _) &&
+        accountStats.GetProperty("metrics_confirmed_at").TryGetProperty("followers", out _),
+        "an older field confirmation does not date the latest counter");
+
+    store = new Store(Path.Combine(temp.FullName, "repost"));
+    string repostAction = "";
+    Write(XSchema.Schema, (r, stream) =>
+    {
+        Set(r, 3, "tweet", "31", ("author_id", "1"), ("retweet_of_id", "30"), ("created_at", start + 1));
+        var seq = r.WriteEvent("action", start + 5, Fields(("account", "1"), ("action", "repost"),
+            ("post_id", "30"), ("repost_id", "31")));
+        repostAction = $"x/{stream}/{seq}";
+    });
+    var reposted = EventQuery.Read(store, range, ["x"], ["post"], null).Single();
+    Check(reposted.Device != null && reposted.ObservedBy.Single().Ref == reposted.Ref &&
+        reposted.Data["action_ref"]?.ToString() == repostAction, "earlier tweet evidence does not hide the local repost action");
+
+    // Only the new segment survives a filtered transfer. Its baseline is visible without replaying an action.
+    store = new Store(Path.Combine(temp.FullName, "latest"));
+    var clock = start;
+    var nextMonth = start + 32 * day;
+    using (var writer = new SegmentStreamWriter(store.Root, XSchema.Schema, "web", configJson: config, clockUtcMs: () => clock))
+    {
+        writer.Run(r =>
+        {
+            Set(r, 5, "engagement", "1/42", ("account", "1"), ("liked", 1));
+            Set(r, 5, "engagement", "1/44", ("account", "1"), ("liked", 1));
+            Set(r, 5, "follow", "1/9", ("present", 1));
+            Set(r, 5, "post_metrics", "45", ("like_count", 5));
+            r.SetProgress("x-author:45", "1");
+            r.ConfirmField("engagement", "1/42", "liked", start + 9, start + 10);
+            r.ConfirmField("post_metrics", "45", "like_count", start + 9, start + 10);
+            return 0;
+        });
+        clock = nextMonth;
+        writer.Run(r => r.WriteState("engagement", "1/42", "set", clock + 1, null, Fields(("bookmarked", 1))));
+        writer.Run(r =>
+        {
+            // This observation was queued before rollover and delivered into the new segment.
+            r.ConfirmField("engagement", "1/44", "liked", start + 9, start + 10);
+            return 0;
+        });
+        var all = (await ListX("likes", "--post", "42")).Single();
+        Check(all.GetProperty("observed_by").GetArrayLength() == 1, "no repeated confirmation from carry");
+        var old = store.LatestSegments("facts", "x", writer.StreamId)[0].Path;
+        Store.SetReadOnly(old, false);
+        File.Delete(old);
+    }
+    var baseline = (await ListX("likes", "--post", "42")).Single();
+    Check(baseline.GetProperty("post_id").GetString() == "42" &&
+        DateTimeOffset.Parse(baseline.GetProperty("read_at").GetString()!).ToUnixTimeMilliseconds() == start + 5 &&
+        DateTimeOffset.Parse(baseline.GetProperty("confirmed_at").GetString()!).ToUnixTimeMilliseconds() == start + 10 &&
+        (await ListX("following", "--account", "1")).Length == 1, "current likes and follows include carry-only baselines");
+    var carriedMetric = (await ListX("metrics", "--account", "1")).Single();
+    Check(carriedMetric.GetProperty("metrics").GetProperty("like_count").GetInt64() == 5 &&
+        carriedMetric.GetProperty("metrics_confirmed_at").TryGetProperty("like_count", out _),
+        "current metrics retain the stream's author evidence when the original tweet is absent");
+    Check(!XQuery.Read(store, range with { From = nextMonth, To = nextMonth + day }).Any(),
+        "unchanged carry and its inherited confirmation do not create a new activity");
+
+    Write(XSchema.Schema, (r, _) =>
+    {
+        foreach (var id in new[] { "42", "44" })
+            Set(r, 7, "engagement", "1/" + id, ("liked", 0));
+    }, peer: true);
+    var reappeared = XQuery.Read(store, range).Where(e => e.Value.Kind == "like").ToArray();
+    Check(reappeared.Length == 1 && reappeared[0].Value.Id == "44" && reappeared[0].At == start + 10,
+        "a delayed confirmation is new evidence, an inherited one at the same time is baseline only");
+
     Console.WriteLine("PASS: X and Bilibili account events, cross-device merge, overview and sync filtering");
 }
 finally { temp.Delete(true); }

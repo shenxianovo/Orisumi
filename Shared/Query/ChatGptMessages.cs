@@ -4,9 +4,17 @@ namespace Orisumi.Query;
 
 internal static class ChatGptMessages
 {
-    private record struct Revision(long? Updated, long Observed, FactRef? Address, string? Parts)
+    private record struct Revision(long? Updated, FactStamp? Stamp, string? Parts) : IComparable<Revision>
     {
-        internal readonly (long?, long) Priority => (Updated, Observed);
+        public readonly int CompareTo(Revision other)
+        {
+            var order = Nullable.Compare(Updated, other.Updated);
+            if (order != 0) return order;
+            order = Stamp!.At.CompareTo(other.Stamp!.At);
+            if (order != 0) return order;
+            order = string.CompareOrdinal(Stamp.Ref.Stream, other.Stamp.Ref.Stream);
+            return order != 0 ? order : Stamp.Ref.Seq.CompareTo(other.Stamp.Ref.Seq);
+        }
     }
 
     private sealed class Message
@@ -15,7 +23,24 @@ internal static class ChatGptMessages
         internal long? Created;
         internal long PreviousAt, ParentAt, AutomationAt;
         internal Revision Body;
+        private List<Revision>? variants;
+        internal FactStamp? Primary => variants == null ? Body.Stamp :
+            variants.Where(r => r.Updated == Body.Updated && r.Parts == Body.Parts).Min().Stamp;
+        internal readonly List<FactStamp> Observations = [];
         internal bool Anchor;
+
+        internal void Include(Revision revision)
+        {
+            if (revision.Stamp == null) return;
+            // Keep competing bodies until the winner is known. A later revision can repeat
+            // an earlier variant with the same service timestamp.
+            if (Body.Stamp != null)
+            {
+                (variants ??= [Body]).Add(revision);
+                if (revision.CompareTo(Body) < 0) return;
+            }
+            Body = revision;
+        }
     }
 
     // A cached page can start mid-thread. Fold the links across segments before applying the time filter.
@@ -48,9 +73,9 @@ internal static class ChatGptMessages
             // Source timestamps and bodies can arrive in separate patches. Fold within a stream before
             // comparing revisions across streams, keeping the address of the row that supplied the body.
             var revisions = new Dictionary<Message, Revision>();
-            foreach (var row in SegmentRows.Read(stream.Paths, $"""
+            foreach (var row in SegmentRows.Read(stream.Paths, """
                 SELECT key,previous_message,role,created_at,at,seq,automation_id,parent_id,
-                    {(includeText ? "json_extract(content,'$.parts')" : "CASE WHEN content IS NOT NULL THEN 1 END")},updated_at
+                    json_extract(content,'$.parts'),updated_at
                 FROM message ORDER BY seq
                 """))
             {
@@ -64,6 +89,8 @@ internal static class ChatGptMessages
                 var address = new FactRef("chatgpt", stream.Id, row.GetInt64(5));
                 if (address == anchor) { item.Anchor = true; anchorId = id; }
                 var at = row.GetInt64(4);
+                var stamp = new FactStamp(at, address);
+                item.Observations.Add(stamp);
                 // The newest body and the most recent known link can come from different streams.
                 // A page missing the link cannot clear one supplied by an earlier tree.
                 item.Role ??= row.Text(2);
@@ -77,10 +104,9 @@ internal static class ChatGptMessages
                 var revision = revisions.GetValueOrDefault(item);
                 revision.Updated = row.Number(9) ?? revision.Updated ?? row.Number(3);
                 if (!row.IsDBNull(8))
-                    revision = new(revision.Updated, at, address, includeText ? row.Text(8) : null);
+                    revision = new(revision.Updated, stamp, row.Text(8));
                 revisions[item] = revision;
-                if (revision.Address != null && (item.Body.Address == null || revision.Priority.CompareTo(item.Body.Priority) >= 0))
-                    item.Body = revision;
+                item.Include(revision);
             }
         }
 
@@ -117,14 +143,13 @@ internal static class ChatGptMessages
             {
                 var item = messages[id];
                 var reply = item.Role == "assistant";
-                var body = item.Body;
-                if (body.Address != null && item.Created is long at && range.Contains(at) && (item.Role == "user" || reply && replies))
-                {
-                    var text = body.Parts == null ? "" : SaidMessages.PartsText(body.Parts);
-                    if (!includeText || !string.IsNullOrWhiteSpace(text))
-                        yield return new(session, id, at, reply, null, text, body.Address, body.Observed, item.Anchor,
-                            Automation: !reply && !string.IsNullOrEmpty(item.Automation));
-                }
+                if (item.Primary is not { } primary || item.Created is not long at || !range.Contains(at) ||
+                    !(item.Role == "user" || reply && replies)) continue;
+                var text = includeText && item.Body.Parts is { } parts ? SaidMessages.PartsText(parts) : "";
+                if (includeText && string.IsNullOrWhiteSpace(text)) continue;
+                var stamp = item.Observations.Count == 1 ? primary : primary.WithObservations(item.Observations);
+                yield return new(session, id, at, reply, null, text, stamp, item.Anchor,
+                    Automation: !reply && !string.IsNullOrEmpty(item.Automation));
             }
         }
     }

@@ -63,7 +63,7 @@ public static class SegmentChecker
                 long? eventMin = null, eventMax = null, observedMin = null, observedMax = null;
                 cmd.CommandText = """
                     SELECT category,stream_id,source,segment_no,revision,schema_hash,sealed_at,seq_min,seq_max,
-                      contract_version,singleton,event_time_min,event_time_max,observed_time_min,observed_time_max FROM _segment
+                      contract_version,singleton,event_time_min,event_time_max,observed_time_min,observed_time_max,write_version FROM _segment
                     """;
                 using (var row = cmd.ExecuteReader())
                 {
@@ -77,6 +77,7 @@ public static class SegmentChecker
                     eventMax = row.Number(12);
                     observedMin = row.Number(13);
                     observedMax = row.Number(14);
+                    if (row.GetValue(15) is not long version || version < 0) errors.Add("Invalid _segment.write_version");
                 }
                 if ((eventMin == null) != (eventMax == null) || eventMin > eventMax)
                     errors.Add("Invalid event_time bounds");
@@ -135,10 +136,13 @@ public static class SegmentChecker
         }
         using (var domain = db.CreateCommand())
         {
-            const string kindsSql = "SELECT sql FROM sqlite_schema WHERE type='table' AND name='_kinds'";
-            if (domain.Scalar(kindsSql) is not string actual || create.Scalar(kindsSql) is not string expectedSql ||
-                actual.ReplaceLineEndings() != expectedSql.ReplaceLineEndings())
-                errors.Add("Table declaration mismatch: _kinds");
+            foreach (var name in new[] { "_kinds", "_confirmed", "_segment" })
+            {
+                const string sql = "SELECT sql FROM sqlite_schema WHERE type='table' AND name=$p0";
+                if (domain.Scalar(sql, name) is not string actual || create.Scalar(sql, name) is not string expectedSql ||
+                    actual.ReplaceLineEndings() != expectedSql.ReplaceLineEndings())
+                    errors.Add($"Table declaration mismatch: {name}");
+            }
             if (!mismatches.Contains("channel") &&
                 domain.Scalar("SELECT 1 FROM channel WHERE available IS NOT NULL AND available NOT IN (0,1) LIMIT 1") != null)
                 errors.Add("Invalid channel.available value");
@@ -151,6 +155,31 @@ public static class SegmentChecker
             if (!mismatches.Contains("_kinds") &&
                 domain.Scalar("SELECT 1 FROM _kinds WHERE carry NOT IN (0,1) LIMIT 1") != null)
                 errors.Add("Invalid _kinds.carry value");
+        }
+        var confirmations = new Dictionary<long, List<(string Field, FieldObservation Observation, bool Inherited)>>();
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT c.value_seq,c.field,c.requested_at,c.observed_at,r.run,c.inherited
+                FROM _confirmed c LEFT JOIN _runs r ON c.confirmed_run=r.run
+                """;
+            using var row = cmd.ExecuteReader();
+            while (row.Read())
+            {
+                if (row[0] is not long seq || row[1] is not string field || row[2] is not (long or DBNull) ||
+                    row[3] is not long at || at < 0 || row[4] is not long run)
+                {
+                    errors.Add("Invalid _confirmed value or confirmed_run");
+                    continue;
+                }
+                if (row[5] is not (0L or 1L))
+                {
+                    errors.Add($"Invalid _confirmed.inherited at seq {seq}");
+                    continue;
+                }
+                if (!confirmations.TryGetValue(seq, out var fields)) confirmations[seq] = fields = [];
+                fields.Add((field, new(row.Number(2), at, run), row.GetBoolean(5)));
+            }
         }
         foreach (var kind in schema.Kinds.Where(k => !mismatches.Contains(k.Name) &&
             (k.Shape == KindShape.State || k.Groups.Any())))
@@ -177,10 +206,26 @@ public static class SegmentChecker
                     }
                 }
                 if (op == "gone") continue;
+                if (kind.Observation == "sampled" && confirmations.Remove((long)seq, out var fields))
+                {
+                    var at = (long)row["at"];
+                    var started = fieldsByName.ContainsKey("started_at") ? row["started_at"] as long? : null;
+                    foreach (var (field, observation, inherited) in fields)
+                    {
+                        if (!fieldsByName.ContainsKey(field) || (!mentioned.Contains(field) && row[field] == DBNull.Value))
+                            errors.Add($"Invalid _confirmed field {kind.Name}.{field} at seq {seq}");
+                        if (inherited && op != "carry")
+                            errors.Add($"Invalid _confirmed.inherited for {kind.Name}.{field} at seq {seq}");
+                        if (observation.Order.CompareTo((started ?? at, at)) < 0)
+                            errors.Add($"Invalid _confirmed order for {kind.Name}.{field} at seq {seq}");
+                    }
+                }
                 try { kind.ValidateTogether(name => mentioned.Contains(name) || row[name] != DBNull.Value); }
                 catch (ArgumentException e) { errors.Add($"{kind.Name} seq {seq}: {e.Message}"); }
             }
         }
+        foreach (var seq in confirmations.Keys)
+            errors.Add($"Invalid _confirmed.value_seq {seq}: no sampled state value");
     }
 
     private static void CheckSequences(SqliteConnection db, IEnumerable<string> tables, SegmentInfo info,
@@ -236,6 +281,15 @@ public static class SegmentChecker
         }
         if (info.SeqMin != null && info.SeqMin != actualSeqMin) errors.Add($"seq_min mismatch: header {info.SeqMin}, actual {actualSeqMin}");
         if (info.SeqMax != null && info.SeqMax != actualSeqMax) errors.Add($"seq_max mismatch: header {info.SeqMax}, actual {actualSeqMax}");
+        using var confirmations = db.CreateCommand();
+        if (confirmations.Scalar("SELECT max(observed_at) FROM _confirmed") is long last)
+        {
+            // Replacing a confirmation can remove an extreme timestamp, e.g. after a clock rollback.
+            var first = (long)confirmations.Scalar("SELECT min(observed_at) FROM _confirmed")!;
+            if (observedMin > first || observedMin > actualObsMin || observedMax < last || observedMax < actualObsMax)
+                errors.Add("observed_time bounds do not enclose facts and _confirmed");
+            return;
+        }
         if (observedMin != null && observedMin != actualObsMin) errors.Add($"observed_time_min mismatch: header {observedMin}, actual {actualObsMin}");
         if (observedMax != null && observedMax != actualObsMax) errors.Add($"observed_time_max mismatch: header {observedMax}, actual {actualObsMax}");
     }

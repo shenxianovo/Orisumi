@@ -53,22 +53,30 @@ internal static class Catalog
         return entry with { Size = new FileInfo(path).Length, Sealed = sealedFile, Sha256 = sealedFile ? Digest(path) : null };
     }
 
-    internal static Entry ReadHeader(SqliteCommand cmd, string category, string source, string stream, SegmentFileName file)
+    internal static Entry ReadHeader(SqliteCommand cmd, string category, string source, string stream, SegmentFileName file,
+        bool includeMaxTime = true)
     {
         cmd.CommandText = """
             SELECT category,source,stream_id,segment_no,revision,platform,hardware_uuid,machine_guid,sealed_at,
-                coalesce(seq_max,0),coalesce(max(event_time_max,observed_time_max),event_time_max,observed_time_max,sealed_at),
+                coalesce(seq_max,0),write_version,
                 (SELECT coalesce(max(run),0) FROM _runs),
-                (SELECT max(max(coalesce(stopped_at,confirmed_until_at),coalesce(confirmed_until_at,stopped_at))) FROM _runs)
+                (SELECT max(max(coalesce(stopped_at,confirmed_until_at),coalesce(confirmed_until_at,stopped_at))) FROM _runs),
+                CASE WHEN $includeMaxTime THEN (SELECT max(t) FROM (
+                    SELECT event_time_max AS t UNION ALL SELECT observed_time_max UNION ALL SELECT sealed_at
+                    UNION ALL SELECT CASE WHEN sealed_at IS NOT NULL THEN (SELECT max(observed_at) FROM _confirmed) END
+                )) END
             FROM _segment
             """;
+        // Only sealed offers need a full confirmation scan. Local progress checks revisit every segment in the stream.
+        cmd.Parameters.Clear();
+        cmd.Parameters.AddWithValue("$includeMaxTime", includeMaxTime);
         using var r = cmd.ExecuteReader();
         if (!r.Read() || r.GetString(0) != category || r.GetString(1) != source || r.GetString(2) != stream ||
             r.GetInt64(3) != file.SegmentNo || r.GetInt64(4) != file.Revision)
             throw new Refusal("Segment identity disagrees with path");
         var entry = new Entry(category, source, stream, file.SegmentNo, file.Revision, file.ToString()[7..14],
-            r.GetString(5), r[6] as string, r[7] as string, new(r.GetInt64(11), r.GetInt64(9), r[12] as long?),
-            0, !r.IsDBNull(8), null, r[10] as long?);
+            r.GetString(5), r[6] as string, r[7] as string, new(r.GetInt64(11), r.GetInt64(9), r[12] as long?, r.GetInt64(10)),
+            0, !r.IsDBNull(8), null, r[13] as long?);
         if (r.Read()) throw new Refusal("Expected one segment identity");
         return entry;
     }
@@ -81,7 +89,7 @@ internal static class Catalog
             if (file.SegmentNo > entry.SegmentNo) continue;
             using var db = DatabaseSnapshot.OpenStandalone(path);
             using var cmd = db.CreateCommand();
-            if (ReadHeader(cmd, entry.Category, entry.Source, entry.StreamId, file).Progress.Seq is > 0 and var seq) return seq;
+            if (ReadHeader(cmd, entry.Category, entry.Source, entry.StreamId, file, includeMaxTime: false).Progress.Seq is > 0 and var seq) return seq;
         }
         return 0;
     }
@@ -98,7 +106,7 @@ internal static class Catalog
         if (entry.Category is not ("facts" or "statements" or "readings") || !Instance.IsName(entry.Source) ||
             entry.Category == "statements" && entry.Source != "statements" || !Store.IsStreamId(entry.StreamId) ||
             SegmentFileName.Parse(entry.Segment) is not { } file || !HostIdentity.IsKnownPlatform(entry.Platform) ||
-            entry.Sealed && (entry.Sha256?.Length != 64 || !entry.Sha256.All(char.IsAsciiHexDigitLower)))
+            entry.Progress.WriteVersion < 0 || entry.Sealed && (entry.Sha256?.Length != 64 || !entry.Sha256.All(char.IsAsciiHexDigitLower)))
             throw new Refusal("Invalid catalog entry");
         if (entry.Identity.IsThisHost(host) || config.Sources is []) return false;
         if (entry.Category != "statements")
@@ -109,16 +117,14 @@ internal static class Catalog
         }
         if (store.IsSegmentStreamPointedTo(entry.Category, entry.Source, entry.StreamId)) throw new Refusal("Stream has a current pointer");
         var target = store.SegmentFile(entry.Category, entry.Source, entry.StreamId, file);
-        CheckPath(store, target);
-        CheckDestination(target);
+        CheckDestination(store, target);
         Entry? same = null;
-        foreach (var (path, localFile) in store.Segments(entry.Category, entry.Source, entry.StreamId))
+        foreach (var (path, localFile) in store.LatestSegments(entry.Category, entry.Source, entry.StreamId))
         {
-            CheckPath(store, path);
-            CheckDestination(path);
+            CheckDestination(store, path);
             using var db = DatabaseSnapshot.OpenStandalone(path);
             using var cmd = db.CreateCommand();
-            var local = ReadHeader(cmd, entry.Category, entry.Source, entry.StreamId, localFile);
+            var local = ReadHeader(cmd, entry.Category, entry.Source, entry.StreamId, localFile, includeMaxTime: false);
             if (local.Identity.IsThisHost(host) || local.Identity != entry.Identity) throw new Refusal("Different segment host identity");
             if (local.SegmentNo != entry.SegmentNo) continue;
             if (local.Month != entry.Month) throw new Refusal("Inconsistent segment month");
@@ -133,14 +139,14 @@ internal static class Catalog
             if (!new FileInfo(target).IsReadOnly) Store.SetReadOnly(target, true);
             return false;
         }
-        var comparison = entry.Progress.CompareTo(same.Progress);
-        if (comparison < 0) throw new Refusal("Older revision");
-        if (entry.Sealed) return true;
-        return comparison > 0;
+        // Confirmation-only writes can leave all three of max(run), seq_max and max(run time) unchanged.
+        if (entry.Progress.WriteVersion < same.Progress.WriteVersion) throw new Refusal("Older revision");
+        return entry.Sealed || entry.Progress.WriteVersion > same.Progress.WriteVersion;
     }
 
-    private static void CheckDestination(string path)
+    internal static void CheckDestination(Store store, string path)
     {
+        CheckPath(store, path);
         try { DatabaseSnapshot.CheckDestination(path); }
         catch (IOException error) { throw new Refusal(error.Message); }
     }

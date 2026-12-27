@@ -9,7 +9,7 @@ orisumi said --around <ref> [--context N] [--replies] [--from T] [--to T] [--tim
 orisumi show <ref>…
 ```
 
-问「为什么这么决定」「什么改变了方向」时，理由多在人自己说过的话里。`said` 把所有设备上人向助手说的话按时间排开，一行一条 JSON（`device` 是设备键，`device_name` 是设备名），每条带 `ref`（`<来源>/<流 ID>/<seq>`），`show` 用它取回那一行的全部列和压缩原行；任何来源的行都能取，包括通道和覆盖记录。`T` 的写法见[时间范围](./index.mdx#时间范围)，选项见 `Host/Cli/Query/SaidCommand.cs`。
+问「为什么这么决定」「什么改变了方向」时，理由多在人自己说过的话里。`said` 把所有设备上人向助手说的话按时间排开，一行一条 JSON（[设备归属](./index.mdx#设备)），每条带 `ref`（`<来源>/<流 ID>/<seq>`），`show` 用它取回那一行的全部列和压缩原行；任何来源的行都能取，包括通道和覆盖记录。状态行有后续确认时，`show` 附上[逐字段确认](./raw.mdx)。`T` 的写法见[时间范围](./index.mdx#时间范围)，选项见 `Host/Cli/Query/SaidCommand.cs`。
 
 `--around` 取同一根会话里锚点前后各 `N` 条可见消息，默认各 10 条。只限制显式给出的时间边界。例如只给 `--to` 时可以一直往前查，锚点也必须早于该截止时刻。锚点在范围外时报错。
 
@@ -26,10 +26,10 @@ orisumi show <ref>…
 
 - **旧版 Claude Code 没有 `promptSource`**：2.1.132 等版本的日志里，人打的字、斜杠命令和中断提示长得一样。这类日志只把交互入口（`cli`、`claude-vscode`）写下的可见文本算作人说的，去掉 `<command-`、`<local-command-`、`[Request interrupted` 开头的包装，`via` 为 `null`。
 - Claude、Codex 和 ChatGPT 按 `parts` 顺序显示文字和语音转写，图片、文档分别显示为 `[image]`、`[document]`。重复消息取文本更全的一份。
-- `orisumi said --source chatgpt --replies` 包含助手可见的过程消息、最终回复和定时任务回复。同一消息有多个版本时优先取来源更新时间较新的正文，`ref` 指向写入该正文的行。`--around` 按分支顺序读，给出旧分支的 `ref` 就看那条分支，向后遇到分叉处停止。
+- `orisumi said --source chatgpt --replies` 包含助手可见的过程消息、最终回复和定时任务回复。各设备按会话 ID 和消息 ID 合并，`device`、`device_name` 为 `null`，`observed_by` 保留观测主机与引用。任一副本的 `ref` 都能定位上下文。同一消息有多个版本时优先取来源更新时间较新的正文，`ref` 指向写入该正文的行。`--around` 按分支顺序读，给出旧分支的 `ref` 就看那条分支，向后遇到分叉处停止。
 - **Codex Desktop 的包装**：语音交给 Agent 的一轮是 `<realtime_delegation>`，人说的话在 `<input>` 里，旁边是整段转写。带 `<source>transcript_tail_flush</source>` 的是自动交接说明。提到的文件、内置浏览器状态等上下文写在 `## My request:` 之前。`said` 只输出 `<input>` 和 `## My request:` 之后的部分。
 - **回答助手的提问**：Codex 把人在界面上选的或填的答案包在 `<send_user_message_question_reply>` 里，`said` 只输出答案。
 - **Claude 注入的提醒**：去掉 `<system-reminder>` 段，整条都是提醒的不算人说的；以 `Background (from the session that started this one):` 开头的是别的会话派来的任务，同样不算。两种都在 `--agents` 下列出。
 - **`cwd` 是会话开始时的目录**：Agent 中途换目录不改变会话属于哪个项目。
 - **Antigravity 的 `ref` 指向消息第一次入库的那一行**：Antigravity 的步骤会被后续修订补全，`said` 输出折叠后的正文，`show` 那一行可能只有其中一部分。包装和上下文也只在 `show` 里看得到。
-- **同一设备的多条流**：采集器重建流时会重放来源里还在的日志，同一条消息会出现在两条流里。同一设备内按根会话和消息 ID 去重，`ref` 指向保留的那份；不同设备上的同一会话各列各的。
+- **同一设备的多条流**：采集器重建流时会重放来源里还在的日志，同一条消息会出现在两条流里。同一设备内按根会话和消息 ID 去重，`ref` 指向保留的那份；本机助手的同一会话在不同设备上各列各的。

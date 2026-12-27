@@ -85,6 +85,7 @@ internal sealed class BrowserDatabase : IDisposable
                 throw new InvalidDataException("invalid browser delivery");
             var captureSite = scope switch
             {
+                "x" or "bilibili" when entry.Kind == "sync" => CaptureSync(entry, now),
                 "x" => XDatabase.Prepare(entry.Kind, entry.Data, xContext),
                 "bilibili" => BilibiliDatabase.Prepare(entry.Kind, entry.Data),
                 _ => null
@@ -164,6 +165,18 @@ internal sealed class BrowserDatabase : IDisposable
         }
     }
 
+    private Action<Observation> CaptureSync(Delivery entry, long now)
+    {
+        var sync = SiteData.Sync(entry.Data, entry.Scope);
+        // Commit the browser copy first. A retry after either commit is safe in both streams.
+        writer.Run(round =>
+        {
+            sync(new Observation(round, browser, profile, entry, resumed: false), browserCopy: true);
+            return 0;
+        }, observedThrough: now);
+        return o => sync(o, browserCopy: false);
+    }
+
     internal Reply PollHistory(long now) =>
         writer.Run(r => new Reply(History: HistoryDatabase.Next(r, profile, now)), confirm: false);
 
@@ -221,12 +234,15 @@ internal sealed class BrowserDatabase : IDisposable
             obs ??= seq;
         }
 
-        internal void Patch(string kind, string key, SnapshotState item)
+        internal void Patch(string kind, string key, SnapshotState item, long? startedAt = null, long? observedAt = null)
         {
             var old = round.GetState(kind, key);
             var diff = Difference(old, item);
             if (old != null && !Changed(diff)) return;
-            var seq = round.WriteState(kind, key, "set", Time, Kind, diff.Values, diff.Unknown, diff.Cleared, obsSeq: obs);
+            var values = startedAt.HasValue
+                ? new Dictionary<string, object?>(diff.Values) { ["started_at"] = startedAt }
+                : diff.Values;
+            var seq = round.WriteState(kind, key, "set", observedAt ?? Time, Kind, values, diff.Unknown, diff.Cleared, obsSeq: obs);
             obs ??= seq;
         }
 

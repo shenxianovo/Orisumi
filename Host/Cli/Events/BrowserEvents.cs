@@ -1,17 +1,18 @@
 using System.Text.Json.Nodes;
 using Orisumi.Capture.Segments;
+using Orisumi.Core;
 using Orisumi.Query;
 
 namespace Orisumi.Cli;
 
 internal static class BrowserEvents
 {
-    internal static void Read(IReadOnlyList<FactStream> streams, EventSink events)
+    internal static void Read(IReadOnlyList<FactStream> streams, EventSink events, Store store)
     {
         var range = events.Range;
         if (events.Wants("visit"))
         {
-            foreach (var (at, v, stamp) in BrowserQuery.Visits(events.Facts, range, streams))
+            foreach (var (at, v, stamp) in BrowserQuery.Visits(events.Facts, range, streams, store: store))
             {
                 var data = new JsonObject
                 {

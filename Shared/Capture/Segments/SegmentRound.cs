@@ -35,7 +35,7 @@ public sealed class SegmentRound
         this.requireKeyInScope = requireKeyInScope;
         this.defaultEventTimeToObservation = defaultEventTimeToObservation;
         RunId = run;
-        InitialSequence = sequence = lastSeq;
+        sequence = lastSeq;
     }
 
     internal string Source { get; }
@@ -49,7 +49,6 @@ public sealed class SegmentRound
             $"drift:{CollectorIdentity}:{fp}") == 1;
 
     public long RunId { get; }
-    internal long InitialSequence { get; }
     internal long? LastWritten => seqMax;
     internal bool ConfirmSuppressed { get; private set; }
     public void SuppressConfirm() => ConfirmSuppressed = true;
@@ -137,11 +136,38 @@ public sealed class SegmentRound
             var activeValues = values.Where(p => p.Value != null && IsActive(p.Key)).ToDictionary(p => p.Key, p => p.Value);
             var activeUnknown = unknown.Where(IsActive);
             var activeCleared = cleared.Where(IsActive);
-            changes[(kind, key)] = StatePatch.Apply(Previous(kind, key), RunId, atUtcMs, seq, activeValues, activeUnknown, activeCleared);
+            changes[(kind, key)] = StatePatch.Apply(Previous(kind, key), RunId, atUtcMs, seq,
+                activeValues, activeUnknown, activeCleared, spec.Observation == "sampled");
         }
         return seq;
 
         static string? List(HashSet<string> names) => names.Count == 0 ? null : string.Join(',', names.Order(StringComparer.Ordinal));
+    }
+
+    public void ConfirmField(string kind, string key, string field, long? requestedAt, long observedAt)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(observedAt);
+        if (Kind(kind, KindShape.State).Observation != "sampled" || Previous(kind, key) is not { } state ||
+            !state.Provenance.TryGetValue(field, out var origin))
+            throw new ArgumentException($"Missing sampled value: {kind}.{field} ({key})");
+        var confirmation = new FieldObservation(requestedAt, observedAt, RunId);
+        if (confirmation.Order.CompareTo(origin.Latest.Order) < 0) return;
+        SaveConfirmation(origin.Seq, field, confirmation, inherited: false);
+        changes[(kind, key)] = state.Confirmed(field, confirmation);
+    }
+
+    internal void SaveConfirmation(long valueSeq, string field, FieldObservation confirmation, bool inherited)
+    {
+        cmd.Execute("""
+            INSERT INTO _confirmed(value_seq,field,requested_at,observed_at,confirmed_run,inherited) VALUES($p0,$p1,$p2,$p3,$p4,$p5)
+            ON CONFLICT(value_seq,field) DO UPDATE SET requested_at=excluded.requested_at,
+                observed_at=excluded.observed_at, confirmed_run=excluded.confirmed_run, inherited=excluded.inherited
+            WHERE (coalesce(excluded.requested_at,excluded.observed_at),excluded.observed_at)
+               >= (coalesce(requested_at,observed_at),observed_at)
+            """, valueSeq, field, confirmation.RequestedAt, confirmation.ObservedAt, confirmation.Run, inherited);
+        var at = confirmation.ObservedAt;
+        observedMin = Math.Min(observedMin ?? at, at);
+        observedMax = Math.Max(observedMax ?? at, at);
     }
 
     public long WriteEvent(string kind, long atUtcMs, IReadOnlyDictionary<string, object?> values, string? via = null, long? eventAtUtcMs = null)
@@ -352,9 +378,9 @@ public sealed class SegmentRound
 
     internal void SaveBounds()
     {
-        if (!seqMin.HasValue) return;
+        if (!observedMin.HasValue) return;
         cmd.Execute("""
-            UPDATE _segment SET seq_min=coalesce(seq_min,$p0), seq_max=$p1,
+            UPDATE _segment SET seq_min=coalesce(seq_min,$p0), seq_max=coalesce($p1,seq_max),
               observed_time_min=min(coalesce(observed_time_min,$p2),$p2), observed_time_max=max(coalesce(observed_time_max,$p3),$p3),
               event_time_min=coalesce(min(event_time_min,$p4),event_time_min,$p4),
               event_time_max=coalesce(max(event_time_max,$p5),event_time_max,$p5)

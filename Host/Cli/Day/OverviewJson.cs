@@ -14,10 +14,17 @@ internal static class OverviewJson
             output.WriteObject(json => Inventory(json, location, range));
             return;
         }
-        foreach (var device in DayQuery.Read(location, range, overview: true)
-            .Where(d => d.HasDesktop || d.HasPhone || d.HasBrowser || d.Sessions.Count > 0 || d.VRChat.HasData || d.Rows.Count > 0)
-            .OrderBy(d => d.Day.Date).ThenByDescending(d => d.ThisHost).ThenBy(d => d.Key, StringComparer.Ordinal))
-            output.WriteObject(json => Daily(json, device));
+        var report = DayQuery.Read(location, range, overview: true);
+        var devices = report.Devices.Where(d => d.HasDesktop || d.HasPhone || d.HasBrowser ||
+            d.Sessions.Count > 0 || d.VRChat.HasData || d.Rows.Count > 0).ToLookup(d => d.Day);
+        var accounts = report.Accounts.ToLookup(a => a.Day);
+        foreach (var day in devices.Select(g => g.Key).Union(accounts.Select(g => g.Key)).OrderBy(d => d.Date))
+        {
+            foreach (var device in devices[day].OrderByDescending(d => d.ThisHost).ThenBy(d => d.Key, StringComparer.Ordinal))
+                output.WriteObject(json => Daily(json, day, device, report.Missing, []));
+            if (accounts.Contains(day))
+                output.WriteObject(json => Daily(json, day, null, report.Missing, accounts[day]));
+        }
     }
 
     private static void Inventory(Utf8JsonWriter json, Store location, QueryRange range)
@@ -66,14 +73,21 @@ internal static class OverviewJson
         json.WriteEndArray();
     }
 
-    private static void Daily(Utf8JsonWriter json, DayDevice device)
+    private static void Daily(Utf8JsonWriter json, DayRange day, DayDevice? device, string[] missing, IEnumerable<DayAccount> accounts)
     {
-        var day = device.Day;
         json.WriteString("date", day.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-        json.WriteString("device", device.Key);
-        json.WriteString("device_name", device.Name);
+        json.WriteString("device", device?.Key);
+        json.WriteString("device_name", device?.Name);
         json.WriteString("from", day.Format(day.From));
         json.WriteString("to", day.Format(day.To));
+        json.WriteStartArray("missing");
+        foreach (var gap in missing) json.WriteStringValue(gap);
+        json.WriteEndArray();
+        if (device == null)
+        {
+            DayJson.WriteAccounts(json, accounts, overview: true);
+            return;
+        }
         if (device.HasDesktop)
         {
             var summary = device.Summary;

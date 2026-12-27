@@ -8,10 +8,10 @@ namespace Orisumi.Query;
 public static partial class XQuery
 {
     public sealed record Person(string? Name, string? Handle, string? UserId = null, string? AvatarUrl = null);
-    public sealed record Activity(string Device, string Kind, string Account, string Id, string? Text, Person Author,
+    public sealed record Activity(string? Device, string Kind, string Account, string Id, string? Text, Person Author,
         string? Type = null, string? Client = null, string? TargetId = null, string? TargetText = null, Person? TargetAuthor = null,
         long? After = null, Metrics? Latest = null, string? ReplyUserId = null, string? QuotedId = null,
-        string? Mentions = null, string? Media = null)
+        string? Mentions = null, string? Media = null, FactRef? ActionRef = null)
     {
         public string Url => Kind is "follow" or "unfollow" ? $"https://x.com/i/user/{Id}" : $"https://x.com/i/status/{Id}";
         public string Summary
@@ -34,12 +34,15 @@ public static partial class XQuery
         if (!new[] { "post", "received", "like", "bookmark", "follow", "unfollow" }.Any(facts.Wants)) yield break;
         var users = Users(facts);
         if (facts.Wants("follow") || facts.Wants("unfollow"))
-        foreach (var row in facts.Rows("action", "account", "action", "user_id"))
         {
-            if (!facts.Range.Contains(row.At) || row.Text("action") is not ("follow" or "unfollow") ||
-                row.Text("user_id") is not string id || !facts.Wants(row.Text("action")!)) continue;
-            yield return new(row.At, new(row.Device, row.Text("action")!, row.Text("account")!, id, null,
-                Lookup(users, id)), row.Stamp);
+            var accounts = facts.Accounts();
+            var follows = Follows(facts).Where(s => s.Action || accounts.Contains(s.Account)).ToArray();
+            if (facts.Wants("unfollow"))
+            foreach (var s in follows.Where(s => s.Action && !s.Present && facts.Range.Contains(s.Row.At)))
+                yield return new(s.Row.At, new(s.Row.Device, "unfollow", s.Account, s.Id, null, Lookup(users, s.Id)), s.Row.Stamp);
+            if (facts.Wants("follow"))
+            foreach (var (row, account, kind, id, after) in facts.Reactions(follows))
+                yield return new(row.At, new(row.Device, kind, account, id, null, Lookup(users, id), After: after), row.Stamp);
         }
         if (!facts.Wants("post") && !facts.Wants("received") && !facts.Wants("like") && !facts.Wants("bookmark")) yield break;
         var tweets = Tweets(facts);
@@ -49,6 +52,9 @@ public static partial class XQuery
         if (facts.Wants("post"))
         {
             var accounts = facts.Accounts();
+            var actions = facts.Rows("action", "account", "action", "post_id", "repost_id")
+                .Where(r => r.Text("action") is "post" or "reply" or "quote" or "repost")
+                .ToLookup(r => (r.Text("account"), r.Text(r.Text("action") == "repost" ? "repost_id" : "post_id")));
             var metrics = LatestMetrics(facts, "post_metrics");
             foreach (var (id, tweet) in tweets)
             {
@@ -58,11 +64,14 @@ public static partial class XQuery
                     tweet.Text("in_reply_to_id") != null || tweet.Text("in_reply_to_user_id") != null ? ("reply", tweet.Text("in_reply_to_id")) :
                     tweet.Text("quoted_id") is string quote ? ("quote", quote) : ("post", null);
                 var target = targetId == null ? null : tweets.GetValueOrDefault(targetId);
-                yield return new(at, new(tweet.Device, "post", account, id, Body(tweet), Author(tweet), type,
+                var evidence = actions[(account, id)].OrderBy(r => r.At).ToArray();
+                yield return new(at, new(evidence.FirstOrDefault()?.Device, "post", account, id, Body(tweet), Author(tweet), type,
                     tweet.Text("client"), targetId, Body(target), type == "reply" ?
                         Lookup(users, target?.Text("author_id") ?? tweet.Text("in_reply_to_user_id")) : targetId == null ? null : Author(target),
                     Latest: metrics.GetValueOrDefault(id), ReplyUserId: tweet.Text("in_reply_to_user_id"),
-                    QuotedId: tweet.Text("quoted_id"), Mentions: tweet.Text("mentions_json"), Media: tweet.Text("media_json")), tweet.Stamp);
+                    QuotedId: tweet.Text("quoted_id"), Mentions: tweet.Text("mentions_json"), Media: tweet.Text("media_json"),
+                    ActionRef: evidence.FirstOrDefault()?.Stamp.Ref),
+                    tweet.Stamp.WithObservations(evidence.Select(r => r.Stamp)));
             }
         }
         if (facts.Wants("received"))
@@ -78,13 +87,14 @@ public static partial class XQuery
                 tweet.Text("author_id") == account || tweet.Text("retweet_of_id") != null) continue;
             var type = message.Text("kind")!;
             var target = type switch { "reply" => tweet.Text("in_reply_to_id"), "quote" => tweet.Text("quoted_id"), _ => null };
-            yield return new(at, new(message.Device, "received", account, id, Body(tweet), Author(tweet), type,
+            yield return new(at, new(null, "received", account, id, Body(tweet), Author(tweet), type,
                 TargetId: target, TargetText: target == null ? null : Body(tweets.GetValueOrDefault(target)),
                 ReplyUserId: tweet.Text("in_reply_to_user_id"), QuotedId: tweet.Text("quoted_id"),
-                Mentions: tweet.Text("mentions_json"), Media: tweet.Text("media_json")), message.Stamp);
+                Mentions: tweet.Text("mentions_json"), Media: tweet.Text("media_json")),
+                message.Stamp.WithObservations(group.Select(r => r.Stamp)));
         }
         if (!facts.Wants("like") && !facts.Wants("bookmark")) yield break;
-        foreach (var (row, account, kind, id, after) in facts.Reactions(PostActions(facts), Engagements(facts, "liked", "bookmarked")))
+        foreach (var (row, account, kind, id, after) in facts.Reactions(PostActions(facts), facts.Points("engagement", "liked", "bookmarked")))
         {
             var tweet = tweets.GetValueOrDefault(id);
             yield return new(row.At, new(row.Device, kind, account, id, Body(tweet), Author(tweet), After: after), row.Stamp);
@@ -93,20 +103,6 @@ public static partial class XQuery
 
     private static IEnumerable<SiteRow> PostActions(SiteFacts facts) =>
         facts.Rows("action", "account", "action", "post_id", "started_at");
-
-    // Resolve sparse patches in stream order. An explicitly unknown start breaks inheritance.
-    private static IEnumerable<SiteRow> Engagements(SiteFacts facts, params string[] flags)
-    {
-        var starts = new Dictionary<(string Stream, string Key), long>();
-        foreach (var row in facts.Rows("engagement", [.. flags, "started_at"]))
-        {
-            var id = (row.Stamp.Ref.Stream, row.Key);
-            if (row.Number("started_at") is long started) starts[id] = started;
-            else if (row.Fields.ContainsKey("started_at")) starts.Remove(id);
-            else if (starts.TryGetValue(id, out var prior)) row.Fields["started_at"] = prior;
-            yield return row;
-        }
-    }
 
     private static Dictionary<string, SiteRow> Users(SiteFacts facts) => facts.Details("user", "name", "handle", "avatar_url");
 

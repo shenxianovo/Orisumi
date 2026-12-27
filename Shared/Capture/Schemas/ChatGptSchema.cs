@@ -5,7 +5,7 @@ namespace Orisumi.Capture.Schemas;
 public static class ChatGptSchema
 {
     public static StreamSchema Schema { get; } = new("facts", "chatgpt", [
-        new("conversation", KindShape.State, true, "poll", "conversation_id",
+        new("conversation", KindShape.State, "sampled", "global", true, "poll", "conversation_id",
             "桌面端本地目录和响应缓存中的云会话", "只有标题的会话也保留，缓存淘汰不表示删除", [
                 new("title", "TEXT", "标题", EmptyMeaning: "无标题"),
                 new("created_at", "INTEGER", "会话创建时间", Unit: "utc_ms"),
@@ -17,7 +17,7 @@ public static class ChatGptSchema
                 new("current_message", "TEXT", "当前路径末尾的可见消息 ID，仅有历史页时先用该页末尾"),
                 new("has_previous_page", "INTEGER", "最近详情页之前还有消息（0/1）"),
                 new("has_next_page", "INTEGER", "最近详情页之后还有消息（0/1）")]),
-        new("message", KindShape.State, false, "poll", "<conversation_id>/<message_id>",
+        new("message", KindShape.State, "sampled", "global", false, "poll", "<conversation_id>/<message_id>",
             "缓存里的对话消息及修订，保留树中的其他分支", "不含隐藏消息、思考和工具载荷", [
                 new("conversation", "TEXT", "会话 ID"),
                 new("parent_id", "TEXT", "原始父节点 ID", EmptyMeaning: "根节点"),

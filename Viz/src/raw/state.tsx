@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react"
 import { addDays, today } from "../data"
 import { IconButton } from "../hud/icons"
 import { Count } from "../hud/summary"
-import { dayOf, describe, moment, readRows, readState, span as lasting, tail, targetOf, textOf, type Field, type Row, type Span, type Table } from "./data"
+import { dayOf, describe, moment, pageSize, readRows, readState, span as lasting, tail, targetOf, textOf, type Field, type Row, type Span, type Table } from "./data"
 import { Blocks, dotted, inkOn, State, tipFor, useEscape, useSize } from "./marks"
 import { Detail, Heading, Names } from "./rows"
 import { useWays } from "./ways"
@@ -26,7 +26,8 @@ export function ObjectLife({ table, device, objectKey, day, color, onDay }: {
     queryKey: ["raw", "state", table.table, objectKey, day, device],
     queryFn: ({ signal }) => readState(table.table, { ...range, device, key: objectKey }, signal),
   })
-  const filter = useMemo(() => ({ where: [`key=${objectKey}`], day, device }), [objectKey, day, device])
+  const sampled = table.observation === "sampled"
+  const filter = useMemo(() => ({ where: [`key=${objectKey}`, ...(sampled ? ["op=gone"] : [])], day, device }), [objectKey, day, device, sampled])
   const rows = useQuery({ queryKey: ["raw", "life", table.table, filter], queryFn: ({ signal }) => readRows(table.table, filter, undefined, signal) })
   const [ref, width] = useSize<HTMLDivElement>()
   const fields = table.fields.filter((f) => f.declared)
@@ -37,15 +38,17 @@ export function ObjectLife({ table, device, objectKey, day, color, onDay }: {
   const rowOf = (s: Span): Row => rows.data?.find((r) => r.ref === s.ref) ?? { cursor: s.ref, ref: s.ref, device: s.device, segment: "", row: {} }
 
   // The same key in two streams is two records of the object, so each stream gets its own chart on one shared axis.
-  const streams = [...new Set(spans.map((s) => s.ref.split("/")[1]))]
+  const gone = sampled ? rows.data ?? [] : []
+  const removals = gone.map((r) => r.row.at as number)
+  const streams = [...new Set([...spans.map((s) => s.ref.split("/")[1]), ...gone.map((r) => r.cursor.split("/")[1])])]
   const label = width < 600 ? 92 : 140
-  const start = Math.min(...spans.map((s) => s.from))
-  const end = Math.max(...spans.map((s) => s.to))
+  const start = Math.min(...removals, ...spans.map((s) => s.observation === "sampled" ? s.at : s.from))
+  const end = Math.max(...removals, ...spans.map((s) => s.observation === "sampled" ? s.confirmed_at ?? s.at : s.to))
   const x = scaleTime().domain([start, end]).range([label, width - 12])
   const lanes = fields.filter((f) => spans.some((s) => s.field === f.name))
   const never = fields.filter((f) => !lanes.includes(f))
   const pitch = 38
-  const bottom = 24 + lanes.length * pitch
+  const bottom = 24 + (lanes.length + (gone.length ? 1 : 0)) * pitch
   const ticks = Math.max(2, Math.floor((width - label) / 130))
   return (
     <div ref={ref} className="space-y-3">
@@ -59,8 +62,8 @@ export function ObjectLife({ table, device, objectKey, day, color, onDay }: {
         {(state.isFetching || rows.isFetching) && <span className="ml-3 text-xs text-muted">读取中…</span>}
       </div>
       {error && <p className="w-fit bg-red-600 px-3 py-2 text-[13px] text-white">读取失败：{error.message}</p>}
-      {state.data && spans.length === 0 && <p className="text-muted">这段时间没有它的状态</p>}
-      {!error && spans.length > 0 && width > 0 && <>
+      {state.data && rows.data && streams.length === 0 && <p className="text-muted">这段时间没有它的状态</p>}
+      {!error && streams.length > 0 && width > 0 && <>
         {streams.map((stream) => <div key={stream}>
           {streams.length > 1 && <p className="text-xs text-muted">流 {stream}</p>}
           <svg width={width} height={bottom + 4} className="block overflow-visible">
@@ -71,16 +74,22 @@ export function ObjectLife({ table, device, objectKey, day, color, onDay }: {
             {x.ticks(ticks).map((t) => (
               <g key={+t} transform={`translate(${x(t)} 0)`}>
                 <line y1={16} y2={bottom} className="stroke-ink/10" />
-                <text y={11} textAnchor="middle" onClick={day ? undefined : () => onDay(dayOf(+t))} className={`wide fill-muted text-[10.5px] ${day ? "" : "cursor-pointer hover:fill-ink"}`}>{x.tickFormat(ticks, day ? (end - start < 600_000 ? "%H:%M:%S" : "%H:%M") : "%m.%d %H:%M")(t)}</text>
+                <text y={11} textAnchor="middle" onClick={day ? undefined : () => onDay(dayOf(+t))} className={`wide fill-muted text-[10.5px] ${day ? "" : "cursor-pointer hover:fill-ink"}`}>{x.tickFormat(ticks, day && table.observation !== "sampled" ? (end - start < 600_000 ? "%H:%M:%S" : "%H:%M") : "%m.%d %H:%M")(t)}</text>
               </g>
             ))}
             {lanes.map((field, i) => (
               <g key={field.name} transform={`translate(0 ${24 + i * pitch})`}>
                 <text y={26} className="cursor-pointer fill-ink text-xs font-semibold" onClick={() => ways.field(field.name)} {...tipFor(field.name, undefined, describe(field))}>{field.name}</text>
                 {spans.filter((s) => s.field === field.name && s.ref.split("/")[1] === stream).map((s, n) => {
-                  const [a, w] = [x(s.from), Math.max(1, x(s.to) - x(s.from))]
                   const text = textOfSpan(s, field)
                   const chosen = s.ref === picked?.row.ref
+                  if (s.observation === "sampled") return (
+                    <g key={n} className="cursor-pointer" onClick={() => setPicked(picked?.span === s ? undefined : { row: rowOf(s), span: s })}>
+                      <circle cx={x(s.at)} cy={24} r={5} fill={chosen ? "#f7d800" : color} {...tipFor(text.slice(0, 300), "首次观测", moment(s.at))} />
+                      {s.confirmed_at !== undefined && <circle cx={x(s.confirmed_at)} cy={24} r={5} fill="transparent" stroke={chosen ? "#f7d800" : color} strokeWidth={2} {...tipFor(text.slice(0, 300), "再次确认", moment(s.confirmed_at))} />}
+                    </g>
+                  )
+                  const [a, w] = [x(s.from), Math.max(1, x(s.to) - x(s.from))]
                   const plain = s.state === undefined && s.value !== ""
                   const wide = Math.max(1, w - (w > 8 ? 4.5 : w > 4 ? 1 : 0))
                   return (
@@ -93,21 +102,35 @@ export function ObjectLife({ table, device, objectKey, day, color, onDay }: {
                   )
                 })}
                 {/* The dots lie above all that a finger may hit around them: close together each still answers for itself. */}
-                {[7, 0].map((around) => (rows.data ?? []).filter((r) => r.cursor.split("/")[1] === stream && mentions(r.row, field.name)).map((r) => {
+                {table.observation !== "sampled" && [7, 0].map((around) => (rows.data ?? []).filter((r) => r.cursor.split("/")[1] === stream && mentions(r.row, field.name)).map((r) => {
                   const at = r.row.at as number, chosen = r.ref === picked?.row.ref
                   return at >= start && at <= end ? <circle key={`${around} ${r.cursor}`} cx={x(at)} cy={7} r={around || (chosen ? 4 : 2)} className={`cursor-pointer ${around ? "fill-transparent" : chosen ? "fill-you stroke-ink" : "fill-ink"}`}
                     onClick={() => setPicked(chosen ? undefined : { row: r })} {...tipFor(moment(at), String(r.row.op ?? ""))} /> : null
                 }))}
               </g>
             ))}
+            {gone.length > 0 && <g transform={`translate(0 ${bottom - pitch})`}>
+              <text y={26} className="fill-ink text-xs font-semibold">对象消失</text>
+              {gone.filter((r) => r.cursor.split("/")[1] === stream).map((r) => {
+                const at = r.row.at as number, chosen = r.ref === picked?.row.ref
+                return <circle key={r.cursor} cx={x(at)} cy={24} r={5} className={`cursor-pointer stroke-ink ${chosen ? "fill-you" : "fill-ink"}`}
+                  onClick={() => setPicked(chosen ? undefined : { row: r })} {...tipFor("对象消失", "gone", moment(at))} />
+              })}
+            </g>}
           </svg>
         </div>)}
         <p className="space-x-3 text-xs text-muted">
-          {rows.data?.length === 100 && <span>圆点仅最近 100 行</span>}
+          {table.observation === "sampled" ? <span>实心点为观测，空心点为最后确认。含查询开始前的最后已知值。</span> : null}
+          {rows.data?.length === pageSize && <span>{sampled ? "消失记录" : "圆点"}仅最近 {pageSize} 行</span>}
           {never.length > 0 && <span>这段时间没有值：<Names fields={never} /></span>}
         </p>
         {picked && <div>
-          {picked.span && <p className="mb-1 flex flex-wrap gap-x-3 text-[13px]"><b className="font-semibold">{picked.span.field}</b><span>{moment(picked.span.from)} 至 {moment(picked.span.to)}</span><span className="text-muted">持续 {lasting(picked.span.to - picked.span.from)}</span></p>}
+          {picked.span && <p className="mb-1 flex flex-wrap gap-x-3 text-[13px]">
+            <b className="font-semibold">{picked.span.field}</b>
+            {picked.span.observation === "sampled"
+              ? <><span>观测于 {moment(picked.span.at)}</span>{picked.span.confirmed_at !== undefined && <span>确认于 {moment(picked.span.confirmed_at)}</span>}</>
+              : <><span>{moment(picked.span.from)} 至 {moment(picked.span.to)}</span><span className="text-muted">持续 {lasting(picked.span.to - picked.span.from)}</span></>}
+          </p>}
           <Detail key={picked.row.ref} row={picked.row} table={table} ofObject />
         </div>}
       </>}
@@ -127,19 +150,22 @@ export function Moment({ table, device, deviceNames, at, onAt }: {
   const ways = useWays()
   const [draft, setDraft] = useState(at)
   useEffect(() => setDraft(at), [at])
+  const limit = table.observation === "sampled" ? 100 : undefined
   const query = useQuery({
-    queryKey: ["raw", "moment", table.table, at, device],
-    queryFn: ({ signal }) => readState(table.table, { device, from: new Date(at).toISOString(), to: new Date(at + 1).toISOString() }, signal),
+    queryKey: ["raw", "moment", table.table, at, device, limit],
+    queryFn: ({ signal }) => readState(table.table, { device, limit, from: new Date(at).toISOString(), to: new Date(at + 1).toISOString() }, signal),
     placeholderData: (previous) => previous,
   })
+  const first = query.data?.[0]
   const objects = useMemo(() => {
     const map = new Map<string, { key: string; device: string; fields: Map<string, Span>; latest: number }>()
     for (const s of query.data ?? []) {
-      const id = `${s.ref.split("/")[1]}/${s.run}/${s.key}`
+      if (s.observation === "sampled" && !s.last_known) continue
+      const id = `${s.ref.split("/")[1]}/${s.observation === "sampled" ? "" : s.run}/${s.key}`
       let object = map.get(id)
       if (!object) map.set(id, (object = { key: s.key, device: s.device, fields: new Map(), latest: 0 }))
       object.fields.set(s.field, s)
-      object.latest = Math.max(object.latest, s.at)
+      object.latest = Math.max(object.latest, s.observation === "sampled" ? s.confirmed_at ?? s.at : s.at)
     }
     return [...map].sort((a, b) => b[1].latest - a[1].latest)
   }, [query.data])
@@ -165,7 +191,9 @@ export function Moment({ table, device, deviceNames, at, onAt }: {
       {objects.length > 0 && (
         // While another moment loads, the last one stays dimmed: its ages and links belong to that moment.
         <div inert={query.isPlaceholderData} className={`space-y-3 ${query.isPlaceholderData ? "opacity-40" : ""}`}>
-          <p><Count n={objects.length} unit="个" /></p>
+          <p>{first?.observation === "sampled" && first.truncated
+            ? <>共 {first.total} 个对象，按最近观测时间仅显示前 {objects.length} 个</>
+            : <Count n={objects.length} unit="个" />}</p>
           <div className="sheet">
             <table>
               <thead><tr>
@@ -183,7 +211,9 @@ export function Moment({ table, device, deviceNames, at, onAt }: {
                       return <td key={f.name} className="px-2 py-1">{s ? (
                         <span className="block max-w-72">
                           {s.state ? <State kind={s.state}>{textOfSpan(s, f)}</State> : to ? <button type="button" title={`查看 ${f.name}`} onClick={(e) => { e.stopPropagation(); ways.object(String(s.value), o.device, moment(at).slice(0, 10), to) }} className="mark -mx-1 block max-w-full truncate px-1 underline decoration-line underline-offset-2">{textOfSpan(s, f)}</button> : <span className={s.value === "" ? "is-empty px-1.5" : "block truncate"} title={textOfSpan(s, f)}>{textOfSpan(s, f)}</span>}
-                          <span className="block text-[10px] text-muted" title={`写入于 ${moment(s.at)}`}>已沿用 {lasting(Math.max(0, at - s.at))}</span>
+                          <span className="block text-[10px] text-muted" title={`写入于 ${moment(s.at)}`}>
+                            {s.observation === "sampled" ? `最后观测 ${moment(s.confirmed_at ?? s.at)}` : `已沿用 ${lasting(Math.max(0, at - s.at))}`}
+                          </span>
                         </span>
                       ) : <span className="text-muted/60" title="尚未观测">·</span>}</td>
                     })}
