@@ -1,11 +1,32 @@
 #!/usr/bin/env dotnet
 #:include ../Host/Platforms/Windows/AppCore/*.cs
+#:include ../Host/Platforms/Windows/App/Tray.cs
+#:include ../Shared/Core/BuildIdentity.cs
 #:property AssemblyName=WindowsAppChecks
 #:property PublishAot=false
 #:property AllowUnsafeBlocks=true
 
 using System.Drawing;
 using Orisumi.App;
+
+var watchRoot = Directory.CreateTempSubdirectory("orisumi-tray-");
+try
+{
+    var app = Path.Combine(watchRoot.FullName, "app");
+    var installedTray = new AppConfiguration(Path.Combine(app, "host", "orisumi.exe"), watchRoot.FullName, true);
+    var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    void Refresh() => changed.TrySetResult();
+    Check(Tray.WatchManifest(installedTray, Refresh) is null, "missing app directory falls back to timer");
+    Directory.CreateDirectory(app);
+    Check(Tray.WatchManifest(installedTray with { Installed = false }, Refresh) is null, "checkout does not watch");
+    using var watcher = Tray.WatchManifest(installedTray, Refresh);
+    Check(watcher is { EnableRaisingEvents: true, Filter: "manifest.json" }, "installed tray watches manifest");
+    var manifest = Path.Combine(app, "manifest.json");
+    File.WriteAllText(manifest + ".new", "{}");
+    File.Move(manifest + ".new", manifest);
+    await changed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+}
+finally { watchRoot.Delete(recursive: true); }
 
 // Where the tray finds the CLI and the instance.
 if (OperatingSystem.IsWindows())

@@ -25,10 +25,11 @@ internal sealed class Tray : IDisposable
     private readonly ConcurrentQueue<Action> posted = new();
     private readonly uint taskbarCreated = Native.RegisterWindowMessageW("TaskbarCreated");
     private nint window;
+    private FileSystemWatcher? manifest;
     private string? instance;
     private TrayIcons icons;
     private bool added, refreshing, replacing;
-    // Bumped when a capture command starts and ends, so a status read from before it can't overwrite what came after.
+    // Invalidate any status read started before a capture action or manifest change.
     private int actions;
     private string? running; // the command in progress: "start", "restart" or "stop"
     private int modal; // a menu or message box is open and runs its own message loop
@@ -55,9 +56,36 @@ internal sealed class Tray : IDisposable
         window = CreateWindow();
         AddIcon();
         Native.SetTimer(window, 1, (uint)Interval.TotalMilliseconds, 0);
+        manifest = WatchManifest(configuration, () => Post(() => { actions++; Refresh(); }));
         Refresh();
         Native.MSG message;
         while (Native.GetMessageW(&message, 0, 0, 0) > 0) Native.DispatchMessageW(&message);
+    }
+
+    internal static FileSystemWatcher? WatchManifest(AppConfiguration configuration, Action refresh)
+    {
+        if (!configuration.Installed || Path.GetDirectoryName(Path.GetDirectoryName(configuration.Executable)) is not { } app)
+            return null;
+        FileSystemWatcher? watcher = null;
+        try
+        {
+            watcher = new FileSystemWatcher(app, "manifest.json")
+            {
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime,
+            };
+            watcher.Changed += Changed;
+            watcher.Created += Changed;
+            watcher.Renamed += Changed;
+            watcher.EnableRaisingEvents = true;
+            return watcher;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception)
+        {
+            // The timer still refreshes the tray if the directory disappears or can't be watched.
+            watcher?.Dispose();
+            return null;
+        }
+        void Changed(object sender, FileSystemEventArgs args) => refresh();
     }
 
     private static unsafe nint CreateWindow()
@@ -161,7 +189,6 @@ internal sealed class Tray : IDisposable
             Post(() =>
             {
                 refreshing = false;
-                // A capture command ran meanwhile: this reading may predate it.
                 if (started != actions) { Refresh(); return; }
                 (today, error) = (result, problem);
                 if (result is not null && result.Instance != instance) ChangeInstance(result.Instance);
@@ -373,6 +400,7 @@ internal sealed class Tray : IDisposable
 
     public void Dispose()
     {
+        manifest?.Dispose();
         icons.Dispose();
         current = null;
     }

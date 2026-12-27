@@ -87,6 +87,17 @@ internal static class UpdateCommand
                 throw new IOException($"安装 {version} 失败，退出码 {code}。");
             }
             output.WriteLine(previous is null ? $"Installed {version}." : $"Updated {previous} -> {version}.");
+            try
+            {
+                // As with install, let the host write directly when both processes share stdout.
+                var status = await platform.RunHost(store.HostExecutable, ["--store", store.Root, "capture", "status"],
+                    output == Console.Out ? null : output, token);
+                if (status != 0) output.WriteLine($"capture status 失败，退出码 {status}。");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or OperationCanceledException)
+            {
+                output.WriteLine($"capture status 失败：{error.Message}");
+            }
         }
         catch (HttpRequestException error)
         {

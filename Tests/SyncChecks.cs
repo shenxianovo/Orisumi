@@ -318,8 +318,27 @@ try
         using var report = JsonDocument.Parse(child.StandardOutput);
         Check(child.ExitStatus.ExitCode == 1 && report.RootElement[0].GetProperty("outcome").GetString() == "busy",
             "separate now process observes session lock");
+        using var timed = new StringWriter();
+        var clock = Stopwatch.StartNew();
+        Check(await SyncService.Now(a, endpoint, timed, token, wait: true, waitTimeout: TimeSpan.FromMilliseconds(350)) == 1 &&
+            clock.ElapsedMilliseconds >= 300, "now --wait honors the lock timeout");
+        using var expired = JsonDocument.Parse(timed.ToString());
+        Check(expired.RootElement[0].GetProperty("outcome").GetString() == "busy", "timeout preserves busy");
+        var manual = Instance.Create(Path.Combine(temp.FullName, "wait"), "dev");
+        var waiting = Process.RunAndCaptureTextAsync("dotnet",
+            [typeof(SyncEngine).Assembly.Location, "--store", manual.Store.Root, "now", "--peer", endpoint, "--wait"], token);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        Check((await server.Respond(await listener.AcceptTcpClientAsync(deadline.Token), fast, token)).Outcome == "busy",
+            "now --wait first sees the busy responder");
         stalled.Close();
         _ = await holding;
+        Check((await server.Respond(await listener.AcceptTcpClientAsync(deadline.Token), fast with { Share = false }, token)).Outcome == "completed",
+            "now --wait reconnects after the first session ends");
+        var retried = await waiting;
+        using var final = JsonDocument.Parse(retried.StandardOutput);
+        Check(retried.ExitStatus.ExitCode == 0 && final.RootElement.GetArrayLength() == 1 &&
+            final.RootElement[0].GetProperty("outcome").GetString() == "completed", "only final outcome is reported");
     }
     Console.WriteLine("PASS: invalid names, interrupted page stream, instance mismatch and busy from both roles");
 

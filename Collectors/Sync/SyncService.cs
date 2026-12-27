@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text.Json;
 using Orisumi.Capture.Segments;
@@ -122,7 +123,8 @@ internal static class SyncService
         }
     }
 
-    internal static async Task<int> Now(Instance instance, string? peer, TextWriter output, CancellationToken stop)
+    internal static async Task<int> Now(Instance instance, string? peer, TextWriter output, CancellationToken stop,
+        bool wait = false, TimeSpan? waitTimeout = null)
     {
         try
         {
@@ -131,7 +133,25 @@ internal static class SyncService
             var engine = new SyncEngine(instance);
             var sessions = new List<Session>();
             foreach (var endpoint in peer is null ? config.Peers ?? [] : [peer])
-                sessions.Add(await engine.Connect(endpoint, config, stop));
+            {
+                var session = await engine.Connect(endpoint, config, stop);
+                if (wait && session.Outcome == "busy")
+                {
+                    // Limit lock contention only. A transfer that gets through may run much longer.
+                    var budget = waitTimeout ?? TimeSpan.FromSeconds(90);
+                    var elapsed = Stopwatch.StartNew();
+                    var interval = TimeSpan.FromMilliseconds(250);
+                    while (session.Outcome == "busy")
+                    {
+                        var left = budget - elapsed.Elapsed;
+                        if (left <= TimeSpan.Zero) break;
+                        await Task.Delay(left < interval ? left : interval, stop);
+                        if (elapsed.Elapsed >= budget) break;
+                        session = await engine.Connect(endpoint, config, stop);
+                    }
+                }
+                sessions.Add(session);
+            }
             output.WriteLine(JsonSerializer.Serialize(sessions, SyncJson.Default.ListSession));
             return sessions.Any(s => s.Outcome != "completed" || s.Refused is not null ||
                 s.Transfers.Any(t => t.Outcome is "failed" or "refused")) ? 1 : 0;

@@ -36,12 +36,13 @@ git config --add remote.windows-pc.orisumiEnv 'NO_PROXY=localhost,127.0.0.1'
 改完代码后，在 Mac 上运行：
 
 ```sh
-orisumi-dev on windows-pc                 # 只同步
-orisumi-dev on windows-pc check           # 同步后运行全部检查
-orisumi-dev on windows-pc check Instance  # 同步后只检查 Instance
+orisumi-dev on windows-pc                          # 只同步主检出
+orisumi-dev on windows-pc check                    # 在空闲隔离槽位运行全部检查
+orisumi-dev on --detach windows-pc check Instance  # 远端后台运行并立即返回作业 ID
+orisumi-dev on --wait <作业 ID> windows-pc         # 断线重连并等待远端作业结束
 ```
 
-`on` 把当前工作树（含未暂存修改和未忽略的新文件；正式 `release` 只同步 `HEAD`）强制推到远端 `sync` 分支，保留本地 HEAD 和暂存区。远端工作区有未提交改动时会列出并停止。切换到同步版本后，只有两边 tree 一致且远端工作区干净，才会运行设备名后指定的 `orisumi-dev` 命令。设备默认环境变量从 `remote.<设备>.orisumiEnv` 读取，可在设备名前加 `--env KEY=VAL` 临时覆盖。
+带命令运行时，`on` 默认把工作树快照推送到内容寻址引用，并在远端仓库旁的固定隔离槽位（`slot-1`、`slot-2`，保留忽略的构建缓存，每次复用会清理未忽略文件；持久本地产物请用 `--out` 写到槽位之外）里执行，不改写主检出且支持两个任务并发；仅同步、正式 `release`（保证 `bin/release/` 断点续传复用）或显式传 `--in-place` 时才在主检出执行（远端工作区有未提交改动时停止）。设备默认环境变量从 `remote.<设备>.orisumiEnv` 读取，可在设备名前加 `--env KEY=VAL` 临时覆盖。
 
 Windows 检出使用 `core.autocrlf=true`，代码在 CRLF 工作树下也要正确。
 

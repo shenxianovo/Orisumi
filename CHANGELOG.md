@@ -19,7 +19,9 @@
 - 分段契约升至 4，查询同样拒绝未迁移的旧分段；`capture coverage` 运行证据的 `scope` 统一为来源名；浏览器扩展握手字段统一为 `extensionIdentity` / `receiverIdentity`。
 - 公开查询与采集状态 JSON 命名收口：`day` 的 `databases` / `database`、`capture coverage` 的 `database` / `no_database`、`capture status` 与 `capture drift` 的 `database` 统一改为 `streams` / `stream` / `no_stream`；`show` 的 `device` 改为稳定设备键并新增 `device_name`；`orisumi x` 与 `events` 的 X 统计去掉 `_json` 后缀。
 - 修复 `orisumi sync now` 在对端拒收分段时仍返回退出码 0 的问题。
-- `orisumi update` 连续更新同一版本的本地生产构建时按 `<版本>-local-<短提交>` 分别保留分段备份，不再覆盖上一份备份。
+- `orisumi update` 连续更新同一版本的本地生产构建时按 `<版本>-local-<短提交>` 分别保留分段备份，不再覆盖上一份备份；更新完成后自动输出当前采集状态。
+- `orisumi sync now` 新增 `--wait`，遇到正在进行的同步会话时自动等待其释放后再同步。
+- Windows 托盘监听 `app/manifest.json` 变更，宿主更新后立即切换为新进程。
 
 ## [7.0.1] - 2026-12-26
 

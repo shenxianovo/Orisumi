@@ -1166,6 +1166,8 @@ async Task Update()
     Check(!File.Exists(store.Manifest) && !Directory.Exists(store.Backups), "hash refusal leaves the store unchanged");
 
     await Apply("v5.0.1");
+    Check(output.ToString().Contains($"Installed 5.0.1.{Environment.NewLine}status 5.0.1") &&
+        platform.StatusHosts.SequenceEqual([store.HostExecutable]), "first install prints status from the installed host");
     using var status = new StringWriter();
     await CaptureStatus.Write(prod, jobs, true, status, default);
     using var prodStatus = JsonDocument.Parse(status.ToString());
@@ -1182,11 +1184,16 @@ async Task Update()
     using var cliOutput = new StringWriter();
     var command = Commands.Create(new DesktopServices(_ => jobs, _ => platform), cliOutput);
     Check(await command.Parse(["--store", store.Root, "update", "5.1.0", "--from", assets]).InvokeAsync() == 0 &&
-        cliOutput.ToString().Contains("up to date") && File.ReadAllText(store.Manifest) == before && jobs.Changes.Count == 0,
+        cliOutput.ToString().Contains("up to date") && File.ReadAllText(store.Manifest) == before && jobs.Changes.Count == 0 &&
+        platform.StatusHosts.Count == 1,
         "update --from exits before opening the archive when component identities already match");
 
     Sql(writer, "INSERT INTO _progress VALUES ('second','123')");
+    platform.StatusCode = 7;
     await Apply("5.2.0");
+    Check(output.ToString().Contains("Updated 5.0.1 -> 5.2.0.") && output.ToString().Contains("capture status") &&
+        output.ToString().Contains("退出码 7"), "status failure leaves the update successful");
+    platform.StatusCode = 0;
     using var localVersion = new StringWriter();
     Check(await Commands.Create(localVersion, store.Host).Parse(["--version"]).InvokeAsync() == 0 &&
         localVersion.ToString().Trim() == "5.2.0 (local · 01234567*)",
@@ -1205,12 +1212,15 @@ async Task Update()
     var installed = File.ReadAllText(store.Manifest);
     output.GetStringBuilder().Clear();
     await ExpectAsync<IOException>(() => Apply("5.10.0"), "5.10.0");
-    Check(File.ReadAllText(store.Manifest) == installed && !output.ToString().Contains("Updated"), "a failed installer fails the update");
+    Check(File.ReadAllText(store.Manifest) == installed && !output.ToString().Contains("Updated") && platform.StatusHosts.Count == 2,
+        "a failed installer fails the update without querying status");
     platform.InstallCode = 0;
 
     Sql(writer, "INSERT INTO _progress VALUES ('third','123')");
     Assets("7.0.0", 'f', 'c');
     await Apply(null);
+    Check(output.ToString().Contains($"Updated 5.2.0 -> 5.10.0.{Environment.NewLine}status 5.10.0"),
+        "host upgrade prints new status after the version");
     const string original = "5.2.0-local-01234567";
     var retry = Path.GetFileName(Directory.GetDirectories(store.Backups, original + "-*").Single());
     Check(output.ToString().Contains("Updated 5.2.0 -> 5.10.0") &&
@@ -1489,10 +1499,18 @@ sealed class FixtureInstallation(ICollectorJobs? jobs = null, TextWriter? consol
     // The fixture host cannot install, so `install` runs in this process.
     public List<string> Installers { get; } = [];
     public int InstallCode { get; set; }
+    public List<string> StatusHosts { get; } = [];
+    public int StatusCode { get; set; }
 
     public string HostExecutable(string directory) => Store.HostExecutableIn(directory);
     public CommandProcess RunHost => async (executable, arguments, output, token) =>
     {
+        if (arguments is ["--store", var store, "capture", "status"])
+        {
+            StatusHosts.Add(executable);
+            if (StatusCode == 0) output!.WriteLine($"status {ReleaseManifest.Read(Instance.Open(store).Store.Manifest).Version}");
+            return StatusCode;
+        }
         if (arguments is not ["--store", var root, "install", var release])
             return await RunProcess.RunCommand(executable, arguments, output, token);
         Installers.Add(executable);
