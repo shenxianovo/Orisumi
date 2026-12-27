@@ -17,7 +17,7 @@ internal static class ComponentIdentity
     ];
 
     internal static async Task<string> Read(string checkout, string componentDirectory, string[] rootProjects, string rid, string dotnet,
-        CancellationToken token, Dictionary<string, string[]>? projectReferences = null)
+        CancellationToken token, Dictionary<string, Task<string[]>>? projectReferences = null)
     {
         projectReferences ??= new(StringComparer.Ordinal);
         var inputs = new HashSet<string>(StringComparer.Ordinal) { Relative(componentDirectory) };
@@ -41,17 +41,23 @@ internal static class ComponentIdentity
                     if (File.Exists(file)) inputs.Add(Relative(file));
                 }
             }
-            if (!projectReferences.TryGetValue(path, out var references))
+            Task<string[]> references;
+            lock (projectReferences)
             {
-                var output = await Repository.Query(dotnet, checkout, token,
-                    ["msbuild", path, "-nologo", "-p:Configuration=Release", $"-p:RuntimeIdentifier={rid}",
-                        "-p:PublishAot=true", "-getItem:ProjectReference"]);
-                using var json = JsonDocument.Parse(output);
-                references = json.RootElement.GetProperty("Items").GetProperty("ProjectReference").EnumerateArray()
-                    .Select(reference => reference.GetProperty("FullPath").GetString()!).ToArray();
-                projectReferences.Add(path, references);
+                if (!projectReferences.TryGetValue(path, out references!))
+                    projectReferences.Add(path, references = QueryReferences(path));
             }
-            foreach (var reference in references) await AddProject(reference);
+            foreach (var reference in await references) await AddProject(reference);
+        }
+
+        async Task<string[]> QueryReferences(string path)
+        {
+            var output = await Repository.Query(dotnet, checkout, token,
+                ["msbuild", path, "-nologo", "-p:Configuration=Release", $"-p:RuntimeIdentifier={rid}",
+                    "-p:PublishAot=true", "-getItem:ProjectReference"]);
+            using var json = JsonDocument.Parse(output);
+            return json.RootElement.GetProperty("Items").GetProperty("ProjectReference").EnumerateArray()
+                .Select(reference => reference.GetProperty("FullPath").GetString()!).ToArray();
         }
 
         string Relative(string path)

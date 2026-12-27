@@ -255,7 +255,8 @@ async Task BuildBundle()
     try
     {
         Environment.SetEnvironmentVariable("PATH", fixture + Path.PathSeparator + path);
-        await new MacHostBuilder(FixtureTools(fixture)).Complete(checkout, store.Host, instance.Name, null, "fixture", default);
+        await MacHostBuilder.BuildApp(checkout, store.Host, default);
+        await new MacHostBuilder(FixtureTools(fixture)).Complete(checkout, store.Host, instance.Name, null, default);
         var hostFields = PlistFields(Path.Combine(store.Host, HostBundle.Name, "Contents", "Info.plist"));
         Check(hostFields["CFBundleIdentifier"].Value == instance.BundleIdentifier &&
             hostFields["CFBundleExecutable"].Value == "Orisumi Dev menu bar" &&
@@ -347,7 +348,7 @@ string Prepare(string name)
         #!/bin/sh
         set -eu
         case "$1" in
-          --force) [ "$2" = --sign ] && [ "$3" = 'Orisumi Development' ] && [ -e "$5" ] ;;
+          --force) [ "$2" = --sign ] && [ "$3" = 'Orisumi Development' ] && [ "$4 $5" = "--timestamp=none --signing-time=none" ] && [ -e "$6" ] ;;
           --verify) [ -f "$3/Contents/Info.plist" ] && [ ! -e "$3/invalid-signature" ] ;;
           --display)
             case "$2" in

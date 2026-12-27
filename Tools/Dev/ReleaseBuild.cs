@@ -8,46 +8,41 @@ namespace Orisumi.Dev;
 
 internal static class ReleaseBuild
 {
+    private static readonly int Parallelism = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
+
     internal static async Task CheckAot(string checkout, string devRoot, string[] components, string rid, string dotnet,
-        TextWriter output, CancellationToken token)
+        TextWriter output, CancellationToken token, IHostBuilder? host = null)
     {
         var selected = Select(checkout, components, rid);
         ReleaseManifest? installed;
         try { installed = ReleaseManifest.ReadInstalled(DevInstance.Open(devRoot).Store); }
         catch (FileNotFoundException) { installed = null; }
 
-        var projectReferences = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        var inputs = await ReadInputs(checkout, selected, rid, dotnet, token);
         var temporary = Directory.CreateTempSubdirectory("orisumi-aot-");
         try
         {
-            foreach (var component in selected)
-            {
-                var identity = await component.Identity(checkout, rid, dotnet, token, projectReferences);
-                if (component.Matches(installed, rid, identity))
-                {
-                    output.WriteLine($"SKIP {component.Name} (与开发实例一致)");
-                    continue;
-                }
-                foreach (var project in component.Projects(rid))
-                {
-                    var directory = Path.Combine(temporary.FullName, Path.GetFileNameWithoutExtension(project));
-                    await PublishAot(checkout, directory, component.Name, project, null, identity, rid, dotnet, token);
-                }
-            }
+            await Prepare(checkout, temporary.FullName, null, null, inputs, installed, rid, dotnet, host ?? DevPlatform.Host, output, token);
         }
         finally { temporary.Delete(recursive: true); }
     }
 
     internal sealed record Inputs(Component[] Selected, Dictionary<string, string> Identities,
-        Dictionary<string, string[]> ProjectReferences);
+        Dictionary<string, Task<string[]>> ProjectReferences);
 
-    internal static async Task<Inputs> ReadInputs(string checkout, string[] components, string rid, string dotnet, CancellationToken token)
+    internal static Task<Inputs> ReadInputs(string checkout, string[] components, string rid, string dotnet, CancellationToken token) =>
+        ReadInputs(checkout, Select(checkout, components.Length == 0 ? [] : ["host", .. components], rid), rid, dotnet, token);
+
+    private static async Task<Inputs> ReadInputs(string checkout, Component[] selected, string rid, string dotnet, CancellationToken token)
     {
-        var selected = Select(checkout, components.Length == 0 ? [] : ["host", .. components], rid);
         var identities = new Dictionary<string, string>(StringComparer.Ordinal);
-        var projectReferences = new Dictionary<string, string[]>(StringComparer.Ordinal);
-        foreach (var item in selected)
-            identities.Add(item.Name, await item.Identity(checkout, rid, dotnet, token, projectReferences));
+        var projectReferences = new Dictionary<string, Task<string[]>>(StringComparer.Ordinal);
+        await Parallel.ForEachAsync(selected, new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = token },
+            async (item, cancellation) =>
+            {
+                var identity = await item.Identity(checkout, rid, dotnet, cancellation, projectReferences);
+                lock (identities) identities.Add(item.Name, identity);
+            });
         return new(selected, identities, projectReferences);
     }
 
@@ -62,21 +57,13 @@ internal static class ReleaseBuild
         {
             Channel = version is null ? "dev" : official ? "release" : "local",
         };
-        var (selected, identities, projectReferences) = inputs ?? await ReadInputs(checkout, components, rid, dotnet, token);
-        foreach (var item in selected)
+        inputs ??= await ReadInputs(checkout, components, rid, dotnet, token);
+        var built = await Prepare(checkout, destination, instance, version, inputs, installed, rid, dotnet, host, Console.Out, token);
+        foreach (var component in built)
         {
-            var (component, project) = item;
-            var directory = ReleaseManifest.ComponentDirectory(destination, component);
-            var identity = identities[component];
-            if (item.Matches(installed, rid, identity)) continue;
-            await Publish(checkout, directory, component, project, instance, version, identity,
-                rid, dotnet, host, token);
-            manifest.Components.Add(component, new(identity, ReleaseManifest.HashFiles(directory)));
+            var directory = ReleaseManifest.ComponentDirectory(destination, component.Name);
+            manifest.Components.Add(component.Name, new(inputs.Identities[component.Name], ReleaseManifest.HashFiles(directory)));
         }
-        // A file saved during the build would put the earlier identity on what was built from the newer content.
-        foreach (var item in selected)
-            if (await item.Identity(checkout, rid, dotnet, token, projectReferences) != identities[item.Name])
-                throw new InvalidDataException($"{item.Name}: 构建期间源码有改动，请重新运行。");
         if (manifest.Components.Count > 0)
         {
             LinkSharedFiles(destination, manifest);
@@ -130,7 +117,7 @@ internal static class ReleaseBuild
         internal string[] Projects(string rid) => Name == "host" ? Repository.HostProjects(rid) : [Project];
 
         internal Task<string> Identity(string checkout, string rid, string dotnet, CancellationToken token,
-            Dictionary<string, string[]> projectReferences) =>
+            Dictionary<string, Task<string[]>> projectReferences) =>
             ComponentIdentity.Read(checkout, Name == "host" ? "Host" : Path.GetDirectoryName(Project)!,
                 Projects(rid), rid, dotnet, token, projectReferences);
 
@@ -151,38 +138,74 @@ internal static class ReleaseBuild
         return all.Where(item => components.Contains(item.Name)).ToArray();
     }
 
-    private static async Task Publish(string checkout, string directory, string component, string project, string instance,
-        string? version, string identity, string rid, string dotnet, IHostBuilder host, CancellationToken token)
+    // AOT checks stop at verified native outputs. Instance-specific files never enter the cache.
+    private static async Task<Component[]> Prepare(string checkout, string destination, string? instance, string? version,
+        Inputs inputs, ReleaseManifest? installed, string rid, string dotnet, IHostBuilder host, TextWriter output, CancellationToken token)
     {
-        var publish = component == "host" ? Path.GetDirectoryName(Store.HostExecutableIn(directory))! : directory;
+        var (selected, identities, references) = inputs;
+        var pending = selected.Where(item => !item.Matches(installed, rid, identities[item.Name])).ToArray();
+        if (instance is null)
+            foreach (var item in selected.Except(pending)) output.WriteLine($"SKIP {item.Name} (与开发实例一致)");
 
-        await PublishAot(checkout, publish, component, project, version, identity, rid, dotnet, token);
-        if (component == "host")
-            await host.Complete(checkout, directory, instance, version, identity, token);
-        if (component == "browser")
+        using var slots = new SemaphoreSlim(Parallelism);
+        var root = BuildCache.Root();
+        var toolchain = "";
+        if (root is not null && pending.Length > 0)
         {
-            var extension = Path.Combine(checkout, DevCommand.ExtensionDirectory);
-            if (await Development.Run("npm", extension, token, "ci") != 0 ||
-                await ExtensionBuild.Build(checkout, Path.Combine(directory, "extension"), version, identity, rid, token) != 0)
-                throw new IOException("browser: Chrome extension build failed");
+            var versions = await Task.WhenAll(Repository.Query(dotnet, checkout, token, ["--version"]),
+                host.Toolchain(checkout, token));
+            toolchain = versions[0].Trim() + "\0" + versions[1];
         }
-        await Verify(directory, component, rid, identity, host, token);
-    }
+        await Task.WhenAll(pending.Select(Publish));
 
-    internal static async Task PublishAot(string checkout, string publish, string component, string project,
-        string? version, string identity, string rid, string dotnet, CancellationToken token)
-    {
-        using var build = new StringWriter();
-        using var errors = new StringWriter();
-        var code = await RunProcess.Run(dotnet,
-            ["publish", project, "-c", "Release", "-r", rid, "-p:PublishAot=true",
-                $"-p:Version={version ?? "0.0.0"}", $"-p:OrisumiIdentity={identity}",
-                "-p:IncludeSourceRevisionInInformationalVersion=false", "-p:TreatWarningsAsErrors=true", "-warnaserror", "-tl:off", "-o", publish],
-            build, token, directory: checkout, errors: errors);
-        var log = build.ToString() + errors;
-        await Console.Out.WriteAsync(log);
-        token.ThrowIfCancellationRequested();
-        if (code != 0) throw new IOException($"{component}: AOT publish exited with code {code}");
+        // Cover cached and already installed components too, including edits during signing or extension packaging.
+        await Task.WhenAll(selected.Select(CheckSource));
+        return pending;
+
+        async Task CheckSource(Component item)
+        {
+            if (await item.Identity(checkout, rid, dotnet, token, references) != identities[item.Name])
+                throw new InvalidDataException($"{item.Name}: 构建期间源码有改动，请重新运行。");
+        }
+
+        async Task Publish(Component item)
+        {
+            var (component, project) = item;
+            var directory = ReleaseManifest.ComponentDirectory(destination, component);
+            var identity = identities[component];
+            var numeric = component == "host" ? version ?? "0.0.0" : "0.0.0";
+            var cache = root is null ? null : BuildCache.Create(root, rid, component, identity, numeric, toolchain);
+            if (cache?.Restore(directory) == true)
+            {
+                lock (output) output.WriteLine($"CACHED {component}");
+            }
+            else
+            {
+                var build = new NativeBuild(checkout, component, numeric, identity, rid, dotnet, slots, token);
+                if (component == "host") await host.Compile(build, checkout, directory, token);
+                else await build.PublishAot(project, directory);
+                await Verify(directory, component, rid, identity, host, token);
+                if (cache is not null)
+                {
+                    await CheckSource(item);
+                    cache.Save(directory);
+                }
+            }
+
+            if (instance is null) return;
+            if (component == "host")
+            {
+                await host.Complete(checkout, directory, instance, version, token);
+                await Verify(directory, component, rid, identity, host, token);
+            }
+            if (component == "browser")
+            {
+                var extension = Path.Combine(checkout, DevCommand.ExtensionDirectory);
+                if (await Development.Run("npm", extension, token, "ci") != 0 ||
+                    await ExtensionBuild.Build(checkout, Path.Combine(directory, "extension"), version, identity, rid, token) != 0)
+                    throw new IOException("browser: Chrome extension build failed");
+            }
+        }
     }
 
     private static async Task Verify(string directory, string component, string rid, string identity, IHostBuilder host, CancellationToken token)

@@ -11,7 +11,7 @@
     <RuntimeIdentifiers Condition="'$(OrisumiPlatform)' != 'Android'">osx-arm64;win-x64</RuntimeIdentifiers>
     <SupportedOSPlatformVersion Condition="'$(OrisumiPlatform)' == 'Android'">29</SupportedOSPlatformVersion>
     <BaseIntermediateOutputPath Condition="'$(OrisumiPlatform)' == 'Android'">obj/android/</BaseIntermediateOutputPath>
-    <DefaultItemExcludes>$(DefaultItemExcludes);obj/**;bin/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj/**;bin/**;**/Tests/**;**/test/**</DefaultItemExcludes>
     <OrisumiRuntimeIdentifier>$(RuntimeIdentifier)</OrisumiRuntimeIdentifier>
     <OrisumiRuntimeIdentifier Condition="'$(OrisumiRuntimeIdentifier)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</OrisumiRuntimeIdentifier>
     <OrisumiPlatform Condition="'$(OrisumiRuntimeIdentifier)' == 'osx-arm64'">MacOS</OrisumiPlatform>
@@ -24,9 +24,13 @@
     <DefaultItemExcludes Condition="'$(OrisumiPlatform)' == 'Windows'">$(DefaultItemExcludes);**/Platforms/Unix/**</DefaultItemExcludes>
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(OrisumiIdentity)' != ''">
-    <AssemblyMetadata Include="OrisumiIdentity" Value="$(OrisumiIdentity)" />
-  </ItemGroup>
+  <!-- Projects set OutputType after importing this file. -->
+  <Target Name="AddOrisumiIdentity" BeforeTargets="GetAssemblyAttributes"
+          Condition="'$(OrisumiIdentity)' != '' and ('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe' or '$(OrisumiPlatform)' == 'Android')">
+    <ItemGroup>
+      <AssemblyMetadata Include="OrisumiIdentity" Value="$(OrisumiIdentity)" />
+    </ItemGroup>
+  </Target>
 
   <!-- Keep native and referenced project symbols in the build tree. -->
   <PropertyGroup Condition="'$(OrisumiPlatform)' == 'Windows' or '$(OrisumiPlatform)' == 'MacOS'">

@@ -34,6 +34,7 @@ try
     var source = await Identity();
     await Install();
     await RollbackChangedCollectors();
+    CacheRetention();
     await Deployment(source);
     await Update();
     await DeveloperCommands();
@@ -203,7 +204,7 @@ async Task<string> Identity()
           <ProjectReference Include="$(MSBuildThisFileDirectory)../Shared/Capture/Capture.csproj" />
         </ItemGroup></Project>
         """;
-    var references = new Dictionary<string, Dictionary<string, string[]>>(StringComparer.Ordinal);
+    var references = new Dictionary<string, Dictionary<string, Task<string[]>>>(StringComparer.Ordinal);
     Write("Directory.Build.props", "<Project />");
     Write("Collectors/Directory.Build.props", props);
     foreach (var path in new[] { Repository.CliProject, browser, "Collectors/Codex/Orisumi.Collectors.Codex.csproj",
@@ -328,7 +329,7 @@ async Task<string> Identity()
     Console.WriteLine("PASS: worktree identity, recursive MSBuild references, props, exclusions, clean tree and unchanged index");
     return source;
 
-    Dictionary<string, string[]> References(string rid)
+    Dictionary<string, Task<string[]>> References(string rid)
     {
         if (!references.TryGetValue(rid, out var cache)) references.Add(rid, cache = new(StringComparer.Ordinal));
         return cache;
@@ -474,6 +475,32 @@ async Task Install()
     Check(jobs.Jobs.Values.All(job => !job.Supervised), "stop removes every active job");
 }
 
+void CacheRetention()
+{
+    var root = Under("cache retention");
+    var input = Directory.CreateDirectory(Under("native output")).FullName;
+    var entries = Enumerable.Range(1, 4)
+        .Select(i => BuildCache.Create(root, Platforms.CurrentRid, "browser", new string('a', 40), "0.0.0", $"sdk-{i}"))
+        .ToArray();
+    for (var i = 0; i < 3; i++)
+    {
+        File.WriteAllText(Path.Combine(input, "binary"), i.ToString());
+        entries[i].Save(input);
+    }
+    // Make the recency order explicit even on filesystems with coarse timestamps.
+    foreach (var file in Directory.GetFiles(root, "binary", SearchOption.AllDirectories))
+    {
+        var entry = Directory.GetParent(file)!.Parent!;
+        entry.LastWriteTimeUtc = DateTime.UtcNow.AddDays(int.Parse(File.ReadAllText(file)) - 4);
+    }
+    Check(entries[0].Restore(Under("revisited")) && !entries[3].Restore(Under("other sdk")),
+        "cache lookups distinguish toolchains and refresh recency");
+    entries[3].Save(input);
+    Check(!entries[1].Restore(Under("evicted")) && entries[0].Restore(Under("retained")) &&
+        entries[2].Restore(Under("recent")) && entries[3].Restore(Under("latest")),
+        "the last three native builds survive in access order");
+}
+
 async Task Deployment(string source)
 {
     var fixture = Directory.CreateDirectory(Under("deploy tools")).FullName;
@@ -486,9 +513,13 @@ async Task Deployment(string source)
     var path = Environment.GetEnvironmentVariable("PATH");
     using var output = new StringWriter();
     var host = new FixtureHost(RunHost);
+    var cache = Under("native cache");
+    var previousCache = Environment.GetEnvironmentVariable("ORISUMI_BUILD_CACHE");
+    string[] Published() => Directory.GetFiles(fixture, "published-*").Select(File.ReadAllText).ToArray();
     try
     {
         Environment.SetEnvironmentVariable("PATH", fixture + Path.PathSeparator + path);
+        Environment.SetEnvironmentVariable("ORISUMI_BUILD_CACHE", cache);
         var dirty = Path.Combine(source, "Collectors/Browser/untracked.txt");
         File.AppendAllText(dirty, " working edit");
         await Deploy.Run(source, root, ["browser"], Platforms.CurrentRid, dotnet, _ => jobs, host, output, default);
@@ -539,7 +570,7 @@ async Task Deployment(string source)
             "redeploy builds only changed components, keeps running capture, adds new collectors and prints no extension instructions");
 
         output.GetStringBuilder().Clear();
-        var publishes = File.ReadAllLines(Path.Combine(fixture, "publishes")).Length;
+        var publishes = Published().Length;
         await Repository.Query("git", source, default, ["symbolic-ref", "HEAD", "refs/heads/review"]);
         await Repository.Query("git", source, default, ["update-ref", "refs/heads/review", updated.Source.Commit]);
         // Seed stale source fields with the same installed component identities.
@@ -551,7 +582,7 @@ async Task Deployment(string source)
         using var statusJson = JsonDocument.Parse(status.ToString());
         var statusSource = statusJson.RootElement.GetProperty("source");
         Check(output.ToString().Contains("No component changed.") &&
-            File.ReadAllLines(Path.Combine(fixture, "publishes")).Length == publishes &&
+            Published().Length == publishes &&
             File.ReadAllLines(Path.Combine(fixture, "host-events")).Length == 1 &&
             refreshed.HasSameComponents(updated) && refreshed.InstalledAtUtcMs == updated.InstalledAtUtcMs &&
             refreshed.Source.Commit == updated.Source.Commit && statusSource.GetProperty("branch").GetString() == "review" &&
@@ -559,40 +590,78 @@ async Task Deployment(string source)
             !statusSource.GetProperty("clean").GetBoolean(), "unchanged deploy refreshes status source without building or installing");
 
         var previous = File.ReadAllText(store.Manifest);
-        var publishLog = Path.Combine(fixture, "publishes");
         var missing = Under("missing dev store");
-        await ReleaseBuild.CheckAot(source, missing, ["browser"], Platforms.CurrentRid, dotnet, output, default);
-        Check(!Directory.Exists(missing) && File.ReadAllLines(publishLog).Length == publishes + 1,
-            "AOT checks only the requested collector without creating a dev instance");
+        const string rid = Platforms.CurrentRid;
+        await ReleaseBuild.CheckAot(source, missing, ["browser"], rid, dotnet, output, default, host);
+        Check(!Directory.Exists(missing) && Published().Length == publishes && output.ToString().Contains("CACHED browser"),
+            "AOT reuses the deployed collector without creating a dev instance");
+
+        var prod = Under("same numeric version");
+        await ReleaseBuild.Build(source, prod, "prod", "0.0.0", ["browser"], rid, dotnet, default, host);
+        Check(Published().Length == publishes && File.ReadAllText(Path.Combine(prod, "host/signature")) == "prod" &&
+            File.ReadAllText(Path.Combine(store.Host, "signature")) == "dev" &&
+            !Directory.GetFiles(cache, "signature", SearchOption.AllDirectories).Any(),
+            "a shared native host is signed for the requested instance on every restore");
 
         output.GetStringBuilder().Clear();
-        File.WriteAllText(Path.Combine(source, "Collectors", "Codex", "edit.txt"), "changes codex so it is rebuilt");
-        await ReleaseBuild.CheckAot(source, root, [], Platforms.CurrentRid, dotnet, output, default);
-        var published = File.ReadAllLines(publishLog).Skip(publishes).ToArray();
+        var edit = Path.Combine(source, "Collectors", "Codex", "edit.txt");
+        File.WriteAllText(edit, "new collector for AOT");
+        await ReleaseBuild.CheckAot(source, root, [], rid, dotnet, output, default, host);
         Check(output.ToString().Contains("SKIP host") && output.ToString().Contains("SKIP browser") &&
-            published.Length == 2 && Path.GetFileName(published[1]) == "Orisumi.Collectors.Codex" &&
-            published.All(path => !Directory.Exists(path)) && File.ReadAllText(store.Manifest) == previous,
-            "AOT skips matching components, publishes changes into temporary directories and leaves dev untouched");
+            Published().Length == publishes + 1 && Published().All(path => !Directory.Exists(path)) &&
+            File.ReadAllText(store.Manifest) == previous,
+            "AOT skips matching components, verifies changes in temporary directories and leaves dev untouched");
 
+        var reuse = Under("reuse AOT");
+        var built = await ReleaseBuild.Build(source, reuse, "dev", null, ["codex"], rid, dotnet, default, host, refreshed);
+        Check(Published().Length == publishes + 1 && built.Components.Keys.SequenceEqual(["codex"]),
+            "a changed component checked by AOT needs no second publish for Build");
+        var executable = ProgramDescription.ExecutableName("codex", rid);
+        var cached = Directory.GetFiles(Path.Combine(cache, rid, "codex"), executable, SearchOption.AllDirectories)
+            .Single(file => File.ReadAllText(Path.Combine(Path.GetDirectoryName(file)!, "describe.json"))
+                .Contains(built.Components["codex"].Identity));
+        var hash = ReleaseManifest.HashFile(cached);
+        File.AppendAllText(cached, "corrupt");
+        await ReleaseBuild.CheckAot(source, root, ["codex"], rid, dotnet, output, default, host);
+        Check(Published().Length == publishes + 2 && ReleaseManifest.HashFile(cached) == hash, "repair a corrupt cached executable");
+        if (!OperatingSystem.IsWindows())
+        {
+            var mode = File.GetUnixFileMode(cached);
+            File.SetUnixFileMode(cached, mode & ~UnixFileMode.UserExecute);
+            await ReleaseBuild.CheckAot(source, root, ["codex"], rid, dotnet, output, default, host);
+            Check(File.GetUnixFileMode(cached).HasFlag(UnixFileMode.UserExecute), "repair a cached executable missing execute permission");
+            publishes++;
+        }
+        File.Delete(cached);
+        await ReleaseBuild.CheckAot(source, root, ["codex"], rid, dotnet, output, default, host);
+        await ReleaseBuild.CheckAot(source, root, ["codex"], rid, dotnet, output, default, host);
+        Check(Published().Length == publishes + 3 && ReleaseManifest.HashFile(cached) == hash && output.ToString().Contains("CACHED codex"),
+            "a missing file is rebuilt once, then reused");
+        Environment.SetEnvironmentVariable("ORISUMI_BUILD_CACHE", "off");
+        await ReleaseBuild.CheckAot(source, root, ["codex"], rid, dotnet, output, default, host);
+        Check(Published().Length == publishes + 4, "disabled caching forces publish");
+        Environment.SetEnvironmentVariable("ORISUMI_BUILD_CACHE", cache);
+        File.WriteAllText(edit, "must try publishing");
         File.WriteAllText(Path.Combine(fixture, "fail-publish"), "");
         await ExpectAsync<IOException>(
-            () => ReleaseBuild.CheckAot(source, root, ["codex"], Platforms.CurrentRid, dotnet, output, default), "exited with code 17");
+            () => ReleaseBuild.CheckAot(source, root, ["codex"], Platforms.CurrentRid, dotnet, output, default, host), "exited with code 17");
         await ExpectAsync<IOException>(
             () => Deploy.Run(source, root, ["codex"], Platforms.CurrentRid, dotnet, _ => jobs, host, output, default), "exited with code 17");
         Check(File.ReadAllText(store.Manifest) == previous && File.ReadAllLines(Path.Combine(fixture, "host-events")).Length == 1 &&
-            File.ReadAllLines(Path.Combine(fixture, "publishes")).All(publish => !Directory.Exists(publish)),
+            Published().All(publish => !Directory.Exists(publish)),
             "failed publish preserves the installed manifest and removes temporary release paths");
         File.Delete(Path.Combine(fixture, "fail-publish"));
-        File.Delete(Path.Combine(source, "Collectors", "Codex", "edit.txt"));
 
         File.WriteAllText(Path.Combine(fixture, "edit-during-publish"), "");
-        File.WriteAllText(Path.Combine(source, "Collectors", "Codex", "edit.txt"), "changes codex so it is rebuilt");
         await ExpectAsync<InvalidDataException>(
             () => Deploy.Run(source, root, ["codex"], Platforms.CurrentRid, dotnet, _ => jobs, host, output, default), "构建期间源码有改动");
         Check(File.ReadAllText(store.Manifest) == previous, "a source change during the build installs nothing");
         File.Delete(Path.Combine(fixture, "edit-during-publish"));
-        File.Delete(Path.Combine(source, "Collectors", "Codex", "edit.txt"));
         File.Delete(Path.Combine(source, "Collectors", "Codex", "edited-during-publish.txt"));
+        var afterEdit = Published().Length;
+        await ReleaseBuild.CheckAot(source, root, ["codex"], rid, dotnet, output, default);
+        Check(Published().Length == afterEdit + 1, "a source edit during publish cannot seed the cache");
+        File.Delete(edit);
         await Release(source, fixture, dotnet, instance, host, jobs);
 
         var props = Path.Combine(source, "Collectors", "Directory.Build.props");
@@ -606,7 +675,11 @@ async Task Deployment(string source)
         Task<string> References() => Repository.Query(dotnet, source, default,
             ["msbuild", "Collectors/Codex/Orisumi.Collectors.Codex.csproj", "-nologo", "-getItem:ProjectReference"]);
     }
-    finally { Environment.SetEnvironmentVariable("PATH", path); }
+    finally
+    {
+        Environment.SetEnvironmentVariable("PATH", path);
+        Environment.SetEnvironmentVariable("ORISUMI_BUILD_CACHE", previousCache);
+    }
     Console.WriteLine("PASS: deploy with a temporary dev store, dirty builds, component selection and capture start rules");
 
     async Task<int> RunHost(string executable, string[] arguments, TextWriter? writer, CancellationToken token)
@@ -663,6 +736,8 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         Directory.CreateDirectory("Tools/Dev");
         File.WriteAllText(Repository.DevProject, "<Project />");
         File.WriteAllText("Orisumi.slnx", "<Solution />");
+        foreach (var option in new[] { "--local", "--plan", "--verify" })
+            await ExpectAsync<ArgumentException>(() => cli.Parse(["release", option, "--no-upload"]).InvokeAsync(config), "--no-upload");
         var sourceState = await ReleaseBuild.Source(source, default);
         Check(await cli.Parse(["release", "--local", "8.0.0", "--out", custom, "--dev-store", missing]).InvokeAsync(config) == 0,
             "build a local package without a remote or dev store");
@@ -732,7 +807,6 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     await Refused(null, "browser, codex, extra");
     installed.Write(dev.Store.Manifest);
 
-    var publishLog = Path.Combine(fixture, "publishes");
     var local = Path.Combine(source, "bin", "release");
     var package = $"orisumi-6.0.0-{rid}.tar.zst";
     var manifest = $"orisumi-6.0.0-{rid}.json";
@@ -749,17 +823,36 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     await Git("switch", "--detach");
     var unfinished = Path.Combine(source, "Collectors", "Codex", "unfinished.txt");
     File.WriteAllText(unfinished, "someone else is still writing this");
-    await Run(null);
+    var original = Console.Out;
+    try
+    {
+        Environment.CurrentDirectory = source;
+        Console.SetOut(output);
+        Check(await cli.Parse(["release", "6.0.0", "--no-upload", "--dev-store", dev.Store.Root]).InvokeAsync(config) == 0,
+            "package an official desktop release without uploading");
+    }
+    finally
+    {
+        Console.SetOut(original);
+        Environment.CurrentDirectory = previousDirectory;
+    }
     var cachedQueries = Directory.GetFiles(fixture, "msbuild-*").Length;
     Check(File.Exists(unfinished) && (await Git("worktree", "list", "--porcelain")).Split("worktree ").Length == 2,
         "release builds the pushed commit in a checkout of its own, leaves unfinished work alone and cleans up");
     File.Delete(unfinished);
     var updateCommand = ReleaseCommand.FormatUpdateCommand(new Version(6, 0, 0), local, rid);
-    Check(Builds() == builds + installed.Components.Count, "release builds every component even when dev matches");
+    var staged = ReleaseManifest.Read(localManifest);
+    Check(Builds() == builds + 1 && staged.Channel == "release" && staged.HasSameComponents(installed) &&
+        staged.Package?.Sha256 == ReleaseManifest.HashFile(localPackage) && Events().Length == 0,
+        "no-upload rebuilds only the versioned host, reuses collector binaries across worktrees and writes both assets locally");
     Check(output.ToString().Contains($"dev installed_at_utc_ms: {installed.InstalledAtUtcMs}") &&
         output.ToString().Contains("dev health attention") && output.ToString().Contains("exit 19") &&
         output.ToString().Contains(updateCommand),
         "release prints dev health and the local update command");
+    await Run("6.0.0");
+    Check(Builds() == builds + 1 && output.ToString().Contains("Reusing local release") &&
+        ReleaseManifest.HashFile(remotePackage) == staged.Package!.Sha256,
+        "upload the verified --no-upload package without rebuilding");
     Check(Events().SequenceEqual(["create v6.0.0", $"upload v6.0.0 {package}", $"upload v6.0.0 {manifest}"]),
         "create an empty release, then upload the package before the manifest without clobber on first upload");
     var first = ReadAssets("v6.0.0");
@@ -928,7 +1021,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     await Targets("Shared/Core/Tests/New.cs");
     Console.WriteLine("PASS: local release reuse, offline update, parallel creation and resumable uploads");
 
-    int Builds() => File.ReadAllLines(publishLog).Length;
+    int Builds() => Directory.GetFiles(fixture, "published-*").Length;
     Task Run(string? version)
     {
         output.GetStringBuilder().Clear();
@@ -1365,8 +1458,17 @@ static void Check(bool condition, string message)
 sealed class FixtureHost(CommandProcess run) : IHostBuilder
 {
     public CommandProcess Run => run;
-    public Task Complete(string checkout, string directory, string instance, string? version, string identity,
-        CancellationToken token) => Task.CompletedTask;
+    public Task Compile(NativeBuild build, string checkout, string directory, CancellationToken token) =>
+        build.PublishAot(Repository.CliProject, Path.GetDirectoryName(Store.HostExecutableIn(directory))!);
+
+    public Task Complete(string checkout, string directory, string instance, string? version, CancellationToken token)
+    {
+        var numeric = File.ReadAllText(Path.Combine(Path.GetDirectoryName(Store.HostExecutableIn(directory))!, "version"));
+        if (numeric != (version ?? "0.0.0")) throw new Exception("wrong host file version");
+        using var signature = new StreamWriter(File.Open(Path.Combine(directory, "signature"), FileMode.CreateNew));
+        signature.Write(instance);
+        return Task.CompletedTask;
+    }
 }
 
 sealed class FixtureAppTask(ScheduledTaskState? previous) : IWindowsScheduledTask

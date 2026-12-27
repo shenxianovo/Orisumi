@@ -6,5 +6,7 @@ internal interface IHostBuilder
 {
     CommandProcess Run { get; }
 
-    Task Complete(string checkout, string directory, string instance, string? version, string identity, CancellationToken token);
+    Task<string> Toolchain(string checkout, CancellationToken token) => Task.FromResult("");
+    Task Compile(NativeBuild build, string checkout, string directory, CancellationToken token);
+    Task Complete(string checkout, string directory, string instance, string? version, CancellationToken token);
 }

@@ -6,11 +6,13 @@ namespace Orisumi.Dev;
 
 internal static class DevPlatform
 {
+    internal static IHostBuilder Host { get; } = new WindowsHostBuilder();
+
     internal static void AddCommands(RootCommand root)
     {
         static ICollectorJobs Jobs(Instance instance) => new WindowsCollectorJobs(instance);
-        root.Add(Deploy.Create(Platforms.CurrentRid, Jobs, new WindowsHostBuilder()));
-        root.Add(ReleaseCommand.Create(Platforms.CurrentRid, new WindowsHostBuilder()));
+        root.Add(Deploy.Create(Platforms.CurrentRid, Jobs, Host));
+        root.Add(ReleaseCommand.Create(Platforms.CurrentRid, Host));
         root.Add(DevInstance.ResetCommand(Jobs));
     }
 

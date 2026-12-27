@@ -22,15 +22,18 @@ internal static class ReleaseCommand
         var verify = new Option<bool>("--verify") { Description = "仅在目标平台有变化时部署开发版并检查，不发布。" };
         var android = new Option<bool>("--android") { Description = "目标为 Android，默认目标为本机桌面平台。" };
         var local = new Option<bool>("--local") { Description = "用当前工作树构建本地生产包，不发布。" };
+        var noUpload = new Option<bool>("--no-upload") { Description = "完成正式发布校验和打包，暂不创建发布或上传文件。" };
         var destination = new Option<string?>("--out") { Description = "本地构建输出目录，默认 bin/local。" };
         var command = new Command("release", "按平台构建本地生产包或发布正式版。")
-            { version, store, plan, verify, android, local, destination };
+            { version, store, plan, verify, android, local, noUpload, destination };
         command.SetAction(async (result, token) =>
         {
             var checkout = Repository.Require();
             var target = result.GetValue(android) ? ReleasePlan.Android : rid;
             var requested = result.GetValue(version);
             var directory = result.GetValue(destination);
+            if (result.GetValue(noUpload) && (result.GetValue(plan) || result.GetValue(verify) || result.GetValue(local)))
+                throw new ArgumentException("--no-upload 不能与 --plan、--verify 或 --local 同时使用。");
             if (result.GetValue(local))
             {
                 if (result.GetValue(plan) || result.GetValue(verify))
@@ -48,7 +51,7 @@ internal static class ReleaseCommand
                     throw new ArgumentException("用法：release --plan 或 release --verify [--android]");
                 return await ReleasePlan.Preview(checkout, result.GetValue(verify) ? target : null, root, token);
             }
-            await Run(checkout, requested, root, target, dotnet ?? RunProcess.Dotnet, Console.Out, token, host);
+            await Run(checkout, requested, root, target, dotnet ?? RunProcess.Dotnet, Console.Out, token, host, result.GetValue(noUpload));
             return 0;
         });
         return command;
@@ -127,7 +130,7 @@ internal static class ReleaseCommand
     }
 
     internal static async Task Run(string checkout, string? requested, string devRoot, string rid, string dotnet, TextWriter output,
-        CancellationToken token, IHostBuilder host)
+        CancellationToken token, IHostBuilder host, bool noUpload = false)
     {
         await Git("fetch", "origin", "--tags", "--prune");
         const string main = "refs/remotes/origin/main";
@@ -141,14 +144,14 @@ internal static class ReleaseCommand
         // Built from the commit in a checkout of its own: others may be editing this one.
         var copy = Path.Combine(DirectoryPaths.Resolve(Path.GetTempPath()), "orisumi-release-" + Path.GetRandomFileName());
         await Git("worktree", "add", "--detach", copy, commit);
-        try { await RunIn(copy, local, requested, devRoot, rid, dotnet, output, token, host); }
+        try { await RunIn(copy, local, requested, devRoot, rid, dotnet, output, token, host, noUpload); }
         finally { await Repository.Query("git", checkout, CancellationToken.None, ["worktree", "remove", "--force", copy]); }
 
         Task<string> Git(params string[] arguments) => Repository.Query("git", checkout, token, arguments);
     }
 
     private static async Task RunIn(string checkout, string local, string? requested, string devRoot, string rid, string dotnet,
-        TextWriter output, CancellationToken token, IHostBuilder host)
+        TextWriter output, CancellationToken token, IHostBuilder host, bool noUpload)
     {
         var source = await ReleaseBuild.Source(checkout, token);
         var entry = ReleaseChangelog.Resolve(ReleaseChangelog.Read(checkout), requested);
@@ -180,6 +183,11 @@ internal static class ReleaseCommand
                 throw new InvalidDataException("构建改动了源码，请重新运行 release。");
             var apk = Path.Combine(Directory.CreateDirectory(local).FullName, name);
             File.Copy(built, apk, overwrite: true);
+            if (noUpload)
+            {
+                output.WriteLine(apk);
+                return;
+            }
             var published = await EnsureRelease();
             var remote = published.GetValueOrDefault(name);
             if (!remote.Uploaded)
@@ -204,6 +212,8 @@ internal static class ReleaseCommand
             release = await BuildPackage(local, version, rid, token, directory =>
                 ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), [], rid, dotnet, token, host,
                     inputs: inputs, official: true), cleanup: true, verify: VerifyBuild);
+            if (noUpload && LocalRelease(manifest, package, version, rid, source, installed) is null)
+                throw new InvalidDataException($"本地发布包校验失败：{package}");
         }
         else
         {
@@ -211,6 +221,13 @@ internal static class ReleaseCommand
             await WriteDevStatus(dev.Store, installed, output, token, host);
         }
 
+        if (noUpload)
+        {
+            if (hasTag && await ViewAssets() is { } existing)
+                CheckRemoteConflicts(existing);
+            output.WriteLine(FormatUpdateCommand(version, local, rid));
+            return;
+        }
         var assets = await EnsureRelease();
         await Upload(assets);
 
@@ -251,7 +268,7 @@ internal static class ReleaseCommand
             output.Write(await Gh(["release", "upload", tag, file, .. assets.ContainsKey(Path.GetFileName(file)) ? new[] { "--clobber" } : []]));
         }
 
-        async Task Upload(Dictionary<string, Asset> assets)
+        bool CheckRemoteConflicts(Dictionary<string, Asset> assets)
         {
             var archive = assets.GetValueOrDefault(packageName);
             var pending = !archive.Uploaded || !string.Equals(archive.Digest, "sha256:" + release.Package!.Sha256,
@@ -260,6 +277,15 @@ internal static class ReleaseCommand
             {
                 if (pending || !string.Equals(remote.Digest, "sha256:" + ReleaseManifest.HashFile(manifest), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"发布 {tag} 已有 {rid} 的清单，远端清单或发布包与本地不一致。");
+            }
+            return pending;
+        }
+
+        async Task Upload(Dictionary<string, Asset> assets)
+        {
+            var pending = CheckRemoteConflicts(assets);
+            if (assets.GetValueOrDefault(manifestName) is { Uploaded: true })
+            {
                 output.WriteLine($"Already published: {tag} {rid}");
                 return;
             }

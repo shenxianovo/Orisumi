@@ -7,12 +7,13 @@ namespace Orisumi.Dev;
 
 internal static class DevPlatform
 {
+    internal static IHostBuilder Host { get; } = new MacHostBuilder(HostBundle.Tools.Current);
+
     internal static void AddCommands(RootCommand root)
     {
-        var host = new MacHostBuilder(HostBundle.Tools.Current);
         static ICollectorJobs Jobs(Instance instance) => new MacCollectorJobs(instance, SystemLocations.Current);
-        root.Add(Deploy.Create(Platforms.CurrentRid, Jobs, host));
-        root.Add(ReleaseCommand.Create(Platforms.CurrentRid, host));
+        root.Add(Deploy.Create(Platforms.CurrentRid, Jobs, Host));
+        root.Add(ReleaseCommand.Create(Platforms.CurrentRid, Host));
         root.Add(PublishCommand.Create());
         root.Add(DevInstance.ResetCommand(Jobs));
     }

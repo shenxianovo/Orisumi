@@ -11,6 +11,9 @@ var name = Path.GetFileNameWithoutExtension(Environment.ProcessPath);
 var remote = Path.Combine(directory, "remote");
 switch (name, args)
 {
+    case ("publish-fixture", ["--version"]):
+        Console.WriteLine("fixture-sdk");
+        return 0;
     case ("publish-fixture", ["msbuild", var projectFile, .., "-getItem:ProjectReference"]):
         // Release creates a fresh worktree on each invocation. Only project contents and options matter here.
         var root = Environment.CurrentDirectory;
@@ -38,10 +41,11 @@ switch (name, args)
         Console.Write(JsonSerializer.Serialize(new { Items = new { ProjectReference = references } }));
         return 0;
     case ("publish-fixture", ["publish", var project, "-c", "Release", "-r", var rid, "-p:PublishAot=true",
-        var numeric, var build, "-p:IncludeSourceRevisionInInformationalVersion=false", "-p:TreatWarningsAsErrors=true", "-warnaserror", "-tl:off", "-o", var target]):
+        var numeric, var build, "-p:IncludeSourceRevisionInInformationalVersion=false", "-p:TreatWarningsAsErrors=true", "-warnaserror", "-tl:off", "--artifacts-path", var artifacts, "-o", var target]):
         var component = Path.GetFileNameWithoutExtension(project).Split('.')[^1].ToLowerInvariant();
         if (component == "cli") component = "host";
-        File.AppendAllText(Path.Combine(directory, "publishes"), target + "\n");
+        File.WriteAllText(Path.Combine(directory, "published-" + Path.GetFileName(artifacts)), target);
+        if (component != "host" && numeric != "-p:Version=0.0.0") return 18;
         if (component == "codex" && File.Exists(Path.Combine(directory, "fail-publish"))) return 17;
         if (component == "codex" && File.Exists(Path.Combine(directory, "edit-during-publish")))
             File.AppendAllText(Path.Combine(Path.GetDirectoryName(project)!, "edited-during-publish.txt"), "saved while building\n");
@@ -53,6 +57,7 @@ switch (name, args)
             File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
         if (!numeric.StartsWith("-p:Version=") || !Version.TryParse(numeric["-p:Version=".Length..], out _)
             || !build.StartsWith("-p:OrisumiIdentity=")) return 1;
+        File.WriteAllText(Path.Combine(target, "version"), numeric["-p:Version=".Length..]);
         var identity = build["-p:OrisumiIdentity=".Length..];
         File.WriteAllText(Path.Combine(target, "describe.json"), JsonSerializer.Serialize(new
         {

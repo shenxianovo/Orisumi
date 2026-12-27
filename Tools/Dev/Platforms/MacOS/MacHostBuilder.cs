@@ -14,14 +14,29 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
 
     public CommandProcess Run => tools.Run;
 
-    public async Task Complete(string checkout, string directory, string instance, string? version, string identity,
+    public async Task<string> Toolchain(string checkout, CancellationToken token)
+    {
+        var versions = await Task.WhenAll(Repository.Query("swift", checkout, token, ["--version"]),
+            Repository.Query("xcrun", checkout, token, ["--show-sdk-path"]));
+        return string.Join('\0', versions);
+    }
+
+    public Task Compile(NativeBuild build, string checkout, string directory, CancellationToken token) =>
+        Task.WhenAll(build.PublishAot(Repository.CliProject, Path.GetDirectoryName(HostBundle.Executable(directory))!),
+            build.Run(() => BuildApp(checkout, directory, token)));
+
+    public async Task Complete(string checkout, string directory, string instance, string? version,
         CancellationToken token)
     {
         var scratch = Directory.CreateTempSubdirectory("orisumi-build-");
         try
         {
-            var app = await BuildApp(checkout, directory, instance, token);
+            var app = Path.Combine(directory, AppProduct);
             await BuildAppIcon(checkout, directory, scratch.FullName, app, instance, token);
+            File.Move(app, HostBundle.AppExecutable(directory, instance));
+            var resources = Path.Combine(directory, HostBundle.Name, "Contents", "Resources");
+            foreach (var file in Directory.EnumerateFiles(Path.Combine(checkout, ShellDirectory)))
+                File.Copy(file, Path.Combine(resources, Path.GetFileName(file)));
             var publish = Path.GetDirectoryName(HostBundle.Executable(directory))!;
             await SignHost(checkout, directory, publish, instance, version ?? "0.0.0", tools.Codesign, token);
             await HostBundle.Verify(directory, instance, token, tools);
@@ -29,8 +44,7 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
         finally { scratch.Delete(recursive: true); }
     }
 
-    // Returns the built GUI outside the bundle, so it can run before the bundle is signed.
-    private static async Task<string> BuildApp(string checkout, string directory, string instance, CancellationToken token)
+    internal static async Task BuildApp(string checkout, string directory, CancellationToken token)
     {
         string[] arguments = ["build", "-c", "release", "--package-path", AppPackage,
             "--product", AppProduct, "--scratch-path", Path.Combine(checkout, ".build", "swift-release")];
@@ -45,13 +59,8 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
             throw new IOException($"host: Swift Release build failed (exit {code})");
 
         var bin = (await Repository.Query("swift", checkout, token, [.. arguments, "--show-bin-path"])).Trim();
-        var app = Path.Combine(bin, AppProduct);
-        File.Copy(app, HostBundle.AppExecutable(directory, instance));
-        // What the shells share, and the typeface's license, which has to travel with it.
-        var resources = Directory.CreateDirectory(Path.Combine(directory, HostBundle.Name, "Contents", "Resources"));
-        foreach (var file in Directory.EnumerateFiles(Path.Combine(checkout, ShellDirectory)))
-            File.Copy(file, Path.Combine(resources.FullName, Path.GetFileName(file)));
-        return app;
+        Directory.CreateDirectory(directory);
+        File.Copy(Path.Combine(bin, AppProduct), Path.Combine(directory, AppProduct));
     }
 
     // The menu bar draws the plain mascot; the dev app's icon gets the GUI's DEV badge (DevBadge.swift).
@@ -124,8 +133,10 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
         async Task Sign(string path)
         {
             using var errors = new StringWriter();
+            // --timestamp=none disables the timestamp service, but still embeds the local signing time.
             var code = await RunProcess.Run(codesign,
-                ["--force", "--sign", HostBundle.Authority, "--timestamp=none", path], TextWriter.Null, token, errors: errors);
+                ["--force", "--sign", HostBundle.Authority, "--timestamp=none", "--signing-time=none", path],
+                TextWriter.Null, token, errors: errors);
             token.ThrowIfCancellationRequested();
             if (code != 0) throw new IOException($"{path}: {errors.ToString().Trim()}");
         }
