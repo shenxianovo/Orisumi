@@ -21,7 +21,8 @@ switch (name, args)
         foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", SearchOption.AllDirectories)
             .Where(file => file.Extension == ".csproj" || file.Name.StartsWith("Directory.Build.", StringComparison.Ordinal))
             .OrderBy(file => file.FullName, StringComparer.Ordinal))
-            request.Append('\0').Append(Path.GetRelativePath(root, file.FullName)).Append('\0').Append(File.ReadAllText(file.FullName));
+            request.Append('\0').Append(Path.GetRelativePath(root, file.FullName)).Append('\0')
+                .Append(File.ReadAllText(file.FullName).Replace("\r\n", "\n", StringComparison.Ordinal));
         var key = SHA256.HashData(Encoding.UTF8.GetBytes(request.ToString()));
         var cache = Path.Combine(directory, "msbuild-" + Convert.ToHexString(key));
         if (!File.Exists(cache))
@@ -47,6 +48,8 @@ switch (name, args)
         File.WriteAllText(Path.Combine(directory, "published-" + Path.GetFileName(artifacts)), target);
         if (component != "host" && numeric != "-p:Version=0.0.0") return 18;
         if (component == "codex" && File.Exists(Path.Combine(directory, "fail-publish"))) return 17;
+        if (component == "host" && File.Exists(Path.Combine(directory, "edit-release")))
+            File.WriteAllText("edited-while-building.txt", "changed");
         if (component == "codex" && File.Exists(Path.Combine(directory, "edit-during-publish")))
             File.AppendAllText(Path.Combine(Path.GetDirectoryName(project)!, "edited-during-publish.txt"), "saved while building\n");
         Directory.CreateDirectory(target);

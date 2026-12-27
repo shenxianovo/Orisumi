@@ -9,7 +9,8 @@ internal sealed class FixtureProgram(string build)
     internal static async Task<FixtureProgram> Build(string directory)
     {
         var result = await Process.RunAndCaptureTextAsync("dotnet",
-            ["build", "Tests/Fixtures/FixtureTool.cs", "-o", directory, "-p:TreatWarningsAsErrors=true"], default);
+            ["build", "Tests/Fixtures/FixtureTool.cs", "-o", directory, "--artifacts-path", directory + "-build",
+                "-p:TreatWarningsAsErrors=true"], default);
         if (result.ExitStatus.ExitCode != 0) throw new IOException(result.StandardOutput + result.StandardError);
         return new(directory);
     }

@@ -12,8 +12,6 @@ namespace Orisumi.Dev;
 
 internal static class ReleaseCommand
 {
-    private readonly record struct Asset(bool Uploaded, string? Digest);
-
     internal static Command Create(string rid, IHostBuilder host, string? dotnet = null)
     {
         var version = new Argument<string?>("version") { Arity = ArgumentArity.ZeroOrOne };
@@ -133,10 +131,9 @@ internal static class ReleaseCommand
         CancellationToken token, IHostBuilder host, bool noUpload = false)
     {
         await Git("fetch", "origin", "--tags", "--prune");
-        const string main = "refs/remotes/origin/main";
         var commit = (await Git("rev-parse", "HEAD")).Trim();
-        if ((await Git("for-each-ref", "--format=%(refname) %(objectname)", main)).Trim() != $"{main} {commit}")
-            throw new InvalidDataException("HEAD 必须等于 origin/main。请先推送提交，再发布。");
+        var main = await Git("for-each-ref", "--format=%(refname) %(objectname)", ReleaseDecision.Main);
+        ReleaseDecision.RequireMain(commit, main.Trim());
         if ((await Git("status", "--porcelain", "--", "Tools/Dev")).Length > 0)
             throw new InvalidDataException("Tools/Dev 有未提交的改动，它决定怎么构建和打包。请先提交。");
         var local = Path.Combine(checkout, "bin", "release");
@@ -156,24 +153,22 @@ internal static class ReleaseCommand
         var source = await ReleaseBuild.Source(checkout, token);
         var entry = ReleaseChangelog.Resolve(ReleaseChangelog.Read(checkout), requested);
         var version = entry.Version;
-        var tag = $"v{version}";
+        var decision = new ReleaseDecision(version, rid, noUpload);
+        var tag = decision.Tag;
         var hasTag = (await Git("tag", "--list", tag)).Trim() == tag;
-        if (hasTag && !await TagMatches())
-            throw new InvalidDataException(requested is null
-                ? $"{ReleaseChangelog.FileName} 顶部版本 {tag} 已指向更早的提交。请先在 {ReleaseChangelog.FileName} 中添加新版本节。"
-                : $"标签 {tag} 指向的提交与 HEAD 不同。");
+        decision.RequireTag(source.Commit, hasTag ? await TagCommit() : null, requested is null);
 
         var previous = (await ReleasePlan.Latest(checkout, token, version)).GetValueOrDefault(rid);
-        if (!await ReleasePlan.Changed(checkout, source.Commit, rid, previous, token))
+        var target = decision.Target(await ReleasePlan.Changed(checkout, source.Commit, rid, previous, token));
+        if (target == ReleaseTarget.SkipUnchanged)
         {
             output.WriteLine($"SKIP {rid} (与 v{previous} 相同)");
             return;
         }
-        var prefix = ReleaseVersion.AssetPrefix(version, rid);
-        if (rid == ReleasePlan.Android)
+        var package = Path.Combine(local, decision.PackageName);
+        if (target == ReleaseTarget.Android)
         {
-            var name = prefix + ".apk";
-            if (hasTag && (await ViewAssets())?.GetValueOrDefault(name).Uploaded == true)
+            if (decision.Prepare(false, await ExistingAssets()) == Preparation.AlreadyPublished)
             {
                 output.WriteLine($"Already published: {tag} {rid}");
                 return;
@@ -181,38 +176,26 @@ internal static class ReleaseCommand
             var built = await AndroidBuild.Build(checkout, version, AndroidBuild.Channel.Release, token);
             if (await ReleaseBuild.Source(checkout, token) != source)
                 throw new InvalidDataException("构建改动了源码，请重新运行 release。");
-            var apk = Path.Combine(Directory.CreateDirectory(local).FullName, name);
-            File.Copy(built, apk, overwrite: true);
-            if (noUpload)
-            {
-                output.WriteLine(apk);
-                return;
-            }
-            var published = await EnsureRelease();
-            var remote = published.GetValueOrDefault(name);
-            if (!remote.Uploaded)
-                await UploadFile(published, apk);
-            else if (!string.Equals(remote.Digest, "sha256:" + ReleaseManifest.HashFile(apk), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"发布 {tag} 已有不同的 {name}。");
-            output.WriteLine(apk);
+            Directory.CreateDirectory(local);
+            File.Copy(built, package, overwrite: true);
+            var published = noUpload ? [] : await EnsureRelease();
+            if (decision.Publish(published, ReleaseManifest.HashFile(package)) == Publication.UploadPackage)
+                await UploadFile(published, package);
+            output.WriteLine(package);
             return;
         }
 
         var inputs = await ReleaseBuild.ReadInputs(checkout, [], rid, dotnet, token);
         var (dev, installed) = VerifyDev(inputs.Identities);
-        var packageName = prefix + ReleaseArchive.Extension;
-        var manifestName = prefix + ".json";
-        var package = Path.Combine(local, packageName);
-        var manifest = Path.Combine(local, manifestName);
-        var release = LocalRelease(manifest, package, version, rid, source, installed);
-        if (release is null)
+        var manifest = Path.Combine(local, decision.ManifestName);
+        var release = LocalRelease(local, decision, source, installed);
+        var preparation = decision.Prepare(release is not null, release is null ? await ExistingAssets() : null);
+        if (preparation == Preparation.Build)
         {
-            if (hasTag && (await ViewAssets())?.GetValueOrDefault(manifestName).Uploaded == true)
-                throw new InvalidDataException($"发布 {tag} 已有 {rid} 的清单，本地没有可复用的发布包。");
             release = await BuildPackage(local, version, rid, token, directory =>
                 ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), [], rid, dotnet, token, host,
                     inputs: inputs, official: true), cleanup: true, verify: VerifyBuild);
-            if (noUpload && LocalRelease(manifest, package, version, rid, source, installed) is null)
+            if (noUpload && LocalRelease(local, decision, source, installed) is null)
                 throw new InvalidDataException($"本地发布包校验失败：{package}");
         }
         else
@@ -221,15 +204,10 @@ internal static class ReleaseCommand
             await WriteDevStatus(dev.Store, installed, output, token, host);
         }
 
-        if (noUpload)
-        {
-            if (hasTag && await ViewAssets() is { } existing)
-                CheckRemoteConflicts(existing);
-            output.WriteLine(FormatUpdateCommand(version, local, rid));
-            return;
-        }
-        var assets = await EnsureRelease();
-        await Upload(assets);
+        var assets = noUpload ? await ExistingAssets() ?? [] : await EnsureRelease();
+        var publication = ReportDesktopPublication(decision, assets, release!.Package!, local, output);
+        if (publication.HasFlag(Publication.UploadPackage)) await UploadFile(assets, package);
+        if (publication.HasFlag(Publication.UploadManifest)) await UploadFile(assets, manifest);
 
         async Task VerifyBuild(ReleaseManifest built)
         {
@@ -239,15 +217,16 @@ internal static class ReleaseCommand
             await WriteDevStatus(current.Store, verified, output, token, host);
         }
 
-        async Task<Dictionary<string, Asset>> EnsureRelease()
+        async Task<Dictionary<string, ReleaseAsset>?> ExistingAssets() => hasTag ? await ViewAssets() : null;
+
+        async Task<Dictionary<string, ReleaseAsset>> EnsureRelease()
         {
-            if (hasTag && await ViewAssets() is { } existing) return existing;
+            if (await ExistingAssets() is { } existing) return existing;
             try
             {
                 output.Write(await Gh("release", "create", tag, "--target", source.Commit, "--title", tag, "--notes", entry.Notes));
                 await Git("fetch", "origin", "--tags", "--prune");
-                if (!await TagMatches())
-                    throw new InvalidDataException($"标签 {tag} 指向的提交与 HEAD 不同。");
+                decision.RequireTag(source.Commit, await TagCommit(), inferred: false);
                 return new(StringComparer.Ordinal);
             }
             catch (IOException)
@@ -256,46 +235,19 @@ internal static class ReleaseCommand
                 try
                 {
                     await Git("fetch", "origin", "--tags", "--prune");
-                    if (await TagMatches() && await ViewAssets() is { } created) return created;
+                    if (await TagCommit() == source.Commit && await ViewAssets() is { } created) return created;
                 }
                 catch (Exception error) when (error is IOException or JsonException) { }
                 throw;
             }
         }
 
-        async Task UploadFile(Dictionary<string, Asset> assets, string file)
+        async Task UploadFile(Dictionary<string, ReleaseAsset> assets, string file)
         {
             output.Write(await Gh(["release", "upload", tag, file, .. assets.ContainsKey(Path.GetFileName(file)) ? new[] { "--clobber" } : []]));
         }
 
-        bool CheckRemoteConflicts(Dictionary<string, Asset> assets)
-        {
-            var archive = assets.GetValueOrDefault(packageName);
-            var pending = !archive.Uploaded || !string.Equals(archive.Digest, "sha256:" + release.Package!.Sha256,
-                StringComparison.OrdinalIgnoreCase);
-            if (assets.GetValueOrDefault(manifestName) is { Uploaded: true } remote)
-            {
-                if (pending || !string.Equals(remote.Digest, "sha256:" + ReleaseManifest.HashFile(manifest), StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException($"发布 {tag} 已有 {rid} 的清单，远端清单或发布包与本地不一致。");
-            }
-            return pending;
-        }
-
-        async Task Upload(Dictionary<string, Asset> assets)
-        {
-            var pending = CheckRemoteConflicts(assets);
-            if (assets.GetValueOrDefault(manifestName) is { Uploaded: true })
-            {
-                output.WriteLine($"Already published: {tag} {rid}");
-                return;
-            }
-            output.WriteLine(FormatUpdateCommand(version, local, rid));
-            output.Flush();
-            if (pending) await UploadFile(assets, package);
-            await UploadFile(assets, manifest);
-        }
-
-        async Task<Dictionary<string, Asset>?> ViewAssets()
+        async Task<Dictionary<string, ReleaseAsset>?> ViewAssets()
         {
             string response;
             try { response = await Gh("release", "view", tag, "--json", "assets"); }
@@ -303,27 +255,34 @@ internal static class ReleaseCommand
             using var json = JsonDocument.Parse(response);
             return json.RootElement.GetProperty("assets").EnumerateArray().ToDictionary(
                 asset => asset.GetProperty("name").GetString()!,
-                asset => new Asset(ReleaseArchive.Uploaded(asset), asset.TryGetProperty("digest", out var digest) ? digest.GetString() : null),
+                asset => new ReleaseAsset(ReleaseArchive.Uploaded(asset), asset.TryGetProperty("digest", out var digest) ? digest.GetString() : null),
                 StringComparer.Ordinal);
         }
 
         (Instance Dev, ReleaseManifest Installed) VerifyDev(IReadOnlyDictionary<string, string> identities)
         {
-            Instance dev;
+            Instance? dev = null;
             try { dev = DevInstance.Open(devRoot); }
-            catch (FileNotFoundException) { throw DevMismatch(identities.Keys.Order(StringComparer.Ordinal)); }
-            var installed = ReleaseManifest.ReadInstalled(dev.Store);
-            var differences = identities.Keys.Union(installed?.Components.Keys.AsEnumerable() ?? [], StringComparer.Ordinal)
-                .Where(name => installed?.Platform != rid ||
-                    identities.GetValueOrDefault(name) != installed.Components.GetValueOrDefault(name)?.Identity)
-                .Order(StringComparer.Ordinal).ToArray();
-            if (differences.Length > 0) throw DevMismatch(differences);
-            return (dev, installed!);
+            catch (FileNotFoundException) { }
+            var installed = decision.RequireDev(identities, dev is null ? null : ReleaseManifest.ReadInstalled(dev.Store));
+            return (dev!, installed);
         }
 
         Task<string> Git(params string[] arguments) => Repository.Query("git", checkout, token, arguments);
         Task<string> Gh(params string[] arguments) => Repository.Query("gh", checkout, token, arguments);
-        async Task<bool> TagMatches() => (await Git("rev-parse", $"refs/tags/{tag}^{{commit}}")).Trim() == source.Commit;
+        async Task<string> TagCommit() => (await Git("rev-parse", $"refs/tags/{tag}^{{commit}}")).Trim();
+    }
+
+    internal static Publication ReportDesktopPublication(ReleaseDecision decision,
+        IReadOnlyDictionary<string, ReleaseAsset> assets, ReleasePackage package, string local, TextWriter output)
+    {
+        var manifest = Path.Combine(local, decision.ManifestName);
+        var publication = decision.Publish(assets, package.Sha256, ReleaseManifest.HashFile(manifest));
+        output.WriteLine(publication == Publication.AlreadyPublished
+            ? $"Already published: {decision.Tag} {decision.Rid}"
+            : FormatUpdateCommand(decision.Version, local, decision.Rid));
+        output.Flush();
+        return publication;
     }
 
     internal static string FormatUpdateCommand(Version version, string directory, string rid)
@@ -348,23 +307,22 @@ internal static class ReleaseCommand
         return rest[(dash + 1)..] == rid ? ReleaseVersion.Parse(rest[..dash]) : null;
     }
 
-    private static ReleaseManifest? LocalRelease(string manifest, string package, Version version, string rid, ReleaseSource source, ReleaseManifest installed)
+    internal static ReleaseManifest? LocalRelease(string local, ReleaseDecision decision, ReleaseSource source, ReleaseManifest installed)
     {
+        var manifest = Path.Combine(local, decision.ManifestName);
+        var package = Path.Combine(local, decision.PackageName);
         if (!File.Exists(manifest) || !File.Exists(package)) return null;
         ReleaseManifest release;
         try
         {
             release = ReleaseManifest.Read(manifest);
-            release.VerifyFor("prod", rid);
+            release.VerifyFor("prod", decision.Rid);
         }
         catch (Exception error) when (error is JsonException or InvalidDataException) { return null; }
 
-        if (release.Channel != "release" || release.Version != version.ToString() || !release.Components.ContainsKey("host") ||
-            release.Source is not { Clean: true } || release.Source.Commit != source.Commit ||
-            !installed.HasSameComponents(release) ||
-            release.Package?.Name != Path.GetFileName(package)) return null;
+        if (!decision.CanReuse(release, source, installed)) return null;
         var hash = ReleaseManifest.HashFile(package);
-        if (!hash.Equals(release.Package.Sha256, StringComparison.OrdinalIgnoreCase)) return null;
+        if (!hash.Equals(release.Package!.Sha256, StringComparison.OrdinalIgnoreCase)) return null;
         var packaged = ReadPackagedManifest(package);
         if (packaged is null || !JsonElement.DeepEquals(
                 JsonSerializer.SerializeToElement(packaged, ReleaseJson.Default.ReleaseManifest),
@@ -395,9 +353,6 @@ internal static class ReleaseCommand
             return null;
         }
     }
-
-    private static InvalidDataException DevMismatch(IEnumerable<string> components) =>
-        new($"开发实例的组件标识不匹配：{string.Join(", ", components)}。请先运行 orisumi-dev deploy。");
 
     private static async Task WriteDevStatus(Store store, ReleaseManifest installed, TextWriter output,
         CancellationToken token, IHostBuilder host)

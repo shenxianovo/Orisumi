@@ -28,11 +28,12 @@ finally { temp.Delete(recursive: true); }
 async Task Viz()
 {
     var root = DirectoryPaths.Resolve(Directory.CreateDirectory(Under("site")).FullName);
+    var context = new Orisumi.Dev.CheckCommand.Context(root, temp.FullName, Built: false);
     foreach (var check in DevPlatform.NativeChecks().Where(check => check.Name is "Viz" or "Docs"))
     {
-        var fresh = await check.Steps(root, temp.FullName, default);
+        var fresh = await check.Steps(context, default);
         Directory.CreateDirectory(Path.Combine(root, check.Name, "node_modules"));
-        var prepared = await check.Steps(root, temp.FullName, default);
+        var prepared = await check.Steps(context, default);
         Check(fresh[0].Executable == "npm" && fresh[0].Arguments.SequenceEqual(["--prefix", check.Name, "ci"]) &&
             fresh.Length == prepared.Length + 1 && fresh[1].Arguments.SequenceEqual(prepared[0].Arguments) &&
             prepared[0].Arguments.SequenceEqual(["--prefix", check.Name, "run", "types:check"]),

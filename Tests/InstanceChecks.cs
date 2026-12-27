@@ -29,15 +29,14 @@ try
     Resolution();
     GitHubVersions();
     Changelog();
+    ReleaseDecisions();
     TaskDefinition();
     await AppLogin();
-    var source = await Identity();
-    await Install();
-    await RollbackChangedCollectors();
     CacheRetention();
-    await Deployment(source);
-    await Update();
-    await DeveloperCommands();
+    var source = Identity();
+    await Task.WhenAll(source, Install(), RollbackChangedCollectors(), Update(), DeveloperCommands());
+    // Only deployment and release change PATH, the build cache, working directory and console.
+    await Deployment(await source);
     Console.WriteLine("Instance, identity, install, deploy, release and update checks passed.");
     return 0;
 }
@@ -63,6 +62,20 @@ void Resolution()
         Orisumi.Dev.CheckCommand.Select(sample, ["build", "schema"]).Select(c => c.Name).SequenceEqual(["Build", "Schema"]) &&
         Orisumi.Dev.CheckCommand.Select(sample, ["loc"]).Select(c => c.Name).SequenceEqual(["Loc"]),
         "selecting a build-dependent check automatically prepends Build once");
+    var standalone = new Orisumi.Dev.CheckCommand.Context(checkout, temp.FullName, Built: false);
+    var built = standalone with { Built = true };
+    Check(standalone.RunFile("Day").Arguments.SequenceEqual(["run", "--file", "Tests/DayChecks.cs"]) &&
+        built.RunFile("Day").Arguments.Contains("-p:BuildProjectReferences=false") &&
+        built.RunFile("Day").Arguments.Contains("-p:RestoreRecursive=false"),
+        "only a successful Build allows file checks to skip reference builds and restores");
+    if (OperatingSystem.IsWindows())
+    {
+        var instance = built.RunFile("Instance", referencesDev: true).Arguments;
+        var loc = built.RunFile("Loc", ["dev.dll"], referencesDev: true).Arguments;
+        Check(instance.Contains("--artifacts-path") && !instance.Contains(built.DevArtifacts) &&
+            !instance.Contains("-p:BuildProjectReferences=false") && loc.Contains(built.DevArtifacts) &&
+            loc is [.., "--", "dev.dll"], "Windows isolates mixed Cli and Dev references from the running tool and Dev readers");
+    }
     Check(ReleaseCommand.FormatUpdateCommand(new Version(6, 3, 0), "/tmp/a'b$c", "osx-arm64") == "orisumi update 6.3.0 --from '/tmp/a'\\''b$c'" &&
         ReleaseCommand.FormatUpdateCommand(new Version(6, 3, 0), @"E:\a'b$c", "win-x64") == @"orisumi update 6.3.0 --from 'E:\a''b$c'",
         "update command quotes special path characters literally per platform");
@@ -205,6 +218,7 @@ async Task<string> Identity()
         </ItemGroup></Project>
         """;
     var references = new Dictionary<string, Dictionary<string, Task<string[]>>>(StringComparer.Ordinal);
+    Write(Repository.DevProject, "<Project />");
     Write("Directory.Build.props", "<Project />");
     Write("Collectors/Directory.Build.props", props);
     foreach (var path in new[] { Repository.CliProject, browser, "Collectors/Codex/Orisumi.Collectors.Codex.csproj",
@@ -249,11 +263,13 @@ async Task<string> Identity()
 
     var index = Path.Combine(source, ".git", "index");
     var originalIndex = File.ReadAllBytes(index);
-    var initial = await Id();
+    var otherRid = Platforms.Current == "macos" ? "win-x64" : "osx-arm64";
+    var baseline = await Task.WhenAll(Id(), Id(otherRid), HostId(Platforms.CurrentRid), HostId(otherRid));
+    var (initial, otherIdentity) = (baseline[0], baseline[1]);
     Check(initial == await Id(), "same content produces the same identity");
-    var hostBefore = await HostId(Platforms.CurrentRid);
     Write("Shared/Desktop/Installation.cs", "updated installation");
-    Check(await HostId(Platforms.CurrentRid) != hostBefore && await Id() == initial, "desktop installation changes the host identity alone");
+    Check(await HostId(Platforms.CurrentRid) != baseline[2] && await HostId(otherRid) != baseline[3] && await Id() == initial,
+        "desktop installation changes both host identities and leaves the browser alone");
     var macHost = await HostId("osx-arm64");
     var windowsHost = await HostId("win-x64");
     Write("Viz/Server/Program.cs", "independent service");
@@ -283,9 +299,7 @@ async Task<string> Identity()
     Write("Host/Platforms/Windows/Window/MainWindow.cs", "updated window");
     Check(await HostId("win-x64") != windowsHost && await HostId("osx-arm64") == macHost,
         "the window contributes only to the Windows host identity");
-    var otherRid = Platforms.Current == "macos" ? "win-x64" : "osx-arm64";
     var otherPlatform = Platforms.Current == "macos" ? "Windows" : "MacOS";
-    var otherIdentity = await Id(otherRid);
     Write($"Collectors/Browser/Platforms/{otherPlatform}/Browser.cs", "changed other platform");
     Check(await Id() == initial && await Id(otherRid) != otherIdentity,
         "only the target platform implementation contributes to a component identity");
@@ -365,9 +379,9 @@ async Task RollbackChangedCollectors()
     var upgrade = Package("transaction update", instance, null, ("claude", 'c', "new-claude"), ("codex", 'd', "new-codex"));
     jobs.Changes.Clear();
     jobs.Fail = "codex";
-    await ExpectAsync<IOException>(() => InstallCommand.Run(instance, upgrade, jobs, platform, TextWriter.Null, default), "codex");
+    await ExpectAsync<IOException>(() => InstallCommand.Run(instance, upgrade, jobs, platform, TextWriter.Null, default), "injected failure: codex");
     Check(jobs.Changes.SequenceEqual(["set claude", "set codex", "restore codex", "restore claude"]),
-        "failure after changing the second registration restores both in reverse order");
+        $"failure after changing the second registration restores both in reverse order (actual: [{string.Join(", ", jobs.Changes)}])");
     Check(File.ReadAllText(instance.Store.Manifest) == previousManifest &&
         previousJobs.All(item => jobs.Jobs[item.Key] == item.Value) &&
         previousPayloads.All(item => ReleaseManifest.HashFiles(instance.Store.Collector(item.Key)).SequenceEqual(item.Value)),
@@ -712,8 +726,75 @@ async Task Deployment(string source)
     }
 }
 
+static void ReleaseDecisions()
+{
+    var decision = new ReleaseDecision(new(6, 0, 0), Platforms.CurrentRid, false);
+    ReleaseDecision.RequireMain("head", "refs/remotes/origin/main head");
+    foreach (var reference in new[] { "", "refs/remotes/origin/main behind", "refs/remotes/origin/main/topic head" })
+        Expect<InvalidDataException>(() => ReleaseDecision.RequireMain("head", reference), "请先推送");
+    decision.RequireTag("head", null, true);
+    decision.RequireTag("head", "head", false);
+    Expect<InvalidDataException>(() => decision.RequireTag("head", "older", true), "顶部版本 v6.0.0");
+    Expect<InvalidDataException>(() => decision.RequireTag("head", "older", true), "添加新版本节");
+    Expect<InvalidDataException>(() => decision.RequireTag("head", "older", false), "与 HEAD 不同");
+
+    var package = new ReleaseAsset(true, "sha256:ABC");
+    var manifest = new ReleaseAsset(true, "sha256:def");
+    var other = new ReleaseAsset(true, "sha256:other");
+    var starter = new ReleaseAsset(false, null);
+    const Publication both = Publication.UploadPackage | Publication.UploadManifest;
+    foreach (var rid in ReleasePlan.PlatformsToCheck)
+    foreach (var local in new[] { false, true })
+    {
+        var plan = decision with { Rid = rid, NoUpload = local };
+        Check(plan.Target(false) == ReleaseTarget.SkipUnchanged, "unchanged platforms require no build or upload");
+        var remote = new Dictionary<string, ReleaseAsset>();
+        if (rid == ReleasePlan.Android)
+        {
+            Check(plan.Target(true) == ReleaseTarget.Android && plan.PackageName == "orisumi-6.0.0-android-arm64.apk",
+                "Android uses a single APK");
+            remote[plan.PackageName] = starter;
+            Check(plan.Prepare(false, remote) == Preparation.Build &&
+                plan.Publish(remote, "abc") == (local ? Publication.LocalOnly : Publication.UploadPackage), "resume APK upload");
+            remote[plan.PackageName] = package;
+            Check(plan.Prepare(false, remote) == Preparation.AlreadyPublished &&
+                plan.Publish(remote, "abc") == (local ? Publication.LocalOnly : Publication.AlreadyPublished), "matching APK");
+            if (!local) Expect<InvalidDataException>(() => plan.Publish(remote, "different"), "已有不同的");
+            continue;
+        }
+
+        Check(plan.Target(true) == ReleaseTarget.Desktop && plan.Prepare(false, null) == Preparation.Build &&
+            plan.Prepare(true, null) == Preparation.ReuseLocal, "build or reuse desktop release");
+        (ReleaseAsset? Package, ReleaseAsset? Manifest, Publication? Expected)[] cases =
+        [
+            (null, null, both), (starter, null, both), (other, null, both),
+            (package, null, Publication.UploadManifest), (package, starter, Publication.UploadManifest),
+            (package, manifest, Publication.AlreadyPublished),
+            (null, manifest, null), (starter, manifest, null), (other, manifest, null),
+            (package, other, null), (package, new(true, null), null), (new(true, null), manifest, null),
+        ];
+        foreach (var item in cases)
+        {
+            remote.Clear();
+            if (item.Package is { } archive) remote.Add(plan.PackageName, archive);
+            if (item.Manifest is { } json) remote.Add(plan.ManifestName, json);
+            if (item.Manifest is { Uploaded: true })
+                Expect<InvalidDataException>(() => plan.Prepare(false, remote), $"已有 {rid} 的清单，本地没有可复用");
+            else
+                Check(plan.Prepare(false, remote) == Preparation.Build, "incomplete upload permits rebuild");
+            Check(plan.Prepare(true, remote) == Preparation.ReuseLocal, "reuse before checking remote digests");
+            if (item.Expected is null)
+                Expect<InvalidDataException>(() => plan.Publish(remote, "abc", "DEF"), $"已有 {rid} 的清单，远端清单或发布包与本地不一致");
+            else
+                Check(plan.Publish(remote, "abc", "DEF") == (local ? Publication.LocalOnly : item.Expected),
+                    $"desktop upload plan for {item}");
+        }
+    }
+}
+
 async Task Release(string source, string fixture, string dotnet, Instance dev, IHostBuilder host, MemoryJobs jobs)
 {
+    var cachedQueries = Directory.GetFiles(fixture, "msbuild-*").Length;
     var commands = new RootCommand();
     DevPlatform.AddCommands(commands);
     Check(commands.Subcommands.Any(command => command.Name == "release"), "release is registered on the current platform");
@@ -733,8 +814,6 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     try
     {
         Environment.CurrentDirectory = source;
-        Directory.CreateDirectory("Tools/Dev");
-        File.WriteAllText(Repository.DevProject, "<Project />");
         File.WriteAllText("Orisumi.slnx", "<Solution />");
         foreach (var option in new[] { "--local", "--plan", "--verify" })
             await ExpectAsync<ArgumentException>(() => cli.Parse(["release", option, "--no-upload"]).InvokeAsync(config), "--no-upload");
@@ -774,7 +853,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Check(File.Exists(Path.Combine(source, ".git", "FETCH_HEAD")), "release fetched the local origin");
     await Git("push", "origin", "main");
     File.WriteAllText(Path.Combine(remote, "head"), (await Git("rev-parse", "HEAD")).Trim());
-    await Refused(null, "缺少 CHANGELOG.md");
+    Expect<InvalidDataException>(() => ReleaseChangelog.Read(source), "缺少 CHANGELOG.md");
     await SetChangelog("""
         # Changelog
 
@@ -782,30 +861,29 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
 
         - 草稿条目
 
+        ## [6.0.1]
+
+        - 不要发布这一节。
+
         ## [6.0.0] - 2026-11-21
 
         - 首个受控正式发布。
         """);
-    await Git("tag", "v5.99.99");
-    await Git("tag", "v6.9.7", "HEAD^");
-    await Refused("6.9.7", "没有版本 6.9.7");
-    await Git("tag", "v6.0.0", "HEAD^");
-    await Refused(null, "顶部版本 v6.0.0", "添加新版本节");
-    await Refused("6.0.0", "与 HEAD 不同");
-    await ExpectAsync<ArgumentException>(() => Run("6.2"), "无效的发布版本");
+    var entries = ReleaseChangelog.Read(source);
+    Expect<InvalidDataException>(() => ReleaseChangelog.Resolve(entries, "6.9.7"), "没有版本 6.9.7");
+    Expect<ArgumentException>(() => ReleaseChangelog.Resolve(entries, "6.2"), "无效的发布版本");
     Check(Events().Length == 0, "early refusals use no gh operation");
-    await Git("tag", "-d", "v6.9.7");
-    await Git("tag", "-d", "v6.0.0");
-
+    var decision = new ReleaseDecision(new(6, 0, 0), rid, false);
     var components = new Dictionary<string, ReleaseComponent>(installed.Components)
     {
         ["codex"] = installed.Components["codex"] with { Identity = new string('0', 40) },
         ["extra"] = installed.Components["codex"],
     };
     components.Remove("browser");
-    (installed with { Components = components }).Write(dev.Store.Manifest);
-    await Refused(null, "browser, codex, extra");
-    installed.Write(dev.Store.Manifest);
+    var identities = installed.Components.ToDictionary(item => item.Key, item => item.Value.Identity);
+    Expect<InvalidDataException>(() => decision.RequireDev(identities, installed with { Components = components }),
+        "browser, codex, extra");
+    Expect<InvalidDataException>(() => decision.RequireDev(identities, null), "browser, codex, host");
 
     var local = Path.Combine(source, "bin", "release");
     var package = $"orisumi-6.0.0-{rid}.tar.zst";
@@ -836,7 +914,6 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         Console.SetOut(original);
         Environment.CurrentDirectory = previousDirectory;
     }
-    var cachedQueries = Directory.GetFiles(fixture, "msbuild-*").Length;
     Check(File.Exists(unfinished) && (await Git("worktree", "list", "--porcelain")).Split("worktree ").Length == 2,
         "release builds the pushed commit in a checkout of its own, leaves unfinished work alone and cleans up");
     File.Delete(unfinished);
@@ -849,11 +926,12 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         output.ToString().Contains("dev health attention") && output.ToString().Contains("exit 19") &&
         output.ToString().Contains(updateCommand),
         "release prints dev health and the local update command");
-    await Run("6.0.0");
+    await Git("tag", "v6.0.0");
+    await Run("v6.0.0");
     Check(Builds() == builds + 1 && output.ToString().Contains("Reusing local release") &&
-        ReleaseManifest.HashFile(remotePackage) == staged.Package!.Sha256,
+        output.ToString().Contains("dev health attention") && ReleaseManifest.HashFile(remotePackage) == staged.Package!.Sha256,
         "upload the verified --no-upload package without rebuilding");
-    Check(Events().SequenceEqual(["create v6.0.0", $"upload v6.0.0 {package}", $"upload v6.0.0 {manifest}"]),
+    Check(Events().SequenceEqual(["assets v6.0.0", "create v6.0.0", $"upload v6.0.0 {package}", $"upload v6.0.0 {manifest}"]),
         "create an empty release, then upload the package before the manifest without clobber on first upload");
     var first = ReadAssets("v6.0.0");
     Check(first.Version == "6.0.0" && first.Channel == "release" && first.DisplayVersion() == "6.0.0" &&
@@ -868,45 +946,76 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         displayed.ToString().Trim() == "6.0.0", "CLI displays the official release installed on this instance");
     builds = Builds();
     var before = Events().Length;
-    await Run("6.0.0");
-    Check(Events().Skip(before).SequenceEqual(["assets v6.0.0"]) && output.ToString().Contains("dev health attention") &&
+    var publishedAssets = new Dictionary<string, ReleaseAsset>
+    {
+        [package] = new(true, "sha256:" + first.Package!.Sha256),
+        [manifest] = new(true, "sha256:" + ReleaseManifest.HashFile(remoteManifest)),
+    };
+    ReleaseManifest? Cached() => ReleaseCommand.LocalRelease(local, decision, first.Source, installed);
+    void RefuseInvalidLocal()
+    {
+        Check(Cached() is null, "reject an invalid local package");
+        Expect<InvalidDataException>(() => decision.Prepare(false, publishedAssets), "本地没有可复用");
+    }
+    output.GetStringBuilder().Clear();
+    Check(decision.Prepare(Cached() is not null, publishedAssets) == Preparation.ReuseLocal &&
+        ReleaseCommand.ReportDesktopPublication(decision, publishedAssets, first.Package, local, output) == Publication.AlreadyPublished &&
         output.ToString().Contains("Already published") && !output.ToString().Contains("orisumi update"),
-        "matching remote assets need no uploads and do not print update prompt");
-    File.AppendAllText(remoteManifest, " ");
-    await Refused(null, "已有", rid);
-    Check(!output.ToString().Contains("orisumi update"), "conflict refusal does not print update command");
-    File.Copy(localManifest, remoteManifest, overwrite: true);
-    File.Delete(remotePackage);
-    await Refused(null, "已有", rid);
-    Check(!output.ToString().Contains("orisumi update"), "missing remote package refusal does not print update command");
-    File.WriteAllText(remotePackage, "incomplete");
-    await Refused(null, "已有", rid);
-    Check(!output.ToString().Contains("orisumi update"), "mismatched remote package refusal does not print update command");
-    File.Delete(remoteManifest);
-    before = Events().Length;
-    await Run(null);
-    Check(Events().Skip(before).SequenceEqual(["assets v6.0.0", $"upload v6.0.0 {package} --clobber", $"upload v6.0.0 {manifest}"]) &&
-        ReleaseManifest.HashFile(remotePackage) == first.Package!.Sha256, "replace a partial package with --clobber before publishing its manifest");
+        "matching remote assets reuse the local release without uploads or update prompt");
+    foreach (var conflict in new[] { manifest, package, null })
+    {
+        var assets = new Dictionary<string, ReleaseAsset>(publishedAssets);
+        if (conflict is null) assets.Remove(package);
+        else assets[conflict] = new(true, "sha256:other");
+        output.GetStringBuilder().Clear();
+        Expect<InvalidDataException>(() => ReleaseCommand.ReportDesktopPublication(decision, assets, first.Package, local, output),
+            $"已有 {rid} 的清单");
+        Check(output.ToString().Length == 0, "remote conflict refuses before printing the update command");
+    }
 
-    (first with { Source = first.Source with { Clean = false } }).Write(localManifest);
-    await Refused(null, "本地没有可复用", rid);
-    (first with { Components = components }).Write(localManifest);
-    await Refused(null, "本地没有可复用", rid);
+    foreach (var invalid in new[]
+    {
+        first with { Source = first.Source with { Clean = false } },
+        first with { Source = first.Source with { Commit = new string('0', 40) } },
+        first with { Components = components },
+        first with { Channel = "local" },
+        first with { Version = "6.0.1" },
+        first with { Package = first.Package with { Name = "another.tar.zst" } },
+    })
+    {
+        Check(!decision.CanReuse(invalid, first.Source, installed), "reject local metadata before reading the archive");
+        invalid.Write(localManifest);
+        RefuseInvalidLocal();
+    }
     var tamperedFiles = new Dictionary<string, ReleaseComponent>(first.Components)
     {
         ["codex"] = first.Components["codex"] with { Files = new Dictionary<string, string>(StringComparer.Ordinal) { ["tampered"] = new string('a', 64) } },
     };
     (first with { Components = tamperedFiles }).Write(localManifest);
-    await Refused(null, "本地没有可复用", rid);
+    RefuseInvalidLocal();
     File.WriteAllText(localManifest, "{");
-    await Refused(null, "本地没有可复用", rid);
+    RefuseInvalidLocal();
     File.Copy(remoteManifest, localManifest, overwrite: true);
     File.AppendAllText(localPackage, "tampered");
-    await Refused(null, "本地没有可复用", rid);
+    RefuseInvalidLocal();
     File.Delete(localPackage);
-    await Refused(null, "本地没有可复用", rid);
+    RefuseInvalidLocal();
     File.Copy(remotePackage, localPackage);
-    Check(Builds() == builds, "retries reuse verified files and refuse invalid local assets before rebuilding a published platform");
+    Check(Builds() == builds && Events().Length == before, "retries reuse verified files and refuse invalid local assets before rebuilding a published platform");
+    var savedRemoteManifest = File.ReadAllText(remoteManifest);
+    try
+    {
+        File.AppendAllText(remoteManifest, " ");
+        output.GetStringBuilder().Clear();
+        await ExpectAsync<InvalidDataException>(() => Run("6.0.0", noUpload: true), $"已有 {rid} 的清单");
+        Check(!output.ToString().Contains("orisumi update") && Builds() == builds,
+            "end-to-end --no-upload refuses a conflicting remote manifest without rebuilding or printing update");
+        output.GetStringBuilder().Clear();
+        await ExpectAsync<InvalidDataException>(() => Run("6.0.0"), $"已有 {rid} 的清单");
+        Check(!output.ToString().Contains("orisumi update") && Builds() == builds && !Events().Skip(before).Any(e => e.StartsWith("upload ")),
+            "end-to-end release refuses a conflicting remote manifest without uploading");
+    }
+    finally { File.WriteAllText(remoteManifest, savedRemoteManifest); }
 
     await Git("switch", "main");
     await ChangeDesktop();
@@ -932,6 +1041,10 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     File.WriteAllText(otherPackage, "other platform");
     File.WriteAllText(unrelatedNote, "keep me");
     File.WriteAllText(Path.Combine(local, nextManifest), "invalid");
+    File.WriteAllText(Path.Combine(fixture, "edit-release"), "");
+    await Refused(null, "构建改动了源码");
+    File.Delete(Path.Combine(fixture, "edit-release"));
+    Check(!File.Exists(Path.Combine(local, nextPackage)), "source edits during release never replace local assets");
     File.WriteAllText(Path.Combine(remote, "race-create"), "");
     File.WriteAllText(Path.Combine(remote, "fail-upload"), nextPackage);
     before = Events().Length;
@@ -948,11 +1061,13 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         "remove older releases only for this platform, preserving unrelated files");
     File.Delete(unrelatedNote);
     builds = Builds();
+    File.WriteAllText(Path.Combine(remote, "v6.1.0", nextPackage), "partial");
     File.WriteAllText(Path.Combine(remote, "fail-upload"), nextManifest);
     before = Events().Length;
     await ExpectAsync<IOException>(() => Run(null), "退出码 17");
     Check(Builds() == builds && Events().Skip(before).SequenceEqual(["assets v6.1.0",
-        $"upload v6.1.0 {nextPackage}", $"upload v6.1.0 {nextManifest}"]) &&
+        $"upload v6.1.0 {nextPackage} --clobber", $"upload v6.1.0 {nextManifest}"]) &&
+        ReleaseManifest.HashFile(Path.Combine(remote, "v6.1.0", nextPackage)) == ReleaseManifest.HashFile(Path.Combine(local, nextPackage)) &&
         !File.Exists(Path.Combine(remote, "v6.1.0", nextManifest)), "retry package upload without rebuilding");
     File.WriteAllText(Path.Combine(remote, "v6.1.0", nextManifest), "");
     Check((await ReleasePlan.Latest(source, default))[rid] == new Version(6, 0, 0),
@@ -963,6 +1078,8 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         output.ToString().Contains("Reusing local release") && Builds() == builds && ReadAssets("v6.1.0").Version == "6.1.0",
         "retry reuses the local build and completes a matching remote package with just its manifest");
 
+    Check(decision.Target(await ReleasePlan.Changed(source, "HEAD", rid, new(6, 1, 0), default)) == ReleaseTarget.SkipUnchanged,
+        "publishing a new version with unchanged platform inputs skips build and upload");
     await ChangeDesktop();
     await SetChangelog("""
         # Changelog
@@ -972,23 +1089,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         ## [6.13.0] - 2026-12-04
 
         - 最新版本。
-
-        ## [6.12.3] - 2026-12-03
-
-        - 显式带 v 前缀发布。
         """);
-    await Git("tag", "v6.12.3");
-    await Run("v6.12.3");
-    Check(ReadAssets("v6.12.3").Version == "6.12.3" &&
-        File.ReadAllText(Path.Combine(remote, "v6.12.3", "notes")) == "- 显式带 v 前缀发布。",
-        "create the missing release for a tag with its explicit changelog section");
-    before = Events().Length;
-    builds = Builds();
-    await Run(null);
-    Check(output.ToString().Contains($"SKIP {rid}") && Events().Length == before && Builds() == builds,
-        "publishing a new version with unchanged platform inputs skips build and upload");
-    await ChangeDesktop();
-    await Commit();
     await Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "tag.gpgSign=false",
         "tag", "-a", "v6.13.0", "-m", "release", "HEAD");
     var existing = Directory.CreateDirectory(Path.Combine(remote, "v6.13.0")).FullName;
@@ -1022,10 +1123,10 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Console.WriteLine("PASS: local release reuse, offline update, parallel creation and resumable uploads");
 
     int Builds() => Directory.GetFiles(fixture, "published-*").Length;
-    Task Run(string? version)
+    Task Run(string? version, bool noUpload = false)
     {
         output.GetStringBuilder().Clear();
-        return ReleaseCommand.Run(source, version, dev.Store.Root, rid, dotnet, output, default, host);
+        return ReleaseCommand.Run(source, version, dev.Store.Root, rid, dotnet, output, default, host, noUpload);
     }
     Task<string> Git(params string[] arguments) => Repository.Query("git", source, default, arguments);
     string[] Events() => File.Exists(Path.Combine(remote, "events")) ? File.ReadAllLines(Path.Combine(remote, "events")) : [];
@@ -1054,11 +1155,6 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     {
         File.WriteAllText(Path.Combine(source, ReleaseChangelog.FileName), markdown.Replace("\r\n", "\n") + "\n");
         await Git("add", ReleaseChangelog.FileName);
-        await Commit();
-    }
-
-    async Task Commit()
-    {
         await Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
             "commit", "-m", "docs: update changelog");
         await Git("push", "origin", "main");

@@ -17,7 +17,7 @@ sealed class MemoryJobs : ICollectorJobs
     {
         Changes.Add("set " + source);
         Jobs[source] = new Registration(source, desired);
-        if (source == Fail) throw new IOException(source);
+        if (source == Fail) throw new IOException($"injected failure: {source}");
         return Task.FromResult(source);
     }
 

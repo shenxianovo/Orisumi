@@ -53,7 +53,7 @@ internal static class DevPlatform
         return null;
     }
 
-    internal static CheckCommand.Check AlongsideInstance { get; } = CheckCommand.FileCheck("WindowsSupervisor", requiresBuild: true);
+    internal static CheckCommand.Check PlatformCheck { get; } = CheckCommand.FileCheck("WindowsSupervisor", requiresBuild: true);
 
     internal static CheckCommand.Check[] NativeChecks() =>
         [CheckCommand.FileCheck("WindowsObservation"), CheckCommand.FileCheck("WindowsApp")];

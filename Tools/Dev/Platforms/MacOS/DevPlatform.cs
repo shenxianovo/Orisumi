@@ -34,7 +34,7 @@ internal static class DevPlatform
             missing.Add($"Xcode：安装后运行 sudo xcode-select -s /Applications/Xcode.app（当前 {developer?.Trim() ?? "未安装"}）。");
     }
 
-    internal static Check AlongsideInstance { get; } = new("macOS app", [("swift", ["test", "--package-path", MacHostBuilder.AppPackage])]);
+    internal static Check PlatformCheck { get; } = new("macOS app", [("swift", ["test", "--package-path", MacHostBuilder.AppPackage])]);
 
     internal static CheckCommand.Check[] NativeChecks() =>
     [
@@ -44,11 +44,12 @@ internal static class DevPlatform
         FileCheck("MacOSObservation"),
         FileCheck("VizService"),
         FileCheck("WindowsApp"),
-        new("Viz", (checkout, temporary, _) => Task.FromResult<(string, string[])[]>([
-            .. TypeCheck(checkout, DevCommand.VizDirectory),
-            (RunProcess.Dotnet, PublishCommand.VizArguments(Path.Combine(temporary, "viz"), "dev")),
+        new("Viz", (context, _) => Task.FromResult<(string, string[])[]>([
+            .. TypeCheck(context.Checkout, DevCommand.VizDirectory),
+            (RunProcess.Dotnet, [.. PublishCommand.VizArguments(Path.Combine(context.Temporary, "viz"), "dev"),
+                "--artifacts-path", Path.Combine(context.Temporary, "viz-build")]),
         ])),
-        new("Docs", (checkout, _, _) => Task.FromResult(TypeCheck(checkout, DevCommand.DocsDirectory).ToArray())),
+        new("Docs", (context, _) => Task.FromResult(TypeCheck(context.Checkout, DevCommand.DocsDirectory).ToArray())),
     ];
 
     private static IEnumerable<(string, string[])> TypeCheck(string checkout, string directory)

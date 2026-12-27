@@ -44,7 +44,7 @@ orisumi-dev check
 orisumi-dev check CaptureStatus Instance
 ```
 
-默认运行当前平台的全部检查。用 `orisumi-dev check --help` 查看可选名称，名称含空格时加引号。同时选中时，`Instance` 与 Windows 的 `WindowsSupervisor` 或 macOS 的 `macOS app` 并行运行，其他检查串行。结果和耗时按定义顺序逐项打印，最后汇总。检查失败时打印输出并以 1 退出，名称无效时整批不执行并以 2 退出。
+默认运行当前平台的全部检查。用 `orisumi-dev check --help` 查看可选名称，名称含空格时加引号。选中 `Build` 时先完成构建，其余检查受控并行运行；结果和耗时按定义顺序逐项打印，最后汇总。检查失败时打印输出并以 1 退出，名称无效时整批不执行并以 2 退出。
 
 `orisumi-dev dev aot` 可单独验证 NativeAOT 发布，例如 `orisumi-dev dev aot browser`。与开发实例标识一致或已命中本机组件构建缓存的组件会跳过，未命中的编译验证并写入缓存，不签名、不打包应用或扩展、不安装。macOS 上的 Viz 和 Docs 检查直接使用本地依赖；干净检出缺少 `node_modules` 时会先执行 `npm ci`。
 
