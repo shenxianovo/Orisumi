@@ -42,53 +42,40 @@ public static class MacOSForeground
             start.ArgumentList.Add("--camera");
 
         var interrupted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ConsoleCancelEventHandler onInterrupt = (_, signal) =>
-        {
-            signal.Cancel = true;
-            interrupted.TrySetResult();
-        };
         using var lifetime = new CaptureLifetime();
         using var termination = lifetime.Token.Register(() => interrupted.TrySetResult());
-        Console.CancelKeyPress += onInterrupt;
+        var config = new CaptureConfig((afkThresholdSeconds ?? 300) * 1000L, captureWindows, captureInput,
+            captureMicrophone, captureAudioOutput, captureCamera);
+        using var writer = new SegmentStreamWriter(store, DesktopSchema.For("macos"), Collector.Identity,
+            configJson: JsonSerializer.Serialize(config, CaptureJson.Default.CaptureConfig));
         try
         {
-            var config = new CaptureConfig((afkThresholdSeconds ?? 300) * 1000L, captureWindows, captureInput,
-                captureMicrophone, captureAudioOutput, captureCamera);
-            using var writer = new SegmentStreamWriter(store, DesktopSchema.For("macos"), Collector.Identity,
-                configJson: JsonSerializer.Serialize(config, CaptureJson.Default.CaptureConfig));
+            using var process = Process.Start(start) ?? throw new IOException("could not start the macOS observer");
+            using var finished = new CancellationTokenSource();
+            var requestStop = RequestStop(process, interrupted.Task, finished.Token);
             try
             {
-                using var process = Process.Start(start) ?? throw new IOException("could not start the macOS observer");
-                using var finished = new CancellationTokenSource();
-                var requestStop = RequestStop(process, interrupted.Task, finished.Token);
-                try
-                {
-                    var stopped = await Receive(process.StandardOutput.BaseStream, writer);
-                    await process.WaitForExitAsync();
-                    if (process.ExitCode != 0 || !stopped)
-                        throw new IOException($"macOS observer exited with code {process.ExitCode} without a successful stop");
-                    writer.Stop();
-                    return 0;
-                }
-                finally
-                {
-                    finished.Cancel();
-                    // Closing the control pipe makes the helper exit even if its output worker is blocked.
-                    await requestStop;
-                    process.StandardInput.Close();
-                    await process.WaitForExitAsync();
-                }
+                var stopped = await Receive(process.StandardOutput.BaseStream, writer);
+                await process.WaitForExitAsync();
+                if (process.ExitCode != 0 || !stopped)
+                    throw new IOException($"macOS observer exited with code {process.ExitCode} without a successful stop");
+                writer.Stop();
+                return 0;
             }
-            catch (Exception error)
+            finally
             {
-                writer.Stop(error);
-                Console.Error.WriteLine($"orisumi: macOS foreground capture failed: {error.Message}");
-                return 1;
+                finished.Cancel();
+                // Closing the control pipe makes the helper exit even if its output worker is blocked.
+                await requestStop;
+                process.StandardInput.Close();
+                await process.WaitForExitAsync();
             }
         }
-        finally
+        catch (Exception error)
         {
-            Console.CancelKeyPress -= onInterrupt;
+            writer.Stop(error);
+            Console.Error.WriteLine($"orisumi: macOS foreground capture failed: {error.Message}");
+            return 1;
         }
     }
 

@@ -1,9 +1,7 @@
-using System.Runtime.InteropServices;
-using System.ComponentModel;
-using Orisumi.Desktop;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
+using Orisumi.Desktop;
 
 namespace Orisumi.Cli;
 
@@ -12,165 +10,122 @@ internal static class InstallCommand
     internal static async Task Run(Instance instance, string directory, ICollectorJobs jobs, IDesktopInstallation platform,
         TextWriter output, CancellationToken token)
     {
-        using var guard = Store.WaitLock(instance.Store.AppLock);
         var store = instance.Store;
+        using var guard = Store.WaitLock(store.AppLock);
         var source = DirectoryPaths.Resolve(directory);
-        var app = DirectoryPaths.Resolve(store.App);
-        if (DirectoryPaths.Contains(app, source) || DirectoryPaths.Contains(source, app))
-            throw new ArgumentException($"发布目录必须位于实例的 app 之外：{source}");
+        foreach (var target in new[] { store.App, store.Install })
+        {
+            var resolved = DirectoryPaths.Resolve(target);
+            if (DirectoryPaths.Contains(resolved, source) || DirectoryPaths.Contains(source, resolved))
+                throw new ArgumentException($"发布目录必须位于实例的 app 和安装工作目录之外：{source}");
+        }
 
         var release = ReleaseManifest.Read(Path.Combine(source, ReleaseManifest.FileName));
         release.VerifyFor(instance, Platforms.CurrentRid);
+        release.VerifyFiles(source);
         SegmentContract.RequireCurrent(store);
+        await VerifyHost(source, release, platform, requireReleaseCertificate: false, token);
+
         var installed = ReleaseManifest.ReadInstalled(store);
-        var switchChannel = installed is not null && installed.Channel != release.Channel;
-        if (switchChannel && installed!.Components.Keys.Except(release.Components.Keys).Any())
-            throw new InvalidDataException("切换构建类型时需要完整安装包。");
         platform.CleanRetired();
-        var components = new Dictionary<string, ReleaseComponent>(installed?.Components ?? [], StringComparer.Ordinal);
-        var changes = new List<(string Name, string Staged, string Destination)>();
-        var copies = new Dictionary<string, string>(StringComparer.Ordinal);
-        var descriptions = new Dictionary<string, ProgramDescription>(StringComparer.Ordinal);
-        var results = new List<string>();
-        var staging = Path.Combine(store.App, ".install-" + Guid.NewGuid().ToString("N"));
+        var staging = Path.Combine(store.Install, "staging-" + Guid.NewGuid().ToString("N"));
+        var keepStaging = false;
+        var stagedHost = Path.Combine(staging, "host");
+        var extension = ReleaseManifest.ExtensionDirectory(staging);
         var manifest = Path.Combine(staging, ReleaseManifest.FileName);
         try
         {
-            foreach (var (name, component) in release.Components.OrderBy(item => item.Key, StringComparer.Ordinal))
-            {
-                token.ThrowIfCancellationRequested();
-                var from = ReleaseManifest.ComponentDirectory(source, name);
-                if (DirectoryPaths.Resolve(from) != from)
-                    throw new InvalidDataException($"发布目录内包含符号链接：{from}");
-                var previous = components.GetValueOrDefault(name);
-                // A channel change alone does not change the build the supervisor and tray are running.
-                var changed = previous?.Identity != component.Identity;
-                var candidate = from;
-                if (changed)
-                {
-                    candidate = ReleaseManifest.ComponentDirectory(staging, name);
-                    Copy(from, candidate, copies);
-                    changes.Add((name, candidate, ReleaseManifest.ComponentDirectory(store.App, name)));
-                    components[name] = component;
-                }
-                component.VerifyFiles(candidate);
-                if (name == "host") await platform.VerifyHost(candidate, requireReleaseCertificate: false, token);
-                var status = !changed ? "unchanged" : previous is null ? "new" : "installed";
-                results.Add($"{name}: {status} {components[name].Identity}");
-            }
+            Copy(Path.Combine(source, "host"), stagedHost, new(StringComparer.Ordinal), token);
+            Copy(ReleaseManifest.ExtensionDirectory(source), extension, new(StringComparer.Ordinal), token);
+            release.VerifyFiles(staging);
+            ChromeExtension.Configure(extension, instance);
+            (release with { InstalledAtUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }).Write(manifest);
 
-            foreach (var (name, staged, _) in changes)
-            {
-                var executable = name == "host" ? platform.HostExecutable(staged) :
-                    Path.Combine(staged, ProgramDescription.ExecutableName(name, Platforms.CurrentRid));
-                var description = await ProgramDescription.Read(executable, [], token, name == "host" ? platform.RunHost : RunProcess.RunCommand);
-                if (description.Name != name || description.Identity != components[name].Identity)
-                    throw new InvalidDataException($"{executable} 的 describe 与发布清单不符。");
-                descriptions.Add(name, description);
-                if (name == "browser") ChromeExtension.Configure(Path.Combine(staged, "extension"), instance);
-            }
-
-            Directory.CreateDirectory(staging);
-            (release with
-            {
-                Components = components,
-                InstalledAtUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            }).Write(manifest);
-            var changedCollectors = changes.Where(change => change.Name != "host").Select(change => change.Name).ToArray();
-            var restartOthers = platform.CollectorsStartFromHost && changes.Any(change => change.Name == "host");
-            var previousJobs = changedCollectors.Length == 0 && !restartOthers ? null : await jobs.Inspect(changedCollectors, token);
-            var captureEnabled = previousJobs?.Values.Any(job => job.Supervised) == true;
+            var sources = Platforms.Collectors(Platforms.CurrentRid);
+            var previous = await jobs.Inspect(sources, token);
             var payloads = new Stack<Action>();
             var registrations = new Stack<(string Name, Func<CancellationToken, Task> Restore)>();
-            var started = new List<string>();
             try
             {
-                foreach (var (_, staged, destination) in changes)
-                    payloads.Push(platform.ActivateDirectory(staged, destination));
+                payloads.Push(platform.ActivateDirectory(stagedHost, store.Host));
+                payloads.Push(platform.ActivateDirectory(extension, store.BrowserExtension));
 
-                foreach (var (name, _, destination) in changes)
+                var login = await platform.PrepareLogin(token);
+                registrations.Push(("host", login.Restore));
+                await login.Apply(token);
+                var started = new List<string>();
+                foreach (var name in sources)
                 {
-                    if (name == "host")
-                    {
-                        var login = await platform.PrepareLogin(token);
-                        registrations.Push((name, login.Restore));
-                        await login.Apply(token);
-                        if (!restartOthers) continue;
-                        foreach (var job in previousJobs!.Values.Where(job =>
-                            job.Supervised && job.Registered && !changedCollectors.Contains(job.Source)))
-                        {
-                            registrations.Push((job.Source, ct => jobs.Restore(job, ct)));
-                            await jobs.MoveToHost(job, token);
-                            MustRun(job);
-                        }
-                    }
-                    else
-                    {
-                        var previous = previousJobs![name];
-                        if (!store.CollectorEnabled(name))
-                        {
-                            if (previous.Supervised || previous.Registered)
-                            {
-                                registrations.Push((name, ct => jobs.Restore(previous, ct)));
-                                await jobs.Set(name, null, token);
-                            }
-                            continue;
-                        }
-                        if (!previous.Supervised && (!captureEnabled || installed?.Components.ContainsKey(name) == true)) continue;
-                        registrations.Push((name, ct => jobs.Restore(previous, ct)));
-                        var program = new CollectorProgram(Path.Combine(destination, ProgramDescription.ExecutableName(name, Platforms.CurrentRid)),
-                            false, descriptions[name]);
-                        await jobs.Set(name, program.Job(store), token);
-                        MustRun(previous);
-                    }
+                    var job = previous[name];
+                    var enabled = store.CollectorEnabled(name);
+                    if (!job.Supervised && !job.Registered) continue;
+                    if (enabled && !job.Supervised) continue;
+                    registrations.Push((name, ct => jobs.Restore(job, ct)));
+                    await jobs.Set(name, enabled ? JobSpec.For(store, name, release.Identity) : null, token);
+                    // A collector already failing must not block the update that may fix it.
+                    if (enabled && job.State == "running") started.Add(name);
                 }
                 await jobs.WaitUntilRunning(started, token);
+                token.ThrowIfCancellationRequested();
                 AtomicFile.Replace(manifest, store.Manifest);
             }
             catch
             {
-                foreach (var restore in payloads) restore();
+                // Registrations start processes immediately. Restore their executables first.
+                foreach (var restore in payloads)
+                {
+                    try { restore(); }
+                    catch (Exception error)
+                    {
+                        // After an unsuccessful directory exchange the previous version can still be here.
+                        keepStaging = true;
+                        output.WriteLine($"无法恢复安装目录，已保留 {staging}：{error.Message}");
+                    }
+                }
                 foreach (var (name, restore) in registrations)
                 {
                     try { await restore(CancellationToken.None); }
-                    catch (Exception error) when (error is IOException or COMException or UnauthorizedAccessException or Win32Exception)
-                    {
-                        output.WriteLine($"无法恢复 {name} 的启动配置：{error.Message}");
-                    }
+                    catch (Exception error) { output.WriteLine($"无法恢复 {name} 的启动配置：{error.Message}"); }
                 }
                 throw;
             }
 
-            // A collector that was already failing must not block the update that may fix it.
-            void MustRun(SavedJob previous)
-            {
-                if (!previous.Supervised || previous.State == "running") started.Add(previous.Source);
-            }
-
-            if (components.ContainsKey("host")) platform.LinkCommand();
-            foreach (var result in results) output.WriteLine(result);
-            if (release.Components.ContainsKey("browser") && installed?.Components.ContainsKey("browser") != true)
-                ChromeExtension.PrintLocation(instance, output);
+            platform.LinkCommand();
+            output.WriteLine($"host: {(installed is null ? "new" : "installed")} {release.Identity}");
+            if (installed is null) ChromeExtension.PrintLocation(instance, output);
         }
         finally
         {
-            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            if (!keepStaging && Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
         }
     }
 
-    private static void Copy(string source, string destination, Dictionary<string, string> copies)
+    internal static async Task<string> VerifyHost(string source, ReleaseManifest release, IDesktopInstallation platform,
+        bool requireReleaseCertificate, CancellationToken token)
+    {
+        var directory = Path.Combine(source, "host");
+        await platform.VerifyHost(directory, requireReleaseCertificate, token);
+        var executable = platform.HostExecutable(directory);
+        var description = await ProgramDescription.Read(executable, [], token, platform.RunHost);
+        if (description.Identity != release.Identity)
+            throw new InvalidDataException($"{executable} 的 describe 与发布清单不符。");
+        return executable;
+    }
+
+    private static void Copy(string source, string destination, Dictionary<string, string> copies, CancellationToken token)
     {
         Directory.CreateDirectory(destination);
         foreach (var entry in new DirectoryInfo(source).EnumerateFileSystemInfos())
         {
+            token.ThrowIfCancellationRequested();
             var path = Path.Combine(destination, entry.Name);
             if (entry.LinkTarget is not null) throw new InvalidDataException($"发布目录内包含符号链接：{entry.FullName}");
             if (entry is DirectoryInfo)
             {
-                Copy(entry.FullName, path, copies);
+                Copy(entry.FullName, path, copies, token);
                 continue;
             }
-            // Preserve aliases across components, but never link the installation to its source.
+            // Preserve launcher aliases without linking the installation to its source.
             using var file = File.OpenRead(entry.FullName);
             var id = FileIdentity.Of(file);
             if (copies.TryGetValue(id, out var existing)) File.CreateHardLink(path, existing);

@@ -12,10 +12,9 @@ internal sealed class MacCollectorJobs(Instance instance, SystemLocations locati
 
     public async Task<IReadOnlyDictionary<string, SavedJob>> Inspect(IEnumerable<string> sources, CancellationToken token)
     {
-        var installed = ReleaseManifest.ReadInstalled(instance.Store)?.Components.Keys.AsEnumerable() ?? [];
         var names = Launchd.CaptureAgentPlists(instance, locations)
             .Select(path => Path.GetFileNameWithoutExtension(path)[instance.CaptureAgentPrefix.Length..])
-            .Union(installed.Where(name => name != "host" && Platforms.Runs(name, Platforms.CurrentRid)))
+            .Union(Platforms.Collectors(Platforms.CurrentRid))
             .Union(sources);
         var jobs = await Task.WhenAll(names.Select(async name =>
         {
@@ -79,27 +78,11 @@ internal sealed class MacCollectorJobs(Instance instance, SystemLocations locati
         return Launchd.Restore(Launchd.CaptureAgentPlist(instance, locations, job.Source), locations, job.Plist, job.Supervised, token);
     }
 
-    // The new host can name or start its launchers differently, so only the collector's own command is kept.
-    public async Task MoveToHost(SavedJob previous, CancellationToken token)
-    {
-        using var plist = new MemoryStream(((Snapshot)previous).Plist!);
-        var fields = XDocument.Load(plist).Root!.Element("dict")!.Elements("key")
-            .ToDictionary(key => key.Value, key => key.ElementsAfterSelf().First());
-        var command = fields["ProgramArguments"].Elements().Select(argument => argument.Value).ToArray();
-        if (command is [_, LaunchCommand.Name, "--", .. var collector]) command = collector;
-        await Set(previous.Source, new(command, fields["WorkingDirectory"].Value,
-            fields["StandardOutPath"].Value, fields["StandardErrorPath"].Value), token);
-    }
-
     internal static XDocument LaunchAgent(Instance instance, string name, JobSpec spec)
     {
         var command = spec.Command;
-        if (File.Exists(instance.Store.HostExecutable))
-        {
-            // A collector can be newer than the installed host, which then has no launcher for it.
-            var launcher = HostBundle.CollectorLauncher(instance.Store.Host, instance.Name, name);
-            command = [File.Exists(launcher) ? launcher : instance.Store.HostExecutable, LaunchCommand.Name, "--", .. command];
-        }
+        if (command[0] == instance.Store.HostExecutable)
+            command = [HostBundle.CollectorLauncher(instance.Store.Host, instance.Name, name), .. command[1..]];
         return Launchd.Plist(instance, new XElement("dict",
             new XElement("key", "Label"), new XElement("string", instance.CaptureAgentLabel(name)),
             new XElement("key", "ProgramArguments"), new XElement("array", command.Select(value => new XElement("string", value))),

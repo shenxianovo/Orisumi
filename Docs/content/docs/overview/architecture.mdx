@@ -3,7 +3,7 @@ title: 架构
 description: 采集进程、数据怎么流进库，以及各来源共享什么。
 ---
 
-每个来源写进自己的分段 SQLite 流。多数由同名的 `orisumi-<来源>` 采集，[X](../capture/sources/x.mdx)、[B站](../capture/sources/bilibili.mdx)和浏览器共用 `orisumi-browser`。各来源都用 C# 写库，`Shared/Capture` 的 `SegmentStreamWriter` 负责单写入、运行记录、按月切段封存、事务和进度。宿主 `orisumi` 通过 `describe` 发现采集器，直接读分段流做覆盖查询、导出、声明管理和[派生读出](../query/index.mdx)。接口约定见[新增采集器](../capture/index.mdx#新增采集器)，桌面托管的分工见[平台](../development/release.mdx#平台)。
+每个来源写进自己的分段 SQLite 流。桌面版按平台把采集器编进同一个 `orisumi`，每个来源用 `orisumi <来源> capture` 启动独立进程。[X](../capture/sources/x.mdx)、[B站](../capture/sources/bilibili.mdx)和浏览器共用 `orisumi browser capture`。各来源都用 C# 写库，`Shared/Capture` 的 `SegmentStreamWriter` 负责单写入、运行记录、按月切段封存、事务和进度。宿主直接读分段流做覆盖查询、导出、声明管理和[派生读出](../query/index.mdx)。接口约定见[新增采集器](../capture/index.mdx#新增采集器)，桌面托管的分工见[平台](../development/release.mdx#平台)。
 
 ```mermaid
 flowchart LR
@@ -23,19 +23,19 @@ flowchart LR
     XM["小米运动健康云"]
   end
   subgraph 采集进程
-    AGC["orisumi-antigravity capture"]
-    CL["orisumi-claude capture"]
-    CX["orisumi-codex capture"]
+    AGC["orisumi antigravity capture"]
+    CL["orisumi claude capture"]
+    CX["orisumi codex capture"]
     EXT["Chrome 扩展"]
-    NH["orisumi-browser capture"]
+    NH["orisumi browser capture"]
     SW["Swift 观测助手"]
-    FG["orisumi-macos foreground"]
-    WF["orisumi-windows foreground"]
+    FG["orisumi macos capture"]
+    WF["orisumi windows capture"]
     TR["TouchReader（经 Shizuku）"]
     AC["Android 采集任务"]
-    VA["orisumi-valorant capture"]
-    VR["orisumi-vrchat capture"]
-    XMC["orisumi-xiaomi capture"]
+    VA["orisumi valorant capture"]
+    VR["orisumi vrchat capture"]
+    XMC["orisumi xiaomi capture"]
   end
   W[["SegmentStreamWriter"]]
   DB[("facts/来源/流 ID/分段.sqlite")]
@@ -60,19 +60,19 @@ flowchart LR
 
 | 进程 | 一次运行 | 取数 |
 | --- | --- | --- |
-| `orisumi-antigravity capture` | 进程生命期 | 读本地摘要现值并增量回放 transcript |
-| `orisumi-claude capture` | 进程生命期 | 回放会话日志 |
-| `orisumi-codex capture` | 进程生命期 | 回放 rollout，读取名称、归档和置顶，另采 [ChatGPT 本地缓存](../capture/sources/chatgpt.mdx) |
-| `orisumi-browser capture` | 一条扩展连接，每个浏览器配置一条 | 通知加定时快照；历史回放 |
-| `orisumi-macos foreground` 与 Swift 助手 | 进程生命期 | 通知加读现值 |
-| `orisumi-windows foreground` | 进程生命期 | 通知加读现值 |
+| `orisumi antigravity capture` | 进程生命期 | 读本地摘要现值并增量回放 transcript |
+| `orisumi claude capture` | 进程生命期 | 回放会话日志 |
+| `orisumi codex capture` | 进程生命期 | 回放 rollout，读取名称、归档和置顶，另采 [ChatGPT 本地缓存](../capture/sources/chatgpt.mdx) |
+| `orisumi browser capture` | 一条扩展连接，每个浏览器配置一条 | 通知加定时快照；历史回放 |
+| `orisumi macos capture` 与 Swift 助手 | 进程生命期 | 通知加读现值 |
+| `orisumi windows capture` | 进程生命期 | 通知加读现值 |
 | [Android 应用](../capture/sources/android.mdx) | 从开始采集到暂停、撤权、重启或升级，跨越多次后台任务 | Kotlin 读取系统日志，从 Shizuku 启动的 [TouchReader](../capture/sources/android.mdx#点击) 取走点击，同进程调用 C# 采集器写段 |
-| `orisumi-valorant capture` | 进程生命期，仅 Windows | 轮询回放 [VALORANT](../capture/sources/valorant.mdx) 当前日志和备份 |
-| `orisumi-vrchat capture` | 进程生命期，仅 Windows | 轮询回放 VRChat 输出日志 |
-| `orisumi-xiaomi capture` | 进程生命期，仅 macOS | 定时从小米运动健康云补读，见[小米运动健康](../capture/sources/xiaomi.mdx) |
-| `orisumi-sync capture` | 进程生命期 | 和其他设备交换三类权威分段，见[同步](./devices.mdx#同步) |
+| `orisumi valorant capture` | 进程生命期，仅 Windows | 轮询回放 [VALORANT](../capture/sources/valorant.mdx) 当前日志和备份 |
+| `orisumi vrchat capture` | 进程生命期，仅 Windows | 轮询回放 VRChat 输出日志 |
+| `orisumi xiaomi capture` | 进程生命期，仅 macOS | 定时从小米运动健康云补读，见[小米运动健康](../capture/sources/xiaomi.mdx) |
+| `orisumi sync capture` | 进程生命期 | 和其他设备交换三类权威分段，见[同步](./devices.mdx#同步) |
 
-`capture start` 在 macOS 上把各采集器装成 LaunchAgent，在 Windows 上交给实例的托管进程，`orisumi <来源> …` 把命令转给对应程序。GUI 也通过 CLI 查询和启停采集。见[安装与启停](../development/release.mdx#安装与启停)和 [GUI](../development/release.mdx#gui)。
+`capture start` 在 macOS 上把各采集器装成 LaunchAgent，在 Windows 上交给实例的托管进程。GUI 也通过 CLI 查询和启停采集。见[安装与启停](../development/release.mdx#安装与启停)和 [GUI](../development/release.mdx#gui)。
 
 ## 一轮写入
 
@@ -84,9 +84,9 @@ flowchart LR
 
 **Claude、Codex**：监听来源目录，`JsonlReader` 从游标读新增的完整行，来源代码挑出事件和内容，与游标一起提交。通知只触发读取；Claude 每五分钟、Codex 每 60 秒再核对一次。
 
-**macOS**：Swift 助手在内存里保留各通道的上一个值，只把变化连同观测时间写成 JSONL；`foreground` 按批入库。Swift 进程的生命期就是一次运行，内存里的状态在运行内可靠，所以比较留在 Swift。两边任一方退出，另一方随之结束运行。
+**macOS**：Swift 助手在内存里保留各通道的上一个值，只把变化连同观测时间写成 JSONL；`orisumi macos capture` 按批入库。Swift 进程的生命期就是一次运行，内存里的状态在运行内可靠，所以比较留在 Swift。两边任一方退出，另一方随之结束运行。
 
-**Windows**：同样的比较放在 `orisumi-windows` 自己的消息线程里，Win32 接口在 C# 里直接调用，不需要助手进程，见 [Windows](../capture/sources/windows.mdx)。
+**Windows**：同样的比较放在 `orisumi windows capture` 自己的消息线程里，Win32 接口在 C# 里直接调用，不需要助手进程，见 [Windows](../capture/sources/windows.mdx)。
 
 **浏览器**：扩展会被 Chrome 随时停掉，状态不放在扩展里。扩展只转发事件和快照，接收端拿库里的最后已知状态比较：
 
@@ -94,7 +94,7 @@ flowchart LR
 sequenceDiagram
   participant C as Chrome
   participant E as 扩展
-  participant H as orisumi-browser
+  participant H as orisumi browser capture
   participant D as SQLite
   C->>E: 事件 / 定时快照
   E->>E: 写入持久待发队列

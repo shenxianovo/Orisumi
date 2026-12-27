@@ -25,8 +25,7 @@ internal sealed class WindowsCollectorJobs(Instance instance, IWindowsScheduledT
 
     private Task<IReadOnlyDictionary<string, SavedJob>> Inspect(IEnumerable<string> sources, CancellationToken token, bool forRestore)
     {
-        var installed = ReleaseManifest.ReadInstalled(instance.Store)?.Components.Keys.AsEnumerable() ?? [];
-        var names = files.Names().Union(installed.Where(name => name != "host" && Platforms.Runs(name, Platforms.CurrentRid))).Union(sources);
+        var names = files.Names().Union(Platforms.Collectors(Platforms.CurrentRid)).Union(sources);
         var alive = files.Alive();
         var status = alive ? files.Status() : [];
         var xml = forRestore ? task.Query(token)?.Xml : null;
@@ -47,6 +46,9 @@ internal sealed class WindowsCollectorJobs(Instance instance, IWindowsScheduledT
         try
         {
             var bytes = desired is null ? null : JsonSerializer.SerializeToUtf8Bytes(desired, JobJson.Default.JobSpec);
+            // A reinstall can replace the host without changing the job hash.
+            if (bytes is not null && bytes.AsSpan().SequenceEqual(JobFiles.Read(files.Desired(source))))
+                await Apply(source, null, null, null, token);
             await Apply(source, bytes, desired?.StandardError, null, token);
             return task.Name + " (" + source + ")";
         }

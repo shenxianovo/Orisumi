@@ -340,8 +340,9 @@ try
         var busy = await Pair(client);
         Check(busy.Pull.Outcome == "busy" && busy.Offer.Outcome == "busy" && busy.Pull.Peer is null, "busy responder");
         Check((await server.Connect(endpoint, fast, token)).Outcome == "busy", "busy initiator");
+        var cli = Path.GetFullPath("Host/Cli/bin/Debug/net11.0/orisumi.dll");
         var child = await Process.RunAndCaptureTextAsync("dotnet",
-            [typeof(SyncEngine).Assembly.Location, "--store", a.Store.Root, "now", "--peer", endpoint], token);
+            [cli, "--store", a.Store.Root, "sync", "now", "--peer", endpoint], token);
         using var report = JsonDocument.Parse(child.StandardOutput);
         Check(child.ExitStatus.ExitCode == 1 && report.RootElement[0].GetProperty("outcome").GetString() == "busy",
             "separate now process observes session lock");
@@ -353,7 +354,7 @@ try
         Check(expired.RootElement[0].GetProperty("outcome").GetString() == "busy", "timeout preserves busy");
         var manual = Instance.Create(Path.Combine(temp.FullName, "wait"), "dev");
         var waiting = Process.RunAndCaptureTextAsync("dotnet",
-            [typeof(SyncEngine).Assembly.Location, "--store", manual.Store.Root, "now", "--peer", endpoint, "--wait"], token);
+            [cli, "--store", manual.Store.Root, "sync", "now", "--peer", endpoint, "--wait"], token);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
         Check((await server.Respond(await listener.AcceptTcpClientAsync(deadline.Token), fast, token)).Outcome == "busy",

@@ -31,4 +31,7 @@
   <Project Path="Shared/Query/Orisumi.Query.csproj" />
   <Project Path="Tools/Dev/Orisumi.Dev.csproj" />
   <Project Path="Viz/Server/Orisumi.Viz.csproj" />
+  <Project Path="Viz/Sync/Orisumi.Sync.csproj">
+    <Build Project="false" />
+  </Project>
 </Solution>

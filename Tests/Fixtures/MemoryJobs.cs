@@ -1,4 +1,5 @@
 using Orisumi.Desktop;
+using Orisumi.Core;
 
 sealed class MemoryJobs : ICollectorJobs
 {
@@ -10,7 +11,7 @@ sealed class MemoryJobs : ICollectorJobs
     internal string? Fail { get; set; }
 
     public Task<IReadOnlyDictionary<string, SavedJob>> Inspect(IEnumerable<string> sources, CancellationToken token) =>
-        Task.FromResult<IReadOnlyDictionary<string, SavedJob>>(sources.Union(Jobs.Keys)
+        Task.FromResult<IReadOnlyDictionary<string, SavedJob>>(Platforms.Collectors(Platforms.CurrentRid).Union(sources).Union(Jobs.Keys)
             .ToDictionary(name => name, name => (SavedJob)(Jobs.GetValueOrDefault(name) ?? new Registration(name, null))));
 
     public Task<string> Set(string source, JobSpec? desired, CancellationToken token)

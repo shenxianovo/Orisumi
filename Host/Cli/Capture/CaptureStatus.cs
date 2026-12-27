@@ -18,29 +18,26 @@ internal static partial class CaptureStatus
     private const int RecentFailureLimit = 10;
 
     internal static async Task Write(Instance instance, ICollectorJobs jobs, bool json, TextWriter output,
-        CancellationToken token, string? baseDirectory = null)
+        CancellationToken token)
     {
-        var status = await Read(instance, jobs, token, baseDirectory);
+        var status = await Read(instance, jobs, token);
         if (json)
             output.WriteLine(JsonSerializer.Serialize(status, StatusJson.Default.Status));
         else
             WriteText(status, output);
     }
 
-    internal static async Task<Status> Read(Instance instance, ICollectorJobs jobs, CancellationToken token, string? baseDirectory = null)
+    internal static async Task<Status> Read(Instance instance, ICollectorJobs jobs, CancellationToken token)
     {
         var store = instance.Store;
         var manifest = ReleaseManifest.ReadInstalled(store);
-        var identities = manifest is null
-            ? (await CollectorPrograms.Read(store.Root, token, baseDirectory)).ToDictionary(
-                program => program.Description.Name, program => program.Description.Identity, StringComparer.Ordinal)
-            : manifest.Components.Where(item => item.Key != "host" && Platforms.Runs(item.Key, Platforms.CurrentRid)).ToDictionary(
-                item => item.Key, item => item.Value.Identity, StringComparer.Ordinal);
+        var hostIdentity = manifest?.Identity ?? Commands.HostBuild;
+        var sources = Platforms.Collectors(Platforms.CurrentRid);
         var host = HostIdentity.Read();
         // Sync brings other devices' sources; only those this host wrote are collectors here.
         var streams = store.FactSources().SelectMany(source => FactStream.Read(store, source)
             .Where(s => s.Host.IsThisHost(host)).Select(stream => (source, stream))).ToLookup(p => SourceCollectors.Of(p.source));
-        var snapshot = await jobs.Status(identities.Keys.Concat(streams.Select(group => group.Key)), token);
+        var snapshot = await jobs.Status(sources.Concat(streams.Select(group => group.Key)), token);
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var collectors = new List<CollectorStatus>();
         foreach (var (name, job) in snapshot.OrderBy(pair => pair.Key, StringComparer.Ordinal))
@@ -51,7 +48,7 @@ internal static partial class CaptureStatus
             var (runs, failures, recentFailures) = ReadHistory(streams[name], now - 3_600_000, now, drift);
             var counts = drift.OpenCounts();
             var run = runs.FirstOrDefault() is { } latest ? latest with { Stream = null } : null;
-            var identity = identities.GetValueOrDefault(name);
+            var identity = sources.Contains(name) ? hostIdentity : null;
             var (health, problems) = Assess(name, identity, job, run, now, counts.Broken);
             collectors.Add(new(name, identity, agent, run, failures, health, problems, runs, recentFailures, counts, job));
         }
@@ -59,7 +56,6 @@ internal static partial class CaptureStatus
         var overallHealth = Overall(collectors.Select(collector => collector.Health));
         var source = manifest?.Source;
         var deployment = source is null ? null : new DeploymentSource(source.Branch, source.Commit, source.Clean);
-        var hostIdentity = manifest?.Components.GetValueOrDefault("host")?.Identity ?? Commands.HostBuild;
         return new Status(instance.Name, store.Root, hostIdentity, collectors, now, overallHealth,
             manifest?.Version, manifest?.Channel, ShowVersion.Display(manifest, Commands.HostBuild), deployment);
     }

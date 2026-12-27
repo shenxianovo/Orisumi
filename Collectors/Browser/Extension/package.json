@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "dotnet run --file Build.cs --",
-    "test": "npm run build -- --outDir bin/test-extension && node --test"
+    "build": "node -e \"const dll = process.env.ORISUMI_DEV_DLL; process.exit(require('node:child_process').spawnSync('dotnet', [...(dll ? [dll] : ['run', '--project', '../../../Tools/Dev/Orisumi.Dev.csproj', '--']), 'dev', 'extension', ...process.argv.slice(1)], {stdio:'inherit'}).status ?? 1)\" --",
+    "test": "npm run build -- --out-dir bin/test-extension && node --test"
   },
   "devDependencies": {
     "@types/chrome": "0.3.7",

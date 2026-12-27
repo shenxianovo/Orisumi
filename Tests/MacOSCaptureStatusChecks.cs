@@ -39,7 +39,7 @@ try
     var before = Entries(locations.Agents);
     var jobs = new MacCollectorJobs(instance, locations);
     var found = await jobs.Inspect(["collecting", "unloaded"], default);
-    Check(found.Keys.Order().SequenceEqual(["collecting", "idle", "queued", "signaled", "unloaded"]), "only instance capture plists count");
+    Check(found.Keys.ToHashSet().SetEquals([.. Platforms.Collectors(Platforms.CurrentRid), "collecting", "idle", "queued", "signaled", "unloaded"]), "only instance capture plists count");
     using var self = System.Diagnostics.Process.GetCurrentProcess();
     Check(found["collecting"] is { Registered: false, Supervised: true, State: "running" } &&
         found["collecting"].Pid == Environment.ProcessId && found["collecting"].LastExitCode!.GetValue<long>() == 4 &&

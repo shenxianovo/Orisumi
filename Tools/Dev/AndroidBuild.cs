@@ -8,16 +8,6 @@ internal static class AndroidBuild
     internal enum Channel { Dev, Local, Release }
 
     private const string Project = "Host/Platforms/Android/Orisumi.App.Android.csproj";
-    internal static readonly string[] Inputs =
-    [
-        .. Repository.MSBuildFiles.Select(name => ":(top,literal)" + name),
-        ":(top,literal)Collectors/Directory.Build.props", ":(top,literal)Assets/android.png",
-        ":(top,literal)Shared/Core", ":(top,literal)Shared/Capture", ":(top,literal)Shared/Query", ":(top,literal)Collectors/Android", ":(top,literal)Collectors/Sync",
-        ":(top,literal)Host/Platforms/Android", ":(top,literal)Host/Shell",
-        ":(top,exclude,glob)**/Platforms/MacOS/**", ":(top,exclude,glob)**/Platforms/Windows/**",
-        ":(top,exclude,glob)**/Platforms/Linux/**", ":(top,exclude,glob)**/Platforms/Desktop/**",
-        ":(top,exclude,glob)**/Tests/**", ":(top,exclude,glob)**/androidTest/**", ":(top,exclude,glob)**/test/**",
-    ];
 
     internal static Command Create()
     {
@@ -61,7 +51,7 @@ internal static class AndroidBuild
 
     internal static async Task<string> Build(string checkout, Version version, Channel channel, CancellationToken token)
     {
-        var identity = await Repository.WorkTree(checkout, token, Inputs);
+        var identity = await BuildInputs.Identity(checkout, ReleasePlan.Android, token);
         var (display, versionCode) = PackageVersion(version, channel, identity);
         var release = channel != Channel.Dev;
         var configuration = release ? "Release" : "Debug";

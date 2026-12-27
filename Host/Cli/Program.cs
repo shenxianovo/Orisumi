@@ -13,14 +13,12 @@ if (Console.IsInputRedirected)
 
 try
 {
-    var root = Commands.Create();
-    if (await Commands.Forward(root, args) is int collectorExitCode)
-        return collectorExitCode;
-
-    return await Commands.Parse(root, args).InvokeAsync(new InvocationConfiguration
+    var parsed = Commands.Parse(Commands.Create(), args);
+    return await parsed.InvokeAsync(new InvocationConfiguration
     {
         EnableDefaultExceptionHandler = false,
-        ProcessTerminationTimeout = TimeSpan.FromSeconds(10),
+        // CaptureLifetime owns shutdown for resident collectors. Two SIGTERM handlers can race during disposal.
+        ProcessTerminationTimeout = parsed.CommandResult.Command.Name == "capture" ? null : TimeSpan.FromSeconds(10),
     });
 }
 catch (OperationCanceledException)

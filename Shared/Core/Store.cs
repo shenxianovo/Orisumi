@@ -17,13 +17,13 @@ public sealed partial class Store(string root)
     public string Logs => Path.Combine(Root, "logs");
 
     public string App => Path.Combine(Root, "app");
-    internal string AppLock => Path.Combine(App, ".lock");
+    internal string AppLock => Path.Combine(State, "install.lock");
+    internal string Install => Path.Combine(State, "install");
     internal string Manifest => Path.Combine(App, ReleaseManifest.FileName);
     public string Host => Path.Combine(App, "host");
     internal string HostExecutable => HostExecutableIn(Host);
     internal static partial string HostExecutableIn(string release);
-    public string Collectors => Path.Combine(App, "collectors");
-    public string Collector(string name) => Path.Combine(Collectors, name);
+    internal string BrowserExtension => ReleaseManifest.ExtensionDirectory(App);
 
     internal string Backups => Path.Combine(Root, "backups");
 

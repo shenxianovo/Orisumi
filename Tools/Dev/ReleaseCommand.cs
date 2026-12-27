@@ -69,7 +69,7 @@ internal static class ReleaseCommand
         }
 
         await BuildPackage(directory, version, rid, token, stage =>
-            ReleaseBuild.Build(checkout, stage, "prod", version.ToString(), [], rid, dotnet, token, host, official: false),
+            ReleaseBuild.Build(checkout, stage, "prod", version.ToString(), rid, dotnet, token, host, official: false),
             cleanup: destination is null, isolatedStage: true);
         Console.WriteLine(FormatUpdateCommand(version, directory, rid));
     }
@@ -77,7 +77,7 @@ internal static class ReleaseCommand
     private static async Task<ReleaseManifest> BuildPackage(string local, Version version, string rid, CancellationToken token,
         Func<string, Task<ReleaseManifest>> build, bool cleanup, Func<ReleaseManifest, Task>? verify = null, bool isolatedStage = false)
     {
-        // Stage outside the target directory for local builds so custom --out inside the repo never dirties component inputs.
+        // Stage outside the target directory for local builds so custom --out inside the repo never dirties build inputs.
         var staging = isolatedStage
             ? Directory.CreateTempSubdirectory("orisumi-local-")
             : Directory.CreateDirectory(Path.Combine(local, Path.GetRandomFileName()));
@@ -185,16 +185,16 @@ internal static class ReleaseCommand
             return;
         }
 
-        var inputs = await ReleaseBuild.ReadInputs(checkout, [], rid, dotnet, token);
-        var (dev, installed) = VerifyDev(inputs.Identities);
+        var identity = await BuildInputs.Identity(checkout, rid, token);
+        var (dev, installed) = VerifyDev();
         var manifest = Path.Combine(local, decision.ManifestName);
         var release = LocalRelease(local, decision, source, installed);
         var preparation = decision.Prepare(release is not null, release is null ? await ExistingAssets() : null);
         if (preparation == Preparation.Build)
         {
             release = await BuildPackage(local, version, rid, token, directory =>
-                ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), [], rid, dotnet, token, host,
-                    inputs: inputs, official: true), cleanup: true, verify: VerifyBuild);
+                ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), rid, dotnet, token, host,
+                    identity, official: true), cleanup: true, verify: VerifyBuild);
             if (noUpload && LocalRelease(local, decision, source, installed) is null)
                 throw new InvalidDataException($"本地发布包校验失败：{package}");
         }
@@ -213,7 +213,7 @@ internal static class ReleaseCommand
         {
             if (built.Source != source || await ReleaseBuild.Source(checkout, token) != source)
                 throw new InvalidDataException("构建改动了源码，请重新运行 release。");
-            var (current, verified) = VerifyDev(inputs.Identities);
+            var (current, verified) = VerifyDev();
             await WriteDevStatus(current.Store, verified, output, token, host);
         }
 
@@ -259,12 +259,12 @@ internal static class ReleaseCommand
                 StringComparer.Ordinal);
         }
 
-        (Instance Dev, ReleaseManifest Installed) VerifyDev(IReadOnlyDictionary<string, string> identities)
+        (Instance Dev, ReleaseManifest Installed) VerifyDev()
         {
             Instance? dev = null;
             try { dev = DevInstance.Open(devRoot); }
             catch (FileNotFoundException) { }
-            var installed = decision.RequireDev(identities, dev is null ? null : ReleaseManifest.ReadInstalled(dev.Store));
+            var installed = decision.RequireDev(identity, dev is null ? null : ReleaseManifest.ReadInstalled(dev.Store));
             return (dev!, installed);
         }
 
@@ -357,7 +357,7 @@ internal static class ReleaseCommand
     private static async Task WriteDevStatus(Store store, ReleaseManifest installed, TextWriter output,
         CancellationToken token, IHostBuilder host)
     {
-        output.WriteLine($"dev installed_at_utc_ms: {installed.InstalledAtUtcMs?.ToString(CultureInfo.InvariantCulture) ?? "-"}");
+        output.WriteLine($"dev installedAtUtcMs: {installed.InstalledAtUtcMs?.ToString(CultureInfo.InvariantCulture) ?? "-"}");
         try
         {
             var code = await host.Run(store.HostExecutable, ["--store", store.Root, "capture", "status"], output, token);

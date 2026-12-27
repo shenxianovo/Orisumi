@@ -26,7 +26,7 @@ Linux 只运行接收端和站点。接收端读取启动时的 [同步配置](.
 
 ```sh
 npm --prefix Viz ci
-dotnet publish Collectors/Sync -c Release -r linux-arm64 --self-contained -p:PublishAot=false -p:RuntimeFrameworkVersion=11.0.1 -o bin/server/sync
+dotnet publish Viz/Sync/Orisumi.Sync.csproj -c Release -r linux-arm64 --self-contained -p:PublishAot=false -p:RuntimeFrameworkVersion=11.0.1 -o bin/server/sync
 dotnet publish Viz/Server -c Release -r linux-arm64 --self-contained -p:RuntimeFrameworkVersion=11.0.1 -o bin/server/viz
 ```
 

@@ -3,7 +3,7 @@ title: macOS
 description: 前台应用、窗口、输入、离开、屏幕与音视频设备。
 ---
 
-Swift 助手观测、在内存里比较，把变化连同观测时间以 JSONL 交给 `orisumi-macos foreground` 入库，流程见[架构](../../overview/architecture.mdx#各来源怎么走)。`at` 是 Swift 读到值或收到通知的时间。[表和字段](#表和字段)由 macOS、Windows 共用。窗口和输入需要辅助功能权限（macOS 27 上有它就能监听键鼠，「输入监控」不需要条目）；缺哪个只停用对应通道。
+Swift 助手观测、在内存里比较，把变化连同观测时间以 JSONL 交给 `orisumi macos capture` 入库，流程见[架构](../../overview/architecture.mdx#各来源怎么走)。`at` 是 Swift 读到值或收到通知的时间。[表和字段](#表和字段)由 macOS、Windows 共用。窗口和输入需要辅助功能权限（macOS 27 上有它就能监听键鼠，「输入监控」不需要条目）；缺哪个只停用对应通道。
 
 ## 应用和窗口
 

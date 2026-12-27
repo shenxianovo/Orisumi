@@ -12,6 +12,25 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../../Collectors/Antigravity/Orisumi.Collectors.Antigravity.csproj" />
+    <ProjectReference Include="../../Collectors/Browser/Orisumi.Collectors.Browser.csproj" />
+    <ProjectReference Include="../../Collectors/Claude/Orisumi.Collectors.Claude.csproj" />
+    <ProjectReference Include="../../Collectors/Codex/Orisumi.Collectors.Codex.csproj" />
+    <ProjectReference Include="../../Collectors/Sync/Orisumi.Collectors.Sync.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(OrisumiPlatform)' == 'MacOS'">
+    <ProjectReference Include="../../Collectors/MacOS/Orisumi.Collectors.MacOS.csproj" />
+    <ProjectReference Include="../../Collectors/Xiaomi/Orisumi.Collectors.Xiaomi.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(OrisumiPlatform)' == 'Windows'">
+    <ProjectReference Include="../../Collectors/Valorant/Orisumi.Collectors.Valorant.csproj" />
+    <ProjectReference Include="../../Collectors/VRChat/Orisumi.Collectors.VRChat.csproj" />
+    <ProjectReference Include="../../Collectors/Windows/Orisumi.Collectors.Windows.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="Spectre.Console" />
     <PackageReference Include="System.CommandLine" />

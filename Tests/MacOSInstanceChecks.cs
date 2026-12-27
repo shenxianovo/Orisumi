@@ -41,9 +41,9 @@ async Task Viz()
         !PublishCommand.ValidHost("viz:unexpected") && !PublishCommand.ValidHost("host other"), "only an SSH alias");
     Check(PublishCommand.VizArguments("stage", "test").Contains("linux-arm64"), "build Viz for Linux ARM64");
     await ExpectAsync<IOException>(() => PublishCommand.Upload(root, "unreachable", default), "Orisumi.Viz");
-    Check(Directory.EnumerateFiles(checkout, "Directory.*").Select(Path.GetFileName).All(PublishCommand.VizInputs.Contains),
+    Check(Directory.EnumerateFiles(checkout, "Directory.*").Select(Path.GetFileName).All(BuildInputs.Viz.Contains),
         "include root MSBuild files in the Viz archive");
-    Check(PublishCommand.VizInputs.Contains("Shared/Query") && !PublishCommand.VizInputs.Contains("Host/Cli"),
+    Check(BuildInputs.Viz.Contains("Shared/Query") && !BuildInputs.Viz.Contains("Host/Cli"),
         "publish the site's own query library independently of the desktop");
 }
 
@@ -77,7 +77,7 @@ async Task Install()
     using var output = new StringWriter();
     var jobs = new MacCollectorJobs(instance, locations, timing);
     var installation = new MacInstallation(instance, locations, FixtureTools(fixture), timing: timing);
-    var first = Package("first", instance, null, ("host", 'a', "unused"), ("browser", 'b', "capture"), ("codex", 'c', "capture"));
+    var first = Package("first", instance, null, 'a');
     await Apply(first);
     Check(output.ToString().Contains("host: new aaaaaaaa") && !Directory.Exists(locations.Commands) &&
         LaunchEvents().SequenceEqual(["bootstrap dev.orisumi.dev.app"]), "new host loads only the GUI when capture is stopped");
@@ -92,72 +92,42 @@ async Task Install()
         output.ToString().Contains($"Started {instance.CaptureAgentLabel("codex")}"), "start prints the native registration names");
     await Launchd.StopAgent(Agent("codex"), locations, default);
     ClearEvents();
-    var sentinel = Path.Combine(store.Collector("browser"), "keep");
-    File.WriteAllText(sentinel, "unchanged");
-    var partialSwitch = Package("partial switch", instance, "5.0.0", ("host", 'a', "unused"), ("browser", 'b', "capture"));
-    await ExpectAsync<InvalidDataException>(() => Apply(partialSwitch), "完整安装包");
-    var same = Package("same", instance, null, ("host", 'a', "unused"), ("browser", 'b', "capture"));
-    output.GetStringBuilder().Clear();
-    await Apply(same);
-    Check(LaunchEvents().Length == 0 && File.Exists(sentinel) && output.ToString().Contains("browser: unchanged bbbbbbbb") &&
-        ReleaseManifest.Read(store.Manifest).Components.ContainsKey("codex"), "identical and omitted components keep their builds and processes");
-
-    var changed = Package("collectors changed", instance, null, ("browser", 'd', "new-args"), ("codex", 'e', "new-stopped"));
-    await Apply(changed);
-    Check(!File.Exists(sentinel) && LaunchEvents().SequenceEqual(["bootout dev.orisumi.dev.capture.browser", "bootstrap dev.orisumi.dev.capture.browser"]) &&
-        !File.Exists(Agent("codex")) && PlistFields(Agent("browser"))["ProgramArguments"].Elements().Last().Value == "new-args",
-        "loaded replacements restart with the new describe arguments and stopped replacements stay stopped");
-
-    ClearEvents();
-    var newCollector = Package("another collector", instance, null, ("claude", 'f', "capture"));
-    await Apply(newCollector);
-    Check(LaunchEvents().SequenceEqual(["bootstrap dev.orisumi.dev.capture.claude"]), "a new collector starts while any collector is loaded");
-    Check(Launcher("browser") == "Orisumi Dev browser" && Launcher("claude") == "orisumi",
-        "each collector runs under its own name in System Settings, or under the CLI's when the installed host is older than the collector");
-    ClearEvents();
-    var newHost = Package("new host", instance, null, ("host", '1', "unused"));
-    await Apply(newHost);
+    var sentinel = Path.Combine(store.BrowserExtension, "keep");
+    File.WriteAllText(sentinel, "old");
+    var extensionId = ChromeExtension.Id(store.BrowserExtension);
+    await Apply(Package("new host", instance, null, '7'));
+    var active = Platforms.Collectors(Platforms.CurrentRid).Where(store.CollectorEnabled).Except(["codex"]).ToArray();
     Check(LaunchEvents().Take(2).SequenceEqual(Registered(instance.AppAgentLabel)) &&
-        LaunchEvents().Skip(2).Chunk(2).OrderBy(pair => pair[0], StringComparer.Ordinal).SelectMany(pair => pair)
-            .SequenceEqual([.. Registered(instance.CaptureAgentLabel("browser")), .. Registered(instance.CaptureAgentLabel("claude"))]) &&
-        PlistFields(Agent("browser"))["ProgramArguments"].Elements().Last().Value == "new-args" && !File.Exists(Agent("codex")),
-        "host replacement registers the GUI and every running collector again, since launchd pins login-loaded jobs to the old signature");
-    Check(Launcher("claude") == "Orisumi Dev claude", "host replacement moves running collectors to the launchers of the new host");
-
-    ClearEvents();
-    await Apply(Package("host and collector", instance, null, ("host", '7', "unused"), ("claude", '8', "newer-args")));
-    Check(LaunchEvents().Count(line => line == "bootstrap " + instance.CaptureAgentLabel("claude")) == 1 &&
-        LaunchEvents().Count(line => line == "bootstrap " + instance.CaptureAgentLabel("browser")) == 1 &&
-        PlistFields(Agent("claude"))["ProgramArguments"].Elements().Last().Value == "newer-args",
-        "a collector replaced together with the host restarts once, with its new arguments");
+        LaunchEvents().Skip(2).Order().SequenceEqual(active.SelectMany(name => Registered(instance.CaptureAgentLabel(name))).Order()) &&
+        !File.Exists(Agent("codex")), "the GUI and each running collector restart exactly once");
+    Check(!File.Exists(sentinel) && extensionId == ChromeExtension.Id(store.BrowserExtension) &&
+        store.BrowserExtension == Path.Combine(store.App, "collectors/browser/extension"),
+        "a full upgrade preserves the absolute Chrome extension path and ID");
+    foreach (var name in active)
+        Check(PlistFields(Agent(name))["ProgramArguments"].Elements().Select(arg => arg.Value)
+            .SequenceEqual([HostBundle.CollectorLauncher(store.Host, instance.Name, name), "--store", store.Root, name, "capture"]),
+            $"launchd runs {name} directly using its hard link");
 
     ClearEvents();
     var running = File.ReadAllText(store.Manifest);
     File.WriteAllText(Path.Combine(fixture, "killed-once"), instance.AppAgentLabel);
-    await ExpectAsync<IOException>(() => Apply(Package("killed GUI", instance, null, ("host", '9', "unused"))), "OS_REASON_CODESIGNING");
+    await ExpectAsync<IOException>(() => Apply(Package("killed GUI", instance, null, '9')), "OS_REASON_CODESIGNING");
     Check(File.ReadAllText(store.Manifest) == running && File.Exists(gui + ".loaded") && File.Exists(Agent("browser") + ".loaded") &&
         (await ProgramDescription.Read(store.HostExecutable, [], default, FixtureTools(fixture).Run)).Identity == new string('7', 40),
         "a GUI that macOS kills at launch fails the installation and restores the previous host");
 
-    foreach (var (release, programs) in new[]
-    {
-        ("killed collector after host", new[] { ("host", '9', "unused") }),
-        ("killed replaced collector", [("browser", '9', "refused-args")]),
-    })
-    {
-        File.WriteAllText(Path.Combine(fixture, "killed-once"), instance.CaptureAgentLabel("browser"));
-        await ExpectAsync<IOException>(() => Apply(Package(release, instance, null, programs)), "OS_REASON_CODESIGNING");
-        Check(File.ReadAllText(store.Manifest) == running && File.Exists(Agent("browser") + ".loaded") && File.Exists(Agent("claude") + ".loaded") &&
-            PlistFields(Agent("browser"))["ProgramArguments"].Elements().Last().Value == "new-args",
-            "a collector that macOS kills at launch fails the installation and restores the previous release");
-    }
+    File.WriteAllText(Path.Combine(fixture, "killed-once"), instance.CaptureAgentLabel("browser"));
+    await ExpectAsync<IOException>(() => Apply(Package("killed collector", instance, null, '9')), "OS_REASON_CODESIGNING");
+    Check(File.ReadAllText(store.Manifest) == running && active.All(name => File.Exists(Agent(name) + ".loaded")) &&
+        File.Exists(gui + ".loaded") && !File.Exists(Agent("codex")),
+        "a collector killed at launch restores the previous release, GUI and active collector set");
 
     File.WriteAllText(Path.Combine(fixture, "down"), instance.CaptureAgentLabel("browser"));
-    await Apply(Package("host while a collector is down", instance, null, ("host", 'b', "unused")));
-    Check(ReleaseManifest.Read(store.Manifest).Components["host"].Identity == new string('b', 40) && File.Exists(Agent("browser") + ".loaded"),
+    await Apply(Package("host while a collector is down", instance, null, 'b'));
+    Check(ReleaseManifest.Read(store.Manifest).Identity == new string('b', 40) && File.Exists(Agent("browser") + ".loaded"),
         "a collector that was already failing does not block an update");
     File.Delete(Path.Combine(fixture, "down"));
-    await Apply(Package("host restored", instance, null, ("host", '7', "unused")));
+    await Apply(Package("host restored", instance, null, '7'));
 
     File.WriteAllText(Path.Combine(fixture, "killed-once"), instance.CaptureAgentLabel("claude"));
     await ExpectAsync<IOException>(() => CaptureStartup.Start(instance, jobs, output, default), "OS_REASON_CODESIGNING");
@@ -167,8 +137,8 @@ async Task Install()
 
     ClearEvents();
     var previous = File.ReadAllText(store.Manifest);
-    var badHost = Package("bad combined release", instance, null, ("host", '2', "unused"), ("browser", '3', "capture"));
-    var hostDirectory = ReleaseManifest.ComponentDirectory(badHost, "host");
+    var badHost = Package("bad combined release", instance, null, '2');
+    var hostDirectory = Path.Combine(badHost, "host");
     var info = Path.Combine(hostDirectory, HostBundle.Name, "Contents", "Info.plist");
     var original = File.ReadAllText(info);
     var releasePath = Path.Combine(badHost, ReleaseManifest.FileName);
@@ -184,22 +154,22 @@ async Task Install()
         (await ProgramDescription.Read(store.HostExecutable, [], default, FixtureTools(fixture).Run)).Identity == new string('7', 40),
         "invalid releases leave the installed components intact");
 
-    var failedStart = Package("failed start", instance, null, ("browser", '6', "capture"));
+    var failedStart = Package("failed start", instance, null, '6');
     File.WriteAllText(Path.Combine(fixture, "fail-once"), instance.CaptureAgentLabel("browser"));
     await ExpectAsync<IOException>(() => Apply(failedStart), "bootstrap");
     Check(File.ReadAllText(store.Manifest) == previous && File.Exists(Agent("browser") + ".loaded") &&
-        PlistFields(Agent("browser"))["ProgramArguments"].Elements().Last().Value == "new-args", "failed restart rolls back files, manifest and the previous agent");
+        PlistFields(Agent("browser"))["ProgramArguments"].Elements().Last().Value == "capture", "failed restart rolls back files, manifest and the previous agent");
     await Apply(failedStart);
-    Check(ReleaseManifest.Read(store.Manifest).Components["browser"].Identity == new string('6', 40), "rolled back release can be retried");
+    Check(ReleaseManifest.Read(store.Manifest).Identity == new string('6', 40), "rolled back release can be retried");
 
     await CaptureStartup.Stop(instance, jobs, output, default);
     ClearEvents();
-    var stopped = Package("added while stopped", instance, null, ("macos", '4', "capture"));
+    var stopped = Package("added while stopped", instance, null, '4');
     await Apply(stopped);
-    Check(LaunchEvents().Length == 0 && !File.Exists(Agent("macos")) && File.Exists(gui + ".loaded"), "adding to a stopped instance leaves capture stopped");
+    Check(LaunchEvents().SequenceEqual(Registered(instance.AppAgentLabel)) && !File.Exists(Agent("macos")) && File.Exists(gui + ".loaded"), "upgrading a stopped instance leaves capture stopped");
 
     var prod = Instance.Create(Under("temporary prod"), "prod");
-    var prodRelease = Package("prod release", prod, "5.0.0", ("host", '5', "unused"));
+    var prodRelease = Package("prod release", prod, "5.0.0", '5');
     await InstallCommand.Run(prod, prodRelease, new MacCollectorJobs(prod, locations, timing),
         new MacInstallation(prod, locations, FixtureTools(fixture), timing: timing), output, default);
     Check(new FileInfo(Path.Combine(locations.Commands, "orisumi")).LinkTarget == prod.Store.HostExecutable, "only prod installs the command link");
@@ -214,13 +184,11 @@ async Task Install()
     Task Apply(string release) => InstallCommand.Run(instance, release, jobs, installation, output, default);
     string Agent(string name) => Launchd.CaptureAgentPlist(instance, locations, name);
     string[] LaunchEvents() => File.Exists(Path.Combine(fixture, "launch-events")) ? File.ReadAllLines(Path.Combine(fixture, "launch-events")) : [];
-    string Launcher(string name) => Path.GetFileName(PlistFields(Agent(name))["ProgramArguments"].Elements().First().Value);
     string[] Registered(string label) => ["bootout " + label, "bootstrap " + label];
     void ClearEvents() => File.Delete(Path.Combine(fixture, "launch-events"));
     void RehashHost()
     {
-        manifest.Components["host"] = manifest.Components["host"] with { Files = ReleaseManifest.HashFiles(hostDirectory) };
-        manifest.Write(releasePath);
+        (manifest with { Files = ReleaseManifest.HashFiles(badHost) }).Write(releasePath);
     }
 }
 
@@ -264,7 +232,7 @@ async Task BuildBundle()
             hostFields["CFBundleIconFile"].Value == "AppIcon.icns" && hostFields["LSUIElement"].Name == "true" &&
             hostFields["CFBundleVersion"].Value == "0.0.0" && hostFields["CFBundleShortVersionString"].Value == "0.0.0" &&
             hostFields["CFBundleName"].Value == "Orisumi Dev" && SystemName(Path.Combine(store.Host, HostBundle.Name)) == "Orisumi Dev.app" &&
-            Repository.CollectorProjects(checkout, Platforms.CurrentRid).All(item => ReleaseManifest.HashFile(HostBundle.CollectorLauncher(store.Host, "dev", item.Component)) ==
+            Platforms.Collectors(Platforms.CurrentRid).All(name => ReleaseManifest.HashFile(HostBundle.CollectorLauncher(store.Host, "dev", name)) ==
                 ReleaseManifest.HashFile(store.HostExecutable)) &&
             File.Exists(Path.Combine(store.Host, HostBundle.Name, "Contents", "Resources", "AppIcon.icns")) &&
             File.Exists(Path.Combine(store.Host, HostBundle.Name, "Contents", "Resources", "Mascot.png")) &&
@@ -274,44 +242,30 @@ async Task BuildBundle()
     finally { Environment.SetEnvironmentVariable("PATH", path); }
 }
 
-string Package(string directory, Instance instance, string? release, params (string Name, char Id, string Argument)[] programs)
+string Package(string directory, Instance instance, string? release, char id)
 {
     var path = Directory.CreateDirectory(Under(directory)).FullName;
-    var components = new Dictionary<string, ReleaseComponent>(StringComparer.Ordinal);
-    foreach (var (name, id, argument) in programs)
-    {
-        var component = ReleaseManifest.ComponentDirectory(path, name);
-        var identity = new string(id, 40);
-
-        var description = JsonSerializer.Serialize(new ProgramDescription(name, identity, name == "host" ? null : [argument]));
-        var executable = name == "host" ? HostBundle.Executable(component) : Path.Combine(component, ProgramDescription.ExecutableName(name, Platforms.CurrentRid));
-        Directory.CreateDirectory(Path.GetDirectoryName(executable)!);
-        if (name == "host")
-        {
-            File.Copy("/usr/bin/true", executable);
-            File.Copy("/usr/bin/true", HostBundle.AppExecutable(component, instance.Name));
-            // The first host predates the claude collector.
-            foreach (var source in id == 'a' ? ["browser", "codex"] : new[] { "browser", "claude", "codex" })
-                File.Copy("/usr/bin/true", HostBundle.CollectorLauncher(component, instance.Name, source));
-            var resources = Directory.CreateDirectory(Path.Combine(component, HostBundle.Name, "Contents", "Resources"));
-            File.WriteAllText(Path.Combine(resources.FullName, "describe.json"), description);
-            File.WriteAllText(Path.Combine(component, HostBundle.Name, "Contents", "Info.plist"), $$"""
-                <plist version="1.0"><dict>
-                <key>CFBundleIdentifier</key><string>{{instance.BundleIdentifier}}</string>
-                <key>CFBundleExecutable</key><string>{{Path.GetFileName(HostBundle.AppExecutable(component, instance.Name))}}</string>
-                </dict></plist>
-                """);
-        }
-        else WriteExecutable(executable, $"#!/bin/sh\n[ \"$1\" = describe ] || exit 2\nprintf '%s\\n' {Quote(description)}\n");
-        if (name == "browser")
-        {
-            var extension = Directory.CreateDirectory(Path.Combine(component, "extension"));
-            File.WriteAllText(Path.Combine(extension.FullName, "manifest.json"), """{"name":"Browser"}""");
-        }
-        components.Add(name, new(identity, ReleaseManifest.HashFiles(component)));
-    }
+    var host = Path.Combine(path, "host");
+    var identity = new string(id, 40);
+    var description = JsonSerializer.Serialize(new ProgramDescription("host", identity));
+    var executable = HostBundle.Executable(host);
+    Directory.CreateDirectory(Path.GetDirectoryName(executable)!);
+    File.Copy("/usr/bin/true", executable);
+    File.Copy("/usr/bin/true", HostBundle.AppExecutable(host, instance.Name));
+    foreach (var source in Platforms.Collectors(Platforms.CurrentRid))
+        File.CreateHardLink(HostBundle.CollectorLauncher(host, instance.Name, source), executable);
+    var resources = Directory.CreateDirectory(Path.Combine(host, HostBundle.Name, "Contents", "Resources"));
+    File.WriteAllText(Path.Combine(resources.FullName, "describe.json"), description);
+    File.WriteAllText(Path.Combine(host, HostBundle.Name, "Contents", "Info.plist"), $$"""
+        <plist version="1.0"><dict>
+        <key>CFBundleIdentifier</key><string>{{instance.BundleIdentifier}}</string>
+        <key>CFBundleExecutable</key><string>{{Path.GetFileName(HostBundle.AppExecutable(host, instance.Name))}}</string>
+        </dict></plist>
+        """);
+    var extension = Directory.CreateDirectory(ReleaseManifest.ExtensionDirectory(path));
+    File.WriteAllText(Path.Combine(extension.FullName, "manifest.json"), """{"name":"Browser"}""");
     new ReleaseManifest(release, instance.Name, Platforms.CurrentRid,
-        new("0123456789abcdef0123456789abcdef01234567", "work", false), components) { Channel = release is null ? "dev" : "local" }
+        new("0123456789abcdef0123456789abcdef01234567", "work", false), identity, ReleaseManifest.HashFiles(path)) { Channel = release is null ? "dev" : "local" }
         .Write(Path.Combine(path, ReleaseManifest.FileName));
     return path;
 }
@@ -386,8 +340,6 @@ static Dictionary<string, XElement> PlistFields(string path) => XDocument.Load(p
 // The name Finder and System Settings show for a bundle.
 string SystemName(string path) => Repository.Query("/usr/bin/osascript", checkout, default,
     ["-l", "JavaScript", "-e", "ObjC.unwrap($.NSFileManager.defaultManager.displayNameAtPath(" + JsonSerializer.Serialize(path) + "))"]).Result.Trim();
-
-static string Quote(string value) => "'" + value.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
 
 static void WriteExecutable(string path, string text)
 {

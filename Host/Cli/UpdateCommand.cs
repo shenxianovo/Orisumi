@@ -44,8 +44,8 @@ internal static class UpdateCommand
             var manifestPath = await GetAsset(prefix + ".json");
             var release = ReleaseManifest.Read(manifestPath);
             release.VerifyFor(instance, Platforms.CurrentRid);
-            if (release.Version is null || ReleaseVersion.Parse(release.Version) != version || !release.Components.ContainsKey("host"))
-                throw new InvalidDataException($"发布清单与版本 {version} 不符，或缺少宿主组件。");
+            if (release.Version is null || ReleaseVersion.Parse(release.Version) != version)
+                throw new InvalidDataException($"发布清单与版本 {version} 不符。");
 
             if (IsCurrent(release, ReleaseManifest.ReadInstalled(store))) return;
 
@@ -61,7 +61,8 @@ internal static class UpdateCommand
             if (!JsonElement.DeepEquals(JsonSerializer.SerializeToElement(packaged, ReleaseJson.Default.ReleaseManifest),
                     JsonSerializer.SerializeToElement(release with { Package = null }, ReleaseJson.Default.ReleaseManifest)))
                 throw new InvalidDataException("安装包中的清单与发布清单不符。");
-            await platform.VerifyHost(ReleaseManifest.ComponentDirectory(extracted, "host"), requireReleaseCertificate: true, token);
+            release.VerifyFiles(extracted);
+            var host = await InstallCommand.VerifyHost(extracted, release, platform, requireReleaseCertificate: true, token);
 
             string? previous;
             using var updateLock = Store.WaitLock(store.LockFile("update"));
@@ -79,7 +80,6 @@ internal static class UpdateCommand
             // It writes to this console itself: passing its UTF-8 output through would garble it on a Windows code page.
             // Ctrl-C reaches it directly; canceling here would kill it while it rolls back.
             token.ThrowIfCancellationRequested();
-            var host = platform.HostExecutable(ReleaseManifest.ComponentDirectory(extracted, "host"));
             var code = await platform.RunHost(host, ["--store", store.Root, "install", extracted], null, CancellationToken.None);
             if (code != 0)
             {
@@ -111,7 +111,7 @@ internal static class UpdateCommand
             var newerOrSame = requestedVersion is null && installed?.Version is { } current &&
                 ReleaseVersion.Require(current) >= version;
             var sameBuild = installed?.Version is { } previous && installed.Channel == release.Channel &&
-                ReleaseVersion.Require(previous).Major == version.Major && release.HasSameComponents(installed);
+                ReleaseVersion.Require(previous).Major == version.Major && release.HasSameBuild(installed);
             if (!newerOrSame && !sameBuild) return false;
             output.WriteLine($"Orisumi is up to date ({installed?.Version ?? version.ToString()}).");
             return true;

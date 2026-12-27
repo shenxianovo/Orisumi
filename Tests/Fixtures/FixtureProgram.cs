@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Orisumi.Core;
 
-// Copy the SDK apphost with its managed payload so discovery and describe cross a real process boundary.
+// Copy the SDK apphost with its managed payload so describe and publish cross a real process boundary.
 internal sealed class FixtureProgram(string build)
 {
     internal static string FileName(string name) => OperatingSystem.IsWindows() ? name + ".exe" : name;
@@ -26,11 +26,11 @@ internal sealed class FixtureProgram(string build)
         return path;
     }
 
-    internal void Describe(string executable, string name, string version, string[]? arguments)
+    internal void Describe(string executable, string identity)
     {
         var directory = Path.GetDirectoryName(executable)!;
         Tool(directory, Path.GetFileNameWithoutExtension(executable));
         using var output = File.CreateText(Path.Combine(directory, "describe.json"));
-        new ProgramDescription(name, version, arguments).Write(output);
+        new ProgramDescription("host", identity).Write(output);
     }
 }

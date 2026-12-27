@@ -11,13 +11,11 @@ internal static class CaptureCommand
         var to = TimestampOption("--to", "查询终点（不含），必须带 Z 或 UTC 偏移。");
         var thisHost = new Option<bool>("--this-host") { Description = "只读本机来源库。" };
         var coverage = new Command("coverage", "查询各来源的观测、失败与中断证据。") { from, to, thisHost };
-        coverage.SetAction(async (result, token) =>
+        coverage.SetAction(result =>
         {
             var location = result.GetValue(store) ?? Instance.DefaultRoot();
             var local = new Store(location);
-            var manifest = ReleaseManifest.ReadInstalled(local);
-            var names = manifest is null ? (await CollectorPrograms.Read(location, token, baseDirectory)).Select(p => p.Description.Name)
-                : manifest.Components.Keys.Where(name => name != "host" && Platforms.Runs(name, Platforms.CurrentRid));
+            var names = Platforms.Collectors(Platforms.CurrentRid);
             CaptureCoverage.Write(location, result.GetValue(from), result.GetValue(to),
                 names.Where(local.CollectorEnabled), output, result.GetValue(thisHost));
         });
@@ -67,14 +65,14 @@ internal static class CaptureCommand
         {
             var instance = result.GetValue(store) is { } location ? Instance.Open(location)
                 : Instance.Resolve(baseDirectory ?? AppContext.BaseDirectory);
-            return CaptureStatus.Write(instance, desktop.Jobs(instance), result.GetValue(json), output, token, baseDirectory);
+            return CaptureStatus.Write(instance, desktop.Jobs(instance), result.GetValue(json), output, token);
         });
         var today = new Command("today", "以 JSON 输出本机今天的采集时段、通道和问题，供托盘、菜单栏和窗口显示。");
         today.SetAction((result, token) =>
         {
             var instance = result.GetValue(store) is { } location ? Instance.Open(location)
                 : Instance.Resolve(baseDirectory ?? AppContext.BaseDirectory);
-            return CaptureToday.Write(instance, desktop.Jobs(instance), output, token, baseDirectory);
+            return CaptureToday.Write(instance, desktop.Jobs(instance), output, token);
         });
         capture.Add(start);
         capture.Add(stop);

@@ -39,21 +39,17 @@ internal sealed record ReleaseDecision(Version Version, string Rid, bool NoUploa
     internal ReleaseTarget Target(bool changed) => !changed ? ReleaseTarget.SkipUnchanged :
         Rid == ReleasePlan.Android ? ReleaseTarget.Android : ReleaseTarget.Desktop;
 
-    internal ReleaseManifest RequireDev(IReadOnlyDictionary<string, string> identities, ReleaseManifest? installed)
+    internal ReleaseManifest RequireDev(string identity, ReleaseManifest? installed)
     {
-        var differences = identities.Keys.Union(installed?.Components.Keys.AsEnumerable() ?? [], StringComparer.Ordinal)
-            .Where(name => installed?.Platform != Rid ||
-                identities.GetValueOrDefault(name) != installed.Components.GetValueOrDefault(name)?.Identity)
-            .Order(StringComparer.Ordinal).ToArray();
-        if (installed is null || differences.Length > 0)
-            throw new InvalidDataException($"开发实例的组件标识不匹配：{string.Join(", ", differences)}。请先运行 orisumi-dev deploy。");
+        if (installed is null || !ReleaseBuild.Matches(installed, Rid, identity))
+            throw new InvalidDataException("开发实例的构建标识不匹配。请先运行 orisumi-dev deploy。");
         return installed;
     }
 
     internal bool CanReuse(ReleaseManifest release, ReleaseSource source, ReleaseManifest installed) =>
-        release.Channel == "release" && release.Version == Version.ToString() && release.Components.ContainsKey("host") &&
+        release.Channel == "release" && release.Version == Version.ToString() &&
         release.Source is { Clean: true } && release.Source.Commit == source.Commit &&
-        installed.HasSameComponents(release) && release.Package?.Name == PackageName;
+        installed.HasSameBuild(release) && release.Package?.Name == PackageName;
 
     internal Preparation Prepare(bool reusable, IReadOnlyDictionary<string, ReleaseAsset>? assets)
     {

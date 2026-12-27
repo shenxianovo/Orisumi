@@ -50,11 +50,11 @@ var instance = Instance.Create(temp.FullName, "test_supervisor");
 var store = instance.Store;
 var files = new JobFiles(store);
 var supervisor = Path.GetFullPath("Host/Platforms/Windows/Supervisor/bin/Debug/net11.0/orisumi-supervisor.exe");
-var claude = Path.GetFullPath("Collectors/Claude/bin/Debug/net11.0/orisumi-claude.exe");
+var cli = Path.GetFullPath("Host/Cli/bin/Debug/net11.0/orisumi.exe");
 var config = temp.CreateSubdirectory("fixture Claude config").FullName;
 Directory.CreateDirectory(Path.Combine(config, "projects"));
 var fixture = Spec("fixture", [RunProcess.Dotnet, Assembly.GetExecutingAssembly().Location, "fixture", "one"]);
-var actual = Spec("claude", [claude, "--store", store.Root, "capture"]);
+var actual = Spec("claude", [cli, "--store", store.Root, "claude", "capture"]);
 Process? host = null;
 try
 {
@@ -188,20 +188,26 @@ async Task CheckActivateWithOpenWindow()
         return process;
     }
     var mine = Instance.Create(Path.Combine(temp.FullName, "activate"), "test_" + Guid.NewGuid().ToString("N"));
-    var host = Path.Combine(mine.Store.App, "host");
+    var host = mine.Store.Host;
     var other = temp.CreateSubdirectory("other-instance-host").FullName;
     using var open = Window(host);
     using var unrelated = Window(other);
     try
     {
-        var staged = Directory.CreateDirectory(Path.Combine(mine.Store.App, "staged")).FullName;
+        var installation = new WindowsInstallation(mine);
+        var staged = Directory.CreateDirectory(Path.Combine(mine.Store.Install, "staging-test", "host")).FullName;
+        var retired = Path.Combine(mine.Store.Install, "retired");
         File.WriteAllText(Path.Combine(staged, "marker"), "new");
-        var undo = new WindowsInstallation(mine).ActivateDirectory(staged, host);
+        var undo = installation.ActivateDirectory(staged, host);
         Check(File.ReadAllText(Path.Combine(host, "marker")) == "new" && open.HasExited && !unrelated.HasExited,
             "replacing the host ends only this instance's window");
+        Check(Directory.GetDirectories(retired).Length == 1, "the previous host is retired outside app");
         using var reopened = Window(host);
         undo();
         Check(!File.Exists(Path.Combine(host, "marker")) && reopened.HasExited && !unrelated.HasExited, "going back ends the window of the new host");
+        Check(File.Exists(Path.Combine(Directory.GetDirectories(retired).Single(), "marker")), "rollback retires the replacement");
+        installation.CleanRetired();
+        Check(!Directory.EnumerateDirectories(retired).Any(), "the unblocked host can be cleaned up");
     }
     finally
     {
@@ -228,7 +234,7 @@ async Task CheckSessionEndRecordsStop()
 {
     var completed = Count("stop_reason='completed'");
     var confirmed = Count("confirmed_until_at IS NOT NULL");
-    var start = new ProcessStartInfo(claude, ["--store", store.Root, "capture"]) { UseShellExecute = false, CreateNoWindow = true };
+    var start = new ProcessStartInfo(cli, ["--store", store.Root, "claude", "capture"]) { UseShellExecute = false, CreateNoWindow = true };
     start.Environment["CLAUDE_CONFIG_DIR"] = config;
     using var child = Process.Start(start)!;
     try
@@ -270,6 +276,8 @@ async Task CheckCaptureTask()
 
     var task = new FixtureCaptureTask(() => { host?.Dispose(); host = Start(); });
     var jobs = new WindowsCollectorJobs(instance, task);
+    var initial = await jobs.Inspect([], default);
+    Check(Platforms.Collectors(Platforms.CurrentRid).All(initial.ContainsKey), "the supervisor knows all built-in collectors before first start");
     await jobs.Set("fixture", fixture, default);
     await jobs.StopAll(default);
     await jobs.Set("fixture", fixture, default);

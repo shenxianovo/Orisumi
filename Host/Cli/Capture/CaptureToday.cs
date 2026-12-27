@@ -38,9 +38,9 @@ internal static partial class CaptureToday
         "clock", "time_zone", "tabs", "history", "bookmarks", "downloads",
     ];
 
-    internal static async Task Write(Instance instance, ICollectorJobs jobs, TextWriter output, CancellationToken token, string? baseDirectory = null)
+    internal static async Task Write(Instance instance, ICollectorJobs jobs, TextWriter output, CancellationToken token)
     {
-        var status = await CaptureStatus.Read(instance, jobs, token, baseDirectory);
+        var status = await CaptureStatus.Read(instance, jobs, token);
         output.WriteLine(JsonSerializer.Serialize(Read(instance.Store, status, TimeZoneInfo.Local), TodayJson.Default.Today));
     }
 

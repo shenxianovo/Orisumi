@@ -12,18 +12,18 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
     internal const string AppExecutable = "orisumi-app.exe";
     internal const string WindowExecutable = "orisumi-window.exe";
 
-    private string Retired => Path.Combine(instance.Store.App, ".retired");
+    private string Retired => Path.Combine(instance.Store.Install, "retired");
     public string HostExecutable(string directory) => Store.HostExecutableIn(directory);
     public CommandProcess RunHost => RunProcess.RunCommand;
 
-    public async Task VerifyHost(string directory, bool requireReleaseCertificate, CancellationToken token)
+    public Task VerifyHost(string directory, bool requireReleaseCertificate, CancellationToken token)
     {
-        var supervisor = Path.Combine(directory, SupervisorExecutable);
-        if (!File.Exists(supervisor)) throw new FileNotFoundException($"缺少托管程序：{supervisor}");
-        var app = Path.Combine(directory, AppExecutable);
-        if (!File.Exists(app)) throw new FileNotFoundException($"缺少托盘程序：{app}", app);
-        if ((await ProgramDescription.Read(HostExecutable(directory), [], token)).Name != "host")
-            throw new InvalidDataException($"无效的宿主：{directory}");
+        foreach (var executable in new[] { SupervisorExecutable, AppExecutable, WindowExecutable })
+        {
+            var path = Path.Combine(directory, executable);
+            if (!File.Exists(path)) throw new FileNotFoundException($"缺少宿主程序：{path}", path);
+        }
+        return Task.CompletedTask;
     }
 
     public void CleanRetired()
@@ -46,7 +46,8 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
             return () =>
             {
                 EndWindows(destination);
-                Directory.Move(destination, staged);
+                Directory.CreateDirectory(Retired);
+                Directory.Move(destination, Path.Combine(Retired, Guid.NewGuid().ToString("N")));
             };
         }
         Directory.CreateDirectory(Retired);
@@ -57,7 +58,7 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
         catch { Directory.Move(previous, destination); throw; }
         return () =>
         {
-            // The replacement can already be executing, and its window open, when a later component fails.
+            // The replacement can already be executing, and its window open, when a later step fails.
             EndWindows(destination);
             Directory.Move(destination, Path.Combine(Retired, Guid.NewGuid().ToString("N")));
             Directory.Move(previous, destination);

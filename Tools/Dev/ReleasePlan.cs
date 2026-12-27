@@ -39,13 +39,10 @@ internal static class ReleasePlan
     internal static async Task<bool> Changed(string checkout, string tree, string rid, Version? previous, CancellationToken token)
     {
         if (previous is null) return true;
-        var paths = rid == Android ? AndroidBuild.Inputs :
-            ComponentIdentity.DesktopPaths(rid, [.. Repository.MSBuildFiles, "Host", "Shared", "Collectors"]);
         // A move across platforms must count as both a removal and an addition.
         var diff = await Repository.Query("git", checkout, token,
-            ["diff", "--no-renames", "--name-only", "-z", $"refs/tags/v{previous}", tree, "--", .. paths]);
-        return diff.Split('\0', StringSplitOptions.RemoveEmptyEntries).Any(path =>
-            rid == Android || path.Split('/', 3) is not ["Collectors", var collector, _] || Platforms.Runs(collector.ToLowerInvariant(), rid));
+            ["diff", "--no-renames", "--name-only", "-z", $"refs/tags/v{previous}", tree, "--", .. BuildInputs.Paths(rid)]);
+        return diff.Length > 0;
     }
 
     internal static async Task<int> Preview(string checkout, string? verify, string devRoot, CancellationToken token)

@@ -13,20 +13,22 @@ internal static class CaptureStartup
         var store = instance.Store;
         using var guard = Store.WaitLock(store.AppLock);
         SegmentContract.RequireCurrent(store);
-        var programs = await CollectorPrograms.Read(store.Root, token, baseDirectory);
-        if (programs.Any(program => program.Description.Name == "browser"))
+        var managedHost = CheckoutHost(baseDirectory ?? AppContext.BaseDirectory);
+        var sources = Platforms.Collectors(Platforms.CurrentRid);
+        if (managedHost is null || Directory.Exists(store.BrowserExtension))
             ChromeExtension.CheckConfiguration(ChromeExtension.DirectoryFor(instance), instance);
-        await jobs.StopAll(token, programs.Select(program => program.Description.Name));
+        await jobs.StopAll(token, sources);
 
         try
         {
-            var enabled = programs.Where(program => store.CollectorEnabled(program.Description.Name)).ToArray();
-            foreach (var program in enabled)
+            var enabled = sources.Where(store.CollectorEnabled).ToArray();
+            foreach (var source in enabled)
             {
-                var registration = await jobs.StartStopped(program.Description.Name, program.Job(store), token);
+                var spec = JobSpec.For(store, source, Commands.HostBuild, managedHost);
+                var registration = await jobs.StartStopped(source, spec, token);
                 output.WriteLine($"Started {registration}");
             }
-            await jobs.WaitUntilRunning(enabled.Select(program => program.Description.Name), token);
+            await jobs.WaitUntilRunning(enabled, token);
         }
         catch
         {
@@ -34,6 +36,16 @@ internal static class CaptureStartup
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException) { await output.WriteLineAsync($"Capture cleanup: {error.Message}"); }
             throw;
         }
+    }
+
+    private static string? CheckoutHost(string baseDirectory)
+    {
+        var host = Path.Combine(baseDirectory, "orisumi.dll");
+        if (!File.Exists(host)) return null;
+        for (var directory = new DirectoryInfo(baseDirectory); directory is not null; directory = directory.Parent)
+            if (File.Exists(Path.Combine(directory.FullName, "Orisumi.slnx")))
+                return DirectoryPaths.Contains(Path.Combine(directory.FullName, "Host", "Cli"), baseDirectory) ? host : null;
+        return null;
     }
 
     internal static async Task Stop(Instance instance, ICollectorJobs jobs, TextWriter output, CancellationToken token)

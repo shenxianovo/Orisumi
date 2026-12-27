@@ -62,7 +62,13 @@ internal static class DevInstance
         using var guard = Store.WaitLock(store.AppLock);
         await jobs(instance).StopAll(token);
         // Preserve statements/ (rules) and archive/ (superseded revisions).
-        foreach (var directory in new[] { store.FactsRoot, store.ReadingsRoot, store.DerivedRoot, store.State, store.Logs })
+        foreach (var directory in new[] { store.FactsRoot, store.ReadingsRoot, store.DerivedRoot, store.Logs })
             if (Directory.Exists(directory)) DirectoryPaths.DeleteTreeWithSegments(new DirectoryInfo(directory));
+        foreach (var entry in new DirectoryInfo(store.State).EnumerateFileSystemInfos())
+        {
+            if (entry.FullName == store.AppLock || entry.FullName == store.Install) continue;
+            if (entry is DirectoryInfo directory) DirectoryPaths.DeleteTreeWithSegments(directory);
+            else entry.Delete();
+        }
     }
 }

@@ -6,9 +6,6 @@ namespace Orisumi.Dev;
 
 internal static class PublishCommand
 {
-    internal static readonly string[] VizInputs =
-        [.. Repository.MSBuildFiles, DevCommand.VizDirectory, "Shared/Core", "Shared/Capture", "Shared/Query"];
-
     internal static Command Create()
     {
         var viz = new Command("viz", "把当前提交的可视化站点换到线上。");
@@ -31,7 +28,7 @@ internal static class PublishCommand
         var commit = (await Git("rev-parse", "HEAD")).Trim();
         if ((await Git("rev-list", "--count", $"refs/remotes/origin/main..{commit}")).Trim() is not "0" and var ahead)
             throw new InvalidDataException($"有 {ahead} 个提交还没推送到 origin/main。站点上的版本链接指向 GitHub，请先推送。");
-        if ((await Git(["status", "--porcelain", "--", .. VizInputs])).Length > 0)
+        if ((await Git(["status", "--porcelain", "--", .. BuildInputs.Viz])).Length > 0)
             output.WriteLine("工作区里没提交的 Viz 改动不会上线。");
         var version = $"{(await Git("show", "-s", "--format=%cs", commit)).Trim()}+{commit}";
 
@@ -40,7 +37,7 @@ internal static class PublishCommand
         try
         {
             var snapshot = Path.Combine(source.FullName, "source.zip");
-            await Git(["archive", "--format=zip", "-o", snapshot, commit, "--", .. VizInputs]);
+            await Git(["archive", "--format=zip", "-o", snapshot, commit, "--", .. BuildInputs.Viz]);
             ZipFile.ExtractToDirectory(snapshot, source.FullName);
             if (await Development.Run("npm", Path.Combine(source.FullName, DevCommand.VizDirectory), token, "ci") != 0)
                 throw new IOException("Viz: npm ci 失败。");

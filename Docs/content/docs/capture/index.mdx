@@ -151,6 +151,6 @@ X 和 B站按字段比较请求开始时间，缺少时用观测时间，同一�
 ## 新增采集器
 
 1. 创建 `Collectors/<来源>/Orisumi.Collectors.<来源>.csproj` 并登记到 `Orisumi.slnx`。共享构建设置位于 `Collectors/Directory.Build.props`。
-2. 声明来源的分段结构。采集器用 `SegmentStreamWriter` 管理单写入锁、运行、事务和分段。桌面采集器用 `CollectorCommand` 提供常驻命令与 `describe`，Android 宿主把采集器作为库链接到 APK，由系统任务或界面唤起。
+2. 声明来源的分段结构。采集器用 `SegmentStreamWriter` 管理单写入锁、运行、事务和分段。桌面采集器作为库由 `Host/Cli` 按平台引用，在 `Platforms.Collectors` 登记来源，注册 `orisumi <来源> capture`。Android 宿主把采集器链接到 APK，由系统任务或界面唤起。
 3. 在 `Tests/` 加来源行为验证，并登记到[开发验证](../development/index.mdx#验证)。`SchemaChecks` 核对项目、命令描述与完整分段契约。采集器须支持 NativeAOT。
 4. 字段含义写进结构声明。`capture/sources/` 引入生成的字段表，正文写取数方式、为什么这样记、会丢什么；恢复能力写进[覆盖与恢复](./recovery.mdx#恢复边界)。

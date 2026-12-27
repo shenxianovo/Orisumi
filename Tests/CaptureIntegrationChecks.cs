@@ -6,7 +6,6 @@
 
 using System.Diagnostics;
 using System.Globalization;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.Data.Sqlite;
@@ -15,7 +14,7 @@ using Orisumi.Collectors.Codex;
 using Orisumi.Core;
 
 var root = Directory.GetParent(Path.GetDirectoryName(SourceFile())!)!.FullName;
-var claude = Path.Combine(root, "Collectors/Claude/bin/Debug/net11.0/orisumi-claude.dll");
+var host = Path.Combine(root, "Host/Cli/bin/Debug/net11.0/orisumi.dll");
 CodexChecks();
 ClaudeChecks();
 await ResidentRunChecks();
@@ -322,10 +321,12 @@ async Task ResidentRunChecks()
     File.WriteAllText(Path.Combine(directory.FullName, "session.jsonl"), """
         {"type":"user","sessionId":"019b7a61-bc00-7111-8111-111111111111","uuid":"019b7a61-bc00-7111-8111-222222222222","parentUuid":null,"message":{"role":"user","content":"hi"}}
         """ + "\n");
-    var arguments = new[] { "--store", fixture.Store, "capture" };
+    Instance.Create(fixture.Store, "test_claude");
+    var identity = (await ProgramDescription.Read(RunProcess.Dotnet, [host], default)).Identity;
+    var arguments = new[] { "--store", fixture.Store, "claude", "capture" };
     for (var run = 1; run <= (OperatingSystem.IsWindows() ? 1 : 2); run++)
     {
-        using var process = Start(RunProcess.Dotnet, [claude, .. arguments], fixture);
+        using var process = Start(RunProcess.Dotnet, [host, .. arguments], fixture);
         process.StandardInput.Close();
         var error = process.StandardError.ReadToEndAsync();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -337,14 +338,18 @@ async Task ResidentRunChecks()
             using var db = Open(fixture.Database("claude"));
             Rows(db, "SELECT run,confirmed_until_at IS NOT NULL FROM _runs WHERE run=(SELECT MAX(run) FROM _runs) AND stopped_at IS NULL", [run, 1]);
             Rows(db, "SELECT collector_identity FROM _runs WHERE run=(SELECT MAX(run) FROM _runs)",
-                [BuildIdentity.Read(typeof(ClaudeCollector).Assembly)]);
+                [identity]);
             if (run == 1) process.Kill();
             else if (!OperatingSystem.IsWindows()) process.Signal(PosixSignal.SIGTERM);
             await process.WaitForExitAsync(timeout.Token);
             // Windows signals a killed process before its file objects are cleaned up (seen 1.7 ms later in ETW),
             // so the next writer starts only once the killed writer's lock can be opened exclusively.
             if (run == 1) await Released(new Store(fixture.Store).LockFile("facts.claude.writer"));
-            if (run == 2) Check(process.ExitCode == 0, await error);
+            if (run == 2)
+            {
+                var diagnostics = await error;
+                Check(process.ExitCode == 0 && !diagnostics.Contains("Unhandled exception"), diagnostics);
+            }
             Rows(db, "SELECT run,stop_reason,stopped_at IS NOT NULL,confirmed_until_at IS NOT NULL FROM _runs ORDER BY run",
                 run == 1 ? [[1, null, 0, 1]] : [[1, null, 0, 1], [2, "completed", 1, 1]]);
             Count(db, "event", 1);

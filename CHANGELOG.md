@@ -2,8 +2,9 @@
 
 ## [Unreleased]
 
-**升级宿主前，先让浏览器扩展把待发队列发完，再停采并备份。** 新接收端会拒收旧扩展排队的 B站 `triple` 动作。旧库需要手动迁到分段契约 5，安装包不自动迁移。桌面包改用 Zstd 压缩，从旧格式升级请用[新包里的宿主](https://github.com/shenxianovo/Orisumi/blob/main/Docs/content/docs/development/release.mdx#首次安装)指定版本号更新；所有同步设备升级完成后再恢复同步。浏览器扩展握手字段已变，升级后需在 Chrome / Edge 扩展页手动重载一次原扩展（保留原路径）；若曾在 Edge 上使用旧版扩展，历史段中的 `chrome/` 键和配置需同步重写，否则书签和下载会重复统计。
+**升级宿主前，先让浏览器扩展把待发队列发完，再停采并备份。** 新接收端会拒收旧扩展排队的 B站 `triple` 动作。旧库需要手动迁到分段契约 5，安装包不自动迁移。升级到 8.0 时，每个实例先清理旧登录项和采集任务，移走旧 `app/`（含旧清单和独立采集器），保留数据与配置，再用[新包里的宿主](https://github.com/shenxianovo/Orisumi/blob/main/Docs/content/docs/development/release.mdx#首次安装)指定版本号更新。所有同步设备升级完成后再恢复同步。浏览器扩展握手字段已变，升级后需在 Chrome / Edge 扩展页手动重载一次原扩展（保留原路径）；若曾在 Edge 上使用旧版扩展，历史段中的 `chrome/` 键和配置需同步重写，否则书签和下载会重复统计。
 
+- 桌面采集器合入 `orisumi`，每个来源仍独立运行，统一用 `orisumi <来源> capture`。macOS 和 Windows 默认开启全部观测通道。部署、安装和 NativeAOT 验证改为整包操作，`describe` 只报告宿主名和整包构建标识。
 - 浏览器扩展在连接时上报实际浏览器产品名（`chrome` 或 `edge`），不再将 Edge 记录为 `chrome`；`download`、`bookmark`、`page` 的对象键前缀改为 `<browser>/<profile_id>/…`。
 - X 从已加载的帖子识别回复、引用和提及，记录本人帖子的点赞者、转帖者、互动统计和双向关注关系。关注、点赞和书签按请求开始时间 `started_at` 合并，避免跨设备晚到的旧响应覆盖较新状态；采集只看本流，陌生对象的普通否定标记不入库。本人帖子统计随段结转作者 ID，只同步新段也能查到对应账号。快照区分首次读取和最后确认，跨设备可识别重新点赞、重新关注和统计回落。补读没接上时保留旧位置，扩展详情页可从头翻到底。`orisumi x` 可查最近已知关系和最新统计：`likes`、`bookmarks`、`metrics` 用 `author` 标出帖子作者（前两项用 `--author` 筛选），`reactions`、`followers`、`following`、`account` 用 `user`，`kind` 统一为单数（如 `like`、`bookmark`、`follower`）。
 - B站一键三连按实际成功项记录，列表保留请求开始时间。只同步浏览器流也能过滤 X 和 B站的后台补读访问。
@@ -15,7 +16,7 @@
 - Android 确认暂停时如果正好在读取，之后按下的点击也不再入库。
 - Mac、Windows 和 Android 应用支持中文、日文和英文，跟随系统语言。某个通道读不到时，菜单栏和托盘也显示有问题。
 - 新增 `orisumi capture today`，用 JSON 输出本机今天的采集情况：各来源的运行时段、通道空档、中断和最近的问题。
-- 桌面包改用 Zstd 压缩。安装时保留启动器和重复运行库的硬链接，macOS 发布包移除调试符号。
+- 桌面包改用 Zstd 压缩。安装时保留 macOS 启动入口的硬链接，macOS 发布包移除调试符号。
 - Android 按屏幕密度生成启动图标，APK 缩小约 1.4 MB。
 - Codex 采集器从 ChatGPT 桌面端本地缓存读取云会话，单独保存已见的消息和分支。`orisumi said --source chatgpt --replies` 可查看当前分支的提问和回复。缓存可能只覆盖部分会话或页面。
 - `orisumi said` 按消息中的原始顺序显示 Claude、Codex 和 ChatGPT 的文字、图片和文档占位符；Claude 混合块中的多个工具调用与工具结果分别记录。

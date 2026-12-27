@@ -1,10 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType Condition="'$(OrisumiPlatform)' == 'Android'">Library</OutputType>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Condition="'$(OrisumiPlatform)' == 'Android' or '$(OrisumiPlatform)' == 'Linux'" Remove="Program.cs;SyncService.cs" />
     <PackageReference Include="ZstdSharp.Port" />
   </ItemGroup>
 </Project>

@@ -4,27 +4,17 @@ namespace Orisumi.Dev;
 
 internal static class Repository
 {
-    internal static readonly string[] MSBuildFiles = ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"];
     internal const string DevProject = "Tools/Dev/Orisumi.Dev.csproj";
     internal const string SupervisorProject = "Host/Platforms/Windows/Supervisor/Orisumi.Supervisor.Windows.csproj";
     internal const string AppProject = "Host/Platforms/Windows/App/Orisumi.App.Windows.csproj";
     internal const string WindowProject = "Host/Platforms/Windows/Window/Orisumi.Window.Windows.csproj";
     internal const string CliProject = "Host/Cli/Orisumi.Cli.csproj";
-    internal const string CollectorsDirectory = "Collectors";
-    internal const string CollectorProjectPrefix = "Orisumi.Collectors.";
-
-    internal static IEnumerable<(string Component, string Project)> CollectorProjects(string checkout, string rid) =>
-        Directory.EnumerateDirectories(Path.Combine(checkout, CollectorsDirectory))
-            .Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)
-            .Select(folder => (Component: folder.ToLowerInvariant(),
-                Project: $"{CollectorsDirectory}/{folder}/{CollectorProjectPrefix}{folder}.csproj"))
-            .Where(item => Platforms.Runs(item.Component, rid));
 
     internal static string[] HostProjects(string rid) =>
         Platforms.Name(rid) == "windows" ? [CliProject, SupervisorProject, AppProject, WindowProject] : [CliProject];
 
-    internal static IEnumerable<string> ManagedProjects(string checkout, string rid) =>
-        [DevProject, .. HostProjects(rid), .. CollectorProjects(checkout, rid).Select(item => item.Project)];
+    internal static IEnumerable<string> ManagedProjects(string rid) =>
+        [DevProject, .. HostProjects(rid)];
 
     internal static string? Find(string start)
     {
@@ -50,7 +40,7 @@ internal static class Repository
         {
             var path = Path.Combine(temporary.FullName, "index");
             // A whole-checkout snapshot must retain tracked files that also match ignore rules.
-            // Component snapshots start empty so nothing outside their pathspecs enters the tree.
+            // Target snapshots start empty so nothing outside their pathspecs enters the tree.
             if (pathspecs is null)
             {
                 var index = await Query("git", checkout, token, ["rev-parse", "--git-path", "index"]);

@@ -4,10 +4,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Condition="'$(OrisumiPlatform)' == 'Android'" Remove="Hosting/CaptureLifetime.cs;Hosting/CollectorCommand.cs" />
+    <Compile Condition="'$(OrisumiPlatform)' == 'Android'" Remove="Hosting/CaptureLifetime.cs" />
     <ProjectReference Include="../Core/Orisumi.Core.csproj" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
-    <PackageReference Include="System.CommandLine" />
   </ItemGroup>
 
   <ItemGroup>

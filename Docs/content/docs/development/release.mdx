@@ -32,7 +32,7 @@ flowchart TD
 | | macOS | Windows |
 | --- | --- | --- |
 | 构建目标 | `osx-arm64`，已在开发实例验证 NativeAOT | `win-x64`，已在开发实例验证 NativeAOT |
-| 宿主命令 | 查询、采集管理、采集器命令转发、安装与更新 | 同 macOS |
+| 宿主命令 | 查询、采集管理、各来源采集、安装与更新 | 同 macOS |
 | 桌面集成 | 系统采集器、launchd 托管、菜单栏和签名发布 | 系统采集器、计划任务加托管进程（见 [Windows 托管](#windows-托管)）、托盘和窗口（见 [GUI](#gui)）、不签名的发布 |
 
 [Android](./index.mdx#android) 构建目标为 `android-arm64`。宿主随 APK 安装，界面、系统取数和调度使用 Kotlin，C# 采集器和同步引擎作为库在同一进程中运行。
@@ -43,9 +43,9 @@ flowchart TD
 
 `Shared/Core/Platforms.cs` 决定编译和安装范围。`macos`、`xiaomi` 只装在 macOS，`windows`、`valorant`、`vrchat` 只装在 Windows，其余两边都装。`Store.CollectorEnabled` 再按本机实例决定启用范围。[小米运动健康](../capture/sources/xiaomi.mdx)需先登录，没配置也能运行登录命令。查询其他设备的库不受这两条规则限制。
 
-## 组件与版本
+## 构建与版本
 
-例如发布 `7.1.0` 时只改了浏览器采集器，安装后 `orisumi --version` 和桌面窗口都显示 `7.1.0`。宿主可以沿用上次的文件，文件属性仍是构建它时的版本；采集器二进制不内嵌发布版本号，跨版本按构建标识直接复用。
+桌面宿主和它内置的采集器共用一个构建标识。例如只改了浏览器采集器，也要重新构建整包。
 
 桌面和 Android 共用 `CHANGELOG.md` 的发布版本。桌面 `app/manifest.json` 在顶层记一次 `version` 和构建类型 `channel`。开发实例没有发布版本，`*` 表示构建时工作树有未提交的改动。
 
@@ -55,21 +55,23 @@ flowchart TD
 | 本地生产构建 `local` | `7.1.0 (local · 01234567*)` | `7.1.0-local.89abcdef` |
 | 开发构建 `dev` | `dev · 01234567*` | `dev-89abcdef` |
 
-桌面的短哈希来自检出提交。新建的 Android 包用打包输入的短哈希，`versionCode` 按主版本 × 10000 + 次版本 × 100 + 修订号算。桌面组件（宿主和各采集器）的 `identity` 是输入文件的 Git tree 哈希，包含组件目录、递归引用的项目、各级 `Directory.Build.*`、`Directory.Packages.props` 和未提交的文件。同样的内容提交后标识不变。
+桌面的短哈希来自检出提交。新建的 Android 包用打包输入的短哈希，`versionCode` 按主版本 × 10000 + 次版本 × 100 + 修订号算。桌面包的 `identity` 是目标平台构建输入的 Git tree 哈希，包含未提交的文件。各平台的源码、资源和 MSBuild 输入见 `Tools/Dev/BuildInputs.cs`。同样的内容提交后标识不变。
 
-`capture status --json` 用 `display_version` 显示版本，排查问题可看 `source`、`host_identity` 和 `collectors[].identity`。程序的 `describe` 返回 `identity`。清单中的 `source` 不含构建机路径。`_runs.collector_identity` 和 `sync.session.peer_identity` 存构建标识。
+`capture status --json` 用 `display_version` 显示版本，排查问题可看 `source`、`host_identity` 和 `collectors[].identity`。`orisumi describe` 只返回 `name`（`host`）和 `identity`。清单中的 `source` 不含构建机路径。`_runs.collector_identity` 和 `sync.session.peer_identity` 存构建标识。
 
 `Viz/` 下的页面和后端独立发布。`Shared/Query` 同时供 CLI 和站点使用，改动它会改变桌面宿主标识。Mac 的 `check Viz` 检查前端类型并正式构建服务和页面，开发时用 `orisumi-dev dev viz`。
 
 ## 开发部署
 
 ```sh
-orisumi-dev deploy [组件…]
+orisumi-dev deploy
 ```
 
-构建工作树，装进开发实例。部署结束时，若 launchd 没有加载该实例的任何采集任务，就执行 `capture start`。不要求提交。先算各组件标识，和开发实例装着的相同就不构建；都没变时只记下当前来源。实测：没有改动约 8 秒，改一个采集器约 20 秒，全部构建约 100 秒。两个检出先后部署，后者覆盖前者：开发实例只验证一份代码。
+把当前工作树安装到开发实例。整包标识相同时只更新来源信息，跳过构建和重启。若没有采集任务在托管中，部署结束时执行 `capture start`。多个检出共用一个开发实例，后一次部署覆盖前一次。
 
-`orisumi-dev reset` 停掉开发采集，删掉它的 `facts/`、`readings/`、`derived/`、`state/`、`logs/`，保留装好的程序、`statements/` 和 `archive/`；只接受开发实例。
+`deploy` 和 `dev aot` 共用工作树内的 `.build/aot/<rid>/<项目>/`，按目录加锁，与 Debug 构建隔离。`release` 和 `release --local` 每次编译都用全新的临时目录。
+
+`orisumi-dev reset` 停掉开发采集，删掉它的 `facts/`、`readings/`、`derived/`、`logs/` 和运行状态，保留安装锁、安装工作目录、装好的程序、`statements/` 和 `archive/`；只接受开发实例。
 
 ## 发布
 
@@ -88,17 +90,15 @@ orisumi-dev deploy [组件…]
 
 本地生产构建直接从当前工作树打包 `local` 渠道的完整包与清单（或正式签名 APK），可用 `--out <目录>` 指定输出目录（默认 `bin/local/`，与正式发布的 `bin/release/` 隔离），不访问 GitHub 也不上传。省略版本时取 `CHANGELOG.md` 最新版本节。
 
-平台选择按应用、共享库、采集器和构建配置的路径判断。只改测试、文档、Viz 或 `Tools/Dev` 里的打包命令时，已有发布的平台会跳过。
+平台选择和构建标识使用[同一组输入](#构建与版本)，包括扩展构建脚本和对应平台的宿主构建代码。只改测试、文档或 Viz 时，已有发布的平台会跳过。
 
-`HEAD` 必须等于拉取后的 `origin/main`，已有的版本标签也必须指向这个提交。允许 detached HEAD。`release` 在临时目录检出这个提交再构建，工作树里没提交的改动不会进包，也不会被动到；只有 `Tools/Dev` 不能有未提交的改动，它决定怎么构建和打包。每个桌面组件的标识必须与本机开发实例一致。
+`HEAD` 必须等于拉取后的 `origin/main`，已有的版本标签也必须指向这个提交。允许 detached HEAD。`release` 在临时目录检出这个提交再构建，工作树里没提交的改动不会进包，也不会被动到；只有 `Tools/Dev` 不能有未提交的改动，它决定怎么构建和打包。桌面包的标识必须与本机开发实例一致。
 
 桌面包为 `.tar.zst`。macOS 在签名前剥离 NativeAOT 符号。调试符号只留在构建目录，正式发布结束后随临时检出一起清理。
 
-解包和安装需要支持硬链接的文件系统。同一批换入的组件用硬链接共享内容相同的 SQLite 库和 Windows 图标。单独更新一个组件时，它会得到自己的副本。统计解包大小时，同一文件的多个入口只计一次。
+macOS 解包和安装需要支持硬链接的文件系统，各来源的启动入口共享同一份宿主文件。
 
-桌面端在 `bin/release/` 保留本平台当前版本的包和清单，先上传包，再上传清单；加 `--no-upload` 可先在本地完成正式构建和校验，之后重跑 `release` 直接复用本地产物并上传。支持当前清单格式的宿主可在构建机另开终端执行打印的更新命令，最后确认发布命令成功退出。网络中断后重跑同一命令，版本、平台、提交、组件标识和包的 SHA-256 校验通过就复用本地产物。远端只有包时，只补缺少或摘要不符的包和清单。已有清单时，全部文件摘要都与本地一致就跳过，否则拒绝覆盖。
-
-`deploy`、`dev aot`、`release --local` 与 `release` 共用本机跨工作树组件构建缓存（按平台、组件标识、开发工具与平台原生工具链指纹和宿主版本号索引，默认位于 macOS 的 `~/Library/Caches/Orisumi/build-cache` 或 Windows 的 `%LOCALAPPDATA%\Orisumi\build-cache`，可用 `ORISUMI_BUILD_CACHE` 覆盖或设为 `off` 禁用）。缓存只存放未签名的原生发布产物并核对文件摘要与执行位，实例签名与扩展清单每次按目标实例重新组装。
+桌面端在 `bin/release/` 保留本平台当前版本的包和清单，先上传包，再上传清单；加 `--no-upload` 可先在本地完成正式构建和校验，之后重跑 `release` 直接复用本地产物并上传。支持当前清单格式的宿主可在构建机另开终端执行打印的更新命令，最后确认发布命令成功退出。网络中断后重跑同一命令，版本、平台、提交、整包标识和包的 SHA-256 校验通过就复用本地产物。远端只有包时，只补缺少或摘要不符的包和清单。已有清单时，全部文件摘要都与本地一致就跳过，否则拒绝覆盖。
 
 Android 在 Mac 上构建[正式签名](#android-签名)的 APK，保存到 `bin/release/` 并上传。重跑时，远端已上传完成的同版本 APK 会跳过。运行 `orisumi-dev dev android download [版本]` 下载到同一目录，覆盖本地同名文件。省略版本时取最新有 APK 的正式版。用 `adb install -r <APK>` 安装。
 
@@ -112,13 +112,19 @@ orisumi update [版本] [--from <目录>]
 
 只用于生产。`release` 只打印更新命令，由你手动执行。构建机用 `--from` 从本地目录读取清单和包。其他设备默认从 GitHub Release 读取。首次安装取有本平台清单的最新正式版。已有安装默认只更新到当前主版本内更高的正式版。跨主版本更新、降级或换用同版本的其他构建时显式指定版本。
 
-同一主版本、同一构建类型且组件标识都相同就结束。切换构建类型仍需完整包，构建标识相同的组件可以留用。
+同一主版本、同一构建类型且整包标识相同就跳过更新。
 
-更新时核对包的 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），把生产分段备份到 `backups/<旧版本>/`（本地构建按 `<旧版本>-local-<短提交>` 区分，短提交重复时追加时间戳，避免同版本连续更新互相覆盖；封存段原样复制，热段用 `VACUUM INTO`；第一次安装没有旧版本，不备份；保留最近两份），再运行解包出的新宿主的 `install`，按[安装](#安装与启停)只替换和重启变了的组件，完成后自动打印一次 `capture status`。安装逻辑总是随目标版本走，修好的安装问题在升到那一版时就生效。分段契约改变时，先按发布说明迁移数据，再启动采集和同步。
+更新时核对包的 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），把生产分段备份到 `backups/<旧版本>/`（本地构建按 `<旧版本>-local-<短提交>` 区分，短提交重复时追加时间戳，避免同版本连续更新互相覆盖；封存段原样复制，热段用 `VACUUM INTO`；第一次安装没有旧版本，不备份；保留最近两份），再运行解包出的新宿主的 `install`，按[安装流程](#安装与启停)替换整包并重启原来运行的采集器，完成后自动打印一次 `capture status`。安装逻辑总是随目标版本走，修好的安装问题在升到那一版时就生效。分段契约改变时，先按发布说明迁移数据，再启动采集和同步。
 
 ### 首次安装
 
-首次安装或从旧格式升级时，下载本平台的清单和压缩包，解包后用包里的宿主运行 `update`。之后宿主内置解压。没给 `--store`、而程序所在目录往上找不到 `instance.json` 时，`update` 在默认生产目录建 `prod` 实例。
+从旧版升级到 8.0 时，每个实例先做一次清理。
+
+1. 等浏览器扩展发完待发队列，用旧宿主运行 `capture stop`，退出菜单栏或托盘，备份实例。数据迁移要求见仓库的 `CHANGELOG.md`。
+2. 清理该实例残留的启动项。macOS 在 `~/Library/LaunchAgents` 卸载并移除对应的 `dev.orisumi.<实例>.capture.*` 和 `dev.orisumi.<实例>.app`，Windows 在任务计划程序中结束并删除 `\Orisumi\<实例>` 下的 Capture 和 App 任务，移走旧的 `state/jobs/`。重新启动采集时需要管理员权限。
+3. 把旧 `app/` 整个移出实例，保留数据、配置和分段指针。开发实例重新运行 `orisumi-dev deploy`，生产实例按下文安装。安装后在扩展页重载原扩展，路径和 ID 保持不变。
+
+下载本平台的清单和压缩包，解包后用包里的宿主运行 `update`。之后宿主内置解压。没给 `--store`、而程序所在目录往上找不到 `instance.json` 时，`update` 在默认生产目录建 `prod` 实例。
 
 Windows 用支持 Zstd 的系统 `tar.exe`，在 PowerShell 里运行
 
@@ -143,19 +149,23 @@ pkg/host/Orisumi.app/Contents/MacOS/orisumi update 8.0.0 --from .
 
 ## 安装与启停
 
-`orisumi install <发布目录>` 先核对清单（平台、目标实例、文件 SHA-256、宿主签名和 bundle ID），再把标识变了的组件从临时目录原子换入，只重启变了的组件；全部成功后才替换 `app/manifest.json`，中途失败换回旧组件和启动配置。
+`orisumi install <发布目录>` 核对平台、实例、渠道、版本、全部发布文件的 SHA-256 和宿主 `describe`，macOS 还核对宿主签名和 bundle ID。安装锁位于 `state/install.lock`。
+
+1. 在 `state/install/staging-*` 暂存整包，保留硬链接，复核文件摘要后写入实例的扩展配置。
+2. 依次换入 `app/host` 和 `app/collectors/browser/extension`，更新登录项并重启原来在运行的采集器。
+3. 等待就绪后原子替换 `app/manifest.json`，记录 `installedAtUtcMs`。此前任一步失败都按逆序恢复两个目录和已改过的启动配置。
 
 macOS 上换了宿主，GUI 和所有在运行的采集器都要卸载，按新宿主重新生成启动配置后注册。launchd 接受启动请求不代表程序能跑，所以 GUI、新启动的采集器和原本在运行的采集器要连续运行 1 秒，否则算安装失败；原本就没在运行的采集器不检查，免得挡住修复它的更新。登录时加载的 LaunchAgent 会绑定当时那份 app 的签名（证书没有 Team ID，绑的是 cdhash），换了 app 后 `launchctl kickstart` 返回成功，但进程被系统以 `Launch Constraint Violation` 拦下。
 
 Windows 的生产命令不用链接，而是把 `<存储>\app\host` 加进用户 `Path`：从链接启动时 `AppContext.BaseDirectory` 是链接所在目录，找不到实例。从 SSH 安装时 `WM_SETTINGCHANGE` 广播到不了桌面会话，要用一次性的 `Interactive` 计划任务在桌面会话里再广播一次（或重新登录）。
 
-`capture start` 用各采集器 `describe` 给出的参数把它们装成 LaunchAgent 并启动，登录时启动、退出后 10 秒重启；macOS 上有采集器没能连续运行 1 秒就报错，并停掉全部采集器。`capture stop` 停掉并删除它们，每次运行以 `completed` 结束。`capture` 只管采集器，不动 GUI。日志在 `logs/<来源>.{out,err}.log`。
+`capture start` 按平台内置名单和实例配置启动各来源。macOS 为每个来源注册一个 LaunchAgent，登录时启动、退出后 10 秒重启；macOS 上有采集器没能连续运行 1 秒就报错，并停掉全部采集器。`capture stop` 停掉并删除它们，每次运行以 `completed` 结束。`capture` 只管采集器，不动 GUI。日志在 `logs/<来源>.{out,err}.log`。
 
 `capture status` 给每个采集器一个健康状态：`stopped`、`attention`（附问题代码）或 `ok`。读取失败只计数，不影响健康：AX 超时这类短暂失败每小时都有。`drift` 给出待处理的[结构漂移](../capture/index.mdx#结构漂移)计数，其中只有解析失败（`drift_broken`）影响健康；X 和 B站的流算在 `browser` 下。
 
 ## Windows 托管
 
-Windows 没有 launchd。每个实例一个计划任务和一个常驻托管进程 `orisumi-supervisor.exe`（宿主组件的一部分，与 `orisumi.exe` 同目录），由它拉起所有采集器：
+Windows 没有 launchd。每个实例一个计划任务和一个常驻托管进程 `orisumi-supervisor.exe`（与 `orisumi.exe` 同目录），由它为每个来源运行 `orisumi.exe --store <实例目录> <来源> capture`：
 
 ```mermaid
 flowchart LR
@@ -169,7 +179,7 @@ flowchart LR
 
 | 方面 | 做法 |
 | --- | --- |
-| 期望与实际 | CLI 只写 `state/jobs/<来源>.json`（命令、日志路径、采集器构建标识）；托管进程按文件收敛，文件通知只触发，另每 2 秒核对，结果写进 `state/jobs/status.json`。托管进程持有 `state/locks/supervisor.lock`，CLI 用它判断托管进程是否存活 |
+| 期望与实际 | CLI 只写 `state/jobs/<来源>.json`（命令、日志路径、整包构建标识）；托管进程按文件收敛，文件通知只触发，另每 2 秒核对，结果写进 `state/jobs/status.json`。托管进程持有 `state/locks/supervisor.lock`，CLI 用它判断托管进程是否存活 |
 | 启动 | 登录时由计划任务启动。CLI 也只经计划任务启动托管进程，所以从 SSH 部署时它也在桌面会话。任务失败重启 `PT1M` |
 | 权限 | 托管进程和采集器提权运行：不提权时，提权窗口（如带反作弊的游戏）在前台，Windows 不把输入送给 Raw Input。注册这样的任务要管理员，不提权的 CLI、托盘和窗口照样能启动和结束它，所以任务注册后一直保留；第一次启动采集时，要在管理员终端（或 SSH）里运行一次，否则命令在改动任何状态前报错。提权进程建的文件属于 Administrators 组，继承目录权限，不提权的进程照常读写 |
 | 子进程 | 放进 `KILL_ON_JOB_CLOSE` 的 Job Object，托管进程退出时随之结束；内容变化就先停后启；退出后距上次启动不少于 10 秒再启 |
@@ -179,15 +189,15 @@ flowchart LR
 | 日志 | 托管进程追加写 `logs\supervisor.out.log`（启动、退出原因，子进程的启动、退出码、重启和强杀）和 `supervisor.err.log`（启动失败、未处理的异常），只在有变化时写 |
 | 任务操作 | 用 Task Scheduler COM，按 HRESULT 判断，不解析 `schtasks` 的输出：它按界面语言输出（桌面会话是中文，SSH 是英文）。任务和文件夹给当前用户完全控制，不提权也能删 |
 
-Windows 没有原子交换目录，运行中的程序所在目录可以改名，程序文件删不掉。但开着的窗口还占着 `host` 里的字体文件，目录就改不了名，所以替换宿主前先结束本实例的窗口（只显示状态，结束了不丢东西，从托盘再打开）。换入组件时旧目录移到 `app\.retired\`，下次安装删掉已没有程序在运行的。宿主更新后托管进程继续运行旧程序，直到它下次重启。
+Windows 没有原子交换目录，运行中的程序所在目录可以改名，程序文件删不掉。但开着的窗口还占着 `host` 里的字体文件，目录就改不了名，所以替换宿主前先结束本实例的窗口（只显示状态，结束了不丢东西，从托盘再打开）。换入新包时旧目录移到 `state\install\retired\`，下次安装删掉已没有程序在运行的。宿主更新后托管进程继续运行旧程序，直到它下次重启。
 
 ## 签名与权限
 
-- 两个实例的 app 都用钥匙串里名为 `Orisumi Development` 的代码签名证书签名；发布用 Mac mini 上那张（SHA-256 `ABE1CF8B…`，导出 p12 备份，换构建机器时导入同一张），`update` 核对它的 SHA-256。采集器不签名。
+- 两个实例的 app 都用钥匙串里名为 `Orisumi Development` 的代码签名证书签名；发布用 Mac mini 上那张（SHA-256 `ABE1CF8B…`，导出 p12 备份，换构建机器时导入同一张），`update` 核对它的 SHA-256。CLI 和 Swift 观察助手随 app 一起签名。
 - 没有证书就建一个：钥匙串访问 › 证书助理 › 创建证书，身份类型选「自签名根证书」，证书类型选「代码签名」。构建要求 `security find-identity -v -p codesigning` 能列出它；若只在去掉 `-v` 时出现并标着 `CSSMERR_TP_NOT_TRUSTED`，在钥匙串访问里把这张证书的「信任 › 代码签名」设为「始终信任」（要输登录密码，SSH 里做不了，SSH 会话也用不了登录钥匙串签名）。
 - 这两个 bundle ID 的程序都不得 ad-hoc 签名：macOS 会作废已经给出的权限。不要运行 app 包里没有正确签名的程序，macOS 会弹出「已损坏」并拦下。
-- LaunchAgent 运行的是 `Orisumi.app/Contents/MacOS/<启动程序> launch -- <采集器命令>`：它把采集器作为子进程拉起，转发停止信号，以采集器的退出码退出。macOS 按发起进程所属的 app 判断系统权限：`Contents/MacOS/` 下的任何程序都算这个 app，它拉起的采集器也继承，所以采集器换版本不用重新授权。嵌套在 app 里、自带 bundle ID 的助手 app 不继承，所以 CLI 和 GUI 放在同一个 `Contents/MacOS/`。
-- 证书没有 Team ID，所以系统设置的「登录项」不按 app 归组，每项只显示程序文件名。启动程序因此按实例和来源命名，如 `Orisumi browser`、`Orisumi Dev browser`，都是 `orisumi` 的硬链接；宿主比采集器旧、还没有对应的启动程序时用 `orisumi`。菜单栏程序叫 `Orisumi menu bar` 和 `Orisumi Dev menu bar`。
+- LaunchAgent 直接运行 `Orisumi.app/Contents/MacOS/<启动程序> --store <实例目录> <来源> capture`。CLI、菜单栏和 Swift 观察助手都在同一个 app 内，共用该 app 的系统权限。
+- 证书没有 Team ID，所以系统设置的「登录项」不按 app 归组，每项只显示程序文件名。启动程序因此按实例和来源命名，如 `Orisumi browser`、`Orisumi Dev browser`，都是 `orisumi` 的硬链接。菜单栏程序叫 `Orisumi menu bar` 和 `Orisumi Dev menu bar`。
 - 两个实例的 app 目录都叫 `Orisumi.app`，「辅助功能」里靠 `en.lproj/InfoPlist.strings` 的 `CFBundleDisplayName` 区分。系统只在 `Info.plist` 的 `CFBundleDisplayName` 和目录名一致时才用本地化的名字，所以开发实例的 `Info.plist` 里也写 `Orisumi`。
 - 首次安装后，在系统设置 › 隐私与安全性 › 辅助功能里加入 `<实例目录>/app/host/Orisumi.app` 并打开（列表不会自动出现它，把 app 拖进去）。两个实例各授权一次；授权跟 bundle ID 和证书走，重装和重签都保留，两者互不影响（macOS 27 实测）。有辅助功能就能监听键盘和鼠标，「输入监控」里不需要条目。缺权限时 macOS 采集只停用对应通道。
 

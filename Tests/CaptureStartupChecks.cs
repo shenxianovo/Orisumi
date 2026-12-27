@@ -12,17 +12,21 @@ try
     var instance = Instance.Create(Path.Combine(temp.FullName, "store & spaces ' 引号"), "test_startup");
     var store = instance.Store;
     var host = Path.GetFullPath("Host/Cli/bin/Debug/net11.0");
-    var programs = await CollectorPrograms.Read(store.Root, default, host);
+    var programs = Platforms.Collectors(Platforms.CurrentRid);
     List<string> expected = ["antigravity", "browser", "claude", "codex", "sync", Platforms.Current];
     if (OperatingSystem.IsWindows()) expected.AddRange(["valorant", "vrchat"]);
     else expected.Add("xiaomi");
-    Check(programs.Select(program => program.Description.Name).Order().SequenceEqual(expected.Order()), "collector discovery");
+    Check(programs.Order().SequenceEqual(expected.Order()), "collector discovery");
+    var jobs = new MemoryJobs();
+    await CaptureStartup.Start(instance, jobs, TextWriter.Null, default, host);
+    Check(jobs.Jobs["browser"].Spec!.Command.SequenceEqual(
+        [RunProcess.Dotnet, Path.Combine(host, "orisumi.dll"), "--store", store.Root, "browser", "capture"]),
+        "checkout starts with the managed host and no installed extension");
     var extension = ChromeExtension.DirectoryFor(instance);
     Directory.CreateDirectory(extension);
     File.WriteAllText(Path.Combine(extension, "manifest.json"), """{"name":"fixture"}""");
     ChromeExtension.Configure(extension, instance);
 
-    var jobs = new MemoryJobs();
     if (OperatingSystem.IsMacOS())
     {
         await CaptureStartup.Start(instance, jobs, TextWriter.Null, default, host);
@@ -30,11 +34,10 @@ try
         File.WriteAllText(store.XiaomiConfig, """{"from":"2026-12-18"}""");
     }
     await CaptureStartup.Start(instance, jobs, TextWriter.Null, default, host);
-    foreach (var program in programs)
+    foreach (var name in programs)
     {
-        var name = program.Description.Name;
         var job = jobs.Jobs[name].Spec!;
-        Check(job.Command.SequenceEqual([RunProcess.Dotnet, program.Path, "--store", store.Root, .. program.Description.Arguments!]) &&
+        Check(job.Command.SequenceEqual([RunProcess.Dotnet, Path.Combine(host, "orisumi.dll"), "--store", store.Root, name, "capture"]) &&
             job.WorkingDirectory == store.Root && job.StandardOutput == Path.Combine(store.Logs, name + ".out.log") &&
             job.StandardError == Path.Combine(store.Logs, name + ".err.log"), "job command and paths for " + name);
     }

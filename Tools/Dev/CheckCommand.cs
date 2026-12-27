@@ -11,6 +11,8 @@ internal static class CheckCommand
 {
     internal sealed record Check(string Name, Func<Context, CancellationToken, Task<Step[]>> Steps, bool RequiresBuild = false)
     {
+        internal IReadOnlyDictionary<string, string>? Environment { get; init; }
+
         internal Check(string name, Step[] steps, bool requiresBuild = false) : this(name, (_, _) => Task.FromResult(steps), requiresBuild) { }
     }
 
@@ -27,8 +29,8 @@ internal static class CheckCommand
             FileCheck("CaptureStatus"),
             FileCheck("Schema", requiresBuild: true),
             FileCheck("Segment"),
-            FileCheck("CaptureIntegration"),
-            FileCheck("BrowserIntegration"),
+            FileCheck("CaptureIntegration", requiresBuild: true),
+            FileCheck("BrowserIntegration", requiresBuild: true),
             new("DocsContent", (context, _) => Task.FromResult<Step[]>([
                 context.RunFile("DocsContent"), Dotnet(dev, "dev", "docs", "schema", "--check")])),
             FileCheck("CaptureCoverage"),
@@ -43,7 +45,7 @@ internal static class CheckCommand
             FileCheck("Raw"),
             FileCheck("Rules"),
             FileCheck("Export"),
-            FileCheck("Sync"),
+            FileCheck("Sync", requiresBuild: true),
             FileCheck("Android"),
             FileCheck("AntigravityIncremental"),
             FileCheck("ClaudeIncremental"),
@@ -58,7 +60,10 @@ internal static class CheckCommand
             new("AOT", [Dotnet(dev, "dev", "aot", "--dev-store", devRoot)]),
             new("SourceLauncher", SourceLauncherSteps),
             new("Browser extension", [("npm", ["--prefix", DevCommand.ExtensionDirectory, "ci"]),
-                ("npm", ["--prefix", DevCommand.ExtensionDirectory, "test"])]),
+                ("npm", ["--prefix", DevCommand.ExtensionDirectory, "test"])])
+            {
+                Environment = new Dictionary<string, string> { ["ORISUMI_DEV_DLL"] = dev },
+            },
         ];
     }
 
@@ -111,7 +116,7 @@ internal static class CheckCommand
     {
         var path = Path.Combine(context.Temporary, "windows.proj");
         var project = new XElement("Project", new XAttribute("DefaultTargets", "Build"),
-            new XElement("ItemGroup", Repository.ManagedProjects(context.Checkout, "win-x64").Select(file =>
+            new XElement("ItemGroup", Repository.ManagedProjects("win-x64").Select(file =>
                 new XElement("RestoreGraphProjectInputItems", new XAttribute("Include", Path.GetFullPath(file, context.Checkout))))),
             new XElement("Import", new XAttribute("Project", "$(MSBuildToolsPath)/NuGet.targets")),
             new XElement("Target", new XAttribute("Name", "Build"),
@@ -200,13 +205,12 @@ internal static class CheckCommand
                 foreach (var (executable, arguments) in await check.Steps(context, token))
                 {
                     var command = Development.Command(executable, arguments);
-                    // Without a successful Build, file-based checks still build their shared references;
-                    // Browser extension's npm test also builds Build.cs against Shared/Capture directly.
-                    var gate = (!context.Built && arguments is ["run", "--file", ..]) || check.Name == "Browser extension" ? references : null;
+                    var gate = !context.Built && arguments is ["run", "--file", ..] ? references : null;
                     if (gate is not null) await gate.WaitAsync(token);
                     try
                     {
-                        if (await RunProcess.Run(command.Executable, command.Arguments, capture, token, directory: checkout, errors: capture) == 0)
+                        if (await RunProcess.Run(command.Executable, command.Arguments, capture, token, directory: checkout,
+                            errors: capture, environment: check.Environment) == 0)
                             continue;
                     }
                     finally { gate?.Release(); }

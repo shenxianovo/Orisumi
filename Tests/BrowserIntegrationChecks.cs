@@ -17,8 +17,12 @@ using Orisumi.Capture.Schemas;
 using Orisumi.Core;
 using Orisumi.Query;
 
-if (args.Length > 1) throw new ArgumentException("Provide at most one Native AOT browser executable.");
-if (args.Length == 1) Fixture.Executable = Path.GetFullPath(args[0]);
+if (args.Length > 1) throw new ArgumentException("Provide at most one Native AOT host executable.");
+if (args.Length == 1)
+{
+    Fixture.Executable = Path.GetFullPath(args[0]);
+    Fixture.HostIdentity = (await ProgramDescription.Read(Fixture.Executable, [], default)).Identity;
+}
 
 WriterFailure();
 WriterCancellation();
@@ -94,7 +98,7 @@ static void WriterCancellation()
 static async Task ExtensionIdentity()
 {
     using var fixture = new Fixture();
-    var receiverIdentity = BrowserDatabase.Collector.Identity;
+    var receiverIdentity = Fixture.HostIdentity;
     const string oldIdentity = "dev+old";
     foreach (var invalid in new string?[] { null, "", " " })
     {
@@ -1676,6 +1680,7 @@ sealed class Fixture(bool instancePort = false) : IDisposable
     private Task? server;
     private Uri? endpoint;
     private Task<string>? diagnostics;
+    internal static string HostIdentity { get; set; } = BrowserDatabase.Collector.Identity;
     internal static string? Executable { get; set; }
     internal Instance Instance { get; private set; } = null!;
     internal Process? Process { get; private set; }
@@ -1742,13 +1747,13 @@ sealed class Fixture(bool instancePort = false) : IDisposable
 
     internal Process StartProcess()
     {
-        var managed = Path.GetFullPath("Collectors/Browser/bin/Debug/net11.0/orisumi-browser.dll");
+        var managed = Path.GetFullPath("Host/Cli/bin/Debug/net11.0/orisumi.dll");
         var start = new ProcessStartInfo(Executable ?? RunProcess.Dotnet)
         {
             UseShellExecute = false, RedirectStandardError = true,
         };
         if (Executable is null) start.ArgumentList.Add(managed);
-        foreach (var argument in new[] { "--store", Store, "capture" }) start.ArgumentList.Add(argument);
+        foreach (var argument in new[] { "--store", Store, "browser", "capture" }) start.ArgumentList.Add(argument);
         return System.Diagnostics.Process.Start(start)!;
     }
 
@@ -1780,7 +1785,7 @@ sealed class Fixture(bool instancePort = false) : IDisposable
             var open = new JsonObject
             {
                 ["type"] = "open", ["profileId"] = profile ?? profileId, ["queueId"] = queue, ["browserSession"] = session,
-                ["extensionIdentity"] = BrowserDatabase.Collector.Identity, ["browser"] = "chrome",
+                ["extensionIdentity"] = HostIdentity, ["browser"] = "chrome",
             };
             configureOpen?.Invoke(open);
             connection.OpenReply = await connection.Exchange(open, expectedOk);

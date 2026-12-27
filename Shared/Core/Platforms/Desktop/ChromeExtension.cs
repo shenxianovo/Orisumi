@@ -13,7 +13,7 @@ internal static partial class ChromeExtension
             .SelectMany(value => new[] { (char)('a' + (value >> 4)), (char)('a' + (value & 15)) }));
 
     internal static string DirectoryFor(Instance instance) =>
-        DirectoryPaths.Resolve(Path.Combine(instance.Store.Collector("browser"), "extension"));
+        DirectoryPaths.Resolve(instance.Store.BrowserExtension);
 
     internal static void PrintLocation(Instance instance, TextWriter output)
     {
@@ -36,7 +36,7 @@ internal static partial class ChromeExtension
     internal static void CheckConfiguration(string directory, Instance instance)
     {
         var config = Path.Combine(directory, "config.json");
-        if (!File.Exists(config)) throw new FileNotFoundException($"找不到扩展配置：{config}。请安装包含 Chrome 扩展的浏览器采集器。");
+        if (!File.Exists(config)) throw new FileNotFoundException($"找不到扩展配置：{config}。请重新安装桌面包。");
         using var json = JsonDocument.Parse(File.ReadAllText(config));
         if (json.RootElement.ValueKind != JsonValueKind.Object ||
             !json.RootElement.TryGetProperty("instance", out var name) || name.ValueKind != JsonValueKind.String ||

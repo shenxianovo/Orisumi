@@ -9,14 +9,13 @@ internal static class Deploy
     internal static Command Create(string rid, Func<Instance, ICollectorJobs> jobs, IHostBuilder host)
     {
         var store = DevInstance.StoreOption();
-        var components = new Argument<string[]>("component") { Arity = ArgumentArity.ZeroOrMore };
-        var deploy = new Command("deploy", "构建工作树，安装到开发实例并启动采集。") { store, components };
-        deploy.SetAction((result, token) => Run(Repository.Require(), result.GetRequiredValue(store), result.GetRequiredValue(components),
+        var deploy = new Command("deploy", "构建工作树，安装到开发实例并启动采集。") { store };
+        deploy.SetAction((result, token) => Run(Repository.Require(), result.GetRequiredValue(store),
             rid, RunProcess.Dotnet, jobs, host, Console.Out, token));
         return deploy;
     }
 
-    internal static async Task Run(string checkout, string root, string[] components, string rid, string dotnet,
+    internal static async Task Run(string checkout, string root, string rid, string dotnet,
         Func<Instance, ICollectorJobs> jobs, IHostBuilder host, TextWriter output, CancellationToken token)
     {
         var instance = DevInstance.Open(root, create: true);
@@ -24,31 +23,30 @@ internal static class Deploy
         var temporary = Directory.CreateTempSubdirectory("orisumi-deploy-");
         try
         {
-            // Only components that differ from what the dev instance runs are built; the rest stay as installed.
-            var installed = ReleaseManifest.ReadInstalled(store);
-            var release = await ReleaseBuild.Build(checkout, temporary.FullName, instance.Name, null, components, rid, dotnet, token, host, installed);
-            if (release.Components.Count > 0)
+            var identity = await BuildInputs.Identity(checkout, rid, token);
+            if (!ReleaseBuild.Matches(ReleaseManifest.ReadInstalled(store), rid, identity))
             {
-                var built = Store.HostExecutableIn(ReleaseManifest.ComponentDirectory(temporary.FullName, "host"));
-                await RunHost(File.Exists(built) ? built : store.HostExecutable, "install", temporary.FullName);
+                await ReleaseBuild.Build(checkout, temporary.FullName, instance.Name, null, rid, dotnet, token, host, identity);
+                await RunHost(Store.HostExecutableIn(Path.Combine(temporary.FullName, "host")), "install", temporary.FullName);
             }
             else
             {
                 using var guard = Store.WaitLock(store.AppLock);
                 var current = ReleaseManifest.ReadInstalled(store);
-                if (current is null || !current.HasSameComponents(installed))
-                    throw new IOException("构建期间已安装的组件发生变化，请重新运行 deploy。");
-                if (current.Source != release.Source)
+                if (current is null || !ReleaseBuild.Matches(current, rid, identity))
+                    throw new IOException("构建期间已安装的版本发生变化，请重新运行 deploy。");
+                var source = await ReleaseBuild.Source(checkout, token);
+                if (current.Source != source)
                 {
                     var manifest = store.Manifest + "." + Guid.NewGuid().ToString("N");
                     try
                     {
-                        (current with { Source = release.Source }).Write(manifest);
+                        (current with { Source = source }).Write(manifest);
                         AtomicFile.Replace(manifest, store.Manifest);
                     }
                     finally { File.Delete(manifest); }
                 }
-                output.WriteLine("No component changed.");
+                output.WriteLine("No changes.");
             }
             if (!(await jobs(instance).Inspect([], token)).Values.Any(job => job.Supervised))
                 await RunHost(store.HostExecutable, "capture", "start");

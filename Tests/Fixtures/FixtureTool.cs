@@ -3,7 +3,6 @@
 
 using System.Diagnostics;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 var directory = AppContext.BaseDirectory;
@@ -11,50 +10,18 @@ var name = Path.GetFileNameWithoutExtension(Environment.ProcessPath);
 var remote = Path.Combine(directory, "remote");
 switch (name, args)
 {
-    case ("publish-fixture", ["--version"]):
-        Console.WriteLine("fixture-sdk");
-        return 0;
-    case ("publish-fixture", ["msbuild", var projectFile, .., "-getItem:ProjectReference"]):
-        // Release creates a fresh worktree on each invocation. Only project contents and options matter here.
-        var root = Environment.CurrentDirectory;
-        var request = new StringBuilder(Path.GetRelativePath(root, projectFile)).Append('\0').AppendJoin('\0', args[2..]);
-        foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", SearchOption.AllDirectories)
-            .Where(file => file.Extension == ".csproj" || file.Name is "Directory.Build.props" or "Directory.Build.targets" or "Directory.Packages.props")
-            .OrderBy(file => file.FullName, StringComparer.Ordinal))
-            request.Append('\0').Append(Path.GetRelativePath(root, file.FullName)).Append('\0')
-                .Append(File.ReadAllText(file.FullName).Replace("\r\n", "\n", StringComparison.Ordinal));
-        var key = SHA256.HashData(Encoding.UTF8.GetBytes(request.ToString()));
-        var cache = Path.Combine(directory, "msbuild-" + Convert.ToHexString(key));
-        if (!File.Exists(cache))
-        {
-            var msbuild = await Process.RunAndCaptureTextAsync(File.ReadAllText(Path.Combine(directory, "dotnet-path")), args, default);
-            Console.Error.Write(msbuild.StandardError);
-            if (msbuild.ExitStatus.ExitCode != 0)
-            {
-                Console.Write(msbuild.StandardOutput);
-                return msbuild.ExitStatus.ExitCode;
-            }
-            using var json = JsonDocument.Parse(msbuild.StandardOutput);
-            var items = json.RootElement.GetProperty("Items").GetProperty("ProjectReference").EnumerateArray();
-            File.WriteAllLines(cache, items.Select(item => Path.GetRelativePath(root, item.GetProperty("FullPath").GetString()!)));
-        }
-        var references = File.ReadLines(cache).Select(path => new { FullPath = Path.GetFullPath(path, root) });
-        Console.Write(JsonSerializer.Serialize(new { Items = new { ProjectReference = references } }));
-        return 0;
     case ("publish-fixture", ["publish", var project, "-c", "Release", "-r", var rid, "-p:PublishAot=true",
         var numeric, var build, "-p:IncludeSourceRevisionInInformationalVersion=false", "-p:TreatWarningsAsErrors=true", "-warnaserror", "-tl:off", "--artifacts-path", var artifacts, "-o", var target]):
-        var component = Path.GetFileNameWithoutExtension(project).Split('.')[^1].ToLowerInvariant();
-        if (component == "cli") component = "host";
-        File.WriteAllText(Path.Combine(directory, "published-" + Path.GetFileName(artifacts)), target);
-        if (component != "host" && numeric != "-p:Version=0.0.0") return 18;
-        if (component == "codex" && File.Exists(Path.Combine(directory, "fail-publish"))) return 17;
-        if (component == "host" && File.Exists(Path.Combine(directory, "edit-release")))
+        if (Path.GetFileName(project) != "Orisumi.Cli.csproj") return 18;
+        File.WriteAllLines(Path.Combine(directory, "published-" + Guid.NewGuid()), [target, artifacts]);
+        if (File.Exists(Path.Combine(directory, "fail-publish"))) return 17;
+        if (File.Exists(Path.Combine(directory, "edit-release")))
             File.WriteAllText("edited-while-building.txt", "changed");
-        if (component == "codex" && File.Exists(Path.Combine(directory, "edit-during-publish")))
+        if (File.Exists(Path.Combine(directory, "edit-during-publish")))
             File.AppendAllText(Path.Combine(Path.GetDirectoryName(project)!, "edited-during-publish.txt"), "saved while building\n");
         Directory.CreateDirectory(target);
         File.WriteAllText(Path.Combine(target, rid == "win-x64" ? "e_sqlite3.dll" : "libe_sqlite3.dylib"), "sqlite");
-        var executable = component == "host" ? "orisumi" : "orisumi-" + component;
+        const string executable = "orisumi";
         File.Copy(Environment.ProcessPath!, Path.Combine(target, executable + (rid == "win-x64" ? ".exe" : "")));
         foreach (var file in Directory.GetFiles(directory, "FixtureTool.*"))
             File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
@@ -64,14 +31,15 @@ switch (name, args)
         var identity = build["-p:OrisumiIdentity=".Length..];
         File.WriteAllText(Path.Combine(target, "describe.json"), JsonSerializer.Serialize(new
         {
-            name = component, identity, arguments = component == "host" ? null : new[] { "capture" },
+            name = "host", identity,
         }));
         return 0;
     case ("npm", ["ci"]) when File.Exists("manifest.json"):
         return 0;
-    case ("npm", ["run", "build", "--", "--outDir", var output]) when File.Exists("manifest.json"):
+    case ("node", [_, "--outDir", var output]) when File.Exists("manifest.json"):
         Directory.CreateDirectory(output);
-        File.WriteAllText(Path.Combine(output, "worker.js"), "extension\n");
+        foreach (var script in new[] { "worker", "bridge-checks", "x-page", "x-bridge", "bilibili-page", "bilibili-bridge", "bilibili-player", "bilibili-facts" })
+            File.WriteAllText(Path.Combine(output, script + ".js"), script + "\n");
         return 0;
     case ("gh", ["api", "repos/{owner}/{repo}/releases?per_page=100", "--paginate", "--slurp"]):
         var history = Directory.EnumerateDirectories(remote, "v*").Select(folder => new

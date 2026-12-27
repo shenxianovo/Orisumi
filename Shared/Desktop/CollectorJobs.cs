@@ -1,14 +1,23 @@
+using Orisumi.Core;
 using System.Text.Json.Nodes;
 
 namespace Orisumi.Desktop;
 
-internal sealed record JobSpec(string[] Command, string WorkingDirectory, string StandardOutput, string StandardError, string? Identity = null);
+internal sealed record JobSpec(string[] Command, string WorkingDirectory, string StandardOutput, string StandardError, string? Identity = null)
+{
+    internal static JobSpec For(Store store, string source, string identity, string? managedHost = null)
+    {
+        string[] host = managedHost is null ? [store.HostExecutable] : [RunProcess.Dotnet, managedHost];
+        return new([.. host, "--store", store.Root, source, "capture"], store.Root,
+            Path.Combine(store.Logs, source + ".out.log"), Path.Combine(store.Logs, source + ".err.log"), identity);
+    }
+}
 
 // LastExitCode is the previous process's exit, kept while a restarted one runs; StartedAtUtcMs is when the running one started.
 internal record SavedJob(string Source, bool Registered, bool Supervised, string State, int? Pid, JsonValue? LastExitCode,
     long? StartedAtUtcMs = null);
 
-// Inspect includes the requested sources, installed collectors and registrations belonging to this instance.
+// Inspect includes the requested sources, built-in collectors and registrations belonging to this instance.
 internal interface ICollectorJobs
 {
     Task<IReadOnlyDictionary<string, SavedJob>> Inspect(IEnumerable<string> sources, CancellationToken token);
@@ -20,8 +29,6 @@ internal interface ICollectorJobs
     Task StopSources(string[] sources, CancellationToken token) =>
         Task.WhenAll(sources.Select(source => Set(source, null, token)));
     Task Restore(SavedJob previous, CancellationToken token);
-    // Registers a job again after the host it starts from was replaced.
-    Task MoveToHost(SavedJob job, CancellationToken token) => Restore(job, token);
 }
 
 internal static class CollectorJobs

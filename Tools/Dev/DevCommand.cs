@@ -31,10 +31,9 @@ internal static class DevCommand
         });
 
         var store = DevInstance.StoreOption("--dev-store");
-        var components = new Argument<string[]>("component") { Arity = ArgumentArity.ZeroOrMore };
-        var aot = new Command("aot", "验证当前平台的 NativeAOT 发布，跳过与开发实例一致的组件。") { store, components };
+        var aot = new Command("aot", "验证当前平台的 NativeAOT 发布，跳过与开发实例一致的构建。") { store };
         aot.SetAction((result, token) => ReleaseBuild.CheckAot(Repository.Require(), result.GetRequiredValue(store),
-            result.GetRequiredValue(components), Platforms.CurrentRid, RunProcess.Dotnet, Console.Out, token));
+            Platforms.CurrentRid, RunProcess.Dotnet, Console.Out, token));
 
         var docs = new Command("docs", "启动本地文档站 http://127.0.0.1:3020，或管理文档站。");
         docs.Add(SchemaDocs.Create());
@@ -48,7 +47,7 @@ internal static class DevCommand
         AddNpmCommand(viz, "install", "安装锁定版本的可视化页面依赖。", VizDirectory, "ci");
         AddNpmCommand(viz, "check", "检查可视化页面的类型。", VizDirectory, "run", "types:check");
 
-        return new Command("dev", "环境安装、构建、Android 打包、文档站与可视化页面。") { SetupCommand.Create(), build, aot, AndroidBuild.Create(), docs, viz };
+        return new Command("dev", "环境安装、构建、Android 打包、文档站与可视化页面。") { SetupCommand.Create(), build, aot, AndroidBuild.Create(), ExtensionBuild.Create(), docs, viz };
     }
 
     private static void AddNpmCommand(Command parent, string name, string description, string directory, params string[] arguments)

@@ -4,7 +4,7 @@ namespace Orisumi.Core;
 
 public static class BuildIdentity
 {
-    // Packaging supplies the component tree. A plain dotnet build carries the checkout commit instead.
+    // Packaging supplies the package tree. A plain dotnet build carries the checkout commit instead.
     public static string Read(Assembly assembly)
     {
         var identity = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()

@@ -5,7 +5,6 @@ namespace Orisumi.Desktop;
 internal sealed class MacInstallation(Instance instance, SystemLocations locations, HostBundle.Tools host,
     string certificate = HostBundle.ReleaseCertificateSha256, Launchd.StartupTiming? timing = null) : IDesktopInstallation
 {
-    public bool CollectorsStartFromHost => true;
     public string HostExecutable(string directory) => HostBundle.Executable(directory);
     public CommandProcess RunHost => host.Run;
     public Task VerifyHost(string directory, bool requireReleaseCertificate, CancellationToken token) =>

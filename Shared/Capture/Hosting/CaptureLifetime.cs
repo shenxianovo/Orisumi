@@ -11,6 +11,13 @@ public sealed class CaptureLifetime : IDisposable
     {
         stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         termination = RunProcess.RegisterTermination(stop);
+        Console.CancelKeyPress += Interrupt;
+    }
+
+    private void Interrupt(object? sender, ConsoleCancelEventArgs signal)
+    {
+        signal.Cancel = true;
+        stop.Cancel();
     }
 
     public CancellationToken Token => stop.Token;
@@ -24,6 +31,7 @@ public sealed class CaptureLifetime : IDisposable
 
     public void Dispose()
     {
+        Console.CancelKeyPress -= Interrupt;
         termination.Dispose();
         stop.Dispose();
     }

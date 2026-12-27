@@ -19,25 +19,14 @@ var projects = Directory.GetDirectories(Path.Combine(root, "Collectors"))
     .Select(path => Path.GetFileName(path)!).Order(StringComparer.Ordinal).ToArray();
 var solution = XDocument.Load(Path.Combine(root, "Orisumi.slnx")).Descendants("Project")
     .Select(project => (string?)project.Attribute("Path")).ToArray();
-var programs = await CollectorPrograms.Read(temporary.FullName, CancellationToken.None, Path.Combine(root, "Host/Cli/bin/Debug/net11.0"));
-Check(programs.Length == projects.Count(project => Platforms.Runs(project.ToLowerInvariant(), Platforms.CurrentRid)),
-    "build one executable per collector for this platform");
-var expectedArguments = new Dictionary<string, string[]>
-{
-    ["antigravity"] = ["capture"],
-    ["browser"] = ["capture"],
-    ["claude"] = ["capture"],
-    ["sync"] = ["capture"],
-    ["codex"] = ["capture"],
-    ["macos"] = ["foreground", "--windows", "--input", "--microphone", "--audio-output", "--camera"],
-    ["vrchat"] = ["capture"],
-    ["valorant"] = ["capture"],
-    ["xiaomi"] = ["capture"],
-    ["windows"] = ["foreground", "--windows", "--input", "--microphone", "--audio-output", "--camera"],
-};
-Check(!typeof(CollectorPrograms).Assembly.GetReferencedAssemblies().Any(reference => reference.Name!.StartsWith("orisumi-", StringComparison.Ordinal)),
-    "host does not reference collectors");
-Console.WriteLine("PASS: each collector has a standalone build and the host assembly has no collector reference");
+var expected = Platforms.Collectors(Platforms.CurrentRid);
+var references = typeof(Commands).Assembly.GetReferencedAssemblies()
+    .Where(reference => reference.Name!.StartsWith(prefix, StringComparison.Ordinal))
+    .Select(reference => reference.Name![prefix.Length..].ToLowerInvariant()).Order(StringComparer.Ordinal);
+Check(references.SequenceEqual(expected.Order(StringComparer.Ordinal)), "the host references exactly this platform's collectors");
+Check(!typeof(StreamSchema).Assembly.GetReferencedAssemblies().Any(reference => reference.Name == "System.CommandLine"),
+    "shared capture has no CLI dependency");
+var commands = Commands.Create();
 
 try
 {
@@ -117,12 +106,13 @@ try
     Console.WriteLine($"PASS: all {schemas.Length} declared stream schemas pass drift, registration and segment contract checks");
     var host = Path.Combine(root, "Host/Cli/bin/Debug/net11.0/orisumi.dll");
     var hostDescription = await ProgramDescription.Read(RunProcess.Dotnet, [host], default);
-    Check(hostDescription is { Name: "host", Arguments: null }, "host describes only its name and identity");
+    Check(hostDescription is { Name: "host" }, "host describes only its name and identity");
     await DescriptionShape(host, "identity", "name");
     await InvalidDescription("""{"name":"host","identity":"1","arguments":["capture"]}""");
     await InvalidDescription("""{"name":"browser","identity":"1"}""");
-    await InvalidDescription("""{"name":"browser","identity":"1","arguments":[]}""");
-    await InvalidDescription("""{"name":"browser","identity":"1","arguments":["capture",null]}""");
+    await InvalidDescription("""{"name":"host","identity":""}""");
+    Check(hostDescription.Identity == Commands.HostBuild && System.Text.RegularExpressions.Regex.IsMatch(hostDescription.Identity, @"^[0-9a-f]{40}$"),
+        "describe reports the host build identity");
     Console.WriteLine("PASS: host describe fields and invalid program descriptions");
     foreach (var project in projects)
     {
@@ -131,20 +121,21 @@ try
             project + " appears in Orisumi.slnx once");
         var name = source.ToLowerInvariant();
         Check(DeclaredSchemas.For("facts", name) != null, $"missing declared schema for {name}");
-        if (!Platforms.Runs(name, Platforms.CurrentRid)) continue;
-        var projectDirectory = Path.Combine(root, "Collectors", project) + Path.DirectorySeparatorChar;
-        var program = programs.Single(program => program.Path.StartsWith(projectDirectory, StringComparison.Ordinal));
-        Check(program.Description.Name == name && Path.GetFileName(program.Path) == $"orisumi-{name}.dll", project + " executable and describe name");
-        if (expectedArguments.TryGetValue(name, out var arguments))
-            Check(program.Description.Arguments!.SequenceEqual(arguments), project + " describe arguments");
-        await DescriptionShape(program.Path, "arguments", "identity", "name");
-        var assembly = Assembly.LoadFrom(program.Path);
-        Check(program.Description.Identity == BuildIdentity.Read(assembly) &&
-            System.Text.RegularExpressions.Regex.IsMatch(program.Description.Identity, @"^[0-9a-f]{40}$"),
-            source + " describe reports the build identity");
-        Console.WriteLine($"PASS: describe {name} {program.Description.Identity} [{string.Join(", ", program.Description.Arguments!)}]");
-        Check(assembly.GetReferencedAssemblies().Any(reference => reference.Name == "ZstdSharp") == (source is "Antigravity" or "Claude" or "Codex" or "Sync"),
-            source + " Zstandard assembly dependency");
+        var command = commands.Subcommands.SingleOrDefault(command => command.Name == name);
+        if (!expected.Contains(name))
+        {
+            Check(command is null, $"unavailable collector {name} omitted");
+            continue;
+        }
+        Check(command?.Subcommands.Any(c => c.Name == "capture") == true &&
+            commands.Parse([name, "capture"]).Errors.Count == 0, $"{name} capture is registered");
+        if (name is "macos" or "windows")
+            Check(commands.Parse([name, "capture", "1", "--afk-threshold", "30"]).Errors.Count == 0 &&
+                commands.Parse([name, "foreground"]).Errors.Count != 0 && commands.Parse([name, "capture", "--windows"]).Errors.Count != 0,
+                "desktop observations use a single capture command");
+        if (name == "sync") Check(commands.Parse(["sync", "now", "--wait", "--peer", "127.0.0.1:1234"]).Errors.Count == 0, "sync now");
+        if (name == "xiaomi") Check(commands.Parse(["xiaomi", "login"]).Errors.Count == 0, "xiaomi login");
+        Console.WriteLine($"PASS: {name} capture is built into the host");
     }
 }
 finally { temporary.Delete(recursive: true); }

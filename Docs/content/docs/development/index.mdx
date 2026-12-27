@@ -18,7 +18,7 @@ dotnet run --project Tools/Dev -- dev setup
 - `orisumi`：生产实例里装好的宿主，见[实例、发布与更新](./release.mdx)。
 - `orisumi-dev`：开发入口。从当前目录向上找 `Orisumi.slnx`，遇到别的 Git 仓库就停。每次先增量构建这个检出的 `Tools/Dev`（Debug，含未提交的修改），构建失败就退出；再运行构建出的 `orisumi-dev`，所以改了开发命令不用重装，只有改了入口机制或项目路径才要重跑 `dev setup`。开发命令以外的命令转给开发实例里装好的宿主；还没部署过就报错。构建输出写到 stderr；stdin/stdout、参数、退出码和工作目录原样保留。
 
-要跑源码而不部署，用 `dotnet run --project Host/Cli -- --store <存储> …`。宿主通过 `describe` 识别采集器：装好的宿主到实例的 `app/collectors/` 里找；源码构建的宿主取自己相对 `Host/Cli` 的输出目录（如 `bin/Debug/net11.0/`），到 `Collectors/` 下每个目录的同一相对目录找 `orisumi-*.dll`。
+要跑源码而不部署，用 `dotnet run --project Host/Cli -- --store <存储> …`。例如 `dotnet run --project Host/Cli -- --store <实例> browser capture` 启动浏览器接收端。在源码目录构建的宿主运行 `capture start` 时，各任务都调用同一份 `dotnet <orisumi.dll> --store <实例> <来源> capture`。
 
 ## 命令
 
@@ -28,14 +28,15 @@ dotnet run --project Tools/Dev -- dev setup
 | `Host/Platforms/Android` | Android 应用 |
 | `Host/Platforms/MacOS` | 菜单栏应用 |
 | `Host/Platforms/Windows` | 托管进程、托盘和窗口 |
-| `Collectors/<来源>` | 采集器 |
+| `Collectors/<来源>` | 采集器库 |
 | `Shared/Query` | CLI 和 Viz 共用的查询库 |
 | `Viz/src`、`Viz/Server` | 可视化页面和 HTTP 服务 |
+| `Viz/Sync` | Linux 同步接收端 |
 | `Tools/Dev` | 开发工具 |
 
 共享项目职责、构建目标和 Windows 命令范围见[平台](./release.mdx#平台)。省略 `--store` 时用程序所在的[实例](./release.mdx#实例)。
 
-`orisumi` 作用于生产，`orisumi-dev` 作用于开发实例；`orisumi <来源> …` 转给采集器 `orisumi-<来源>`，参数、标准输入输出、退出码和 SIGTERM 原样传递。命令和选项见 `--help`，各命令的语义在对应页面：[采集启停与状态](./release.mdx#安装与启停)、[覆盖](../capture/recovery.mdx)、[一天](../query/day.mdx)、[规则](../query/index.mdx#规则)、[导出](../overview/storage.mdx#导出)、[同步](../overview/devices.mdx#同步)、[部署、发布与更新](./release.mdx)。
+`orisumi` 作用于生产，`orisumi-dev` 作用于开发实例。桌面宿主直接执行各来源的子命令。命令和选项见 `--help`，各命令的语义在对应页面：[采集启停与状态](./release.mdx#安装与启停)、[覆盖](../capture/recovery.mdx)、[一天](../query/day.mdx)、[规则](../query/index.mdx#规则)、[导出](../overview/storage.mdx#导出)、[同步](../overview/devices.mdx#同步)、[部署、发布与更新](./release.mdx)。
 
 ## 验证
 
@@ -46,7 +47,11 @@ orisumi-dev check CaptureStatus Instance
 
 默认运行当前平台的全部检查。用 `orisumi-dev check --help` 查看可选名称，名称含空格时加引号。选中 `Build` 时先完成构建，其余检查受控并行运行；结果和耗时按定义顺序逐项打印，最后汇总。检查失败时打印输出并以 1 退出，名称无效时整批不执行并以 2 退出。
 
-`orisumi-dev dev aot` 可单独验证 NativeAOT 发布，例如 `orisumi-dev dev aot browser`。与开发实例标识一致或已命中本机组件构建缓存的组件会跳过，未命中的编译验证并写入缓存，不签名、不打包应用或扩展、不安装。macOS 上的 Viz 和 Docs 检查直接使用本地依赖；干净检出缺少 `node_modules` 时会先执行 `npm ci`。
+`orisumi-dev dev aot` 验证当前平台整包的 NativeAOT 发布。构建标识与开发实例相同时跳过，其他情况使用[工作树内的增量构建目录](./release.mdx#开发部署)。验证不签名、不安装。
+
+扩展单独构建用 `orisumi-dev dev extension [--out-dir <目录>]`，也可以在 `Collectors/Browser/Extension` 运行 `npm run build` 或 `npm test`。
+
+macOS 上的 Viz 和 Docs 检查直接使用本地依赖；干净检出缺少 `node_modules` 时会先执行 `npm ci`。
 
 集成测试使用临时实例，构建警告视为错误。每项检查覆盖什么，见 `Tools/Dev/CheckCommand.cs` 和它调用的 `Tests/` 文件。
 
@@ -68,6 +73,6 @@ Gradle 负责原生界面和系统取数，.NET 把 AAR 和共享库打进同一
 | 开发版 | 上面的命令 | `dev.orisumi.dev`，Orisumi Dev | `dev` | 有 `~/.android/debug.keystore` 时沿用它 |
 | 本地生产构建 | 加 `--release` | `dev.orisumi`，Orisumi | `prod` | [固定的正式密钥](./release.mdx#android-签名) |
 
-`dev android` 只在本地打包，取 `CHANGELOG.md` 最新版本节[换算安装版本](./release.mdx#组件与版本)。命令最后打印显示名称和 APK 路径。加 `--release` 的包与正式发布共用包名和签名，用 `adb install -r <APK>` 会覆盖已安装的生产应用并保留数据。正式发布和下载见[按平台发布](./release.mdx#发布)。
+`dev android` 只在本地打包，取 `CHANGELOG.md` 最新版本节[换算安装版本](./release.mdx#构建与版本)。命令最后打印显示名称和 APK 路径。加 `--release` 的包与正式发布共用包名和签名，用 `adb install -r <APK>` 会覆盖已安装的生产应用并保留数据。正式发布和下载见[按平台发布](./release.mdx#发布)。
 
 `orisumi-dev check Android Schema Day Sync` 验证回放、事务、分段、查询和同步。在 `Host/Platforms/Android/App` 运行 `./gradlew testDebugUnitTest lintDebug` 验证按小时分行、取色和同步结果，不用连手机。联调时在手机切换应用、锁屏、唤醒，再同步，核对桌面 `events --source android` 和手机时间线。

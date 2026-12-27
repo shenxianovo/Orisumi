@@ -9,7 +9,8 @@ internal sealed record ReleaseManifest(
     [property: JsonRequired] string Instance,
     [property: JsonRequired] string Platform,
     [property: JsonRequired] ReleaseSource Source,
-    [property: JsonRequired] Dictionary<string, ReleaseComponent> Components)
+    [property: JsonRequired] string Identity,
+    [property: JsonRequired] Dictionary<string, string> Files)
 {
     internal const string FileName = "manifest.json";
 
@@ -22,15 +23,14 @@ internal sealed record ReleaseManifest(
         return Channel == "release" ? Version : $"{Version} ({Channel} · {revision})";
     }
 
-    [JsonPropertyName("installed_at_utc_ms")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? InstalledAtUtcMs { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ReleasePackage? Package { get; init; }
 
-    internal static string ComponentDirectory(string release, string name) =>
-        name == "host" ? Path.Combine(release, "host") : Path.Combine(release, "collectors", name);
+    private const string ExtensionPath = "collectors/browser/extension";
+    internal static string ExtensionDirectory(string root) => Path.Combine(root, ExtensionPath.Replace('/', Path.DirectorySeparatorChar));
 
     internal static ReleaseManifest Read(string path)
     {
@@ -48,9 +48,8 @@ internal sealed record ReleaseManifest(
     internal void Write(string path) =>
         File.WriteAllText(path, JsonSerializer.Serialize(this, ReleaseJson.Default.ReleaseManifest) + "\n");
 
-    internal bool HasSameComponents(ReleaseManifest? other) =>
-        other is not null && Platform == other.Platform && Components.Count == other.Components.Count &&
-        Components.All(item => other.Components.GetValueOrDefault(item.Key)?.Identity == item.Value.Identity);
+    internal bool HasSameBuild(ReleaseManifest? other) =>
+        other is not null && Platform == other.Platform && Identity == other.Identity;
 
     internal void VerifyFor(Instance instance, string rid) => VerifyFor(instance.Name, rid);
 
@@ -61,17 +60,31 @@ internal sealed record ReleaseManifest(
         if (Version is null ? Channel != "dev" :
             Channel is not ("release" or "local") || ReleaseVersion.Parse(Version)?.ToString() != Version)
             throw new InvalidDataException("无效的构建类型或发布版本。");
-        if (Source is null || !IsTreeId(Source.Commit) ||
-            Source.Branch is { Length: 0 } || Components is not { Count: > 0 })
-            throw new InvalidDataException("发布清单缺少有效的版本、来源或组件。");
-        foreach (var (name, component) in Components)
-            if (!Orisumi.Core.Instance.IsName(name) || !Platforms.Runs(name, rid) ||
-                component is null || !IsTreeId(component.Identity) ||
-                component.Files is not { Count: > 0 })
-                throw new InvalidDataException($"发布清单的组件无效：{name}");
+        if (Source is null || !IsTreeId(Source.Commit) || Source.Branch is { Length: 0 } || !IsTreeId(Identity))
+            throw new InvalidDataException("发布清单缺少有效的来源或构建标识。");
+        if (Files is null || !Files.Keys.Any(path => path.StartsWith("host/", StringComparison.Ordinal)) ||
+            !Files.ContainsKey(ExtensionPath + "/manifest.json"))
+            throw new InvalidDataException("发布清单缺少宿主或 Chrome 扩展。");
+        foreach (var (path, digest) in Files)
+            if (!(path.StartsWith("host/", StringComparison.Ordinal) || path.StartsWith(ExtensionPath + "/", StringComparison.Ordinal)) ||
+                path.Contains('\\') || path.Split('/').Any(part => part is "" or "." or "..") ||
+                digest is not { Length: 64 } || !digest.All(char.IsAsciiHexDigit))
+                throw new InvalidDataException($"无效的发布文件或 SHA-256：{path}");
+        if (Package is { } package && (!package.HasDigest || string.IsNullOrWhiteSpace(package.Name)))
+            throw new InvalidDataException("无效的安装包名称或 SHA-256。");
     }
 
     private static bool IsTreeId(string? value) => value is { Length: 40 or 64 } && value.All(char.IsAsciiHexDigit);
+
+    internal void VerifyFiles(string directory)
+    {
+        var actual = HashFiles(directory);
+        foreach (var (path, hash) in actual)
+            if (!Files.TryGetValue(path, out var expected) || !hash.Equals(expected, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"发布文件的 SHA-256 不匹配：{Path.Combine(directory, path)}");
+        if (actual.Count != Files.Count)
+            throw new InvalidDataException($"发布目录缺少清单中的文件：{directory}");
+    }
 
     internal static Dictionary<string, string> HashFiles(string directory)
     {
@@ -86,7 +99,11 @@ internal sealed record ReleaseManifest(
                 if (entry.LinkTarget is not null)
                     throw new InvalidDataException($"发布目录内包含符号链接：{entry.FullName}");
                 if (entry is DirectoryInfo child) AddFiles(child);
-                else files.Add(Path.GetRelativePath(directory, entry.FullName), HashFile(entry.FullName));
+                else
+                {
+                    var path = Path.GetRelativePath(directory, entry.FullName).Replace(Path.DirectorySeparatorChar, '/');
+                    if (path != FileName) files.Add(path, HashFile(entry.FullName));
+                }
             }
         }
     }
@@ -116,21 +133,7 @@ internal sealed record ReleaseSource(
     [property: JsonRequired] string? Branch,
     [property: JsonRequired] bool Clean);
 
-internal sealed record ReleaseComponent(
-    [property: JsonRequired] string Identity,
-    [property: JsonRequired] Dictionary<string, string> Files)
-{
-    internal void VerifyFiles(string directory)
-    {
-        var actual = ReleaseManifest.HashFiles(directory);
-        foreach (var (path, hash) in actual)
-            if (!Files.TryGetValue(path, out var expected) || !hash.Equals(expected, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"发布文件的 SHA-256 不匹配：{Path.Combine(directory, path)}");
-        if (actual.Count != Files.Count)
-            throw new InvalidDataException($"发布目录缺少清单中的文件：{directory}");
-    }
-}
-
-[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, WriteIndented = true, RespectNullableAnnotations = true)]
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true,
+    RespectNullableAnnotations = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false)]
 [JsonSerializable(typeof(ReleaseManifest))]
 internal sealed partial class ReleaseJson : JsonSerializerContext;

@@ -1,5 +1,4 @@
 #!/usr/bin/env dotnet
-#:include Fixtures/FixtureProgram.cs
 #:project ../Host/Cli/Orisumi.Cli.csproj
 #:property JsonSerializerIsReflectionEnabledByDefault=false
 
@@ -9,6 +8,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 using Orisumi.Cli;
+using Orisumi.Cli.Capture;
 using Orisumi.Desktop;
 using Orisumi.Core;
 using Orisumi.Capture.Segments;
@@ -20,12 +20,8 @@ try
     var instance = Instance.Create(Path.Combine(temp.FullName, "store '中文"), "test_status");
     var store = instance.Store;
     var baseDirectory = Directory.CreateDirectory(Path.Combine(temp.FullName, "checkout", "bin")).FullName;
-    var program = await FixtureProgram.Build(Path.Combine(temp.FullName, "fixture tool"));
-    void Install(Store target, string name) => program.Describe(
-        Path.Combine(target.Collector(name), ProgramDescription.ExecutableName(name, Platforms.CurrentRid)),
-        name, "0.2.0+fixture", ["capture"]);
-    foreach (var name in new[] { "collecting", "unloaded" })
-        Install(store, name);
+    var builtIns = Platforms.Collectors(Platforms.CurrentRid).Where(store.CollectorEnabled).ToArray();
+    string[] cases = ["archived", "claude", "idle", "queued", "signaled", "source_only", "sync"];
     // A source whose collector is gone still has this host's history; one known only from another device's
     // copies, or a directory a failed sync left empty, is not a collector here.
     using (OpenDatabase("source_only", "empty")) { }
@@ -66,18 +62,18 @@ try
             INSERT INTO _runs(run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, NULL, NULL, NULL);
             INSERT INTO _coverage(seq,run,start_at,detail,scope,mode,evidence) VALUES (1, 1, {now - 1000}, 'stale read', 'read', 'read', 'read_failed');
             """);
-    using (var failed = OpenDatabase("unloaded", "failed"))
+    using (var failed = OpenDatabase("sync", "failed"))
         Execute(failed, $"""
             INSERT INTO _runs(run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, {now - 1000}, 'failed', 'failed before unloading');
             """);
     // A copy from another Mac with a newer failed run must not stand in for the collector here.
-    using (var copied = OpenDatabase("collecting", "copied"))
+    using (var copied = OpenDatabase("claude", "copied"))
         Execute(copied, $"""
             {Remote()};
             INSERT INTO _runs(run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {now - 2000}, NULL, NULL, {now - 1000}, 'failed', 'copied failure');
             INSERT INTO _coverage(seq,run,start_at,detail,scope,mode,evidence) VALUES (1, 1, {now - 1000}, 'copied read', 'read', 'read', 'read_failed');
             """);
-    using var live = OpenDatabase("collecting", "live");
+    using var live = OpenDatabase("claude", "live");
     Execute(live, $"""
         PRAGMA journal_mode=WAL;
         PRAGMA wal_autocheckpoint=0;
@@ -105,18 +101,19 @@ try
     var hostIdentity = description.RootElement.GetProperty("identity").GetString()!;
 
     Check(await Invoke("capture", "status", "--store", store.Root) == 0, "text status succeeds for mixed collector states");
-    var lines = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+    var lines = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+        .Where((line, i) => i == 0 || cases.Any(name => line.StartsWith($"  {name}:"))).ToArray();
     Check(lines.Length == 8 && lines[0] == $"test_status ({store.Root}) Orisumi dev · {hostIdentity[..8]}, health attention", "text header and one line per collector");
     Check(lines[1].StartsWith("  archived: not_loaded, started ") && Regex.IsMatch(lines[1], @"confirmed \d+[smhd] ago") &&
         lines[1].EndsWith("stopped (failed), failures (1h) 2 [not_installed, run_failed]"),
         "text reports stopped run, freshness, failures and problem codes");
-    Check(lines[2].Contains("collecting: running (pid 4321), started") &&
+    Check(lines[2].Contains("claude: running (pid 4321), started") &&
         lines[3].Contains("idle: waiting (last exit 17), no run") &&
         lines[4].Contains("queued: spawn scheduled, no run") &&
         lines[5].Contains("signaled: waiting (last exit terminated by signal), started") &&
         lines[2].EndsWith("failures (1h) 0"), "text reports agent details and omits empty problems");
     Check(lines[6].Contains("source_only: not_loaded, no run") &&
-        lines[7].Contains("unloaded: not_loaded, started"), "text reports observation-only and unloaded collectors");
+        lines[7].Contains("sync: not_loaded, started"), "text reports observation-only and stopped collectors");
     Check(!lines.Any(line => line.StartsWith("  x ")), "sources written by another collector are not listed as collectors");
 
     var beforeJson = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -131,9 +128,10 @@ try
     CheckProperties(status, "instance", "store", "host_identity", "collectors", "generated_at_utc_ms", "health", "version", "channel", "display_version", "source");
     Check(status.GetProperty("version").ValueKind == JsonValueKind.Null && status.GetProperty("source").ValueKind == JsonValueKind.Null,
         "status without an installed manifest has no release version or deployment source");
-    var collectors = status.GetProperty("collectors").EnumerateArray().ToArray();
-    Check(collectors.Select(collector => collector.GetProperty("name").GetString())
-        .SequenceEqual(["archived", "collecting", "idle", "queued", "signaled", "source_only", "unloaded"]), "collector union is ordered and scoped to the instance");
+    var all = status.GetProperty("collectors").EnumerateArray().ToArray();
+    Check(all.Select(item => item.GetProperty("name").GetString()).SequenceEqual(cases.Union(builtIns).Order(StringComparer.Ordinal)),
+        "status lists the enabled built-ins, local history and registered sources in order");
+    var collectors = all.Where(item => cases.Contains(item.GetProperty("name").GetString())).ToArray();
     var run = collectors[0].GetProperty("run");
     Check(run.GetProperty("run_id").GetInt64() == 2 && run.GetProperty("started_at_utc_ms").GetInt64() == started &&
         run.GetProperty("collector_identity").GetString() == "0.1.0+recorded" &&
@@ -149,7 +147,7 @@ try
         Agent(4).GetProperty("last_exit_code").GetString() == "terminated by signal", "raw states and numeric, null and text exit codes");
     Check(Agent(5).GetProperty("state").GetString() == "not_loaded" && collectors[5].GetProperty("identity").ValueKind == JsonValueKind.Null &&
         collectors[5].GetProperty("run").ValueKind == JsonValueKind.Null && Agent(6).GetProperty("state").GetString() == "not_loaded" &&
-        collectors[6].GetProperty("identity").GetString() == "0.2.0+fixture", "unloaded agents and absent versions and runs");
+        collectors[6].GetProperty("identity").GetString() == hostIdentity, "stopped agents and absent versions and runs");
 
     CheckProperties(collectors[0], "name", "identity", "agent", "run", "read_failures_last_hour", "health", "problems",
         "recent_runs", "recent_read_failures", "drift");
@@ -196,42 +194,39 @@ try
     Console.WriteLine("PASS: text and JSON status merge installed collectors, jobs and observations, including stopped and live WAL runs");
 
     var overallStore = Instance.Create(Path.Combine(temp.FullName, "overall"), "test_status_overall").Store;
-    await CheckOverall("ok", 0);
-    Install(overallStore, "unloaded");
-    Install(overallStore, "another_unloaded");
-    await CheckOverall("stopped", 2);
-    Install(overallStore, "collecting");
-    using var healthyRun = OpenDatabase("collecting", "healthy", overallStore);
+    Check(CaptureStatus.Overall([]) == "ok", "no collectors");
+    StatusJobs.Running = [];
+    await CheckOverall("stopped");
+    StatusJobs.Running.Add("claude");
+    await CheckOverall("attention");
+    StatusJobs.Running.UnionWith(builtIns);
+    using var healthyRun = OpenDatabase("claude", "healthy", overallStore);
     Execute(healthyRun, $"""
         INSERT INTO _runs(run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error) VALUES (1, {started}, NULL, NULL, {started + 10_000}, 'completed', NULL);
         """);
-    await CheckOverall("attention", 3);
-    Directory.Delete(overallStore.Collector("unloaded"), recursive: true);
-    Directory.Delete(overallStore.Collector("another_unloaded"), recursive: true);
-    await CheckOverall("ok", 1);
+    await CheckOverall("ok");
     Execute(healthyRun, $"INSERT INTO _runs(run,started_at,collector_identity,confirmed_until_at,stopped_at,stop_reason,error) VALUES (2, {now - 60_000}, NULL, {started}, NULL, NULL, NULL)");
-    await CheckOverall("ok", 1);
+    await CheckOverall("ok");
     Console.WriteLine("PASS: empty, stopped, mixed and healthy stores, including completed runs and fresh starts");
 
     // Run 2 started a minute ago. A process restarted after a failed exit is fine once it has started a run.
-    StatusJobs.Collecting = new SavedJob("collecting", false, true, "running", 4321, JsonValue.Create(1), now - 5_000);
-    await CheckOverall("attention", 1, ["restarting"]);
+    StatusJobs.Collecting = new SavedJob("claude", false, true, "running", 4321, JsonValue.Create(1), now - 5_000);
+    await CheckOverall("attention", ["restarting"]);
     StatusJobs.Collecting = StatusJobs.Collecting with { LastExitCode = JsonValue.Create("terminated by signal") };
-    await CheckOverall("attention", 1, ["restarting"]);
+    await CheckOverall("attention", ["restarting"]);
     StatusJobs.Collecting = StatusJobs.Collecting with { StartedAtUtcMs = now - 120_000 };
-    await CheckOverall("ok", 1, []);
+    await CheckOverall("ok", []);
     StatusJobs.Collecting = StatusJobs.Collecting with { LastExitCode = JsonValue.Create(0), StartedAtUtcMs = now - 5_000 };
-    await CheckOverall("ok", 1, []);
+    await CheckOverall("ok", []);
     StatusJobs.Collecting = StatusJobs.Collecting with { LastExitCode = JsonValue.Create(1), StartedAtUtcMs = null };
-    await CheckOverall("ok", 1, []);
+    await CheckOverall("ok", []);
     // Started and never stopped, but its supervisor is gone.
-    StatusJobs.Collecting = new SavedJob("collecting", true, false, "not_loaded", null, null);
-    await CheckOverall("attention", 1, ["not_running"]);
+    StatusJobs.Collecting = new SavedJob("claude", true, false, "not_loaded", null, null);
+    await CheckOverall("attention", ["not_running"]);
     StatusJobs.Collecting = null;
     Console.WriteLine("PASS: a process restarted after a failed exit needs attention until it starts a run");
 
     var browser = Instance.Create(Path.Combine(temp.FullName, "browser"), "browser_test").Store;
-    Install(browser, "browser");
     var browserClock = now - 601_000;
     using var connection = new SegmentStreamWriter(browser.Root, BrowserSchema.Schema, "browser-v1", clockUtcMs: () => browserClock);
     browserClock = now - 30_000;
@@ -265,7 +260,7 @@ try
     {
         Check(await Invoke("capture", "status", "--json", "--store", browser.Root) == 0, "browser status");
         using var json = JsonDocument.Parse(output.ToString());
-        var collector = json.RootElement.GetProperty("collectors").EnumerateArray().Single();
+        var collector = json.RootElement.GetProperty("collectors").EnumerateArray().Single(item => item.GetProperty("name").GetString() == "browser");
         var drift = collector.GetProperty("drift");
         if (broken != 0) CheckHealth(collector, "attention", "drift_broken");
         else CheckHealth(collector, "ok");
@@ -293,14 +288,14 @@ try
 
     JsonElement Agent(int index) => collectors[index].GetProperty("agent");
 
-    async Task CheckOverall(string health, int count, string[]? problems = null)
+    async Task CheckOverall(string health, string[]? problems = null)
     {
         Check(await Invoke("capture", "status", "--json", "--store", overallStore.Root) == 0, "overall status succeeds");
         using var result = JsonDocument.Parse(output.ToString());
         var collectors = result.RootElement.GetProperty("collectors").EnumerateArray().ToArray();
-        Check(result.RootElement.GetProperty("health").GetString() == health && collectors.Length == count &&
+        Check(result.RootElement.GetProperty("health").GetString() == health && collectors.Length == builtIns.Length &&
             (problems is null || collectors.SelectMany(collector => collector.GetProperty("problems").EnumerateArray().Select(item => item.GetString()))
-                .SequenceEqual(problems)), $"overall health is {health} with {count} collectors and problems [{string.Join(", ", problems ?? [])}]");
+                .SequenceEqual(problems)), $"overall health is {health} with {builtIns.Length} collectors and problems [{string.Join(", ", problems ?? [])}]");
     }
 
     SqliteConnection OpenDatabase(string source, string name, Store? destination = null, int segment = 1)
@@ -370,14 +365,16 @@ static void Check(bool condition, string message)
 sealed class StatusJobs(bool mixed) : ICollectorJobs
 {
     internal static SavedJob? Collecting;
+    internal static HashSet<string> Running = [];
 
     public Task<IReadOnlyDictionary<string, SavedJob>> Inspect(IEnumerable<string> sources, CancellationToken token)
     {
         string[] registered = mixed ? ["idle", "queued", "signaled"] : [];
         return Task.FromResult<IReadOnlyDictionary<string, SavedJob>>(sources.Union(registered).ToDictionary(name => name, name => name switch
         {
-            "browser" => new SavedJob(name, false, true, "running", 1234, null),
-            "collecting" => Collecting ?? new SavedJob(name, false, true, "running", 4321, null),
+            _ when !mixed && !Running.Contains(name) => new SavedJob(name, false, false, "not_loaded", null, null),
+            _ when !mixed && name != "claude" => new SavedJob(name, false, true, "running", 1234, null),
+            "claude" => Collecting ?? new SavedJob(name, false, true, "running", 4321, null),
             "idle" => new SavedJob(name, true, true, "waiting", null, JsonValue.Create(17)),
             "queued" => new SavedJob(name, true, true, "spawn scheduled", null, null),
             "signaled" => new SavedJob(name, true, true, "waiting", null, JsonValue.Create("terminated by signal")),

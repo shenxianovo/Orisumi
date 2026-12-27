@@ -2,7 +2,7 @@ namespace Orisumi.Core;
 
 public sealed partial class Store
 {
-    internal static partial string HostExecutableIn(string release) => Path.Combine(release, ProgramDescription.ExecutableName("host", Platforms.CurrentRid));
+    internal static partial string HostExecutableIn(string release) => Path.Combine(release, "orisumi.exe");
 
     public static partial void SetReadOnly(string path, bool readOnly)
     {

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>orisumi-sync</AssemblyName>
+    <OrisumiRequires>Linux</OrisumiRequires>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../Collectors/Sync/Orisumi.Collectors.Sync.csproj" />
+  </ItemGroup>
+</Project>

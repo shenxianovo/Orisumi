@@ -1,5 +1,4 @@
 #:project ../Host/Cli/Orisumi.Cli.csproj
-#:include Fixtures/TerminationSignal.cs
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -28,56 +27,12 @@ try
     await File.WriteAllTextAsync(Path.Combine(collector, "Orisumi.Collectors.Fixture.csproj"), """
         <Project Sdk="Microsoft.NET.Sdk">
           <PropertyGroup>
-            <OutputType>Exe</OutputType>
             <TargetFramework>net11.0</TargetFramework>
-            <ImplicitUsings>enable</ImplicitUsings>
-            <AssemblyName>orisumi-fixture</AssemblyName>
           </PropertyGroup>
         </Project>
         """);
-    var collectorSource = Path.Combine(collector, "Program.cs");
-    const string fixture = """"
-        using System.Text.Json;
-        using System.Runtime.InteropServices;
-        if (args is ["describe"])
-        {
-            Console.WriteLine("""{"name":"forwarded","identity":"fixture","arguments":["capture"]}""");
-            return 0;
-        }
-        if (args.Length < 3 || args[0] != "--store") return 2;
-        switch (args[2])
-        {
-            case "binary":
-                await Console.OpenStandardInput().CopyToAsync(Console.OpenStandardOutput());
-                Console.Error.WriteLine("fixture stderr");
-                return 23;
-            case "wait" when OperatingSystem.IsWindows():
-                using (var stop = new EventWaitHandle(false, EventResetMode.ManualReset, $@"Local\Orisumi.Stop.{Environment.ProcessId}"))
-                {
-                    Console.WriteLine("READY");
-                    stop.WaitOne();
-                    Console.WriteLine("STOPPED");
-                }
-                return 37;
-            case "wait":
-                var stopped = new TaskCompletionSource();
-                using (PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal =>
-                {
-                    signal.Cancel = true;
-                    stopped.TrySetResult();
-                }))
-                {
-                    Console.WriteLine("READY");
-                    await stopped.Task;
-                    Console.WriteLine("STOPPED");
-                }
-                return 37;
-            default:
-                Console.Write(JsonSerializer.Serialize(args));
-                return 0;
-        }
-        """";
-    await File.WriteAllTextAsync(collectorSource, fixture);
+    var collectorSource = Path.Combine(collector, "Fixture.cs");
+    await File.WriteAllTextAsync(collectorSource, "invalid C# source");
     await File.WriteAllTextAsync(Path.Combine(root, ".git"), "gitdir: /nonexistent-test-worktree-metadata");
     await File.WriteAllTextAsync(Path.Combine(dev, "Orisumi.Dev.csproj"), """
         <Project Sdk="Microsoft.NET.Sdk">
@@ -130,13 +85,11 @@ try
     Console.WriteLine("PASS: nested checkout, spaces, Git directory-file marker, args, cwd, stderr");
 
     await File.WriteAllTextAsync(source, program.Replace("VERSION", "v2"));
-    await File.AppendAllTextAsync(collectorSource, "\ninvalid C# source");
     var second = await Run(tool, nested, []);
     Check(second.Code == 0 && second.Output.Contains("v2"), second.Error);
     await File.AppendAllTextAsync(source, "\ninvalid C# source");
     var broken = await Run(tool, nested, []);
     Check(broken.Code != 0 && broken.Output.Length == 0 && broken.Error.Contains("CS"), $"build failure: code={broken.Code}, stdout={broken.Output}, stderr={broken.Error}");
-    await File.WriteAllTextAsync(collectorSource, fixture);
     await File.WriteAllTextAsync(source, program.Replace("VERSION", "v3"));
     var recovered = await Run(tool, nested, ["exit"]);
     Check(recovered.Code == 23 && recovered.Output.Contains("v3"), "child exit code or recovered source lost");
@@ -185,67 +138,17 @@ try
     if (!OperatingSystem.IsWindows())
         Console.WriteLine("PASS: termination reaches source process and waits for it to flush");
 
-    var collectorBuild = await Run("dotnet", root, ["build", Path.Combine(collector, "Orisumi.Collectors.Fixture.csproj")]);
-    Check(collectorBuild.Code == 0, collectorBuild.Output + collectorBuild.Error);
-    var relativeOutput = Path.Combine("fixture-output", "custom-config", "custom-framework");
-    var hostOutput = Path.Combine(project, relativeOutput);
+    var hostOutput = Path.Combine(project, "bin", "Debug", "net11.0");
     CopyOutput(hostBuild, hostOutput);
-    var collectorOutput = await Run("dotnet", collector, ["msbuild", "Orisumi.Collectors.Fixture.csproj",
-        "-nologo", "-p:Configuration=Debug", "-getProperty:TargetDir"]);
-    Check(collectorOutput.Code == 0, collectorOutput.Error);
-    CopyOutput(collectorOutput.Output.Trim(), Path.Combine(collector, relativeOutput));
     var host = Path.Combine(hostOutput, OperatingSystem.IsWindows() ? "orisumi.exe" : "orisumi");
     var store = Path.Combine(temp.FullName, "custom store ' 引号");
     Directory.CreateDirectory(store);
     File.WriteAllText(Path.Combine(store, "instance.json"), """{"name":"test_launcher"}""");
-    var forwarded = await Run(host, nested, ["--store", store, "forwarded", "args", .. arguments]);
-    Check(forwarded.Code == 0, forwarded.Error);
-    Check(JsonSerializer.Deserialize<string[]>(forwarded.Output)!.SequenceEqual(["--store", store, "args", .. arguments]),
-        "store and collector arguments changed");
-    var unknown = await Run(host, nested, ["--store", store, "not-a-collector"]);
-    Check(unknown.Code != 0 && unknown.Error.Contains("not-a-collector"), "unknown collector should reach the host parser");
-    Console.WriteLine("PASS: discovery follows the host's relative output and describe name, and forwards literal arguments and store");
-
-    using (var process = Start(host, nested, ["--store", store, "forwarded", "binary"]))
-    {
-        var errors = process.StandardError.ReadToEndAsync();
-        using var output = new MemoryStream();
-        var copy = process.StandardOutput.BaseStream.CopyToAsync(output);
-        try
-        {
-            await process.StandardInput.BaseStream.WriteAsync(binary);
-            process.StandardInput.Close();
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
-            await copy;
-            Check(process.ExitCode == 23 && output.ToArray().SequenceEqual(binary) && (await errors).Trim() == "fixture stderr",
-                "host changed binary stdin/stdout, stderr or the collector exit code");
-        }
-        finally
-        {
-            if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); }
-        }
-    }
-    Console.WriteLine("PASS: host preserves collector stdin, stdout, stderr and exit code");
-
-    using (var process = Start(host, nested, ["--store", store, "forwarded", "wait"]))
-    {
-        var errors = process.StandardError.ReadToEndAsync();
-        try
-        {
-            Check(await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15)) == "READY",
-                "collector was not ready");
-            Check(TerminationSignal.Send(process), "stop signal was not delivered");
-            var remaining = process.StandardOutput.ReadToEndAsync();
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
-            Check(process.ExitCode == 37 && (await remaining).Trim() == "STOPPED", await errors);
-        }
-        finally
-        {
-            if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); }
-        }
-    }
-    Console.WriteLine("PASS: host relays termination and returns the collector's shutdown status");
-
+    var help = await Run(host, nested, ["--store", store, "browser", "capture", "--help"]);
+    Check(help.Code == 0 && help.Output.Contains("browser capture"), help.Error + help.Output);
+    var unknown = await Run(host, nested, ["--store", store, "fixture"]);
+    Check(unknown.Code != 0 && unknown.Error.Contains("fixture"), "only built-in collectors are registered");
+    Console.WriteLine("PASS: checkout host provides collector commands without separate collector builds");
 }
 finally
 {

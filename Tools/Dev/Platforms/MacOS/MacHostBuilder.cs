@@ -14,13 +14,6 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
 
     public CommandProcess Run => tools.Run;
 
-    public async Task<string> Toolchain(string checkout, CancellationToken token)
-    {
-        var versions = await Task.WhenAll(Repository.Query("swift", checkout, token, ["--version"]),
-            Repository.Query("xcrun", checkout, token, ["--show-sdk-path"]));
-        return string.Join('\0', versions);
-    }
-
     public Task Compile(NativeBuild build, string checkout, string directory, CancellationToken token) =>
         Task.WhenAll(build.PublishAot(Repository.CliProject, Path.GetDirectoryName(HostBundle.Executable(directory))!),
             build.Run(() => BuildApp(checkout, directory, token)));
@@ -38,7 +31,7 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
             foreach (var file in Directory.EnumerateFiles(Path.Combine(checkout, ShellDirectory)))
                 File.Copy(file, Path.Combine(resources, Path.GetFileName(file)));
             var publish = Path.GetDirectoryName(HostBundle.Executable(directory))!;
-            await SignHost(checkout, directory, publish, instance, version ?? "0.0.0", tools.Codesign, token);
+            await SignHost(directory, publish, instance, version ?? "0.0.0", tools.Codesign, token);
             await HostBundle.Verify(directory, instance, token, tools);
         }
         finally { scratch.Delete(recursive: true); }
@@ -94,7 +87,7 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
             "-o", Path.Combine(resources.FullName, "AppIcon.icns")]);
     }
 
-    private static async Task SignHost(string checkout, string directory, string publish, string instance, string version,
+    private static async Task SignHost(string directory, string publish, string instance, string version,
         string codesign, CancellationToken token)
     {
         var bundle = Path.Combine(directory, HostBundle.Name);
@@ -116,7 +109,7 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
         foreach (var file in Directory.EnumerateFiles(publish, "*", SearchOption.AllDirectories))
             if (IsMachO(file)) await Sign(file);
         // Signed once and linked, so every launcher is the CLI under another name.
-        foreach (var (source, _) in Repository.CollectorProjects(checkout, Platforms.CurrentRid))
+        foreach (var source in Platforms.Collectors("osx-arm64"))
             File.CreateHardLink(HostBundle.CollectorLauncher(directory, instance, source), HostBundle.Executable(directory));
         // Both instances' bundles have the same file name. The system shows a localized name instead only if
         // CFBundleDisplayName equals the file name. Having a language here also puts the system's own words in the app,

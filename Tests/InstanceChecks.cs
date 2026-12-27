@@ -30,10 +30,9 @@ try
     ReleaseDecisions();
     TaskDefinition();
     await AppLogin();
-    CacheRetention();
     var source = Identity();
     await Task.WhenAll(source, Install(), RollbackChangedCollectors(), Update(), DeveloperCommands());
-    // Only deployment and release change PATH, the build cache, working directory and console.
+    // Only deployment and release change PATH, working directory and console.
     await Deployment(await source);
     Console.WriteLine("Instance, identity, install, deploy, release and update checks passed.");
     return 0;
@@ -210,39 +209,15 @@ async Task<string> Identity()
     var source = DirectoryPaths.Resolve(Directory.CreateDirectory(Under("fixture checkout")).FullName);
     const string browser = "Collectors/Browser/Orisumi.Collectors.Browser.csproj";
     const string project = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>""";
-    const string props = """
-        <Project><ItemGroup>
-          <ProjectReference Include="$(MSBuildThisFileDirectory)../Shared/Capture/Capture.csproj" />
-        </ItemGroup></Project>
-        """;
-    var references = new Dictionary<string, Dictionary<string, Task<string[]>>>(StringComparer.Ordinal);
     Write(Repository.DevProject, "<Project />");
     Write("Directory.Build.props", "<Project />");
-    Write("Collectors/Directory.Build.props", props);
+    Write("Collectors/Directory.Build.props", "<Project />");
     foreach (var path in new[] { Repository.CliProject, browser, "Collectors/Codex/Orisumi.Collectors.Codex.csproj",
-        "Shared/Capture/Capture.csproj", "Shared/Core/Core.csproj" })
+        "Shared/Capture/Capture.csproj", "Shared/Core/Core.csproj", "Shared/Desktop/Desktop.csproj" })
         Write(path, project);
-    Write(Repository.CliProject, project.Replace("</Project>", """
-        <ItemGroup><ProjectReference Include="../../Shared/Desktop/Desktop.csproj" /></ItemGroup></Project>
-        """));
-    Write("Shared/Desktop/Desktop.csproj", project);
-    Write(Repository.SupervisorProject, project.Replace("</Project>", """
-        <ItemGroup><ProjectReference Include="../../../../Shared/SupervisorDependency/Dependency.csproj" /></ItemGroup></Project>
-        """));
-    Write("Shared/SupervisorDependency/Dependency.csproj", project);
-    Write(Repository.AppProject, project.Replace("</Project>", """
-        <ItemGroup><ProjectReference Include="../../../../Shared/AppDependency/Dependency.csproj" /></ItemGroup></Project>
-        """));
-    Write("Shared/AppDependency/Dependency.csproj", project);
-    Write(Repository.WindowProject, project);
     Write("Shared/Desktop/Installation.cs", "initial installation");
     Write("Collectors/Browser/Platforms/MacOS/Browser.cs", "Mac browser");
     Write("Collectors/Browser/Platforms/Windows/Browser.cs", "Windows browser");
-    Write("Shared/Directory.Build.props", """
-        <Project><ItemGroup Condition="'$(MSBuildProjectName)' == 'Capture'">
-          <ProjectReference Include="$(MSBuildThisFileDirectory)Core/Core.csproj" />
-        </ItemGroup></Project>
-        """);
     Write("Collectors/Browser/Extension/manifest.json", """{"name":"Browser","background":{"type":"module"}}""");
     Write("Collectors/Browser/Extension/test/test.mjs", "test");
     Write("Collectors/Browser/Extension/panel.html", "panel");
@@ -255,56 +230,51 @@ async Task<string> Identity()
     Write("Shared/Core/Tests/test.cs", "test");
     Write("Collectors/Browser/Program.cs", "browser");
     Write("Collectors/Codex/Program.cs", "codex");
-    Write(".gitignore", "/Collectors/Browser/ignored\nbin/\nobj/\n");
+    Write(".gitignore", "/Collectors/Browser/ignored\nbin/\nobj/\n.build/\n");
     await Git("init", "-q");
     await Git("add", "-A");
 
     var index = Path.Combine(source, ".git", "index");
     var originalIndex = File.ReadAllBytes(index);
     var otherRid = Platforms.Current == "macos" ? "win-x64" : "osx-arm64";
-    var baseline = await Task.WhenAll(Id(), Id(otherRid), HostId(Platforms.CurrentRid), HostId(otherRid));
-    var (initial, otherIdentity) = (baseline[0], baseline[1]);
-    Check(initial == await Id(), "same content produces the same identity");
+    var macHost = await Id("osx-arm64");
+    var windowsHost = await Id("win-x64");
     Write("Shared/Desktop/Installation.cs", "updated installation");
-    Check(await HostId(Platforms.CurrentRid) != baseline[2] && await HostId(otherRid) != baseline[3] && await Id() == initial,
-        "desktop installation changes both host identities and leaves the browser alone");
-    var macHost = await HostId("osx-arm64");
-    var windowsHost = await HostId("win-x64");
+    Check(await Id("osx-arm64") != macHost && await Id("win-x64") != windowsHost,
+        "desktop installation changes both desktop identities");
+    macHost = await Id("osx-arm64");
+    windowsHost = await Id("win-x64");
+    var linux = await Id("linux-arm64");
+    Write("Viz/Sync/Program.cs", "sync");
+    Check(await Id("linux-arm64") != linux, "the Linux sync executable participates in its own identity");
+    linux = await Id("linux-arm64");
     Write("Viz/Server/Program.cs", "independent service");
     Write("Viz/src/main.tsx", "frontend");
-    Check(await HostId("osx-arm64") == macHost && await HostId("win-x64") == windowsHost,
+    Check(await Id("osx-arm64") == macHost && await Id("win-x64") == windowsHost && await Id("linux-arm64") == linux,
         "Viz service and frontend are independent of both desktop hosts");
     Write("Host/Platforms/MacOS/App/App.swift", "updated mac app");
-    Check(await HostId("osx-arm64") != macHost && await HostId("win-x64") == windowsHost,
+    Check(await Id("osx-arm64") != macHost && await Id("win-x64") == windowsHost,
         "the Swift app contributes only to the macOS host identity");
-    macHost = await HostId("osx-arm64");
+    macHost = await Id("osx-arm64");
     Write("Host/Platforms/Windows/Supervisor/Program.cs", "updated Windows supervisor");
-    Check(await HostId("win-x64") != windowsHost && await HostId("osx-arm64") == macHost,
+    Check(await Id("win-x64") != windowsHost && await Id("osx-arm64") == macHost,
         "the Windows supervisor contributes only to the Windows host identity");
-    windowsHost = await HostId("win-x64");
-    Write("Shared/SupervisorDependency/Dependency.cs", "updated dependency");
-    Check(await HostId("win-x64") != windowsHost && await HostId("osx-arm64") == macHost,
-        "a reference unique to the supervisor contributes only to the Windows host identity");
-    windowsHost = await HostId("win-x64");
+    windowsHost = await Id("win-x64");
     Write("Host/Platforms/Windows/App/Icon/AppIcon.png", "updated tray icon");
-    Check(await HostId("win-x64") != windowsHost && await HostId("osx-arm64") == macHost,
+    Check(await Id("win-x64") != windowsHost && await Id("osx-arm64") == macHost,
         "the tray app contributes only to the Windows host identity");
-    windowsHost = await HostId("win-x64");
-    Write("Shared/AppDependency/Dependency.cs", "updated app dependency");
-    Check(await HostId("win-x64") != windowsHost && await HostId("osx-arm64") == macHost,
-        "a reference unique to the tray app contributes only to the Windows host identity");
-    windowsHost = await HostId("win-x64");
+    windowsHost = await Id("win-x64");
     Write("Host/Platforms/Windows/Window/MainWindow.cs", "updated window");
-    Check(await HostId("win-x64") != windowsHost && await HostId("osx-arm64") == macHost,
+    Check(await Id("win-x64") != windowsHost && await Id("osx-arm64") == macHost,
         "the window contributes only to the Windows host identity");
+    var initial = await Id();
+    var otherIdentity = await Id(otherRid);
     var otherPlatform = Platforms.Current == "macos" ? "Windows" : "MacOS";
     Write($"Collectors/Browser/Platforms/{otherPlatform}/Browser.cs", "changed other platform");
     Check(await Id() == initial && await Id(otherRid) != otherIdentity,
-        "only the target platform implementation contributes to a component identity");
-    Check(ProgramDescription.ExecutableName("browser", "win-x64") == "orisumi-browser.exe" &&
-        ProgramDescription.ExecutableName("browser", "osx-arm64") == "orisumi-browser" &&
-        ReleaseVersion.AssetPrefix(new Version(5, 0, 0), "win-x64") == "orisumi-5.0.0-win-x64" &&
-        !Platforms.Runs("macos", "win-x64"), "artifact names and eligible sources use the requested RID");
+        "only the target platform implementation contributes to a package identity");
+    Check(ReleaseVersion.AssetPrefix(new Version(5, 0, 0), "win-x64") == "orisumi-5.0.0-win-x64" &&
+        !Platforms.Collectors("win-x64").Contains("macos"), "artifact names and eligible sources use the requested RID");
 
     Write("Collectors/Browser/ignored", "ignored");
     Check(initial == await Id(), "ignored untracked input does not change the identity");
@@ -315,19 +285,19 @@ async Task<string> Identity()
     var untracked = await Id();
     Check(untracked != initial, "untracked input changes the identity");
     foreach (var path in new[] { "Collectors/Browser/Extension/test/test.mjs", "Collectors/Browser/Tests/test.cs",
-        "Shared/Core/Tests/test.cs", "Collectors/Codex/Program.cs" })
+        "Shared/Core/Tests/test.cs" })
         File.AppendAllText(Path.Combine(source, path), " changed");
-    Check(await Id() == untracked, "test directories and unrelated components are excluded");
+    Check(await Id() == untracked, "test directories are excluded");
+    Write("Collectors/Codex/Program.cs", "changed codex");
+    Check(await Id() != untracked, "another collector changes the same package identity");
+    untracked = await Id();
 
     Write("Shared/Core/Core.csproj", project + "\n<!-- referenced -->");
     var referenced = await Id();
-    Check(referenced != untracked, "transitive references evaluated through props count");
-    Write("Shared/Directory.Build.props", File.ReadAllText(Path.Combine(source, "Shared/Directory.Build.props")) + "\n<!-- props -->");
-    var withProps = await Id();
-    Check(withProps != referenced, "ancestor Directory.Build.props counts");
-    Write("Shared/Directory.Packages.props", "<Project />");
+    Check(referenced != untracked, "shared project files count");
+    Write("Directory.Build.props", "<Project /><!-- props -->");
     var beforeCommit = await Id();
-    Check(beforeCommit != withProps, "ancestor Directory.Packages.props counts");
+    Check(beforeCommit != referenced, "root Directory.Build.props counts");
     Check(File.ReadAllBytes(index).SequenceEqual(originalIndex), "the real index is byte-for-byte unchanged");
 
     await Git("add", "-A");
@@ -341,23 +311,13 @@ async Task<string> Identity()
     await Git("update-ref", "HEAD", commit);
     Check((await Git("status", "--porcelain")).Length == 0 && beforeCommit == await Id(),
         "committing the same working tree content preserves the identity");
-    Console.WriteLine("PASS: worktree identity, recursive MSBuild references, props, exclusions, clean tree and unchanged index");
+    Console.WriteLine("PASS: worktree identity, desktop and Linux inputs, props, exclusions, clean tree and unchanged index");
     return source;
 
-    Dictionary<string, Task<string[]>> References(string rid)
-    {
-        if (!references.TryGetValue(rid, out var cache)) references.Add(rid, cache = new(StringComparer.Ordinal));
-        return cache;
-    }
-    Task<string> HostId(string rid) => ComponentIdentity.Read(source, "Host", Repository.HostProjects(rid), rid,
-        RunProcess.Dotnet, default, References(rid));
-    Task<string> Id(string rid = Platforms.CurrentRid) => ComponentIdentity.Read(source, "Collectors/Browser", [browser], rid,
-        RunProcess.Dotnet, default, References(rid));
+    Task<string> Id(string rid = Platforms.CurrentRid) => BuildInputs.Identity(source, rid, default);
     Task<string> Git(params string[] args) => Repository.Query("git", source, default, args);
     void Write(string name, string content)
     {
-        if (Path.GetExtension(name) == ".csproj" || Repository.MSBuildFiles.Contains(Path.GetFileName(name)))
-            references.Clear();
         var path = Path.Combine(source, name);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, content);
@@ -369,44 +329,49 @@ async Task RollbackChangedCollectors()
     var instance = Instance.Create(Under("transaction store"), "test_rollback");
     var platform = new FixtureInstallation();
     var jobs = new MemoryJobs();
-    var first = Package("transaction old", instance, null, ("claude", 'a', "old-claude"), ("codex", 'b', "old-codex"));
+    var first = Package("transaction old", instance, null, 'a');
     await InstallCommand.Run(instance, first, jobs, platform, TextWriter.Null, default);
-    foreach (var program in await CollectorPrograms.Read(instance.Store.Root, default, temp.FullName))
-        await jobs.Set(program.Description.Name, program.Job(instance.Store), default);
+    foreach (var source in new[] { "claude", "codex" })
+        await jobs.Set(source, JobSpec.For(instance.Store, source, new string('a', 40)), default);
 
     var previousManifest = File.ReadAllText(instance.Store.Manifest);
     var previousJobs = jobs.Jobs.ToDictionary();
-    var previousPayloads = previousJobs.Keys.ToDictionary(name => name, name => ReleaseManifest.HashFiles(instance.Store.Collector(name)));
-    var upgrade = Package("transaction update", instance, null, ("claude", 'c', "new-claude"), ("codex", 'd', "new-codex"));
+    var previousPayloads = ReleaseManifest.HashFiles(instance.Store.App);
+    var upgrade = Package("transaction update", instance, null, 'c');
     jobs.Changes.Clear();
+    platform.FailActivation = instance.Store.BrowserExtension;
+    await ExpectAsync<IOException>(() => InstallCommand.Run(instance, upgrade, jobs, platform, TextWriter.Null, default), "activation");
+    Check(File.ReadAllText(instance.Store.Manifest) == previousManifest && jobs.Changes.Count == 0 &&
+        ReleaseManifest.HashFiles(instance.Store.App).SequenceEqual(previousPayloads) &&
+        !Directory.EnumerateDirectories(instance.Store.Install, "staging-*").Any(),
+        "a failure activating the extension restores the host and removes staging before any job changes");
+    platform.FailActivation = null;
     jobs.Fail = "codex";
     await ExpectAsync<IOException>(() => InstallCommand.Run(instance, upgrade, jobs, platform, TextWriter.Null, default), "injected failure: codex");
     Check(jobs.Changes.SequenceEqual(["set claude", "set codex", "restore codex", "restore claude"]),
         $"failure after changing the second registration restores both in reverse order (actual: [{string.Join(", ", jobs.Changes)}])");
     Check(File.ReadAllText(instance.Store.Manifest) == previousManifest &&
         previousJobs.All(item => jobs.Jobs[item.Key] == item.Value) &&
-        previousPayloads.All(item => ReleaseManifest.HashFiles(instance.Store.Collector(item.Key)).SequenceEqual(item.Value)),
+        ReleaseManifest.HashFiles(instance.Store.App).SequenceEqual(previousPayloads),
         "the previous manifest, payloads and job specifications agree after rollback");
     Console.WriteLine("PASS: second collector failure restores both registrations and both installed payloads");
 }
 
 async Task Install()
 {
-    var instance = Instance.Create(Under("selective install"), "dev");
+    var instance = Instance.Create(Under("whole package install"), "dev");
     var jobs = new MemoryJobs();
     var platform = new FixtureInstallation();
     Task Apply(string package) => InstallCommand.Run(instance, package, jobs, platform, TextWriter.Null, default);
-    var first = Package("initial", instance, null, ("host", 'a', ""), ("browser", 'b', "capture"), ("codex", 'c', "capture"));
+    var first = Package("initial", instance, null, 'a');
     using var unpacked = new StringWriter();
-    var standalone = Store.HostExecutableIn(ReleaseManifest.ComponentDirectory(first, "host"));
+    var standalone = Store.HostExecutableIn(Path.Combine(first, "host"));
     var binaries = Path.GetDirectoryName(standalone)!;
     var original = Path.Combine(binaries, "shared");
     File.WriteAllText(original, "original");
     File.CreateHardLink(Path.Combine(binaries, "launcher"), original);
     var firstManifest = ReleaseManifest.Read(Path.Combine(first, ReleaseManifest.FileName));
-    firstManifest.Components["host"] = firstManifest.Components["host"] with
-        { Files = ReleaseManifest.HashFiles(ReleaseManifest.ComponentDirectory(first, "host")) };
-    firstManifest.Write(Path.Combine(first, ReleaseManifest.FileName));
+    (firstManifest with { Files = ReleaseManifest.HashFiles(first) }).Write(Path.Combine(first, ReleaseManifest.FileName));
     Check(await Commands.Create(unpacked, Path.GetDirectoryName(standalone)).Parse(["--version"]).InvokeAsync() == 0 &&
         unpacked.ToString().Trim() == "dev · 01234567*", "an unpacked host reports the package manifest");
     string segment;
@@ -438,26 +403,39 @@ async Task Install()
     await CaptureStartup.Start(instance, jobs, TextWriter.Null, default);
     await jobs.Set("codex", null, default);
     jobs.Changes.Clear();
-    await Apply(Package("changed", instance, null, ("browser", 'd', "new-args"), ("codex", 'e', "stopped"), ("claude", 'f', "capture")));
-    Check(jobs.Changes.SequenceEqual(["set browser", "set claude"]) &&
-        jobs.Jobs["browser"].Spec!.Command[^1] == "new-args" && jobs.Jobs["codex"].Spec is null,
-        "active replacements use their new arguments, new jobs start and stopped replacements stay stopped");
+    await Apply(Package("changed", instance, null, 'd'));
+    var active = Platforms.Collectors(Platforms.CurrentRid).Where(instance.Store.CollectorEnabled).Except(["codex"]);
+    Check(jobs.Changes.Order().SequenceEqual(active.Select(name => "set " + name).Order()) &&
+        active.All(name => jobs.Jobs[name].Spec is { } spec && spec.Identity == new string('d', 40) &&
+            spec.Command.SequenceEqual([instance.Store.HostExecutable, "--store", instance.Store.Root, name, "capture"])) &&
+        jobs.Jobs["codex"].Spec is null, "all active jobs restart with the installed host and stopped jobs stay off");
     jobs.Changes.Clear();
-    await Apply(Package("same host", instance, null, ("host", 'a', "")));
-    Check(jobs.Changes.Count == 0 && ReleaseManifest.Read(instance.Store.Manifest).Components.Count == 4,
-        "identical and omitted components keep their registrations and manifest entries");
     var previous = File.ReadAllText(instance.Store.Manifest);
-    var invalid = Package("invalid release", instance, null, ("host", '1', ""));
+    var invalid = Package("invalid release", instance, null, '1');
     var path = Path.Combine(invalid, ReleaseManifest.FileName);
     var manifest = ReleaseManifest.Read(path);
-    (manifest with { Channel = "local", Version = "8.0.0" }).Write(path);
-    await ExpectAsync<InvalidDataException>(() => Apply(invalid), "完整");
+    (manifest with { Identity = new string('2', 40) }).Write(path);
+    await ExpectAsync<InvalidDataException>(() => Apply(invalid), "describe");
+    (manifest with { Files = manifest.Files.Where(pair => pair.Key.StartsWith("host/")).ToDictionary() }).Write(path);
+    await ExpectAsync<InvalidDataException>(() => Apply(invalid));
+    (manifest with { Channel = "local" }).Write(path);
+    await ExpectAsync<InvalidDataException>(() => Apply(invalid), "版本");
     (manifest with { Platform = "other" }).Write(path);
     await ExpectAsync<InvalidDataException>(() => Apply(invalid), "发布平台");
     (manifest with { Instance = "prod" }).Write(path);
     await ExpectAsync<InvalidDataException>(() => Apply(invalid), "目标实例");
     manifest.Write(path);
-    File.AppendAllText(Store.HostExecutableIn(ReleaseManifest.ComponentDirectory(invalid, "host")), "tampered");
+    var extra = Path.Combine(ReleaseManifest.ExtensionDirectory(invalid), "extra.js");
+    if (!OperatingSystem.IsWindows())
+    {
+        File.CreateSymbolicLink(extra, path);
+        await ExpectAsync<InvalidDataException>(() => Apply(invalid), "符号链接");
+        File.Delete(extra);
+    }
+    File.WriteAllText(extra, "unlisted");
+    await ExpectAsync<InvalidDataException>(() => Apply(invalid), "SHA-256");
+    File.Delete(extra);
+    File.AppendAllText(Store.HostExecutableIn(Path.Combine(invalid, "host")), "tampered");
     await ExpectAsync<InvalidDataException>(() => Apply(invalid), "SHA-256");
     File.WriteAllText(path, "{}");
     await ExpectAsync<JsonException>(() => Apply(invalid));
@@ -466,54 +444,28 @@ async Task Install()
     using var status = new StringWriter();
     await CaptureStatus.Write(instance, jobs, false, status, default);
     Check(status.ToString().Contains("dev · 01234567*") && !status.ToString().Contains(new string('a', 40)),
-        "text status shows the dev checkout, not component identifiers");
+        "text status shows the dev checkout, not package identifiers");
     ChangeContract(SegmentContract.Version + 1);
     await ExpectAsync<MigrationRequiredException>(() => CaptureStartup.Start(instance, jobs, output: TextWriter.Null, default), "迁移");
     Check(jobs.Changes.Count == 0, "migration guard preserves active registrations");
     ChangeContract(SegmentContract.Version);
     if (OperatingSystem.IsMacOS())
     {
-        await Apply(Package("optional", instance, null, ("xiaomi", '1', "capture")));
+        await Apply(Package("optional", instance, null, '1'));
         using var optional = new StringWriter();
         await CaptureStatus.Write(instance, jobs, true, optional, default);
-        Check(jobs.Changes.Count == 0 && !optional.ToString().Contains("\"xiaomi\""),
+        Check(!jobs.Changes.Contains("set xiaomi") && !optional.ToString().Contains("\"xiaomi\""),
             "an unconfigured optional collector stays off and out of status on install");
         File.WriteAllText(instance.Store.XiaomiConfig, """{"from":"2026-12-18"}""");
         await CaptureStartup.Start(instance, jobs, TextWriter.Null, default);
         Check(jobs.Jobs["xiaomi"].Supervised, "configured collector is running");
         File.Delete(instance.Store.XiaomiConfig);
-        await Apply(Package("disabled", instance, null, ("xiaomi", '2', "capture")));
+        await Apply(Package("disabled", instance, null, '2'));
         Check(!jobs.Jobs["xiaomi"].Supervised && jobs.Jobs["browser"].Supervised,
             "update removes a disabled registration without stopping other collectors");
     }
     await CaptureStartup.Stop(instance, jobs, TextWriter.Null, default);
     Check(jobs.Jobs.Values.All(job => !job.Supervised), "stop removes every active job");
-}
-
-void CacheRetention()
-{
-    var root = Under("cache retention");
-    var input = Directory.CreateDirectory(Under("native output")).FullName;
-    var entries = Enumerable.Range(1, 4)
-        .Select(i => BuildCache.Create(root, Platforms.CurrentRid, "browser", new string('a', 40), "0.0.0", $"sdk-{i}"))
-        .ToArray();
-    for (var i = 0; i < 3; i++)
-    {
-        File.WriteAllText(Path.Combine(input, "binary"), i.ToString());
-        entries[i].Save(input);
-    }
-    // Make the recency order explicit even on filesystems with coarse timestamps.
-    foreach (var file in Directory.GetFiles(root, "binary", SearchOption.AllDirectories))
-    {
-        var entry = Directory.GetParent(file)!.Parent!;
-        entry.LastWriteTimeUtc = DateTime.UtcNow.AddDays(int.Parse(File.ReadAllText(file)) - 4);
-    }
-    Check(entries[0].Restore(Under("revisited")) && !entries[3].Restore(Under("other sdk")),
-        "cache lookups distinguish toolchains and refresh recency");
-    entries[3].Save(input);
-    Check(!entries[1].Restore(Under("evicted")) && entries[0].Restore(Under("retained")) &&
-        entries[2].Restore(Under("recent")) && entries[3].Restore(Under("latest")),
-        "the last three native builds survive in access order");
 }
 
 async Task Deployment(string source)
@@ -523,26 +475,24 @@ async Task Deployment(string source)
     var platform = new FixtureInstallation();
     var root = Under("dev store '中文");
     var dotnet = program.Tool(fixture, "publish-fixture");
-    File.WriteAllText(Path.Combine(fixture, "dotnet-path"), RunProcess.Dotnet);
+    program.Tool(fixture, "node");
     program.Tool(fixture, "npm");
     var path = Environment.GetEnvironmentVariable("PATH");
     using var output = new StringWriter();
     var host = new FixtureHost(RunHost);
-    var cache = Under("native cache");
-    var previousCache = Environment.GetEnvironmentVariable("ORISUMI_BUILD_CACHE");
-    string[] Published() => Directory.GetFiles(fixture, "published-*").Select(File.ReadAllText).ToArray();
+    string[][] Published() => Directory.GetFiles(fixture, "published-*").Select(File.ReadAllLines).ToArray();
     try
     {
         Environment.SetEnvironmentVariable("PATH", fixture + Path.PathSeparator + path);
-        Environment.SetEnvironmentVariable("ORISUMI_BUILD_CACHE", cache);
         var dirty = Path.Combine(source, "Collectors/Browser/untracked.txt");
         File.AppendAllText(dirty, " working edit");
-        await Deploy.Run(source, root, ["browser"], Platforms.CurrentRid, dotnet, _ => jobs, host, output, default);
+        await Deploy.Run(source, root, Platforms.CurrentRid, dotnet, _ => jobs, host, output, default);
         var instance = Instance.Open(root);
         var store = instance.Store;
         var manifest = ReleaseManifest.Read(store.Manifest);
         Check(instance.Name == "dev" && manifest.Version is null && !manifest.Source.Clean &&
-            !File.ReadAllText(store.Manifest).Contains("\"checkout\"") && manifest.Components.Keys.Order().SequenceEqual(["browser", "host"]),
+            !File.ReadAllText(store.Manifest).Contains("\"checkout\"") && manifest.Files.ContainsKey("collectors/browser/extension/manifest.json") &&
+            manifest.Files.Keys.Any(key => key.StartsWith("host/")),
             "deploy installs the dirty working tree for dev and always includes the host");
         Check(manifest.InstalledAtUtcMs is > 0, "install records its time");
         var platformIcon = Platforms.CurrentRid.StartsWith("win", StringComparison.Ordinal) ? "windows" : "macos";
@@ -554,11 +504,11 @@ async Task Deployment(string source)
             "the extension carries this platform's icons and top-level HTML and CSS files");
         var extensionManifest = Path.Combine(ChromeExtension.DirectoryFor(instance), "manifest.json");
         using var builtExtension = JsonDocument.Parse(File.ReadAllText(extensionManifest));
-        Check(builtExtension.RootElement.GetProperty("version_name").GetString() == "dev · " + manifest.Components["browser"].Identity[..8],
-            "the deployed extension reports the browser component version");
+        Check(builtExtension.RootElement.GetProperty("version_name").GetString() == "dev · " + manifest.Identity[..8],
+            "the deployed extension reports the package version");
         var firstVersion = builtExtension.RootElement.GetProperty("version").GetString();
         var firstWorker = builtExtension.RootElement.GetProperty("background").GetProperty("service_worker").GetString()!;
-        Check(firstWorker == $"worker-{manifest.Components["browser"].Identity}.js" && File.Exists(Path.Combine(extension, firstWorker)),
+        Check(firstWorker == $"worker-{manifest.Identity}.js" && File.Exists(Path.Combine(extension, firstWorker)),
             "the registered worker URL identifies the running browser build");
         using var sourceExtension = JsonDocument.Parse(File.ReadAllText(Path.Combine(source, DevCommand.ExtensionDirectory, "manifest.json")));
         Check(!sourceExtension.RootElement.TryGetProperty("version_name", out _), "the source extension manifest stays unlabelled");
@@ -569,7 +519,7 @@ async Task Deployment(string source)
         output.GetStringBuilder().Clear();
         await Repository.Query("git", source, default, ["update-ref", "--no-deref", "HEAD", manifest.Source.Commit]);
         File.AppendAllText(dirty, " another edit");
-        await Deploy.Run(source, root, [], Platforms.CurrentRid, dotnet, _ => jobs, host, output, default);
+        await Deploy.Run(source, root, Platforms.CurrentRid, dotnet, _ => jobs, host, output, default);
         var updated = ReleaseManifest.Read(store.Manifest);
         using var nextExtension = JsonDocument.Parse(File.ReadAllText(extensionManifest));
         var nextVersion = nextExtension.RootElement.GetProperty("version").GetString();
@@ -580,122 +530,73 @@ async Task Deployment(string source)
             numeric > new Version(0, 0, 0, 0) && nextVersion!.Split('.').All(part => ushort.TryParse(part, out _)),
             "a changed dev build changes Chrome's numeric service worker registration version");
         Check(File.ReadAllLines(Path.Combine(fixture, "host-events")).Length == 1 &&
-            !output.ToString().Contains("Chrome extension") && !output.ToString().Contains("host:") &&
-            updated.Components.ContainsKey("codex") && updated.Source.Branch is null,
-            "redeploy builds only changed components, keeps running capture, adds new collectors and prints no extension instructions");
+            !output.ToString().Contains("Chrome extension") && output.ToString().Contains("host: installed") &&
+            updated.Identity != manifest.Identity && updated.Source.Branch is null,
+            "redeploy replaces the whole build, keeps capture running and prints no extension instructions");
 
         output.GetStringBuilder().Clear();
         var publishes = Published().Length;
         await Repository.Query("git", source, default, ["symbolic-ref", "HEAD", "refs/heads/review"]);
         await Repository.Query("git", source, default, ["update-ref", "refs/heads/review", updated.Source.Commit]);
-        // Seed stale source fields with the same installed component identities.
+        // Seed stale source fields with the same installed package identity.
+        jobs.Changes.Clear();
         (updated with { Source = updated.Source with { Commit = new string('0', 40), Clean = true } }).Write(store.Manifest);
-        await Deploy.Run(source, root, [], Platforms.CurrentRid, dotnet, _ => jobs, host, output, default);
+        await Deploy.Run(source, root, Platforms.CurrentRid, dotnet, _ => jobs, host, output, default);
         var refreshed = ReleaseManifest.Read(store.Manifest);
         using var status = new StringWriter();
         await CaptureStatus.Write(instance, jobs, true, status, default);
         using var statusJson = JsonDocument.Parse(status.ToString());
         var statusSource = statusJson.RootElement.GetProperty("source");
-        Check(output.ToString().Contains("No component changed.") &&
-            Published().Length == publishes &&
+        Check(output.ToString().Contains("No changes.") &&
+            Published().Length == publishes && jobs.Changes.Count == 0 &&
             File.ReadAllLines(Path.Combine(fixture, "host-events")).Length == 1 &&
-            refreshed.HasSameComponents(updated) && refreshed.InstalledAtUtcMs == updated.InstalledAtUtcMs &&
+            refreshed.HasSameBuild(updated) && refreshed.InstalledAtUtcMs == updated.InstalledAtUtcMs &&
             refreshed.Source.Commit == updated.Source.Commit && statusSource.GetProperty("branch").GetString() == "review" &&
             statusSource.GetProperty("commit").GetString() == updated.Source.Commit &&
             !statusSource.GetProperty("clean").GetBoolean(), "unchanged deploy refreshes status source without building or installing");
 
         var previous = File.ReadAllText(store.Manifest);
-        var missing = Under("missing dev store");
         const string rid = Platforms.CurrentRid;
-        await ReleaseBuild.CheckAot(source, missing, ["browser"], rid, dotnet, output, default, host);
-        Check(!Directory.Exists(missing) && Published().Length == publishes && output.ToString().Contains("CACHED browser"),
-            "AOT reuses the deployed collector without creating a dev instance");
-
-        var prod = Under("same numeric version");
-        await ReleaseBuild.Build(source, prod, "prod", "0.0.0", ["browser"], rid, dotnet, default, host);
-        Check(Published().Length == publishes && File.ReadAllText(Path.Combine(prod, "host/signature")) == "prod" &&
-            File.ReadAllText(Path.Combine(store.Host, "signature")) == "dev" &&
-            !Directory.GetFiles(cache, "signature", SearchOption.AllDirectories).Any(),
-            "a shared native host is signed for the requested instance on every restore");
-
-        output.GetStringBuilder().Clear();
+        await ReleaseBuild.CheckAot(source, root, rid, dotnet, output, default, host);
+        Check(Published().Length == publishes && output.ToString().Contains("SKIP host"),
+            "AOT skips a matching dev build");
         var edit = Path.Combine(source, "Collectors", "Codex", "edit.txt");
         File.WriteAllText(edit, "new collector for AOT");
-        await ReleaseBuild.CheckAot(source, root, [], rid, dotnet, output, default, host);
-        Check(output.ToString().Contains("SKIP host") && output.ToString().Contains("SKIP browser") &&
-            Published().Length == publishes + 1 && Published().All(path => !Directory.Exists(path)) &&
-            File.ReadAllText(store.Manifest) == previous,
-            "AOT skips matching components, verifies changes in temporary directories and leaves dev untouched");
+        await ReleaseBuild.CheckAot(source, root, rid, dotnet, output, default, host);
+        var artifacts = Path.Combine(source, ".build", "aot", rid, "Orisumi.Cli");
+        Check(Published().Length == publishes + 1 && Published().All(record => !Directory.Exists(record[0]) &&
+            record[1] == artifacts) && Directory.Exists(artifacts) && File.ReadAllText(store.Manifest) == previous,
+            "deploy and AOT share only the isolated dev artifacts directory, without installing AOT outputs");
 
-        var reuse = Under("reuse AOT");
-        var built = await ReleaseBuild.Build(source, reuse, "dev", null, ["codex"], rid, dotnet, default, host, refreshed);
-        Check(Published().Length == publishes + 1 && built.Components.Keys.SequenceEqual(["codex"]),
-            "a changed component checked by AOT needs no second publish for Build");
-        var executable = ProgramDescription.ExecutableName("codex", rid);
-        var cached = Directory.GetFiles(Path.Combine(cache, rid, "codex"), executable, SearchOption.AllDirectories)
-            .Single(file => File.ReadAllText(Path.Combine(Path.GetDirectoryName(file)!, "describe.json"))
-                .Contains(built.Components["codex"].Identity));
-        var hash = ReleaseManifest.HashFile(cached);
-        File.AppendAllText(cached, "corrupt");
-        await ReleaseBuild.CheckAot(source, root, ["codex"], rid, dotnet, output, default, host);
-        Check(Published().Length == publishes + 2 && ReleaseManifest.HashFile(cached) == hash, "repair a corrupt cached executable");
-        if (!OperatingSystem.IsWindows())
-        {
-            var mode = File.GetUnixFileMode(cached);
-            File.SetUnixFileMode(cached, mode & ~UnixFileMode.UserExecute);
-            await ReleaseBuild.CheckAot(source, root, ["codex"], rid, dotnet, output, default, host);
-            Check(File.GetUnixFileMode(cached).HasFlag(UnixFileMode.UserExecute), "repair a cached executable missing execute permission");
-            publishes++;
-        }
-        File.Delete(cached);
-        await ReleaseBuild.CheckAot(source, root, ["codex"], rid, dotnet, output, default, host);
-        await ReleaseBuild.CheckAot(source, root, ["codex"], rid, dotnet, output, default, host);
-        Check(Published().Length == publishes + 3 && ReleaseManifest.HashFile(cached) == hash && output.ToString().Contains("CACHED codex"),
-            "a missing file is rebuilt once, then reused");
-        Environment.SetEnvironmentVariable("ORISUMI_BUILD_CACHE", "off");
-        await ReleaseBuild.CheckAot(source, root, ["codex"], rid, dotnet, output, default, host);
-        Check(Published().Length == publishes + 4, "disabled caching forces publish");
-        Environment.SetEnvironmentVariable("ORISUMI_BUILD_CACHE", cache);
         File.WriteAllText(edit, "must try publishing");
         File.WriteAllText(Path.Combine(fixture, "fail-publish"), "");
         await ExpectAsync<IOException>(
-            () => ReleaseBuild.CheckAot(source, root, ["codex"], Platforms.CurrentRid, dotnet, output, default, host), "exited with code 17");
+            () => ReleaseBuild.CheckAot(source, root, Platforms.CurrentRid, dotnet, output, default, host), "exited with code 17");
         await ExpectAsync<IOException>(
-            () => Deploy.Run(source, root, ["codex"], Platforms.CurrentRid, dotnet, _ => jobs, host, output, default), "exited with code 17");
+            () => Deploy.Run(source, root, Platforms.CurrentRid, dotnet, _ => jobs, host, output, default), "exited with code 17");
         Check(File.ReadAllText(store.Manifest) == previous && File.ReadAllLines(Path.Combine(fixture, "host-events")).Length == 1 &&
-            Published().All(publish => !Directory.Exists(publish)),
+            Published().All(publish => !Directory.Exists(publish[0])),
             "failed publish preserves the installed manifest and removes temporary release paths");
         File.Delete(Path.Combine(fixture, "fail-publish"));
 
         File.WriteAllText(Path.Combine(fixture, "edit-during-publish"), "");
         await ExpectAsync<InvalidDataException>(
-            () => Deploy.Run(source, root, ["codex"], Platforms.CurrentRid, dotnet, _ => jobs, host, output, default), "构建期间源码有改动");
+            () => Deploy.Run(source, root, Platforms.CurrentRid, dotnet, _ => jobs, host, output, default), "构建期间源码有改动");
         Check(File.ReadAllText(store.Manifest) == previous, "a source change during the build installs nothing");
         File.Delete(Path.Combine(fixture, "edit-during-publish"));
-        File.Delete(Path.Combine(source, "Collectors", "Codex", "edited-during-publish.txt"));
-        var afterEdit = Published().Length;
-        await ReleaseBuild.CheckAot(source, root, ["codex"], rid, dotnet, output, default);
-        Check(Published().Length == afterEdit + 1, "a source edit during publish cannot seed the cache");
+        File.Delete(Path.Combine(source, "Host", "Cli", "edited-during-publish.txt"));
         File.Delete(edit);
         await Release(source, fixture, dotnet, instance, host, jobs);
 
-        var props = Path.Combine(source, "Collectors", "Directory.Build.props");
-        var timestamp = File.GetLastWriteTimeUtc(props);
-        var original = File.ReadAllText(props);
-        Check((await References()).Contains("Capture.csproj"), "fixture reads the initial project reference");
-        File.WriteAllText(props, original.Replace("Capture", "Desktop"));
-        File.SetLastWriteTimeUtc(props, timestamp);
-        Check((await References()).Contains("Desktop.csproj"), "fixture notices reference edits even with unchanged size and timestamp");
-
-        Task<string> References() => Repository.Query(dotnet, source, default,
-            ["msbuild", "Collectors/Codex/Orisumi.Collectors.Codex.csproj", "-nologo", "-getItem:ProjectReference"]);
+        var clean = Published().Select(record => record[1]).Where(path => path != artifacts).ToArray();
+        Check(clean.Length >= 3 && clean.Distinct().Count() == clean.Length && !clean.Any(Directory.Exists),
+            "local and official release builds use unique temporary artifacts directories and clean them up");
     }
     finally
     {
         Environment.SetEnvironmentVariable("PATH", path);
-        Environment.SetEnvironmentVariable("ORISUMI_BUILD_CACHE", previousCache);
     }
-    Console.WriteLine("PASS: deploy with a temporary dev store, dirty builds, component selection and capture start rules");
+    Console.WriteLine("PASS: deploy with a temporary dev store, dirty builds, isolated build artifacts and capture start rules");
 
     async Task<int> RunHost(string executable, string[] arguments, TextWriter? writer, CancellationToken token)
     {
@@ -705,9 +606,9 @@ async Task Deployment(string source)
         switch (arguments)
         {
             case ["--store", var store, "install", var release]:
-                var fresh = Store.HostExecutableIn(ReleaseManifest.ComponentDirectory(release, "host"));
-                Check(executable == (File.Exists(fresh) ? fresh : Instance.Open(store).Store.HostExecutable),
-                    "install runs from the fresh release host, or the installed one when the host is unchanged");
+                var fresh = Store.HostExecutableIn(Path.Combine(release, "host"));
+                Check(executable == fresh,
+                    "install runs from the fresh release host");
                 var target = Instance.Open(store);
                 await InstallCommand.Run(target, release, jobs, platform, writer!, token);
                 return 0;
@@ -795,7 +696,6 @@ static void ReleaseDecisions()
 
 async Task Release(string source, string fixture, string dotnet, Instance dev, IHostBuilder host, MemoryJobs jobs)
 {
-    var cachedQueries = Directory.GetFiles(fixture, "msbuild-*").Length;
     var commands = new RootCommand();
     DevPlatform.AddCommands(commands);
     Check(commands.Subcommands.Any(command => command.Name == "release"), "release is registered on the current platform");
@@ -824,10 +724,10 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         var prefix = $"orisumi-8.0.0-{rid}";
         var built = ReleaseManifest.Read(Path.Combine(custom, prefix + ".json"));
         Check(built is { Channel: "local", Instance: "prod", Version: "8.0.0", Source.Clean: false } &&
-            built.Source == sourceState && built.HasSameComponents(installed) &&
+            built.Source == sourceState && built.HasSameBuild(installed) &&
             built.Package == new ReleasePackage(prefix + ".tar.zst", ReleaseManifest.HashFile(Path.Combine(custom, prefix + ".tar.zst"))) &&
             File.Exists(Path.Combine(custom, older)) && !Directory.Exists(missing) && Events().Length == 0,
-            "local builds include every component, record dirty sources and preserve older custom output");
+            "local builds include all package files, record dirty sources and preserve older custom output");
         File.WriteAllText(ReleaseChangelog.FileName, "# Changelog\n\n## [7.1.0]\n\n- local\n");
         var officialDir = Directory.CreateDirectory("bin/release").FullName;
         var officialSentinel = Path.Combine(officialDir, $"orisumi-7.1.0-{rid}.json");
@@ -849,7 +749,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     await Git("switch", "-C", "main");
     await Git("add", "-A");
     await Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-        "commit", "-m", "tested component inputs");
+        "commit", "-m", "tested package inputs");
     await Refused(null, "请先推送");
     Check(File.Exists(Path.Combine(source, ".git", "FETCH_HEAD")), "release fetched the local origin");
     await Git("push", "origin", "main");
@@ -875,16 +775,8 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Expect<ArgumentException>(() => ReleaseChangelog.Resolve(entries, "6.2"), "无效的发布版本");
     Check(Events().Length == 0, "early refusals use no gh operation");
     var decision = new ReleaseDecision(new(6, 0, 0), rid, false);
-    var components = new Dictionary<string, ReleaseComponent>(installed.Components)
-    {
-        ["codex"] = installed.Components["codex"] with { Identity = new string('0', 40) },
-        ["extra"] = installed.Components["codex"],
-    };
-    components.Remove("browser");
-    var identities = installed.Components.ToDictionary(item => item.Key, item => item.Value.Identity);
-    Expect<InvalidDataException>(() => decision.RequireDev(identities, installed with { Components = components }),
-        "browser, codex, extra");
-    Expect<InvalidDataException>(() => decision.RequireDev(identities, null), "browser, codex, host");
+    Expect<InvalidDataException>(() => decision.RequireDev(new string('0', 40), installed), "构建标识不匹配");
+    Expect<InvalidDataException>(() => decision.RequireDev(installed.Identity, null), "构建标识不匹配");
 
     var local = Path.Combine(source, "bin", "release");
     var package = $"orisumi-6.0.0-{rid}.tar.zst";
@@ -920,10 +812,10 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     File.Delete(unfinished);
     var updateCommand = ReleaseCommand.FormatUpdateCommand(new Version(6, 0, 0), local, rid);
     var staged = ReleaseManifest.Read(localManifest);
-    Check(Builds() == builds + 1 && staged.Channel == "release" && staged.HasSameComponents(installed) &&
+    Check(Builds() == builds + 1 && staged.Channel == "release" && staged.HasSameBuild(installed) &&
         staged.Package?.Sha256 == ReleaseManifest.HashFile(localPackage) && Events().Length == 0,
-        "no-upload rebuilds only the versioned host, reuses collector binaries across worktrees and writes both assets locally");
-    Check(output.ToString().Contains($"dev installed_at_utc_ms: {installed.InstalledAtUtcMs}") &&
+        "no-upload builds the whole package and writes both assets locally");
+    Check(output.ToString().Contains($"dev installedAtUtcMs: {installed.InstalledAtUtcMs}") &&
         output.ToString().Contains("dev health attention") && output.ToString().Contains("exit 19") &&
         output.ToString().Contains(updateCommand),
         "release prints dev health and the local update command");
@@ -936,7 +828,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         "create an empty release, then upload the package before the manifest without clobber on first upload");
     var first = ReadAssets("v6.0.0");
     Check(first.Version == "6.0.0" && first.Channel == "release" && first.DisplayVersion() == "6.0.0" &&
-        first.Instance == "prod" && first.Source.Branch is null && first.HasSameComponents(installed) &&
+        first.Instance == "prod" && first.Source.Branch is null && first.HasSameBuild(installed) &&
         File.ReadAllText(Path.Combine(published, "notes")) == "- 首个受控正式发布。",
         "detached HEAD publishes prod with only the selected changelog notes");
     var prod = Instance.Create(Under("offline prod"), "prod");
@@ -978,7 +870,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     {
         first with { Source = first.Source with { Clean = false } },
         first with { Source = first.Source with { Commit = new string('0', 40) } },
-        first with { Components = components },
+        first with { Identity = new string('0', 40) },
         first with { Channel = "local" },
         first with { Version = "6.0.1" },
         first with { Package = first.Package with { Name = "another.tar.zst" } },
@@ -988,11 +880,8 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         invalid.Write(localManifest);
         RefuseInvalidLocal();
     }
-    var tamperedFiles = new Dictionary<string, ReleaseComponent>(first.Components)
-    {
-        ["codex"] = first.Components["codex"] with { Files = new Dictionary<string, string>(StringComparer.Ordinal) { ["tampered"] = new string('a', 64) } },
-    };
-    (first with { Components = tamperedFiles }).Write(localManifest);
+    var tamperedFiles = new Dictionary<string, string>(first.Files) { ["host/tampered"] = new string('a', 64) };
+    (first with { Files = tamperedFiles }).Write(localManifest);
     RefuseInvalidLocal();
     File.WriteAllText(localManifest, "{");
     RefuseInvalidLocal();
@@ -1101,8 +990,6 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     Check(File.ReadAllText(Path.Combine(existing, "notes")) == "original" && File.ReadAllText(otherManifest) == "other platform" &&
         File.Exists(Path.Combine(existing, $"orisumi-6.13.0-{rid}.json")),
         "adding the second platform preserves the original notes and assets");
-    Check(cachedQueries > 0 && Directory.GetFiles(fixture, "msbuild-*").Length == cachedQueries,
-        "fresh worktrees reuse MSBuild references when project inputs are unchanged");
     File.WriteAllText(Path.Combine(published, $"orisumi-6.0.0-{otherRid}.tar.zst"), "package");
     File.WriteAllText(Path.Combine(published, $"orisumi-6.0.0-{otherRid}.json"), "manifest");
     File.WriteAllText(Path.Combine(remote, "v6.1.0", "orisumi-6.1.0-android-arm64.apk"), "apk");
@@ -1121,7 +1008,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     await Targets("Host/Shell/text.json", "win-x64", "osx-arm64", ReleasePlan.Android);
     await Targets("Shared/Query/AndroidStream.cs", "win-x64", "osx-arm64", ReleasePlan.Android);
     await Targets("Viz/Server/Page.cs");
-    await Targets("Collectors/Sync/Platforms/Linux/Program.cs");
+    await Targets("Viz/Sync/Program.cs");
     await Targets("Shared/Core/Platforms/Linux/Platforms.cs");
     await Targets("Shared/Core/Tests/New.cs");
     Console.WriteLine("PASS: local release reuse, offline update, parallel creation and resumable uploads");
@@ -1152,7 +1039,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         const string program = "Collectors/Codex/Program.cs";
         File.AppendAllText(Path.Combine(source, program), " changed");
         await Git("add", program);
-        await Deploy.Run(source, dev.Store.Root, ["codex"], rid, dotnet, _ => jobs, host, output, default);
+        await Deploy.Run(source, dev.Store.Root, rid, dotnet, _ => jobs, host, output, default);
     }
 
     async Task SetChangelog(string markdown)
@@ -1222,9 +1109,9 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
                     break;
             }
         }
-        Check(packaged is not null && packaged.Package is null && packaged.HasSameComponents(release), "package includes the release directory manifest");
-        Check(sqliteCopies == 1 && sqliteLinks == release.Components.Count - 1, "package stores identical SQLite binaries once");
-        Check(extensionWorker == $"worker-{release.Components["browser"].Identity}.js", "the packaged extension reports the browser component identity");
+        Check(packaged is not null && packaged.Package is null && packaged.HasSameBuild(release), "package includes the release directory manifest");
+        Check(sqliteCopies == 1 && sqliteLinks == 0, "package stores identical SQLite binaries once");
+        Check(extensionWorker == $"worker-{release.Identity}.js", "the packaged extension reports the browser package identity");
         return release;
     }
 }
@@ -1251,10 +1138,10 @@ async Task Update()
     Sql(writer, "INSERT INTO _progress VALUES ('first','123')");
     Check(DatabaseHash(observation) == baseline, "fixture row is in WAL");
 
-    Assets("5.0.1", 'a', 'b');
-    Assets("5.1.0", 'a', 'b');
-    Assets("5.2.0", 'a', 'c');
-    Assets("5.10.0", 'd', 'c');
+    Assets("5.0.1", 'a');
+    Assets("5.1.0", 'a');
+    Assets("5.2.0", 'c');
+    Assets("5.10.0", 'd');
     await FirstUpdate();
     using var output = new StringWriter();
     await ExpectAsync<ArgumentException>(() => UpdateCommand.Run(dev, null, assets, platform, output, default), "prod");
@@ -1286,7 +1173,7 @@ async Task Update()
     Check(await command.Parse(["--store", store.Root, "update", "5.1.0", "--from", assets]).InvokeAsync() == 0 &&
         cliOutput.ToString().Contains("up to date") && File.ReadAllText(store.Manifest) == before && jobs.Changes.Count == 0 &&
         platform.StatusHosts.Count == 1,
-        "update --from exits before opening the archive when component identities already match");
+        "update --from exits before opening the archive when package identities already match");
 
     Sql(writer, "INSERT INTO _progress VALUES ('second','123')");
     platform.StatusCode = 7;
@@ -1297,14 +1184,17 @@ async Task Update()
     using var localVersion = new StringWriter();
     Check(await Commands.Create(localVersion, store.Host).Parse(["--version"]).InvokeAsync() == 0 &&
         localVersion.ToString().Trim() == "5.2.0 (local · 01234567*)",
-        "a collector-only update changes the local product version even when the host is retained");
+        "a full update changes the local product version");
     using var recorded = JsonDocument.Parse(File.ReadAllText(store.Manifest));
-    Check(!recorded.RootElement.GetProperty("components").GetProperty("host").TryGetProperty("version", out _),
-        "the component stores only identity and hashes");
+    Check(!recorded.RootElement.TryGetProperty("components", out _) &&
+        recorded.RootElement.GetProperty("installedAtUtcMs").GetInt64() > 0 &&
+        recorded.RootElement.GetProperty("identity").GetString() == new string('c', 40) &&
+        recorded.RootElement.GetProperty("files").GetProperty("collectors/browser/extension/manifest.json").GetString()?.Length == 64,
+        "the installed manifest stores one identity and package-relative hashes");
+    var restarts = Platforms.Collectors(Platforms.CurrentRid).Where(store.CollectorEnabled).Select(name => "set " + name).Order();
     Check(Snapshot("5.0.1-local-01234567", "codex", databaseId) == "first,second" &&
-        ReleaseManifest.Read(store.Manifest).Components["host"].Identity == new string('a', 40) &&
-        jobs.Changes.SequenceEqual(["set codex"]),
-        "updating a collector snapshots current observations, including WAL contents, and restarts only the changed collector");
+        jobs.Changes.Order().SequenceEqual(restarts),
+        "updating snapshots current observations, including WAL contents, and restarts active collectors");
     Check(Snapshot("5.0.1-local-01234567", "claude", secondId) == "first", "backup includes the second source");
     Check(Directory.GetDirectories(store.Backups).Length == 1, "the backup is retained");
 
@@ -1317,7 +1207,7 @@ async Task Update()
     platform.InstallCode = 0;
 
     Sql(writer, "INSERT INTO _progress VALUES ('third','123')");
-    Assets("7.0.0", 'f', 'c');
+    Assets("7.0.0", 'f');
     await Apply(null);
     Check(output.ToString().Contains($"Updated 5.2.0 -> 5.10.0.{Environment.NewLine}status 5.10.0"),
         "host upgrade prints new status after the version");
@@ -1332,10 +1222,9 @@ async Task Update()
 
     var localBuild = ReleaseManifest.Read(store.Manifest);
     var localId = new string('e', 40);
-    localBuild.Components["host"] = localBuild.Components["host"] with { Identity = localId };
-    localBuild.Write(store.Manifest);
+    (localBuild with { Identity = localId }).Write(store.Manifest);
     await Apply(null);
-    Check(ReleaseManifest.Read(store.Manifest).Components["host"].Identity == localId,
+    Check(ReleaseManifest.Read(store.Manifest).Identity == localId,
         "automatic update must preserve a local build with the same version");
 
     await Apply("5.0.1");
@@ -1347,10 +1236,10 @@ async Task Update()
     (ReleaseManifest.Read(store.Manifest) with { Channel = "release" }).Write(store.Manifest);
     jobs.Changes.Clear();
     await Apply("5.0.1");
-    Check(ReleaseManifest.Read(store.Manifest).Channel == "local" && jobs.Changes.Count == 0 &&
+    Check(ReleaseManifest.Read(store.Manifest).Channel == "local" && jobs.Changes.Order().SequenceEqual(restarts) &&
         Directory.Exists(Path.Combine(store.Backups, "5.0.1")),
-        "changing the channel of the same build updates the manifest without moving running binaries");
-    Assets("6.0.0", 'a', 'b');
+        "changing the channel of the same build installs the requested package");
+    Assets("6.0.0", 'a');
     await Apply("6.0.0");
     Check(ReleaseManifest.Read(store.Manifest).Version == "6.0.0", "identical inputs must not prevent a major upgrade");
     var manual = Directory.CreateDirectory(Path.Combine(store.Backups, "manual")).FullName;
@@ -1360,16 +1249,16 @@ async Task Update()
         Directory.SetLastWriteTimeUtc(keep, DateTime.UnixEpoch);
     foreach (var (id, host) in new[] { ('a', 'a'), ('b', 'b'), ('c', 'c') })
     {
-        Assets("8.0.0", host, 'b', new string(id, 40));
+        Assets("8.0.0", host, new string(id, 40));
         Check(await command.Parse(["--store", store.Root, "update", "8.0.0", "--from", assets]).InvokeAsync() == 0 &&
             ReleaseManifest.Read(store.Manifest).Source.Commit == new string(id, 40), "explicit local update installs the requested commit");
         Sql(writer, $"INSERT INTO _progress VALUES ('{id}','123')");
     }
-    // Identical component inputs with only a newer commit hash are treated as up to date.
-    Assets("8.0.0", 'c', 'b', new string('d', 40));
+    // Identical package inputs with only a newer commit hash are treated as up to date.
+    Assets("8.0.0", 'c', new string('d', 40));
     Check(await command.Parse(["--store", store.Root, "update", "8.0.0", "--from", assets]).InvokeAsync() == 0 &&
         ReleaseManifest.Read(store.Manifest).Source.Commit == new string('c', 40),
-        "same-version local update skips when component identities match");
+        "same-version local update skips when package identities match");
     Check(Directory.GetDirectories(store.Backups).Select(Path.GetFileName).Order()
             .SequenceEqual(["8.0.0-local-01234567-keep", "8.0.0-local-aaaaaaaa", "8.0.0-local-bbbbbbbb", "8.0.0-local-manual", "manual"]) &&
         Snapshot("8.0.0-local-aaaaaaaa", "codex", databaseId) == "first,second,third,a" &&
@@ -1386,10 +1275,9 @@ async Task Update()
     Task Apply(string? version) => UpdateCommand.Run(prod, version, assets, platform, output, default);
     string Asset(string version, string extension) => Path.Combine(assets, $"orisumi-{version}-{Platforms.CurrentRid}.{extension}");
 
-    void Assets(string version, char hostId, char collectorId, string? commit = null)
+    void Assets(string version, char hostId, string? commit = null)
     {
-        var directory = Package("update-release-" + version + commit, prod, version,
-            ("host", hostId, ""), ("codex", collectorId, "capture"), ("browser", 'e', "capture"));
+        var directory = Package("update-release-" + version + commit, prod, version, hostId);
         var release = ReleaseManifest.Read(Path.Combine(directory, ReleaseManifest.FileName));
         if (commit is not null)
         {
@@ -1503,9 +1391,12 @@ async Task DeveloperCommands()
     foreach (var directory in new[] { store.FactsRoot, store.StatementsRoot, store.ReadingsRoot, store.ArchiveRoot, store.DerivedRoot, store.State, store.Logs })
         Directory.CreateDirectory(directory);
     await jobs.Set("browser", new JobSpec(["capture"], store.Root, "out", "err"), default);
+    var transient = Directory.CreateDirectory(Path.Combine(store.State, "capture")).FullName;
+    Directory.CreateDirectory(store.Install);
     await DevInstance.Reset(store.Root, _ => jobs, default);
     Check(File.Exists(store.HostExecutable) && Instance.Open(store.Root).Name == "dev" && jobs.Jobs["browser"].Spec is null &&
-        new[] { store.FactsRoot, store.ReadingsRoot, store.DerivedRoot, store.State, store.Logs }.All(directory => !Directory.Exists(directory)) &&
+        new[] { store.FactsRoot, store.ReadingsRoot, store.DerivedRoot, store.Logs }.All(directory => !Directory.Exists(directory)) &&
+        !Directory.Exists(transient) && Directory.Exists(store.Install) && File.Exists(store.AppLock) &&
         Directory.Exists(store.StatementsRoot) && Directory.Exists(store.ArchiveRoot),
         "reset stops capture and clears observations/state/logs while preserving statements and archive");
     Console.WriteLine("PASS: check selection, forwarding to installed dev host, missing host guidance, prod refusal and dev reset");
@@ -1519,27 +1410,16 @@ async Task DeveloperCommands()
     }
 }
 
-string Package(string directory, Instance instance, string? release, params (string Name, char Id, string Argument)[] programs)
+string Package(string directory, Instance instance, string? release, char id)
 {
     var path = Directory.CreateDirectory(Under(directory)).FullName;
-    var components = new Dictionary<string, ReleaseComponent>(StringComparer.Ordinal);
-    foreach (var (name, id, argument) in programs)
-    {
-        var component = ReleaseManifest.ComponentDirectory(path, name);
-        var identity = new string(id, 40);
-
-        var executable = name == "host" ? Store.HostExecutableIn(component)
-            : Path.Combine(component, ProgramDescription.ExecutableName(name, Platforms.CurrentRid));
-        program.Describe(executable, name, identity, name == "host" ? null : [argument]);
-        if (name == "browser")
-        {
-            var extension = Directory.CreateDirectory(Path.Combine(component, "extension"));
-            File.WriteAllText(Path.Combine(extension.FullName, "manifest.json"), """{"name":"Browser"}""");
-        }
-        components.Add(name, new(identity, ReleaseManifest.HashFiles(component)));
-    }
+    var identity = new string(id, 40);
+    program.Describe(Store.HostExecutableIn(Path.Combine(path, "host")), identity);
+    var extension = Directory.CreateDirectory(ReleaseManifest.ExtensionDirectory(path));
+    File.WriteAllText(Path.Combine(extension.FullName, "manifest.json"), """{"name":"Browser"}""");
+    File.WriteAllText(Path.Combine(extension.FullName, "worker.js"), identity);
     new ReleaseManifest(release, instance.Name, Platforms.CurrentRid,
-        new("0123456789abcdef0123456789abcdef01234567", "work", false), components) { Channel = release is null ? "dev" : "local" }
+        new("0123456789abcdef0123456789abcdef01234567", "work", false), identity, ReleaseManifest.HashFiles(path)) { Channel = release is null ? "dev" : "local" }
         .Write(Path.Combine(path, ReleaseManifest.FileName));
     return path;
 }
@@ -1623,8 +1503,10 @@ sealed class FixtureInstallation(ICollectorJobs? jobs = null, TextWriter? consol
     public Task Restore(CancellationToken token) => Task.CompletedTask;
     public void LinkCommand() { }
 
+    public string? FailActivation { get; set; }
     public Action ActivateDirectory(string staged, string destination)
     {
+        if (destination == FailActivation) throw new IOException("injected activation failure");
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         var replace = Directory.Exists(destination);
         var previous = staged + ".old";

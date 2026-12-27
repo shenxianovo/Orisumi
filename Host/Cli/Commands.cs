@@ -1,6 +1,5 @@
 using System.CommandLine;
 using System.Text;
-using Orisumi.Capture.Hosting;
 using Orisumi.Core;
 using Orisumi.Query;
 
@@ -11,7 +10,6 @@ internal static partial class Commands
     internal static string HostBuild { get; } = BuildIdentity.Read(typeof(Commands).Assembly);
 
     private static partial DesktopServices? CurrentDesktop();
-    internal static partial Task<int?> Forward(RootCommand root, string[] arguments);
 
     // System.CommandLine normally opens @name as a response file before matching options.
     internal static ParseResult Parse(RootCommand root, string[] args) =>
@@ -61,6 +59,7 @@ internal static partial class Commands
         describe.SetAction(_ => new ProgramDescription("host", HostBuild).Write(output));
         root.Add(describe);
 
+        AddCollectors(root, store, output);
         if (desktop is null) return root;
 
         var release = new Argument<string>("release-dir");

@@ -7,29 +7,6 @@ internal sealed class WindowsHostBuilder : IHostBuilder
 {
     public CommandProcess Run => RunProcess.RunCommand;
 
-    public Task<string> Toolchain(string checkout, CancellationToken token)
-    {
-        var entries = new List<string>();
-        foreach (var root in new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                     Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) }.Where(path => path.Length > 0))
-        {
-            var vs = Path.Combine(root, "Microsoft Visual Studio");
-            if (Directory.Exists(vs))
-                foreach (var year in Directory.EnumerateDirectories(vs))
-                foreach (var edition in Directory.EnumerateDirectories(year))
-                {
-                    var msvc = Path.Combine(edition, "VC", "Tools", "MSVC");
-                    if (Directory.Exists(msvc))
-                        entries.AddRange(Directory.EnumerateDirectories(msvc));
-                }
-            var kits = Path.Combine(root, "Windows Kits", "10", "Lib");
-            if (Directory.Exists(kits))
-                entries.AddRange(Directory.EnumerateDirectories(kits));
-        }
-        entries.Sort(StringComparer.OrdinalIgnoreCase);
-        return Task.FromResult(string.Join('\0', entries));
-    }
-
     public async Task Compile(NativeBuild build, string checkout, string directory, CancellationToken token)
     {
         // Publish independently, then merge in project order. App and Window share resources.

@@ -3,7 +3,7 @@ title: X
 description: Chrome / Edge 网页里的双向互动、书签、关注关系、帖子内容与统计。
 ---
 
-在装有 [Orisumi 扩展](./browser.mdx)的浏览器普通窗口里登录 X，允许扩展访问 `https://x.com/*`。扩展读 X 网页自己发出的请求的响应，不自己构造 X 接口请求。账号 ID 取自页面启动状态，取不到时读只含用户 ID 的 `twid` Cookie，不碰登录凭据。接收端 `orisumi-browser` 写入独立的 `facts/x` 流，见[表和字段](#表和字段)。账号只认数字用户 ID。
+在装有 [Orisumi 扩展](./browser.mdx)的浏览器普通窗口里登录 X，允许扩展访问 `https://x.com/*`。扩展读 X 网页自己发出的请求的响应，不自己构造 X 接口请求。账号 ID 取自页面启动状态，取不到时读只含用户 ID 的 `twid` Cookie，不碰登录凭据。接收端 `orisumi browser capture` 写入独立的 `facts/x` 流，见[表和字段](#表和字段)。账号只认数字用户 ID。
 
 - `tweet` 只记有关系的帖子：本账号点赞、书签、转推过，在书签文件夹里，本人发的，或在 `inbox_message` 里的，以及它们直接引用或回复的帖子。
 - `inbox_message` 从已读取的通知、帖子详情、首页、搜索和用户时间线等识别收到的回复、引用和提及。按用户 ID 和帖子 ID 归属，排除本人、普通转帖和回复头里自动带上的隐藏提及。
