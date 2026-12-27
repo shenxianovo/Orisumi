@@ -28,6 +28,16 @@ finally { temp.Delete(recursive: true); }
 async Task Viz()
 {
     var root = DirectoryPaths.Resolve(Directory.CreateDirectory(Under("site")).FullName);
+    foreach (var check in DevPlatform.NativeChecks().Where(check => check.Name is "Viz" or "Docs"))
+    {
+        var fresh = await check.Steps(root, temp.FullName, default);
+        Directory.CreateDirectory(Path.Combine(root, check.Name, "node_modules"));
+        var prepared = await check.Steps(root, temp.FullName, default);
+        Check(fresh[0].Executable == "npm" && fresh[0].Arguments.SequenceEqual(["--prefix", check.Name, "ci"]) &&
+            fresh.Length == prepared.Length + 1 && fresh[1].Arguments.SequenceEqual(prepared[0].Arguments) &&
+            prepared[0].Arguments.SequenceEqual(["--prefix", check.Name, "run", "types:check"]),
+            $"{check.Name} installs dependencies only on a fresh checkout");
+    }
     Check(PublishCommand.ValidHost("viz-test.example") && !PublishCommand.ValidHost("-oProxyCommand") &&
         !PublishCommand.ValidHost("viz:unexpected") && !PublishCommand.ValidHost("host other"), "only an SSH alias");
     Check(PublishCommand.VizArguments("stage", "test").Contains("linux-arm64"), "build Viz for Linux ARM64");
@@ -56,11 +66,16 @@ void Resolution()
 
 async Task Install()
 {
+    Check(Launchd.StartupTiming.Default == new Launchd.StartupTiming(TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(100)),
+        "production launchd stability window and poll interval");
+    var timing = new Launchd.StartupTiming(TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(10));
     var fixture = Prepare("install system");
     var locations = Locations(fixture);
     var instance = Instance.Create(Under("install store '中文"), "dev");
     var store = instance.Store;
     using var output = new StringWriter();
+    var jobs = new MacCollectorJobs(instance, locations, timing);
+    var installation = new MacInstallation(instance, locations, FixtureTools(fixture), timing: timing);
     var first = Package("first", instance, null, ("host", 'a', "unused"), ("browser", 'b', "capture"), ("codex", 'c', "capture"));
     await Apply(first);
     Check(output.ToString().Contains("host: new aaaaaaaa") && !Directory.Exists(locations.Commands) &&
@@ -71,7 +86,7 @@ async Task Install()
         fields["AssociatedBundleIdentifiers"].Elements().Single().Value == instance.BundleIdentifier &&
         fields["ProgramArguments"].Elements().Select(value => value.Value).SequenceEqual([HostBundle.AppExecutable(store.Host, "dev"), "--menu-bar"]),
         "dev GUI agent uses its signed bundle, starts at login and comes back after a crash but not after Quit");
-    await CaptureStartup.Start(instance, new MacCollectorJobs(instance, locations), output, default);
+    await CaptureStartup.Start(instance, jobs, output, default);
     Check(output.ToString().Contains($"Started {instance.CaptureAgentLabel("browser")}") &&
         output.ToString().Contains($"Started {instance.CaptureAgentLabel("codex")}"), "start prints the native registration names");
     await Launchd.StopAgent(Agent("codex"), locations, default);
@@ -144,9 +159,9 @@ async Task Install()
     await Apply(Package("host restored", instance, null, ("host", '7', "unused")));
 
     File.WriteAllText(Path.Combine(fixture, "killed-once"), instance.CaptureAgentLabel("claude"));
-    await ExpectAsync<IOException>(() => CaptureStartup.Start(instance, new MacCollectorJobs(instance, locations), output, default), "OS_REASON_CODESIGNING");
+    await ExpectAsync<IOException>(() => CaptureStartup.Start(instance, jobs, output, default), "OS_REASON_CODESIGNING");
     Check(!File.Exists(Agent("browser")) && !File.Exists(Agent("claude")), "capture start reports a collector that macOS kills and stops the others");
-    await CaptureStartup.Start(instance, new MacCollectorJobs(instance, locations), output, default);
+    await CaptureStartup.Start(instance, jobs, output, default);
     await Launchd.StopAgent(Agent("codex"), locations, default);
 
     ClearEvents();
@@ -176,7 +191,7 @@ async Task Install()
     await Apply(failedStart);
     Check(ReleaseManifest.Read(store.Manifest).Components["browser"].Identity == new string('6', 40), "rolled back release can be retried");
 
-    await CaptureStartup.Stop(instance, new MacCollectorJobs(instance, locations), output, default);
+    await CaptureStartup.Stop(instance, jobs, output, default);
     ClearEvents();
     var stopped = Package("added while stopped", instance, null, ("macos", '4', "capture"));
     await Apply(stopped);
@@ -184,7 +199,8 @@ async Task Install()
 
     var prod = Instance.Create(Under("temporary prod"), "prod");
     var prodRelease = Package("prod release", prod, "5.0.0", ("host", '5', "unused"));
-    await InstallCommand.Run(prod, prodRelease, new MacCollectorJobs(prod, locations), new MacInstallation(prod, locations, FixtureTools(fixture)), output, default);
+    await InstallCommand.Run(prod, prodRelease, new MacCollectorJobs(prod, locations, timing),
+        new MacInstallation(prod, locations, FixtureTools(fixture), timing: timing), output, default);
     Check(new FileInfo(Path.Combine(locations.Commands, "orisumi")).LinkTarget == prod.Store.HostExecutable, "only prod installs the command link");
     var certificateFile = Path.Combine(fixture, "certificate.der");
     File.WriteAllText(certificateFile, "fixture certificate");
@@ -194,7 +210,7 @@ async Task Install()
         .VerifyHost(prod.Store.Host, true, default);
     Console.WriteLine("PASS: launchd restarts and rollback, bundle signature, certificate and prod command link");
 
-    Task Apply(string release) => InstallCommand.Run(instance, release, new MacCollectorJobs(instance, locations), new MacInstallation(instance, locations, FixtureTools(fixture)), output, default);
+    Task Apply(string release) => InstallCommand.Run(instance, release, jobs, installation, output, default);
     string Agent(string name) => Launchd.CaptureAgentPlist(instance, locations, name);
     string[] LaunchEvents() => File.Exists(Path.Combine(fixture, "launch-events")) ? File.ReadAllLines(Path.Combine(fixture, "launch-events")) : [];
     string Launcher(string name) => Path.GetFileName(PlistFields(Agent(name))["ProgramArguments"].Elements().First().Value);
@@ -224,10 +240,12 @@ async Task BuildBundle()
         #!/bin/sh
         set -eu
         [ "$1 $2 $3 $4 $5 $6 $7 $8" = 'build -c release --package-path Host/Platforms/MacOS/App --product OrisumiApp --scratch-path' ]
-        if [ "${10}" = --show-bin-path ]; then printf '%s\n' "$9/release"; exit; fi
+        [ "$9" = "$PWD/.build/swift-release" ]
+        bin=$(/usr/bin/dirname "$0")/release
+        if [ "${10}" = --show-bin-path ]; then printf '%s\n' "$bin"; exit; fi
         [ "${10} ${11}" = '-Xswiftc -warnings-as-errors' ]
-        /bin/mkdir -p "$9/release"
-        /bin/cp "$(/usr/bin/dirname "$0")/badge" "$9/release/OrisumiApp"
+        /bin/mkdir -p "$bin"
+        /bin/cp "$(/usr/bin/dirname "$0")/badge" "$bin/OrisumiApp"
         """);
     var instance = Instance.Create(Under("bundle instance"), "dev");
     var store = instance.Store;

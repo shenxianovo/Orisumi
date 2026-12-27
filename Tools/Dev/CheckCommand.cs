@@ -13,10 +13,10 @@ internal static class CheckCommand
         internal Check(string name, Step[] steps, bool requiresBuild = false) : this(name, (_, _, _) => Task.FromResult(steps), requiresBuild) { }
     }
 
-    internal static Command Create()
+    private static Check[] Checks(string devRoot)
     {
         var dev = typeof(CheckCommand).Assembly.Location;
-        Check[] checks =
+        return
         [
             new("Build", (checkout, temporary, _) => Task.FromResult<Step[]>([.. DevPlatform.BuildTargets(checkout)
                 .Select(project => Dotnet(["build", project, "-warnaserror", .. project == Repository.DevProject ? DevArtifacts(temporary) : []]))])),
@@ -55,21 +55,26 @@ internal static class CheckCommand
             FileCheck("OnCommand", referencesDev: true),
             FileCheck("Loc", referencesDev: true, arguments: [dev]),
             .. DevPlatform.NativeChecks(),
-            new("AOT", [Dotnet(dev, "dev", "aot")]),
+            new("AOT", [Dotnet(dev, "dev", "aot", "--dev-store", devRoot)]),
             new("SourceLauncher", SourceLauncherSteps),
             new("Browser extension", [("npm", ["--prefix", DevCommand.ExtensionDirectory, "ci"]),
                 ("npm", ["--prefix", DevCommand.ExtensionDirectory, "test"])]),
         ];
-        var available = string.Join(", ", checks.Select(item => item.Name));
+    }
+
+    internal static Command Create()
+    {
+        var store = DevInstance.StoreOption("--dev-store");
+        var available = string.Join(", ", Checks("").Select(item => item.Name));
         var names = new Argument<string[]>("name")
         {
             Arity = ArgumentArity.ZeroOrMore,
             Description = $"可用检查项：{available}",
         };
-        var check = new Command("check", "按名称运行开发验证，默认运行全部检查。") { names };
+        var check = new Command("check", "按名称运行开发验证，默认运行全部检查。") { names, store };
         check.SetAction((result, token) =>
         {
-            var selected = Select(checks, result.GetRequiredValue(names));
+            var selected = Select(Checks(Path.GetFullPath(result.GetRequiredValue(store))), result.GetRequiredValue(names));
             return Run(Repository.Require(), selected, Console.Out, token);
         });
         return check;

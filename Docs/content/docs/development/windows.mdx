@@ -29,6 +29,8 @@ description: Windows 的开发方式和已在真机核实的事实。
 ```sh
 git remote add windows-pc windows-pc:E:/Code/Personal/Projects/Orisumi
 git config remote.windows-pc.receivepack 'git receive-pack'
+git config --add remote.windows-pc.orisumiEnv 'HTTPS_PROXY=http://127.0.0.1:7897'
+git config --add remote.windows-pc.orisumiEnv 'NO_PROXY=localhost,127.0.0.1'
 ```
 
 改完代码后，在 Mac 上运行：
@@ -39,7 +41,7 @@ orisumi-dev on windows-pc check           # 同步后运行全部检查
 orisumi-dev on windows-pc check Instance  # 同步后只检查 Instance
 ```
 
-`on` 把当前工作树（含未暂存修改和未忽略的新文件）强制推到远端 `sync` 分支，保留本地 HEAD 和暂存区。远端工作区有未提交改动时会列出并停止。切换到同步版本后，只有两边 tree 一致且远端工作区干净，才会运行设备名后指定的 `orisumi-dev` 命令。远端命令需要代理时，在设备名前加 `--env HTTPS_PROXY=http://127.0.0.1:7897`。
+`on` 把当前工作树（含未暂存修改和未忽略的新文件；正式 `release` 只同步 `HEAD`）强制推到远端 `sync` 分支，保留本地 HEAD 和暂存区。远端工作区有未提交改动时会列出并停止。切换到同步版本后，只有两边 tree 一致且远端工作区干净，才会运行设备名后指定的 `orisumi-dev` 命令。设备默认环境变量从 `remote.<设备>.orisumiEnv` 读取，可在设备名前加 `--env KEY=VAL` 临时覆盖。
 
 Windows 检出使用 `core.autocrlf=true`，代码在 CRLF 工作树下也要正确。
 

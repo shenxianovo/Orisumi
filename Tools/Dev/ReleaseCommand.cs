@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Formats.Tar;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Orisumi.Core;
 using Orisumi.Desktop;
 using ZstdSharp;
@@ -13,19 +14,33 @@ internal static class ReleaseCommand
 {
     private readonly record struct Asset(bool Uploaded, string? Digest);
 
-    internal static Command Create(string rid, IHostBuilder host)
+    internal static Command Create(string rid, IHostBuilder host, string? dotnet = null)
     {
         var version = new Argument<string?>("version") { Arity = ArgumentArity.ZeroOrOne };
         var store = DevInstance.StoreOption("--dev-store");
         var plan = new Option<bool>("--plan") { Description = "列出工作树需要发布的平台。" };
         var verify = new Option<bool>("--verify") { Description = "仅在目标平台有变化时部署开发版并检查，不发布。" };
         var android = new Option<bool>("--android") { Description = "目标为 Android，默认目标为本机桌面平台。" };
-        var command = new Command("release", "按平台检查变化，构建并发布正式版。") { version, store, plan, verify, android };
+        var local = new Option<bool>("--local") { Description = "用当前工作树构建本地生产包，不发布。" };
+        var destination = new Option<string?>("--out") { Description = "本地构建输出目录，默认 bin/local。" };
+        var command = new Command("release", "按平台构建本地生产包或发布正式版。")
+            { version, store, plan, verify, android, local, destination };
         command.SetAction(async (result, token) =>
         {
             var checkout = Repository.Require();
             var target = result.GetValue(android) ? ReleasePlan.Android : rid;
             var requested = result.GetValue(version);
+            var directory = result.GetValue(destination);
+            if (result.GetValue(local))
+            {
+                if (result.GetValue(plan) || result.GetValue(verify))
+                    throw new ArgumentException("--local 不能与 --plan 或 --verify 同时使用。");
+                var number = requested is null ? ReleaseChangelog.Resolve(ReleaseChangelog.Read(checkout), null).Version
+                    : ReleaseVersion.Require(requested);
+                await BuildLocal(checkout, directory, number, target, dotnet ?? RunProcess.Dotnet, host, token);
+                return 0;
+            }
+            if (directory is not null) throw new ArgumentException("--out 只能与 --local 一起使用。");
             var root = result.GetRequiredValue(store);
             if (result.GetValue(plan) || result.GetValue(verify))
             {
@@ -33,10 +48,82 @@ internal static class ReleaseCommand
                     throw new ArgumentException("用法：release --plan 或 release --verify [--android]");
                 return await ReleasePlan.Preview(checkout, result.GetValue(verify) ? target : null, root, token);
             }
-            await Run(checkout, requested, root, target, RunProcess.Dotnet, Console.Out, token, host);
+            await Run(checkout, requested, root, target, dotnet ?? RunProcess.Dotnet, Console.Out, token, host);
             return 0;
         });
         return command;
+    }
+
+    private static async Task BuildLocal(string checkout, string? destination, Version version, string rid, string dotnet,
+        IHostBuilder host, CancellationToken token)
+    {
+        var directory = destination is null ? Path.Combine(checkout, "bin", "local") : Path.GetFullPath(destination);
+        if (rid == ReleasePlan.Android)
+        {
+            var built = await AndroidBuild.Build(checkout, version, AndroidBuild.Channel.Local, token);
+            var apk = Path.Combine(Directory.CreateDirectory(directory).FullName, ReleaseVersion.AssetPrefix(version, rid) + ".apk");
+            File.Copy(built, apk, overwrite: true);
+            Console.WriteLine(apk);
+            return;
+        }
+
+        await BuildPackage(directory, version, rid, token, stage =>
+            ReleaseBuild.Build(checkout, stage, "prod", version.ToString(), [], rid, dotnet, token, host, official: false),
+            cleanup: destination is null, isolatedStage: true);
+        Console.WriteLine(FormatUpdateCommand(version, directory, rid));
+    }
+
+    private static async Task<ReleaseManifest> BuildPackage(string local, Version version, string rid, CancellationToken token,
+        Func<string, Task<ReleaseManifest>> build, bool cleanup, Func<ReleaseManifest, Task>? verify = null, bool isolatedStage = false)
+    {
+        // Stage outside the target directory for local builds so custom --out inside the repo never dirties component inputs.
+        var staging = isolatedStage
+            ? Directory.CreateTempSubdirectory("orisumi-local-")
+            : Directory.CreateDirectory(Path.Combine(local, Path.GetRandomFileName()));
+        try
+        {
+            var directory = staging.CreateSubdirectory("release").FullName;
+            var built = await build(directory);
+            var prefix = ReleaseVersion.AssetPrefix(version, rid);
+            var packageName = prefix + ReleaseArchive.Extension;
+            var archive = Path.Combine(staging.FullName, packageName);
+            var json = Path.Combine(staging.FullName, prefix + ".json");
+            ReleaseBuild.Pack(directory, archive, token);
+            built = built with { Package = new(packageName, ReleaseManifest.HashFile(archive)) };
+            built.Write(json);
+            if (verify is not null) await verify(built);
+
+            Directory.CreateDirectory(local);
+            ReplaceInto(archive, Path.Combine(local, packageName));
+            ReplaceInto(json, Path.Combine(local, prefix + ".json"));
+            if (cleanup)
+            {
+                foreach (var file in Directory.EnumerateFiles(local, "orisumi-*")
+                    .OrderByDescending(file => file.EndsWith(".json", StringComparison.Ordinal)))
+                {
+                    if (TryParseReleaseAssetVersion(Path.GetFileName(file), rid) is { } assetVersion && assetVersion != version)
+                        File.Delete(file);
+                }
+            }
+            return built;
+        }
+        finally { staging.Delete(recursive: true); }
+
+        void ReplaceInto(string sourceFile, string targetFile)
+        {
+            if (!isolatedStage)
+            {
+                AtomicFile.Replace(sourceFile, targetFile);
+                return;
+            }
+            var tempTarget = Path.Combine(local, "." + Path.GetFileName(targetFile) + "." + Guid.NewGuid().ToString("N"));
+            try
+            {
+                File.Copy(sourceFile, tempTarget);
+                AtomicFile.Replace(tempTarget, targetFile);
+            }
+            finally { if (File.Exists(tempTarget)) File.Delete(tempTarget); }
+        }
     }
 
     internal static async Task Run(string checkout, string? requested, string devRoot, string rid, string dotnet, TextWriter output,
@@ -114,7 +201,9 @@ internal static class ReleaseCommand
         {
             if (hasTag && (await ViewAssets())?.GetValueOrDefault(manifestName).Uploaded == true)
                 throw new InvalidDataException($"发布 {tag} 已有 {rid} 的清单，本地没有可复用的发布包。");
-            release = await BuildPackage();
+            release = await BuildPackage(local, version, rid, token, directory =>
+                ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), [], rid, dotnet, token, host,
+                    inputs: inputs, official: true), cleanup: true, verify: VerifyBuild);
         }
         else
         {
@@ -125,37 +214,12 @@ internal static class ReleaseCommand
         var assets = await EnsureRelease();
         await Upload(assets);
 
-        async Task<ReleaseManifest> BuildPackage()
+        async Task VerifyBuild(ReleaseManifest built)
         {
-            // Stage on the same volume so the package and then its completion marker can be renamed atomically.
-            var staging = Directory.CreateDirectory(Path.Combine(local, Path.GetRandomFileName()));
-            try
-            {
-                var directory = staging.CreateSubdirectory("release").FullName;
-                var built = await ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), [], rid, dotnet, token, host,
-                    inputs: inputs, official: true);
-                var archive = Path.Combine(staging.FullName, packageName);
-                var json = Path.Combine(staging.FullName, manifestName);
-                ReleaseBuild.Pack(directory, archive, token);
-                built = built with { Package = new(packageName, ReleaseManifest.HashFile(archive)) };
-                built.Write(json);
-
-                if (built.Source != source || await ReleaseBuild.Source(checkout, token) != source)
-                    throw new InvalidDataException("构建改动了源码，请重新运行 release。");
-                var (current, verified) = VerifyDev(inputs.Identities);
-                await WriteDevStatus(current.Store, verified, output, token, host);
-
-                AtomicFile.Replace(archive, package);
-                AtomicFile.Replace(json, manifest);
-                foreach (var file in Directory.EnumerateFiles(local, "orisumi-*")
-                    .OrderByDescending(file => file.EndsWith(".json", StringComparison.Ordinal)))
-                {
-                    if (TryParseReleaseAssetVersion(Path.GetFileName(file), rid) is { } assetVersion && assetVersion != version)
-                        File.Delete(file);
-                }
-                return built;
-            }
-            finally { staging.Delete(recursive: true); }
+            if (built.Source != source || await ReleaseBuild.Source(checkout, token) != source)
+                throw new InvalidDataException("构建改动了源码，请重新运行 release。");
+            var (current, verified) = VerifyDev(inputs.Identities);
+            await WriteDevStatus(current.Store, verified, output, token, host);
         }
 
         async Task<Dictionary<string, Asset>> EnsureRelease()
@@ -239,7 +303,7 @@ internal static class ReleaseCommand
     internal static string FormatUpdateCommand(Version version, string directory, string rid)
     {
         var quoted = Platforms.Name(rid) == "windows"
-            ? "'" + directory.Replace("'", "''", StringComparison.Ordinal) + "'"
+            ? "'" + Regex.Replace(directory, "['‘’‚‛]", "$&$&") + "'"
             : "'" + directory.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
         return $"orisumi update {version} --from {quoted}";
     }

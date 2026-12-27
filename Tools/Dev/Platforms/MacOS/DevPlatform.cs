@@ -43,10 +43,17 @@ internal static class DevPlatform
         FileCheck("MacOSObservation"),
         FileCheck("VizService"),
         FileCheck("WindowsApp"),
-        new("Viz", (_, temporary, _) => Task.FromResult<(string, string[])[]>([
-            ("npm", ["--prefix", DevCommand.VizDirectory, "run", "types:check"]),
+        new("Viz", (checkout, temporary, _) => Task.FromResult<(string, string[])[]>([
+            .. TypeCheck(checkout, DevCommand.VizDirectory),
             (RunProcess.Dotnet, PublishCommand.VizArguments(Path.Combine(temporary, "viz"), "dev")),
         ])),
-        new("Docs", [("npm", ["--prefix", DevCommand.DocsDirectory, "run", "types:check"])]),
+        new("Docs", (checkout, _, _) => Task.FromResult(TypeCheck(checkout, DevCommand.DocsDirectory).ToArray())),
     ];
+
+    private static IEnumerable<(string, string[])> TypeCheck(string checkout, string directory)
+    {
+        if (!Directory.Exists(Path.Combine(checkout, directory, "node_modules")))
+            yield return ("npm", ["--prefix", directory, "ci"]);
+        yield return ("npm", ["--prefix", directory, "run", "types:check"]);
+    }
 }

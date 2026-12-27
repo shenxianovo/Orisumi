@@ -105,6 +105,7 @@ internal static class ReleaseBuild
     {
         using var file = File.Create(archive);
         using var compressed = new CompressionStream(file, level: 15);
+        compressed.SetParameter(ZSTD_cParameter.ZSTD_c_nbWorkers, Math.Clamp(Environment.ProcessorCount, 1, 8));
         // Match common NativeAOT code even when other executables separate two collectors.
         compressed.SetParameter(ZSTD_cParameter.ZSTD_c_windowLog, 27);
         compressed.SetParameter(ZSTD_cParameter.ZSTD_c_enableLongDistanceMatching, 1);

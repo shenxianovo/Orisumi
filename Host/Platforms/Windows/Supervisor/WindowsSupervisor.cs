@@ -8,8 +8,14 @@ namespace Orisumi.Supervisor;
 
 internal static class WindowsSupervisor
 {
-    internal static void Run(Store store, SupervisorLog log)
+    internal sealed record Timing(TimeSpan Poll, TimeSpan RestartDelay, TimeSpan StopTimeout)
     {
+        internal static Timing Default { get; } = new(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10), RunProcess.ChildStopTimeout);
+    }
+
+    internal static void Run(Store store, SupervisorLog log, Timing? timing = null)
+    {
+        timing ??= Timing.Default;
         var files = new JobFiles(store);
         using var guard = files.Lock();
         Directory.CreateDirectory(files.DirectoryPath);
@@ -52,12 +58,12 @@ internal static class WindowsSupervisor
                     {
                         var spec = JsonSerializer.Deserialize(bytes, JobJson.Default.JobSpec)
                             ?? throw new InvalidDataException($"无效的任务：{name}");
-                        jobs.Add(name, child = new(name, spec, bytes, log));
+                        jobs.Add(name, child = new(name, spec, bytes, log, timing));
                     }
                     child.Reconcile(group);
                 }
                 Publish();
-            } while (WaitHandle.WaitAny([ending, changed], TimeSpan.FromSeconds(2)) != 0);
+            } while (WaitHandle.WaitAny([ending, changed], timing.Poll) != 0);
             // The OS can terminate us as soon as the session window returns.
             log.Info("exiting: session ending");
         }
@@ -83,7 +89,7 @@ internal static class WindowsSupervisor
         }
     }
 
-    private sealed class Child(string name, JobSpec spec, byte[] configuration, SupervisorLog log)
+    private sealed class Child(string name, JobSpec spec, byte[] configuration, SupervisorLog log, Timing timing)
     {
         private Process? process;
         private int? lastExit;
@@ -101,7 +107,7 @@ internal static class WindowsSupervisor
                 process.Dispose();
                 process = null;
             }
-            if (process is not null || attempt != 0 && Stopwatch.GetElapsedTime(attempt) < TimeSpan.FromSeconds(10)) return;
+            if (process is not null || attempt != 0 && Stopwatch.GetElapsedTime(attempt) < timing.RestartDelay) return;
             if (attempt != 0) log.Info($"{name} restarting");
             attempt = Stopwatch.GetTimestamp();
             try
@@ -126,7 +132,7 @@ internal static class WindowsSupervisor
             using (process)
             {
                 var exited = process.WaitForExitAsync();
-                await RunProcess.StopChild(process, exited);
+                await RunProcess.StopChild(process, exited, timing.StopTimeout);
                 if (!process.HasExited)
                 {
                     log.Info($"{name} force-killing pid={process.Id}: stop timeout");

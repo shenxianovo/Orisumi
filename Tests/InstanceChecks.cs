@@ -649,6 +649,45 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     program.Tool(fixture, "gh");
     var installed = ReleaseManifest.Read(dev.Store.Manifest);
     using var output = new StringWriter();
+    // Exercise the actual option parser before this checkout even has an origin or changelog.
+    var custom = Directory.CreateDirectory(Under("custom packages")).FullName;
+    var older = $"orisumi-7.0.0-{rid}.json";
+    File.WriteAllText(Path.Combine(custom, older), "keep");
+    var missing = Under("absent dev");
+    var cli = new RootCommand { ReleaseCommand.Create(rid, host, dotnet) };
+    var config = new InvocationConfiguration { EnableDefaultExceptionHandler = false };
+    var previousDirectory = Environment.CurrentDirectory;
+    try
+    {
+        Environment.CurrentDirectory = source;
+        Directory.CreateDirectory("Tools/Dev");
+        File.WriteAllText(Repository.DevProject, "<Project />");
+        File.WriteAllText("Orisumi.slnx", "<Solution />");
+        var sourceState = await ReleaseBuild.Source(source, default);
+        Check(await cli.Parse(["release", "--local", "8.0.0", "--out", custom, "--dev-store", missing]).InvokeAsync(config) == 0,
+            "build a local package without a remote or dev store");
+        var prefix = $"orisumi-8.0.0-{rid}";
+        var built = ReleaseManifest.Read(Path.Combine(custom, prefix + ".json"));
+        Check(built is { Channel: "local", Instance: "prod", Version: "8.0.0", Source.Clean: false } &&
+            built.Source == sourceState && built.HasSameComponents(installed) &&
+            built.Package == new ReleasePackage(prefix + ".tar.zst", ReleaseManifest.HashFile(Path.Combine(custom, prefix + ".tar.zst"))) &&
+            File.Exists(Path.Combine(custom, older)) && !Directory.Exists(missing) && Events().Length == 0,
+            "local builds include every component, record dirty sources and preserve older custom output");
+        File.WriteAllText(ReleaseChangelog.FileName, "# Changelog\n\n## [7.1.0]\n\n- local\n");
+        var officialDir = Directory.CreateDirectory("bin/release").FullName;
+        var officialSentinel = Path.Combine(officialDir, $"orisumi-7.1.0-{rid}.json");
+        File.WriteAllText(officialSentinel, "official-release-untouched");
+        var defaults = Directory.CreateDirectory("bin/local").FullName;
+        File.WriteAllText(Path.Combine(defaults, older), "obsolete");
+        Check(await cli.Parse(["release", "--local"]).InvokeAsync(config) == 0 &&
+            File.Exists(Path.Combine(defaults, $"orisumi-7.1.0-{rid}.json")) && !File.Exists(Path.Combine(defaults, older)) &&
+            File.ReadAllText(officialSentinel) == "official-release-untouched",
+            "local defaults write to bin/local, prune obsolete local assets and never touch bin/release");
+        File.Delete(officialSentinel);
+        File.Delete(ReleaseChangelog.FileName);
+    }
+    finally { Environment.CurrentDirectory = previousDirectory; }
+
     var origin = Under("origin.git");
     await Git("init", "--bare", "--initial-branch=main", origin);
     await Git("remote", "add", "origin", origin);
@@ -1062,11 +1101,11 @@ async Task Update()
     using var recorded = JsonDocument.Parse(File.ReadAllText(store.Manifest));
     Check(!recorded.RootElement.GetProperty("components").GetProperty("host").TryGetProperty("version", out _),
         "the component stores only identity and hashes");
-    Check(Snapshot("5.0.1", "codex", databaseId) == "first,second" &&
+    Check(Snapshot("5.0.1-local-01234567", "codex", databaseId) == "first,second" &&
         ReleaseManifest.Read(store.Manifest).Components["host"].Identity == new string('a', 40) &&
         jobs.Changes.SequenceEqual(["set codex"]),
         "updating a collector snapshots current observations, including WAL contents, and restarts only the changed collector");
-    Check(Snapshot("5.0.1", "claude", secondId) == "first", "backup includes the second source");
+    Check(Snapshot("5.0.1-local-01234567", "claude", secondId) == "first", "backup includes the second source");
     Check(Directory.GetDirectories(store.Backups).Length == 1, "the backup is retained");
 
     platform.InstallCode = 1;
@@ -1079,10 +1118,14 @@ async Task Update()
     Sql(writer, "INSERT INTO _progress VALUES ('third','123')");
     Assets("7.0.0", 'f', 'c');
     await Apply(null);
+    const string original = "5.2.0-local-01234567";
+    var retry = Path.GetFileName(Directory.GetDirectories(store.Backups, original + "-*").Single());
     Check(output.ToString().Contains("Updated 5.2.0 -> 5.10.0") &&
-        Snapshot("5.2.0", "codex", databaseId) == "first,second,third" &&
-        Directory.GetDirectories(store.Backups).Select(Path.GetFileName).Order().SequenceEqual(["5.0.1", "5.2.0"]),
-        "local latest uses numeric version order within the installed major");
+        retry.Length == original.Length + 15 && retry[(original.Length + 1)..].All(char.IsAsciiDigit) &&
+        Snapshot(original, "codex", databaseId) == "first,second" &&
+        Snapshot(retry, "codex", databaseId) == "first,second,third" &&
+        Directory.GetDirectories(store.Backups).Length == 2,
+        "local latest stays in the installed major and a retry preserves the failed attempt's snapshot");
 
     var localBuild = ReleaseManifest.Read(store.Manifest);
     var localId = new string('e', 40);
@@ -1095,17 +1138,40 @@ async Task Update()
     await Apply("5.0.1");
     Check(output.ToString().Contains("Updated 5.10.0 -> 5.0.1") &&
         ReleaseManifest.Read(store.Manifest).Version == "5.0.1" &&
-        Directory.GetDirectories(store.Backups).Select(Path.GetFileName).Order().SequenceEqual(["5.10.0", "5.2.0"]),
+        Directory.GetDirectories(store.Backups).Select(Path.GetFileName).Order().SequenceEqual(["5.10.0-local-01234567", retry]),
         "an explicit downgrade updates normally and prunes all but the two most recent snapshots");
-    Check(Snapshot("5.10.0", "claude", secondId) == "first", "a copied database is still present in the newest backup");
+    Check(Snapshot("5.10.0-local-01234567", "claude", secondId) == "first", "a copied database is still present in the newest backup");
     (ReleaseManifest.Read(store.Manifest) with { Channel = "release" }).Write(store.Manifest);
     jobs.Changes.Clear();
     await Apply("5.0.1");
-    Check(ReleaseManifest.Read(store.Manifest).Channel == "local" && jobs.Changes.Count == 0,
+    Check(ReleaseManifest.Read(store.Manifest).Channel == "local" && jobs.Changes.Count == 0 &&
+        Directory.Exists(Path.Combine(store.Backups, "5.0.1")),
         "changing the channel of the same build updates the manifest without moving running binaries");
     Assets("6.0.0", 'a', 'b');
     await Apply("6.0.0");
     Check(ReleaseManifest.Read(store.Manifest).Version == "6.0.0", "identical inputs must not prevent a major upgrade");
+    var manual = Directory.CreateDirectory(Path.Combine(store.Backups, "manual")).FullName;
+    var manualLocal = Directory.CreateDirectory(Path.Combine(store.Backups, "8.0.0-local-manual")).FullName;
+    var manualKeep = Directory.CreateDirectory(Path.Combine(store.Backups, "8.0.0-local-01234567-keep")).FullName;
+    foreach (var keep in new[] { manual, manualLocal, manualKeep })
+        Directory.SetLastWriteTimeUtc(keep, DateTime.UnixEpoch);
+    foreach (var (id, host) in new[] { ('a', 'a'), ('b', 'b'), ('c', 'c') })
+    {
+        Assets("8.0.0", host, 'b', new string(id, 40));
+        Check(await command.Parse(["--store", store.Root, "update", "8.0.0", "--from", assets]).InvokeAsync() == 0 &&
+            ReleaseManifest.Read(store.Manifest).Source.Commit == new string(id, 40), "explicit local update installs the requested commit");
+        Sql(writer, $"INSERT INTO _progress VALUES ('{id}','123')");
+    }
+    // Identical component inputs with only a newer commit hash are treated as up to date.
+    Assets("8.0.0", 'c', 'b', new string('d', 40));
+    Check(await command.Parse(["--store", store.Root, "update", "8.0.0", "--from", assets]).InvokeAsync() == 0 &&
+        ReleaseManifest.Read(store.Manifest).Source.Commit == new string('c', 40),
+        "same-version local update skips when component identities match");
+    Check(Directory.GetDirectories(store.Backups).Select(Path.GetFileName).Order()
+            .SequenceEqual(["8.0.0-local-01234567-keep", "8.0.0-local-aaaaaaaa", "8.0.0-local-bbbbbbbb", "8.0.0-local-manual", "manual"]) &&
+        Snapshot("8.0.0-local-aaaaaaaa", "codex", databaseId) == "first,second,third,a" &&
+        Snapshot("8.0.0-local-bbbbbbbb", "codex", databaseId) == "first,second,third,a,b",
+        "same-version updates preserve the last two local commits and leave manual backups alone");
     File.Delete(otherStream);
     using var exported = new StringWriter();
     Check(StoreExport.Write(store.Root, Under("export after update"), exported) == 0, "export after update");
@@ -1117,11 +1183,16 @@ async Task Update()
     Task Apply(string? version) => UpdateCommand.Run(prod, version, assets, platform, output, default);
     string Asset(string version, string extension) => Path.Combine(assets, $"orisumi-{version}-{Platforms.CurrentRid}.{extension}");
 
-    void Assets(string version, char hostId, char collectorId)
+    void Assets(string version, char hostId, char collectorId, string? commit = null)
     {
-        var directory = Package("update-release-" + version, prod, version,
+        var directory = Package("update-release-" + version + commit, prod, version,
             ("host", hostId, ""), ("codex", collectorId, "capture"), ("browser", 'e', "capture"));
         var release = ReleaseManifest.Read(Path.Combine(directory, ReleaseManifest.FileName));
+        if (commit is not null)
+        {
+            release = release with { Source = release.Source with { Commit = commit } };
+            release.Write(Path.Combine(directory, ReleaseManifest.FileName));
+        }
         var path = Asset(version, "tar.zst");
         ReleaseBuild.Pack(directory, path, default);
         (release with { Package = new(Path.GetFileName(path), ReleaseManifest.HashFile(path)) }).Write(Asset(version, "json"));
@@ -1199,6 +1270,11 @@ async Task DeveloperCommands()
     File.WriteAllText(Path.Combine(testCheckout, Repository.DevProject), "<Project />");
     Directory.CreateDirectory(Path.Combine(testCheckout, "Tests"));
     File.WriteAllText(Path.Combine(testCheckout, "Tests/WindowsPathChecks.cs"), "return 0;");
+    foreach (var args in new string[][] { ["--local", "--plan"], ["--verify", "--local"], ["--out", "output"] })
+        Check((await InvokeDev(["release", .. args])).Code == 2, "reject incompatible release options");
+    Directory.CreateDirectory(Path.Combine(testCheckout, "Collectors"));
+    var aot = await InvokeDev("check", "AOT", "--dev-store", prod.Root);
+    Check(aot.Code == 1 && aot.Output.Contains("当前为 prod"), "check forwards the selected dev store to dev aot");
     var unknown = await InvokeDev("check", "WindowsPath", "pLaT");
     Check(unknown.Code == 2 && unknown.Output == "" && unknown.Error.Contains("pLaT") && unknown.Error.Contains("WindowsPath"),
         "unknown check names reject the whole request and list available checks");

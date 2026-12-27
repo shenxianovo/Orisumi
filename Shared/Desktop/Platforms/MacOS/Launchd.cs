@@ -9,6 +9,11 @@ namespace Orisumi.Core;
 [SupportedOSPlatform("macos")]
 internal static class Launchd
 {
+    internal sealed record StartupTiming(TimeSpan Stable, TimeSpan Poll)
+    {
+        internal static StartupTiming Default { get; } = new(TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(100));
+    }
+
     private const int NotLoaded = 113;
     internal static string Domain => $"gui/{getuid()}";
     internal static string Service(string label) => $"{Domain}/{label}";
@@ -76,8 +81,10 @@ internal static class Launchd
 
     // launchctl succeeds once the start is requested, and a program that macOS refuses to run still shows as running
     // for a moment, so the first process has to stay up.
-    internal static async Task WaitUntilRunning(SystemLocations locations, string label, CancellationToken token)
+    internal static async Task WaitUntilRunning(SystemLocations locations, string label, CancellationToken token,
+        StartupTiming? timing = null)
     {
+        timing ??= StartupTiming.Default;
         var service = Service(label);
         var elapsed = Stopwatch.StartNew();
         var running = new Stopwatch();
@@ -88,9 +95,9 @@ internal static class Launchd
             if (exit is not null || elapsed.Elapsed >= TimeSpan.FromSeconds(30))
                 throw new IOException($"{service} 未能启动：{exit ?? "等待超时"}");
             if (Field(details, "state") != "running") running.Reset();
-            else if (running.Elapsed >= TimeSpan.FromSeconds(1)) return;
+            else if (running.Elapsed >= timing.Stable) return;
             else running.Start();
-            await Task.Delay(100, token);
+            await Task.Delay(timing.Poll, token);
         }
     }
 

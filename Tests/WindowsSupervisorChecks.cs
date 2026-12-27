@@ -1,3 +1,4 @@
+#:project ../Host/Platforms/Windows/Supervisor/Orisumi.Supervisor.Windows.csproj
 #:project ../Shared/Desktop/Orisumi.Desktop.csproj
 #:project ../Shared/Capture/Orisumi.Capture.csproj
 #:property AssemblyName=WindowsSupervisorChecks
@@ -9,6 +10,15 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Orisumi.Desktop;
 using Orisumi.Core;
+using Orisumi.Supervisor;
+
+var timing = new WindowsSupervisor.Timing(TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(2));
+if (args is ["supervise", var root])
+{
+    var target = Instance.Open(root).Store;
+    WindowsSupervisor.Run(target, new SupervisorLog(target.Logs), timing);
+    return 0;
+}
 
 if (args is ["hold", var held])
 {
@@ -50,12 +60,13 @@ var actual = Spec("claude", [claude, "--store", store.Root, "capture"]);
 Process? host = null;
 try
 {
+    Check(WindowsSupervisor.Timing.Default == new WindowsSupervisor.Timing(
+        TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)), "production supervisor timing");
     Check(ChromeExtension.Id(@"c:\路径\My Ext") == "kdflinljnednibelfnmccpbalmoehcno" &&
         ChromeExtension.Id(@"C:\路径\My Ext\") == "epfmihnfmhabmgmpfajbeelgnionchgh" &&
         ChromeExtension.Id(@"c:\MYEXT~1") == "fcdijjoooijcgfgfpnpfoogogmkpmkid", "Windows extension ID path bytes");
     Set("fixture", fixture);
-    Set("claude", actual);
-    host = Start();
+    host = Start(fast: true);
     var first = await Running("fixture");
     await Until(() => Log(fixture.StandardOutput).Contains("one") && Log(fixture.StandardError).Contains("stderr one"), "redirected logs");
     using (var duplicate = Start())
@@ -63,6 +74,7 @@ try
         await duplicate.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
         Check(duplicate.ExitCode != 0 && !host.HasExited, "exclusive supervisor lock");
     }
+    Set("claude", actual);
     var initial = await Running("claude");
     await Until(() => Count("confirmed_until_at IS NOT NULL") == 1, "initial Claude run");
     using (var child = Process.GetProcessById(initial.Pid!.Value))
@@ -73,7 +85,8 @@ try
     await Until(() => files.Status().GetValueOrDefault("claude") is { State: "waiting", LastExitCode: not null }, "waiting after crash");
     var restarted = await Running("claude", initial.Pid);
     var delta = restarted.StartedAtUtcMs - initial.StartedAtUtcMs;
-    Check(delta is >= 9900 and <= 20000, $"crash throttle: {delta}ms");
+    Check(delta >= timing.RestartDelay.TotalMilliseconds - 100 && delta <= timing.RestartDelay.TotalMilliseconds + 5000,
+        $"crash throttle: {delta}ms");
     await Until(() => Count("confirmed_until_at IS NOT NULL AND stop_reason IS NULL AND stopped_at IS NULL") == 2, "unconfirmed killed run");
     Set("claude", null);
     await Until(() => !files.Status().ContainsKey("claude") && Count("stop_reason='completed' AND stopped_at IS NOT NULL") == 1, "graceful Claude stop");
@@ -108,11 +121,13 @@ try
 
     host.Dispose();
     Set("fixture", Spec("fixture", [RunProcess.Dotnet, Assembly.GetExecutingAssembly().Location, "ignore-stop"]));
-    host = Start();
+    host = Start(fast: true);
     var stubborn = await Running("fixture");
     await Until(() => Log(fixture.StandardOutput).Contains("ignoring stop"), "unresponsive child started");
+    var stop = Stopwatch.StartNew();
     Set("fixture", null);
-    await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(40));
+    await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(12));
+    Check(stop.Elapsed >= timing.StopTimeout - TimeSpan.FromMilliseconds(100), "allow the child its stop timeout");
     history = Log(supervisorOut);
     Check(history.Contains($"fixture force-killing pid={stubborn.Pid}") && history.Contains($"fixture exited pid={stubborn.Pid} code="),
         "forced stop records the kill and exit code");
@@ -280,9 +295,13 @@ async Task CheckCaptureTask()
 JobSpec Spec(string name, string[] command) => new(command, store.Root, Path.Combine(store.Logs, name + ".out.log"),
     Path.Combine(store.Logs, name + ".err.log"));
 
-Process Start()
+Process Start(bool fast = false)
 {
-    var start = new ProcessStartInfo(supervisor, ["--store", store.Root]) { UseShellExecute = false, CreateNoWindow = true };
+    var start = fast
+        ? new ProcessStartInfo(RunProcess.Dotnet, [Assembly.GetExecutingAssembly().Location, "supervise", store.Root])
+        : new ProcessStartInfo(supervisor, ["--store", store.Root]);
+    start.UseShellExecute = false;
+    start.CreateNoWindow = true;
     start.Environment["CLAUDE_CONFIG_DIR"] = config;
     return Process.Start(start)!;
 }

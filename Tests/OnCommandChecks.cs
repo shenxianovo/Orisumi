@@ -112,6 +112,19 @@ try
     Check(await Remote("rev-parse", "sync") == head, "a release sends the commit, without unfinished work");
     Check(await Run("mirror", "release", "--verify") == exit && await Remote("rev-parse", "sync^{tree}") == tree,
         "pre-release verification uses the working tree including untracked changes");
+    const string envKey = "remote.mirror.orisumiEnv";
+    await Git("config", "--add", envKey, "A_2=default");
+    await Git("config", "--add", envKey, "B=O'Neil=two ");
+    Check(await Run("mirror", "release", "--local") == exit && await Remote("rev-parse", "sync^{tree}") == tree &&
+        script.Contains("$env:A_2 = 'default'") && script.Contains("$env:B = 'O''Neil=two '"),
+        "local releases sync working changes and inherit all device environment entries");
+    Check(await Run("--env", "A_2=override", "mirror", "check") == exit &&
+        script.Contains("$env:A_2 = 'override'") && !script.Contains("'default'") && script.Contains("$env:B = 'O''Neil=two '"),
+        "command-line values override only the named device setting");
+    await Git("config", "--add", envKey, "bad-key=x");
+    try { await Run("mirror", "check"); throw new Exception("invalid configured key accepted"); }
+    catch (ArgumentException error) when (error.Message.Contains(envKey)) { }
+    await Git("config", "--unset-all", envKey);
     verified = false;
     exit = 1;
     Check(await Run("mirror", "check") == 1 && output.ToString() == "", "no command summary before verification");

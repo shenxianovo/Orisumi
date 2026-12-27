@@ -3,7 +3,7 @@ title: 实例、发布与更新
 description: 生产和开发实例，开发部署、正式发布与更新，以及安装、启停和签名。
 ---
 
-生产只装正式发布；开发实例常驻运行工作树的构建，是生产前的验证。开发实例的数据随时可删，只有生产数据要保留。
+生产装正式发布或本地生产构建；开发实例常驻运行工作树的构建，是生产前的验证。开发实例的数据随时可删，只有生产数据要保留。
 
 ```mermaid
 flowchart TD
@@ -80,11 +80,13 @@ orisumi-dev deploy [组件…]
 3. 验证通过后，把 `CHANGELOG.md` 中 `## [Unreleased]` 下的条目移到新节 `## [主版本.次版本.修订号] - YYYY-MM-DD`，提交并推送到 `main`。
 4. 运行所选平台的发布命令，可并行。默认取第一个版本节，也可指定 `release <版本>`。先完成的一端创建 GitHub Release，说明取该节正文。其余端核对标签后追加自己的文件。验证和发布都会重新判断目标平台有无变化。
 
-| 平台 | 验证工作树 | 发布已推送的提交 |
-| --- | --- | --- |
-| macOS | `orisumi-dev release --verify` | `orisumi-dev release` |
-| Windows | `orisumi-dev on --env HTTPS_PROXY=http://127.0.0.1:7897 windows-pc release --verify` | `orisumi-dev on --env HTTPS_PROXY=http://127.0.0.1:7897 windows-pc release` |
-| Android | `orisumi-dev release --verify --android` | `orisumi-dev release --android` |
+| 平台 | 验证工作树 | 本地生产构建 | 发布已推送的提交 |
+| --- | --- | --- | --- |
+| macOS | `orisumi-dev release --verify` | `orisumi-dev release --local [版本]` | `orisumi-dev release` |
+| Windows | `orisumi-dev on windows-pc release --verify` | `orisumi-dev on windows-pc release --local [版本]` | `orisumi-dev on windows-pc release` |
+| Android | `orisumi-dev release --verify --android` | `orisumi-dev release --local [版本] --android` | `orisumi-dev release --android` |
+
+本地生产构建直接从当前工作树打包 `local` 渠道的完整包与清单（或正式签名 APK），可用 `--out <目录>` 指定输出目录（默认 `bin/local/`，与正式发布的 `bin/release/` 隔离），不访问 GitHub 也不上传。省略版本时取 `CHANGELOG.md` 最新版本节。
 
 平台选择按应用、共享库、采集器和构建配置的路径判断。只改测试、文档、Viz 或 `Tools/Dev` 里的打包命令时，已有发布的平台会跳过。
 
@@ -110,7 +112,7 @@ orisumi update [版本] [--from <目录>]
 
 同一主版本、同一构建类型且组件标识都相同就结束。切换构建类型仍需完整包，构建标识相同的组件可以留用。
 
-更新时核对包的 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），把生产分段备份到 `backups/<旧版本>/`（封存段原样复制，热段用 `VACUUM INTO`；第一次安装没有旧版本，不备份；保留最近两份），再运行解包出的新宿主的 `install`，按[安装](#安装与启停)只替换和重启变了的组件。安装逻辑总是随目标版本走，修好的安装问题在升到那一版时就生效。分段契约改变时，先按发布说明迁移数据，再启动采集和同步。
+更新时核对包的 SHA-256 和包内清单，在 macOS 上核对宿主签名证书的 SHA-256（Windows 不做 Authenticode，只靠清单里的 SHA-256），把生产分段备份到 `backups/<旧版本>/`（本地构建按 `<旧版本>-local-<短提交>` 区分，短提交重复时追加时间戳，避免同版本连续更新互相覆盖；封存段原样复制，热段用 `VACUUM INTO`；第一次安装没有旧版本，不备份；保留最近两份），再运行解包出的新宿主的 `install`，按[安装](#安装与启停)只替换和重启变了的组件。安装逻辑总是随目标版本走，修好的安装问题在升到那一版时就生效。分段契约改变时，先按发布说明迁移数据，再启动采集和同步。
 
 ### 首次安装
 

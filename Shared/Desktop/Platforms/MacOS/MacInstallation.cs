@@ -3,7 +3,7 @@ using Orisumi.Core;
 namespace Orisumi.Desktop;
 
 internal sealed class MacInstallation(Instance instance, SystemLocations locations, HostBundle.Tools host,
-    string certificate = HostBundle.ReleaseCertificateSha256) : IDesktopInstallation
+    string certificate = HostBundle.ReleaseCertificateSha256, Launchd.StartupTiming? timing = null) : IDesktopInstallation
 {
     public bool CollectorsStartFromHost => true;
     public string HostExecutable(string directory) => HostBundle.Executable(directory);
@@ -28,13 +28,14 @@ internal sealed class MacInstallation(Instance instance, SystemLocations locatio
     {
         var path = Path.Combine(locations.Agents, instance.AppAgentLabel + ".plist");
         var loaded = await Launchd.Print(locations, Launchd.Service(instance.AppAgentLabel), token) is not null;
-        return new LoginRegistration(instance, locations, path, File.Exists(path) ? File.ReadAllBytes(path) : null, loaded);
+        return new LoginRegistration(instance, locations, path, File.Exists(path) ? File.ReadAllBytes(path) : null, loaded, timing);
     }
 
-    private sealed record LoginRegistration(Instance Instance, SystemLocations Locations, string Path, byte[]? Registration, bool Loaded)
+    private sealed record LoginRegistration(Instance Instance, SystemLocations Locations, string Path, byte[]? Registration, bool Loaded,
+        Launchd.StartupTiming? Timing)
         : ILoginRegistration
     {
-        public Task Apply(CancellationToken token) => AppStartup.Install(Instance, Locations, token);
+        public Task Apply(CancellationToken token) => AppStartup.Install(Instance, Locations, token, Timing);
         public Task Restore(CancellationToken token) => Launchd.Restore(Path, Locations, Registration, Loaded, token);
     }
 

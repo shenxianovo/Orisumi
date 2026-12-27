@@ -42,10 +42,10 @@ public static partial class RunProcess
     // Same budget as launchd's ExitTimeOut. Callers that wait for a supervised stop must allow longer than this.
     internal static readonly TimeSpan ChildStopTimeout = TimeSpan.FromSeconds(30);
 
-    internal static async Task StopChild(Process process, Task exited)
+    internal static async Task StopChild(Process process, Task exited, TimeSpan timeout)
     {
         var elapsed = Stopwatch.StartNew();
-        while (!exited.IsCompleted && elapsed.Elapsed < ChildStopTimeout)
+        while (!exited.IsCompleted && elapsed.Elapsed < timeout)
         {
             // CaptureLifetime may still be initializing when the desired file is removed.
             if (EventWaitHandle.TryOpenExisting(StopEvent(process.Id), out var stop))
@@ -55,9 +55,9 @@ public static partial class RunProcess
             }
             await Task.WhenAny(exited, Task.Delay(50));
         }
-        var remaining = ChildStopTimeout - elapsed.Elapsed;
+        var remaining = timeout - elapsed.Elapsed;
         if (remaining > TimeSpan.Zero) await Task.WhenAny(exited, Task.Delay(remaining));
     }
 
-    private static partial Task WaitForChildShutdown(Process process, Task exited) => StopChild(process, exited);
+    private static partial Task WaitForChildShutdown(Process process, Task exited) => StopChild(process, exited, ChildStopTimeout);
 }

@@ -5,7 +5,7 @@ using Orisumi.Core;
 
 namespace Orisumi.Desktop;
 
-internal sealed class MacCollectorJobs(Instance instance, SystemLocations locations) : ICollectorJobs
+internal sealed class MacCollectorJobs(Instance instance, SystemLocations locations, Launchd.StartupTiming? timing = null) : ICollectorJobs
 {
     private sealed record Snapshot(string Name, byte[]? Plist, bool Loaded, string Detail, int? ProcessId, JsonValue? Exit, long? Started)
         : SavedJob(Name, Plist is not null, Loaded, Detail, ProcessId, Exit, Started);
@@ -71,7 +71,7 @@ internal sealed class MacCollectorJobs(Instance instance, SystemLocations locati
     }
 
     public Task WaitUntilRunning(IEnumerable<string> sources, CancellationToken token) =>
-        Task.WhenAll(sources.Select(source => Launchd.WaitUntilRunning(locations, instance.CaptureAgentLabel(source), token)));
+        Task.WhenAll(sources.Select(source => Launchd.WaitUntilRunning(locations, instance.CaptureAgentLabel(source), token, timing)));
 
     public Task Restore(SavedJob previous, CancellationToken token)
     {

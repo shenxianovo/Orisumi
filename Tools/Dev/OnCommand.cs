@@ -12,7 +12,7 @@ internal static class OnCommand
         Func<string[], TextWriter, CancellationToken, Task<int>>? ssh = null,
         Func<string, string, CancellationToken, Task>? push = null)
     {
-        var environment = new List<(string Key, string Value)>();
+        var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var i = 0;
         while (i < arguments.Length && arguments[i].StartsWith('-'))
         {
@@ -26,7 +26,8 @@ internal static class OnCommand
                     用法：orisumi-dev on [--env KEY=VAL]... [--] <device> [command...]
 
                     <device> 是当前仓库的 SSH remote 名。省略命令时只同步。
-                    --env 可重复指定，只对远端命令生效。设备名之后的参数原样传给 orisumi-dev。
+                    环境变量默认取自 git config remote.<device>.orisumiEnv，可重复传 --env 覆盖。
+                    环境变量只对远端命令生效。设备名之后的参数原样传给 orisumi-dev。
                     远端工作区有未提交改动时停止同步。
 
                     orisumi-dev on windows-pc
@@ -42,10 +43,7 @@ internal static class OnCommand
                 _ when option.StartsWith("--env=", StringComparison.Ordinal) => option[6..],
                 _ => throw new ArgumentException($"未知选项 {option}。用法见 orisumi-dev on --help。"),
             };
-            var separator = assignment.IndexOf('=');
-            if (separator < 1 || !assignment[..separator].All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
-                throw new ArgumentException("--env 需要 KEY=VAL，KEY 只能包含字母、数字和下划线。");
-            environment.Add((assignment[..separator], assignment[(separator + 1)..]));
+            Assign(overrides, assignment, "--env");
         }
         if (i == arguments.Length || string.IsNullOrWhiteSpace(arguments[i]) || arguments[i].StartsWith('-'))
             throw new ArgumentException("请指定设备名。用法见 orisumi-dev on --help。");
@@ -71,9 +69,20 @@ internal static class OnCommand
         if (urls.Length != 1)
             throw new InvalidDataException($"Git remote {device} 必须恰好只有一个推送地址，当前有 {urls.Length} 个。");
         var (host, path, port) = ParseRemote(urls[0]);
+        var environment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var key = $"remote.{device}.orisumiEnv";
+        using var values = new StringWriter();
+        var status = await RunProcess.Run("git", ["config", "--null", "--get-all", key], values, token, directory: checkout);
+        token.ThrowIfCancellationRequested();
+        if (status is not (0 or 1)) throw new IOException($"git config --get-all {key} 退出码 {status}。");
+        if (status == 0)
+            foreach (var assignment in values.ToString().Split('\0')[..^1])
+                Assign(environment, assignment, key);
+        foreach (var (name, value) in overrides) environment[name] = value;
+
         var head = await Git("rev-parse", "HEAD");
         // Only publishing uses the pushed commit. Planning and verification include working edits.
-        var release = command is ["release", ..] && !command.Contains("--plan") && !command.Contains("--verify");
+        var release = command is ["release", ..] && !command.Contains("--plan") && !command.Contains("--verify") && !command.Contains("--local");
         var tree = release ? await Git("rev-parse", head + "^{tree}") : await Repository.WorkTree(checkout, token);
         var clean = release || (await Git("--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all")).Length == 0;
         if (clean && await Git("rev-parse", head + "^{tree}") != tree)
@@ -100,6 +109,14 @@ internal static class OnCommand
         return code;
     }
 
+    private static void Assign(Dictionary<string, string> environment, string assignment, string option)
+    {
+        var separator = assignment.IndexOf('=');
+        if (separator < 1 || !assignment[..separator].All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+            throw new ArgumentException($"{option} 需要 KEY=VAL，KEY 只能包含字母、数字和下划线。");
+        environment[assignment[..separator]] = assignment[(separator + 1)..];
+    }
+
     internal static (string Host, string Path, string? Port) ParseRemote(string url)
     {
         var ssh = url.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase);
@@ -121,7 +138,7 @@ internal static class OnCommand
         return (host, path, port);
     }
 
-    private static string Script(string path, string commit, string tree, List<(string Key, string Value)> environment, string[] command)
+    private static string Script(string path, string commit, string tree, Dictionary<string, string> environment, string[] command)
     {
         var script = new StringBuilder($$"""
             [Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new()

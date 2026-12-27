@@ -5,6 +5,8 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Data.Sqlite;
 using Orisumi.Collectors.MacOS;
 using Orisumi.Core;
@@ -22,9 +24,14 @@ if (args is ["receiver", var helper, var childStore])
 
 var root = Directory.GetCurrentDirectory();
 var temp = Directory.CreateTempSubdirectory("orisumi-macos-observation-");
-var native = Path.Combine(root, "Collectors/MacOS/Native");
 try
 {
+    // Hash and compile the same bytes even if a source is edited while the checks are running.
+    var native = temp.CreateSubdirectory("Native").FullName;
+    foreach (var source in Directory.GetFiles(Path.Combine(root, "Collectors/MacOS/Native"), "*.swift"))
+        File.Copy(source, Path.Combine(native, Path.GetFileName(source)));
+    string? toolchain = null;
+
     var failureSource = Path.Combine(temp.FullName, "CaptureFailure.swift");
     File.WriteAllText(failureSource, """
         import Foundation
@@ -36,9 +43,7 @@ try
             throw ObservationPipe.Failure.backpressure
         }
         """);
-    var failingObserver = Path.Combine(temp.FullName, "failing-observer");
-    await Command("xcrun", ["swiftc", failureSource, .. Directory.GetFiles(native, "*.swift")
-        .Where(path => Path.GetFileName(path) != "ForegroundCapture.swift"), "-o", failingObserver]);
+    var failingObserver = await CompileObserver("failing-observer", failureSource, "ForegroundCapture.swift");
     using (var draining = Start(failingObserver, [], redirect: true))
     {
         var error = await draining.StandardError.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5));
@@ -147,8 +152,7 @@ try
     // Compile the real entry point with denied permissions without changing TCC.
     var permissions = Path.Combine(temp.FullName, "Permissions.swift");
     File.WriteAllText(permissions, "func AXIsProcessTrusted() -> Bool { false }\nfunc CGPreflightListenEventAccess() -> Bool { false }\n");
-    var observer = Path.Combine(temp.FullName, "observer");
-    await Command("xcrun", ["swiftc", permissions, .. Directory.GetFiles(native, "*.swift"), "-o", observer]);
+    var observer = await CompileObserver("observer", permissions);
     var denied = Path.Combine(temp.FullName, "denied-store");
     Check(await run(observer, denied, 1, true, null, true, false, false, false) == 0, "observer finishes a timed run");
     using (var db = Open(denied))
@@ -294,10 +298,41 @@ try
     {
         var directory = Directory.CreateDirectory(Path.Combine(temp.FullName, fixtureName));
         var main = Path.Combine(directory.FullName, "main.swift");
-        File.Copy(Path.Combine(root, "tests", fixtureName + ".swift"), main);
-        var binary = Path.Combine(directory.FullName, fixtureName);
-        await Command("xcrun", ["swiftc", main, .. Directory.GetFiles(native, "*.swift").Where(path => Path.GetFileName(path) != "main.swift"), "-o", binary]);
-        return binary;
+        File.Copy(Path.Combine(root, "Tests", fixtureName + ".swift"), main);
+        return await CompileObserver(fixtureName, main, "main.swift");
+    }
+
+    async Task<string> CompileObserver(string name, string entry, string? replaced = null)
+    {
+        toolchain ??= string.Join('\n',
+            await Output("xcrun", ["swiftc", "--version"]),
+            await Output("xcrun", ["--show-sdk-path"]));
+        string[] sources = [entry, .. Directory.GetFiles(native, "*.swift")
+            .Where(path => Path.GetFileName(path) != replaced).Order(StringComparer.Ordinal)];
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Encoding.UTF8.GetBytes(toolchain));
+        hash.AppendData(Encoding.UTF8.GetBytes(name));
+        foreach (var source in sources)
+        {
+            hash.AppendData(Encoding.UTF8.GetBytes(Path.GetFileName(source)));
+            hash.AppendData(SHA256.HashData(File.ReadAllBytes(source)));
+        }
+        var cache = Path.Combine(root, "Tests", "obj", "MacOSObservation", Convert.ToHexStringLower(hash.GetHashAndReset()));
+        var binary = Path.Combine(cache, name);
+        if (!File.Exists(binary))
+        {
+            Directory.CreateDirectory(cache);
+            var staging = Path.Combine(cache, Path.GetRandomFileName());
+            try
+            {
+                await Command("xcrun", ["swiftc", .. sources, "-module-name", name.Replace('-', '_'), "-o", staging]);
+                File.Move(staging, binary, overwrite: true);
+            }
+            finally { File.Delete(staging); }
+        }
+        var executable = Path.Combine(Path.GetDirectoryName(entry)!, name);
+        File.Copy(binary, executable);
+        return executable;
     }
 
     string Wrapper(string name, string body)
@@ -361,4 +396,13 @@ static async Task Command(string executable, string[] arguments)
     using var process = Start(executable, arguments);
     await process.WaitForExitAsync();
     Check(process.ExitCode == 0, $"{executable} exited with code {process.ExitCode}");
+}
+
+static async Task<string> Output(string executable, string[] arguments)
+{
+    using var process = Start(executable, arguments, redirect: true);
+    var text = await process.StandardOutput.ReadToEndAsync();
+    await process.WaitForExitAsync();
+    Check(process.ExitCode == 0, $"{executable} exited with code {process.ExitCode}");
+    return text.Trim();
 }

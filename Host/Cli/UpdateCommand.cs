@@ -64,17 +64,15 @@ internal static class UpdateCommand
             await platform.VerifyHost(ReleaseManifest.ComponentDirectory(extracted, "host"), requireReleaseCertificate: true, token);
 
             string? previous;
+            using var updateLock = Store.WaitLock(store.LockFile("update"));
             using (Store.WaitLock(store.AppLock))
             {
                 var installed = ReleaseManifest.ReadInstalled(store);
                 if (IsCurrent(release, installed)) return;
                 // A first install has no earlier version to go back to.
                 previous = installed?.Version;
-                if (previous is not null)
-                {
-                    ReleaseVersion.Require(previous);
-                    Backup(store, previous, platform, token);
-                }
+                if (installed?.Version is not null)
+                    Backup(store, installed, platform, token);
             }
 
             // Each release installs itself, so a fix to the installer already applies to the release that brings it.
@@ -169,8 +167,22 @@ internal static class UpdateCommand
             throw new FileNotFoundException($"找不到 {Platforms.CurrentRid} 发布包和清单：{directory}");
     }
 
-    private static void Backup(Store store, string version, IDesktopInstallation platform, CancellationToken token)
+    private static bool IsBackup(string name)
     {
+        const string localMarker = "-local-";
+        var marker = name.IndexOf(localMarker, StringComparison.Ordinal);
+        if (marker < 0) return ReleaseVersion.Parse(name) is not null;
+        if (ReleaseVersion.Parse(name[..marker]) is null) return false;
+        var suffix = name[(marker + localMarker.Length)..];
+        if (suffix.Length == 8) return IsLowerHex(suffix);
+        return suffix.Length == 23 && suffix[8] == '-' && IsLowerHex(suffix[..8]) && suffix[9..].All(char.IsAsciiDigit);
+
+        static bool IsLowerHex(string value) => value.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
+    }
+
+    private static void Backup(Store store, ReleaseManifest installed, IDesktopInstallation platform, CancellationToken token)
+    {
+        installed.VerifyFor("prod", Platforms.CurrentRid);
         var root = DirectoryPaths.Resolve(store.Root);
         if (DirectoryPaths.Resolve(store.Backups) != Path.Combine(root, "backups"))
             throw new InvalidDataException($"备份目录是符号链接：{store.Backups}");
@@ -180,13 +192,20 @@ internal static class UpdateCommand
             StoreExport.Backup(store, staging, token);
             token.ThrowIfCancellationRequested();
             Directory.SetLastWriteTimeUtc(staging.Root, DateTime.UtcNow);
-            var destination = Path.Combine(store.Backups, version);
+            var destination = Path.Combine(store.Backups, installed.Version!);
+            if (installed.Channel == "local")
+            {
+                var prefix = $"{destination}-local-{installed.Source.Commit[..8]}";
+                destination = prefix;
+                for (var time = DateTime.UtcNow; Path.Exists(destination); time = time.AddSeconds(1))
+                    destination = FormattableString.Invariant($"{prefix}-{time:yyyyMMddHHmmss}");
+            }
             if (new DirectoryInfo(destination).LinkTarget is not null)
                 throw new InvalidDataException($"备份目录是符号链接：{destination}");
             platform.ActivateDirectory(staging.Root, destination);
 
             foreach (var old in new DirectoryInfo(store.Backups).EnumerateDirectories()
-                .Where(directory => directory.LinkTarget is null && ReleaseVersion.Parse(directory.Name) is not null)
+                .Where(directory => directory.LinkTarget is null && IsBackup(directory.Name))
                 .OrderByDescending(directory => directory.FullName == destination)
                 .ThenByDescending(directory => directory.LastWriteTimeUtc).ThenByDescending(directory => directory.Name, StringComparer.Ordinal).Skip(2))
                 DirectoryPaths.DeleteTreeWithSegments(old);

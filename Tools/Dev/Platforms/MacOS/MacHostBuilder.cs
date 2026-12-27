@@ -20,7 +20,7 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
         var scratch = Directory.CreateTempSubdirectory("orisumi-build-");
         try
         {
-            var app = await BuildApp(checkout, directory, instance, scratch.FullName, token);
+            var app = await BuildApp(checkout, directory, instance, token);
             await BuildAppIcon(checkout, directory, scratch.FullName, app, instance, token);
             var publish = Path.GetDirectoryName(HostBundle.Executable(directory))!;
             await SignHost(checkout, directory, publish, instance, version ?? "0.0.0", tools.Codesign, token);
@@ -30,10 +30,10 @@ internal sealed partial class MacHostBuilder(HostBundle.Tools tools) : IHostBuil
     }
 
     // Returns the built GUI outside the bundle, so it can run before the bundle is signed.
-    private static async Task<string> BuildApp(string checkout, string directory, string instance, string scratch, CancellationToken token)
+    private static async Task<string> BuildApp(string checkout, string directory, string instance, CancellationToken token)
     {
         string[] arguments = ["build", "-c", "release", "--package-path", AppPackage,
-            "--product", AppProduct, "--scratch-path", Path.Combine(scratch, "swift-build")];
+            "--product", AppProduct, "--scratch-path", Path.Combine(checkout, ".build", "swift-release")];
         using var output = new StringWriter();
         using var errors = new StringWriter();
         var code = await RunProcess.Run("swift", [.. arguments, "-Xswiftc", "-warnings-as-errors"], output, token,

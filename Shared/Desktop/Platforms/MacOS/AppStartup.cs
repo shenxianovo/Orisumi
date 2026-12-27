@@ -7,7 +7,7 @@ namespace Orisumi.Desktop;
 [SupportedOSPlatform("macos")]
 internal static class AppStartup
 {
-    internal static async Task Install(Instance instance, SystemLocations locations, CancellationToken token)
+    internal static async Task Install(Instance instance, SystemLocations locations, CancellationToken token, Launchd.StartupTiming? timing)
     {
         var label = instance.AppAgentLabel;
         var path = Path.Combine(locations.Agents, label + ".plist");
@@ -33,6 +33,6 @@ internal static class AppStartup
         finally { File.Delete(temporary); }
 
         await Launchd.Bootstrap(locations, path, token);
-        await Launchd.WaitUntilRunning(locations, label, token);
+        await Launchd.WaitUntilRunning(locations, label, token, timing);
     }
 }

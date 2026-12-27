@@ -69,7 +69,7 @@ internal static class ReleasePlan
                     return await Run("check", "Android", "Schema", "Day", "Sync");
                 }
                 if (await Run("deploy", "--store", devRoot) != 0) return 1;
-                return await Run("check");
+                return await Run("check", "--dev-store", devRoot);
             }
         }
         return 0;
