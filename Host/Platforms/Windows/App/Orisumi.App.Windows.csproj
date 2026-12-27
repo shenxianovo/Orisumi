@@ -1,13 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <AssemblyName>orisumi-app</AssemblyName>
-    <ApplicationManifest>../AppCore/app.manifest</ApplicationManifest>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <OrisumiSupportedOSPlatform>windows10.0.19041</OrisumiSupportedOSPlatform>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="Icon/AppIcon.png" Link="AppIcon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <ProjectReference Include="../AppCore/Orisumi.AppCore.Windows.csproj" />
+    <PackageReference Include="Microsoft.Windows.CsWin32" PrivateAssets="all" />
     <ProjectReference Include="../../../../Shared/Core/Orisumi.Core.csproj" />
+    <None Include="Icon/AppIcon.png;../../../Shell/text.json;../../../Shell/look.json;../../../Shell/Archivo.ttf;../../../Shell/Archivo-OFL.txt"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

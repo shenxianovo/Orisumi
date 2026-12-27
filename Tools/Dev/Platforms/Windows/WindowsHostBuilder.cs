@@ -9,7 +9,7 @@ internal sealed class WindowsHostBuilder : IHostBuilder
 
     public async Task Compile(NativeBuild build, string checkout, string directory, CancellationToken token)
     {
-        // Publish independently, then merge in project order. App and Window share resources.
+        // Publish independently, then merge in project order.
         var scratch = Directory.CreateTempSubdirectory("orisumi-host-");
         try
         {
@@ -26,7 +26,7 @@ internal sealed class WindowsHostBuilder : IHostBuilder
         }
         finally { scratch.Delete(recursive: true); }
         foreach (var file in new[] { WindowsInstallation.SupervisorExecutable, WindowsInstallation.AppExecutable,
-                     WindowsInstallation.WindowExecutable, "AppIcon.png", "text.json", "look.json", "Archivo.ttf", "Archivo-OFL.txt" })
+                     "AppIcon.png", "text.json", "look.json", "Archivo.ttf", "Archivo-OFL.txt" })
         {
             var path = Path.Combine(directory, file);
             if (!File.Exists(path)) throw new FileNotFoundException($"缺少宿主发布文件：{path}", path);

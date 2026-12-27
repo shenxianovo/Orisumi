@@ -97,20 +97,9 @@ internal static class CheckCommand
         return checks.Where(item => requested.Contains(item.Name) || needsBuild && item.Name == "Build").ToArray();
     }
 
-    private static Task<Step[]> Build(Context context, CancellationToken token)
-    {
-        var targets = DevPlatform.BuildTargets(context.Checkout);
-        if (!OperatingSystem.IsWindows())
-            return Task.FromResult<Step[]>([Dotnet("build", targets.Single(), "-warnaserror")]);
-
-        // AndroidChecks runs on Windows too and references the Android collector project directly.
-        string[] projects = [.. targets.Where(project => project != Repository.DevProject),
-            "Collectors/Android/Orisumi.Collectors.Android.csproj"];
-        return Task.FromResult<Step[]>([
-            Dotnet("build", Repository.DevProject, "-warnaserror", "--artifacts-path", context.DevArtifacts),
-            BuildProjects(context, "build.slnx", projects),
-        ]);
-    }
+    private static Task<Step[]> Build(Context context, CancellationToken token) =>
+        Task.FromResult(Repository.ManagedBuild(context.Checkout, context.Temporary, ["-warnaserror"], context.DevArtifacts)
+            .Select(Dotnet).ToArray());
 
     private static Task<Step[]> WindowsCompile(Context context, CancellationToken token)
     {
@@ -126,16 +115,6 @@ internal static class CheckCommand
         return Task.FromResult<Step[]>([Dotnet("build", path, "-warnaserror", "-tl:off",
             "-p:Configuration=Release", "-p:RuntimeIdentifier=win-x64", "-p:PublishAot=false",
             "--artifacts-path", Path.Combine(context.Temporary, "windows"))]);
-    }
-
-    // A generated .slnx gives NuGet and MSBuild a standard restore and parallel build graph for the exact project set.
-    private static Step BuildProjects(Context context, string name, IEnumerable<string> projects, params string[] options)
-    {
-        var path = Path.Combine(context.Temporary, name);
-        var solution = new XElement("Solution", projects.Distinct(StringComparer.Ordinal).Select(file =>
-            new XElement("Project", new XAttribute("Path", Path.GetFullPath(file, context.Checkout)))));
-        solution.Save(path);
-        return Dotnet(["build", path, "-warnaserror", "-tl:off", .. options]);
     }
 
     private static async Task<Step[]> SourceLauncherSteps(Context context, CancellationToken token)

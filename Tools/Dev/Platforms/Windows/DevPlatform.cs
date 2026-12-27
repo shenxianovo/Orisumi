@@ -16,8 +16,6 @@ internal static class DevPlatform
         root.Add(DevInstance.ResetCommand(Jobs));
     }
 
-    internal static IEnumerable<string> BuildTargets(string checkout) => Repository.ManagedProjects(Platforms.CurrentRid);
-
     internal static bool HasToolsPath(string tools) => PathEntries().Any(entry => Path.GetRelativePath(tools, entry) == ".");
 
     private static IEnumerable<string> PathEntries() =>

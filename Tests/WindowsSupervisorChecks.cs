@@ -1,3 +1,4 @@
+#:project ../Host/Platforms/Windows/App/Orisumi.App.Windows.csproj
 #:project ../Host/Platforms/Windows/Supervisor/Orisumi.Supervisor.Windows.csproj
 #:project ../Shared/Desktop/Orisumi.Desktop.csproj
 #:project ../Shared/Capture/Orisumi.Capture.csproj
@@ -18,14 +19,6 @@ if (args is ["supervise", var root])
     return 0;
 }
 
-if (args is ["hold", var held])
-{
-    // Stands in for the window: it keeps its font open, which blocks moving the host directory.
-    using var file = File.Open(held, FileMode.OpenOrCreate, FileAccess.Read, FileShare.Read);
-    Console.WriteLine("holding");
-    await Task.Delay(Timeout.InfiniteTimeSpan);
-    return 0;
-}
 if (args is ["ignore-stop"])
 {
     Console.WriteLine("ignoring stop");
@@ -136,7 +129,7 @@ try
     Check(host.ExitCode != 0 && Log(supervisorErr).Contains("JsonException"), "invalid job logs the exception before exit");
     Set("fixture", null);
     await CheckExtractThroughSymlink();
-    await CheckActivateWithOpenWindow();
+    CheckActivateWithOpenWindow();
     await CheckCaptureTask();
     await CheckStopEventCallbackMayDispose();
     await CheckSessionEndRecordsStop();
@@ -168,51 +161,32 @@ async Task CheckExtractThroughSymlink()
     Check(File.ReadAllText(Path.Combine(real, "release", "manifest.json")) == "{}", "extracts a package through a directory symlink");
 }
 
-// Replacing the host ends this instance's open window first; a window of another instance keeps running.
-async Task CheckActivateWithOpenWindow()
+// Both the current and replacement window can be using Archivo during installation and rollback.
+void CheckActivateWithOpenWindow()
 {
-    var built = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!;
-    Process Window(string host)
-    {
-        foreach (var file in Directory.EnumerateFiles(built, "*", SearchOption.AllDirectories))
-        {
-            var target = Path.Combine(host, Path.GetRelativePath(built, file));
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(file, target);
-        }
-        var executable = Path.Combine(host, WindowsInstallation.WindowExecutable);
-        File.Move(Path.Combine(host, "WindowsSupervisorChecks.exe"), executable);
-        var process = Process.Start(new ProcessStartInfo(executable, ["hold", Path.Combine(host, "held")])
-            { UseShellExecute = false, RedirectStandardOutput = true })!;
-        Check(process.StandardOutput.ReadLine() == "holding", "window stand-in holds a file");
-        return process;
-    }
+    if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) throw new PlatformNotSupportedException();
     var mine = Instance.Create(Path.Combine(temp.FullName, "activate"), "test_" + Guid.NewGuid().ToString("N"));
-    var host = mine.Store.Host;
-    var other = temp.CreateSubdirectory("other-instance-host").FullName;
-    using var open = Window(host);
-    using var unrelated = Window(other);
-    try
-    {
-        var installation = new WindowsInstallation(mine);
-        var staged = Directory.CreateDirectory(Path.Combine(mine.Store.Install, "staging-test", "host")).FullName;
-        var retired = Path.Combine(mine.Store.Install, "retired");
-        File.WriteAllText(Path.Combine(staged, "marker"), "new");
-        var undo = installation.ActivateDirectory(staged, host);
-        Check(File.ReadAllText(Path.Combine(host, "marker")) == "new" && open.HasExited && !unrelated.HasExited,
-            "replacing the host ends only this instance's window");
-        Check(Directory.GetDirectories(retired).Length == 1, "the previous host is retired outside app");
-        using var reopened = Window(host);
-        undo();
-        Check(!File.Exists(Path.Combine(host, "marker")) && reopened.HasExited && !unrelated.HasExited, "going back ends the window of the new host");
-        Check(File.Exists(Path.Combine(Directory.GetDirectories(retired).Single(), "marker")), "rollback retires the replacement");
-        installation.CleanRetired();
-        Check(!Directory.EnumerateDirectories(retired).Any(), "the unblocked host can be cleaned up");
-    }
-    finally
-    {
-        foreach (var process in new[] { open, unrelated }) if (!process.HasExited) { process.Kill(); process.WaitForExit(); }
-    }
+    var installation = new WindowsInstallation(mine);
+    var host = Directory.CreateDirectory(mine.Store.Host).FullName;
+    var staged = Directory.CreateDirectory(Path.Combine(mine.Store.Install, "staging-test", "host")).FullName;
+    var retired = Path.Combine(mine.Store.Install, "retired");
+    var font = Path.Combine(host, "Archivo.ttf");
+    File.Copy("Host/Shell/Archivo.ttf", font);
+    File.Copy(font, Path.Combine(staged, "Archivo.ttf"));
+    File.WriteAllText(Path.Combine(staged, "marker"), "new");
+
+    using var original = new Orisumi.Gui.Painter(font, "en");
+    Check(original.Width("Orisumi", 18) > 0, "the open window has used the font");
+    var undo = installation.ActivateDirectory(staged, host);
+    Check(File.Exists(Path.Combine(host, "marker")) && Directory.GetDirectories(retired).Length == 1,
+        "the new host is active and the previous host retired");
+    using var replacement = new Orisumi.Gui.Painter(font, "en");
+    undo();
+    Check(!File.Exists(Path.Combine(host, "marker")) && File.Exists(Path.Combine(Directory.GetDirectories(retired).Single(), "marker")),
+        "rollback restores the previous host and retires the replacement");
+    installation.CleanRetired();
+    Check(!Directory.EnumerateDirectories(retired).Any() && original.Width("After rollback", 24) > 0 &&
+        replacement.Width("After cleanup", 24) > 0, "both windows can still use the font after cleanup");
 }
 
 // A cancellation continuation can run on the stop-event callback and reach CaptureLifetime.Dispose there,

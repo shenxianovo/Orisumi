@@ -21,6 +21,7 @@ IDWriteFactory6
 IDWriteFontCollection2
 IDWriteFontFile
 IDWriteFontSetBuilder1
+IDWriteInMemoryFontFileLoader
 IDWriteInlineObject
 IDWriteTextLayout1
 IDWriteTextLayout4

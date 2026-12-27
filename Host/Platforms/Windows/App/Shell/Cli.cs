@@ -7,14 +7,16 @@ namespace Orisumi.App;
 
 /// Where the CLI and the instance are. Installed, the tray sits in `<store>\app\host\` next to `orisumi.exe`;
 /// from a checkout, `--cli` and `--store` say which host and instance to read.
-internal sealed record AppConfiguration(string Cli, string? Store, bool Installed)
+internal sealed record AppConfiguration(string Executable, string Cli, string? Store, bool Installed, bool IsWindow)
 {
-    internal const string Usage = "Usage: orisumi-app [--cli <path-to-orisumi.exe>] [--store <directory>]";
+    internal const string Usage = "Usage: orisumi-app [window] [--cli <path-to-orisumi.exe>] [--store <directory>]";
 
     internal static AppConfiguration Parse(string[] arguments, string executable)
     {
+        var window = arguments is ["window", ..];
+        var firstOption = window ? 1 : 0;
         string? cli = null, store = null;
-        for (var index = 0; index < arguments.Length; index += 2)
+        for (var index = firstOption; index < arguments.Length; index += 2)
         {
             if (index + 1 >= arguments.Length || arguments[index + 1].Length == 0) throw new ArgumentException(Usage);
             var value = Path.GetFullPath(arguments[index + 1]);
@@ -29,7 +31,7 @@ internal sealed record AppConfiguration(string Cli, string? Store, bool Installe
         // The installed path, not this file's directory: an update moves the running program's directory away.
         cli ??= installed is null ? throw new ArgumentException("Pass --cli when running from a checkout.\n\n" + Usage)
             : Path.Combine(installed, "app", "host", "orisumi.exe");
-        return new(cli, store ?? installed, arguments.Length == 0 && installed is not null);
+        return new(executable, cli, store ?? installed, arguments.Length == firstOption && installed is not null, window);
     }
 
     internal static string? InstalledStore(string executable)
@@ -41,15 +43,11 @@ internal sealed record AppConfiguration(string Cli, string? Store, bool Installe
             ? Path.GetDirectoryName(app) : null;
     }
 
-    internal string Executable => Path.Combine(Path.GetDirectoryName(Cli)!, "orisumi-app.exe");
-
-    internal string Window => Path.Combine(Path.GetDirectoryName(Cli)!, "orisumi-window.exe");
-
     /// Names one instance for single-instance objects: one icon and one window per instance and user session.
     internal string Key => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes((Store ?? Cli).ToUpperInvariant())))[..16];
 
     /// What the window is started with: the same host and instance as the tray.
-    internal IEnumerable<string> Arguments => Store is null ? ["--cli", Cli] : ["--cli", Cli, "--store", Store];
+    internal string[] WindowArguments => Store is null ? ["window", "--cli", Cli] : ["window", "--cli", Cli, "--store", Store];
 
     /// The instance name from `<store>\instance.json`; null when it can't be read yet.
     internal string? InstanceName()

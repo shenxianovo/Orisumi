@@ -264,7 +264,7 @@ async Task<string> Identity()
     Check(await Id("win-x64") != windowsHost && await Id("osx-arm64") == macHost,
         "the tray app contributes only to the Windows host identity");
     windowsHost = await Id("win-x64");
-    Write("Host/Platforms/Windows/Window/MainWindow.cs", "updated window");
+    Write("Host/Platforms/Windows/App/Window/MainWindow.cs", "updated window");
     Check(await Id("win-x64") != windowsHost && await Id("osx-arm64") == macHost,
         "the window contributes only to the Windows host identity");
     var initial = await Id();

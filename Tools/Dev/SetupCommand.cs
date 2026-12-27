@@ -20,9 +20,10 @@ internal static class SetupCommand
         var docs = Path.Combine(root, DevCommand.DocsDirectory);
         var extension = Path.Combine(root, DevCommand.ExtensionDirectory);
         var packageVersion = ReleaseChangelog.Resolve(ReleaseChangelog.Read(root), null).Version.ToString();
+        var build = await Development.Build(root, token);
+        if (build != 0) return build;
         List<(string Executable, string Directory, string[] Arguments)> steps =
         [
-            .. DevPlatform.BuildTargets(root).Select(target => ("dotnet", root, new[] { "build", target })),
             ("npm", docs, ["ci"]),
             ("npm", Path.Combine(root, DevCommand.VizDirectory), ["ci"]),
             ("npm", extension, ["ci"]),

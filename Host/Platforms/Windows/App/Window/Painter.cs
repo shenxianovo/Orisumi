@@ -24,6 +24,7 @@ internal sealed unsafe class Painter : IDisposable
     private readonly string locale;
     private readonly ID2D1Factory* drawing;
     private readonly IDWriteFactory6* writing;
+    private readonly IDWriteInMemoryFontFileLoader* loader;
     private readonly IDWriteFontCollection2* letters;
     private readonly IDWriteTypography* figures;
     private readonly Dictionary<(float, int), nint> formats = [];
@@ -43,28 +44,53 @@ internal sealed unsafe class Painter : IDisposable
     internal Painter(string font, string language)
     {
         locale = language switch { "zh" => "zh-CN", "ja" => "ja-JP", _ => "en-US" };
-        PInvoke.D2D1CreateFactory(D2D1_FACTORY_TYPE.D2D1_FACTORY_TYPE_SINGLE_THREADED, typeof(ID2D1Factory).GUID, null, out var made).ThrowOnFailure();
-        drawing = (ID2D1Factory*)made;
-        var id = typeof(IDWriteFactory6).GUID;
-        fixed (IDWriteFactory6** factory = &writing)
-            PInvoke.DWriteCreateFactory(DWRITE_FACTORY_TYPE.DWRITE_FACTORY_TYPE_SHARED, &id, (void**)factory).ThrowOnFailure();
+        // Keep the host directory movable while the window is open.
+        var bytes = File.ReadAllBytes(font);
+        try
+        {
+            PInvoke.D2D1CreateFactory(D2D1_FACTORY_TYPE.D2D1_FACTORY_TYPE_SINGLE_THREADED, typeof(ID2D1Factory).GUID, null, out var made).ThrowOnFailure();
+            drawing = (ID2D1Factory*)made;
+            var id = typeof(IDWriteFactory6).GUID;
+            fixed (IDWriteFactory6** factory = &writing)
+                PInvoke.DWriteCreateFactory(DWRITE_FACTORY_TYPE.DWRITE_FACTORY_TYPE_SHARED, &id, (void**)factory).ThrowOnFailure();
 
-        IDWriteFontFile* file;
-        fixed (char* path = font) writing->CreateFontFileReference(path, null, &file);
-        IDWriteFontSetBuilder1* builder;
-        ((IDWriteFactory5*)writing)->CreateFontSetBuilder(&builder);
-        builder->AddFontFile(file);
-        IDWriteFontSet* set;
-        builder->CreateFontSet(&set);
-        fixed (IDWriteFontCollection2** all = &letters)
-            writing->CreateFontCollectionFromFontSet(set, DWRITE_FONT_FAMILY_MODEL.DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC, all);
-        set->Release();
-        builder->Release();
-        file->Release();
+            IDWriteInMemoryFontFileLoader* memory;
+            writing->CreateInMemoryFontFileLoader(&memory);
+            try { writing->RegisterFontFileLoader((IDWriteFontFileLoader*)memory); }
+            catch { memory->Release(); throw; }
+            loader = memory;
+            letters = LoadFont(bytes);
 
-        fixed (IDWriteTypography** typography = &figures) writing->CreateTypography(typography);
-        // Digits of one width, so numbers don't jump as they change.
-        figures->AddFontFeature(new DWRITE_FONT_FEATURE { nameTag = DWRITE_FONT_FEATURE_TAG.DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter = 1 });
+            fixed (IDWriteTypography** typography = &figures) writing->CreateTypography(typography);
+            // Digits of one width, so numbers don't jump as they change.
+            figures->AddFontFeature(new DWRITE_FONT_FEATURE { nameTag = DWRITE_FONT_FEATURE_TAG.DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter = 1 });
+        }
+        catch { Dispose(); throw; }
+    }
+
+    private IDWriteFontCollection2* LoadFont(byte[] bytes)
+    {
+        IDWriteFontFile* file = null;
+        IDWriteFontSetBuilder1* builder = null;
+        IDWriteFontSet* set = null;
+        try
+        {
+            // With no owner DirectWrite copies the bytes, so they only need pinning for this call.
+            fixed (byte* data = bytes)
+                loader->CreateInMemoryFontFileReference((IDWriteFactory*)writing, data, (uint)bytes.Length, null, &file);
+            writing->CreateFontSetBuilder(&builder);
+            builder->AddFontFile(file);
+            builder->CreateFontSet(&set);
+            IDWriteFontCollection2* collection;
+            writing->CreateFontCollectionFromFontSet(set, DWRITE_FONT_FAMILY_MODEL.DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC, &collection);
+            return collection;
+        }
+        finally
+        {
+            if (set is not null) set->Release();
+            if (builder is not null) builder->Release();
+            if (file is not null) file->Release();
+        }
     }
 
     /// False when the graphics device went away: draw again.
@@ -324,9 +350,14 @@ internal sealed unsafe class Painter : IDisposable
         Lose();
         Forget();
         foreach (var format in formats.Values) ((IDWriteTextFormat*)format)->Release();
-        figures->Release();
-        letters->Release();
-        writing->Release();
-        drawing->Release();
+        if (figures is not null) figures->Release();
+        if (letters is not null) letters->Release();
+        if (loader is not null)
+        {
+            writing->UnregisterFontFileLoader((IDWriteFontFileLoader*)loader);
+            loader->Release();
+        }
+        if (writing is not null) writing->Release();
+        if (drawing is not null) drawing->Release();
     }
 }

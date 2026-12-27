@@ -1,5 +1,5 @@
 #!/usr/bin/env dotnet
-#:include ../Host/Platforms/Windows/AppCore/*.cs
+#:include ../Host/Platforms/Windows/App/Shell/*.cs
 #:include ../Host/Platforms/Windows/App/Tray.cs
 #:include ../Shared/Core/BuildIdentity.cs
 #:property AllowUnsafeBlocks=true
@@ -11,7 +11,14 @@ var watchRoot = Directory.CreateTempSubdirectory("orisumi-tray-");
 try
 {
     var app = Path.Combine(watchRoot.FullName, "app");
-    var installedTray = new AppConfiguration(Path.Combine(app, "host", "orisumi.exe"), watchRoot.FullName, true);
+    var executable = Path.Combine(app, "host", "orisumi-app.exe");
+    var installedTray = AppConfiguration.Parse([], executable);
+    Check(installedTray is { Installed: true, IsWindow: false } && installedTray.Store == watchRoot.FullName &&
+        installedTray.Cli == Path.Combine(app, "host", "orisumi.exe") && installedTray.Executable == executable,
+        "installed tray finds the adjacent CLI and its store");
+    Check(AppConfiguration.Parse(["window"], executable) == installedTray with { IsWindow = true },
+        "window alone uses the installed defaults");
+    Check(!AppConfiguration.Parse(["--store", watchRoot.FullName], executable).Installed, "options mean not installed");
     var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     void Refresh() => changed.TrySetResult();
     Check(Tray.WatchManifest(installedTray, Refresh) is null, "missing app directory falls back to timer");
@@ -26,19 +33,20 @@ try
 }
 finally { watchRoot.Delete(recursive: true); }
 
-// Where the tray finds the CLI and the instance.
-if (OperatingSystem.IsWindows())
+// A checkout's CLI can be in a different directory from the app.
+var checkout = Path.GetFullPath("bin/orisumi-app.exe");
+var hostCli = Path.GetFullPath("other host/orisumi.exe");
+foreach (var options in new string[][] { ["--cli", hostCli], ["--cli", hostCli, "--store", Path.GetFullPath("my store")] })
 {
-    var installed = AppConfiguration.Parse([], @"C:\Users\me\AppData\Local\Orisumi-dev\app\host\orisumi-app.exe");
-    Check(installed == new AppConfiguration(@"C:\Users\me\AppData\Local\Orisumi-dev\app\host\orisumi.exe",
-        @"C:\Users\me\AppData\Local\Orisumi-dev", true), "installed tray reads the CLI and store around it");
-    Check(installed.Executable == @"C:\Users\me\AppData\Local\Orisumi-dev\app\host\orisumi-app.exe", "relaunch uses the installed path");
-    var checkout = AppConfiguration.Parse(["--cli", @"C:\h\orisumi.exe", "--store", @"C:\s"], @"E:\Code\Orisumi\bin\orisumi-app.exe");
-    Check(checkout == new AppConfiguration(@"C:\h\orisumi.exe", @"C:\s", false), "options pick the host and store");
-    Check(!AppConfiguration.Parse(["--store", @"C:\s"], @"C:\s\app\host\orisumi-app.exe").Installed, "options mean not installed");
-    foreach (var arguments in new string[][] { [], ["--cli"], ["--cli", "a", "--cli", "b"], ["--other", "x"] })
-        Check(Throws(() => AppConfiguration.Parse(arguments, @"E:\Code\Orisumi\bin\orisumi-app.exe")), $"rejects [{string.Join(' ', arguments)}] from a checkout");
+    var tray = AppConfiguration.Parse(options, checkout);
+    Check(tray is { IsWindow: false, Installed: false } && tray.Executable == checkout && tray.Cli == hostCli &&
+        tray.Store == options.ElementAtOrDefault(3), "tray keeps the app, CLI and store paths distinct");
+    var window = AppConfiguration.Parse(tray.WindowArguments, tray.Executable);
+    Check(window == tray with { IsWindow = true } && window.Key == tray.Key, "window uses the tray's CLI and instance");
 }
+foreach (var arguments in new string[][] { [], ["window"], ["--cli"], ["--cli", "a", "--cli", "b"], ["--other", "x"],
+    ["window", "--cli"], ["--cli", "a", "window"], ["window", "window", "--cli", "a"] })
+    Check(Throws(() => AppConfiguration.Parse(arguments, checkout)), $"rejects [{string.Join(' ', arguments)}] from a checkout");
 
 // The tray's words, from the file every shell reads, and the day `capture today` reports.
 var today = Today.Parse("""
@@ -157,7 +165,7 @@ foreach (var body in OperatingSystem.IsWindows()
     File.WriteAllText(hanging, body + Environment.NewLine);
     if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(hanging, UnixFileMode.UserRead | UnixFileMode.UserExecute);
     var clock = System.Diagnostics.Stopwatch.StartNew();
-    try { await new Cli(new(hanging, null, false), reading: 1).Today(); throw new Exception("a hanging CLI answered"); }
+    try { await new Cli(AppConfiguration.Parse(["--cli", hanging], checkout), reading: 1).Today(); throw new Exception("a hanging CLI answered"); }
     catch (CliException late) { Check(late.Message.Contains("within 1 seconds", StringComparison.Ordinal) && clock.Elapsed < TimeSpan.FromSeconds(4), $"a CLI that hangs: {late.Message}"); }
     finally { File.Delete(hanging); }
 }

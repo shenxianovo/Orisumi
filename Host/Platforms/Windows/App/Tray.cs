@@ -251,7 +251,7 @@ internal sealed class Tray : IDisposable
         {
             // A menu takes "&" for the mark of a shortcut key.
             void Tell(string words) => Native.AppendMenuW(menu, Native.MF_STRING | Native.MF_GRAYED, 0, words.Replace("&", "&&", StringComparison.Ordinal));
-            Native.AppendMenuW(menu, File.Exists(configuration.Window) ? Native.MF_STRING : Native.MF_GRAYED, CommandOpen, Named("open"));
+            Native.AppendMenuW(menu, File.Exists(configuration.Executable) ? Native.MF_STRING : Native.MF_GRAYED, CommandOpen, Named("open"));
             Native.SetMenuDefaultItem(menu, CommandOpen, 0);
             Native.AppendMenuW(menu, Native.MF_SEPARATOR, 0, null);
             Tell(Headline);
@@ -312,18 +312,17 @@ internal sealed class Tray : IDisposable
         }
     }
 
-    /// The window is a program of its own, so nothing it needs to draw stays loaded while it is closed; a second start brings the open one
+    /// The window runs in its own process, so nothing it needs to draw stays loaded while it is closed; a second start brings the open one
     /// forward. The tray holds the foreground after a click and hands it on.
     private void OpenWindow()
     {
-        if (!File.Exists(configuration.Window))
+        if (!File.Exists(configuration.Executable))
         {
-            Show($"{shell.Code("missing")}\n\n{configuration.Window}", Native.MB_ICONINFORMATION);
+            Show($"{shell.Code("missing")}\n\n{configuration.Executable}", Native.MB_ICONINFORMATION);
             return;
         }
         Native.AllowSetForegroundWindow(-1); // ASFW_ANY
-        var start = new ProcessStartInfo(configuration.Window) { UseShellExecute = false };
-        foreach (var argument in configuration.Arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(configuration.Executable, configuration.WindowArguments) { UseShellExecute = false };
         try { Process.Start(start)?.Dispose(); }
         catch (System.ComponentModel.Win32Exception problem) { Show($"{shell.Say("failed")}\n\n{problem.Message}", Native.MB_ICONWARNING); }
     }

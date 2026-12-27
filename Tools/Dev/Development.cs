@@ -1,3 +1,4 @@
+using Orisumi.Core;
 using System.Diagnostics;
 using Spectre.Console;
 
@@ -7,6 +8,21 @@ internal static class Development
 {
     internal static (string Executable, string[] Arguments) Command(string executable, string[] arguments) =>
         executable == "npm" ? DevPlatform.Npm(arguments) : (executable, arguments);
+
+    internal static async Task<int> Build(string checkout, CancellationToken token, params string[] options)
+    {
+        var temporary = Directory.CreateTempSubdirectory("orisumi-build-");
+        try
+        {
+            foreach (var arguments in Repository.ManagedBuild(checkout, temporary.FullName, options))
+            {
+                var code = await Run(RunProcess.Dotnet, checkout, token, arguments);
+                if (code != 0) return code;
+            }
+            return 0;
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
 
     internal static async Task<int> Run(string executable, string directory, CancellationToken token, params string[] arguments)
     {

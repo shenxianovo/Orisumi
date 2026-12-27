@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using Orisumi.Core;
@@ -10,7 +8,6 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
 {
     internal const string SupervisorExecutable = "orisumi-supervisor.exe";
     internal const string AppExecutable = "orisumi-app.exe";
-    internal const string WindowExecutable = "orisumi-window.exe";
 
     private string Retired => Path.Combine(instance.Store.Install, "retired");
     public string HostExecutable(string directory) => Store.HostExecutableIn(directory);
@@ -18,7 +15,7 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
 
     public Task VerifyHost(string directory, bool requireReleaseCertificate, CancellationToken token)
     {
-        foreach (var executable in new[] { SupervisorExecutable, AppExecutable, WindowExecutable })
+        foreach (var executable in new[] { SupervisorExecutable, AppExecutable })
         {
             var path = Path.Combine(directory, executable);
             if (!File.Exists(path)) throw new FileNotFoundException($"缺少宿主程序：{path}", path);
@@ -45,13 +42,11 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
             Directory.Move(staged, destination);
             return () =>
             {
-                EndWindows(destination);
                 Directory.CreateDirectory(Retired);
                 Directory.Move(destination, Path.Combine(Retired, Guid.NewGuid().ToString("N")));
             };
         }
         Directory.CreateDirectory(Retired);
-        EndWindows(destination);
         var previous = Path.Combine(Retired, Guid.NewGuid().ToString("N"));
         Directory.Move(destination, previous);
         try { Directory.Move(staged, destination); }
@@ -59,29 +54,9 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
         return () =>
         {
             // The replacement can already be executing, and its window open, when a later step fails.
-            EndWindows(destination);
             Directory.Move(destination, Path.Combine(Retired, Guid.NewGuid().ToString("N")));
             Directory.Move(previous, destination);
         };
-    }
-
-    // An open window keeps its font open, and Windows then refuses to move the host directory. The window only shows
-    // state, so ending it loses nothing; the person reopens it from the tray.
-    private static void EndWindows(string directory)
-    {
-        var resolved = DirectoryPaths.Resolve(directory); // Paths can reach the same directory through a link, as AppData does on windows-pc.
-        foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(WindowExecutable)))
-        {
-            using (process)
-            {
-                string? path;
-                try { path = process.MainModule?.FileName; }
-                catch (Exception error) when (error is Win32Exception or InvalidOperationException) { continue; } // Gone or not ours.
-                if (path is null || !DirectoryPaths.Contains(resolved, DirectoryPaths.Resolve(Path.GetDirectoryName(path)!))) continue;
-                process.Kill();
-                process.WaitForExit();
-            }
-        }
     }
 
     public Task<ILoginRegistration> PrepareLogin(CancellationToken token) =>

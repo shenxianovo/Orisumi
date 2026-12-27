@@ -24,8 +24,6 @@ internal static class DevPlatform
 
     internal static (string, string[]) Npm(string[] arguments) => ("npm", arguments);
 
-    internal static string[] BuildTargets(string checkout) => ["Orisumi.slnx"];
-
     internal static async Task CheckPrerequisites(List<string> missing, CancellationToken token)
     {
         // Command Line Tools lack SwiftUI's macro plugins, so the GUI only builds with Xcode selected.

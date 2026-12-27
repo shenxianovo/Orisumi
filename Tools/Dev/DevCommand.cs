@@ -18,17 +18,8 @@ internal static class DevCommand
         };
         configuration.AcceptOnlyFromAmong("Debug", "Release");
         var build = new Command("build", "构建当前平台的宿主、开发工具与采集器。") { configuration };
-        build.SetAction(async (result, token) =>
-        {
-            var root = Repository.Require();
-            foreach (var target in DevPlatform.BuildTargets(root))
-            {
-                var code = await Development.Run("dotnet", root, token, "build", target,
-                    "--configuration", result.GetRequiredValue(configuration));
-                if (code != 0) return code;
-            }
-            return 0;
-        });
+        build.SetAction((result, token) => Development.Build(Repository.Require(), token,
+            "--configuration", result.GetRequiredValue(configuration)));
 
         var store = DevInstance.StoreOption("--dev-store");
         var aot = new Command("aot", "验证当前平台的 NativeAOT 发布，跳过与开发实例一致的构建。") { store };

@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using Orisumi.Core;
 
 namespace Orisumi.Dev;
@@ -7,14 +8,28 @@ internal static class Repository
     internal const string DevProject = "Tools/Dev/Orisumi.Dev.csproj";
     internal const string SupervisorProject = "Host/Platforms/Windows/Supervisor/Orisumi.Supervisor.Windows.csproj";
     internal const string AppProject = "Host/Platforms/Windows/App/Orisumi.App.Windows.csproj";
-    internal const string WindowProject = "Host/Platforms/Windows/Window/Orisumi.Window.Windows.csproj";
     internal const string CliProject = "Host/Cli/Orisumi.Cli.csproj";
 
     internal static string[] HostProjects(string rid) =>
-        Platforms.Name(rid) == "windows" ? [CliProject, SupervisorProject, AppProject, WindowProject] : [CliProject];
+        Platforms.Name(rid) == "windows" ? [CliProject, SupervisorProject, AppProject] : [CliProject];
 
     internal static IEnumerable<string> ManagedProjects(string rid) =>
         [DevProject, .. HostProjects(rid)];
+
+    internal static string[][] ManagedBuild(string checkout, string temporary, string[] options, string? devArtifacts = null)
+    {
+        if (!OperatingSystem.IsWindows()) return [["build", "Orisumi.slnx", .. options]];
+
+        // Windows locks the running tool. Checks build it separately for tests that reference Dev.
+        // AndroidChecks also needs the Android collector, which isn't referenced by the Windows host.
+        string[] projects = devArtifacts is null ? [.. ManagedProjects(Platforms.CurrentRid)] :
+            [.. HostProjects(Platforms.CurrentRid), "Collectors/Android/Orisumi.Collectors.Android.csproj"];
+        var path = Path.Combine(temporary, "build.slnx");
+        new XElement("Solution", projects.Select(file =>
+            new XElement("Project", new XAttribute("Path", Path.GetFullPath(file, checkout))))).Save(path);
+        string[] build = ["build", path, "-tl:off", .. options];
+        return devArtifacts is null ? [build] : [["build", DevProject, "--artifacts-path", devArtifacts, .. options], build];
+    }
 
     internal static string? Find(string start)
     {
