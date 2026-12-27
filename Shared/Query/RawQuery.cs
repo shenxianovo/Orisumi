@@ -3,7 +3,6 @@ using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
@@ -67,7 +66,7 @@ public static class RawQuery
             var kind = kinds.GetValueOrDefault(name);
             string[] declaration = kind == null
                 ? [name, "shared", "", "", SegmentDescriptions.Tables[name], ""]
-                : [name, kind.ShapeText, kind.Mode, kind.KeyMeaning, kind.Description, kind.Limitations, kind.Observation, kind.IdentityScope];
+                : [name, kind.ShapeText, kind.Mode, kind.KeyMeaning, kind.Description, kind.Limitations, kind.ObservationText, kind.IdentityScopeText];
             var fields = SegmentDb.Columns(db, name).Select(c =>
             {
                 var f = kind?.Fields.FirstOrDefault(f => f.Name == c.Key);
@@ -464,16 +463,17 @@ public static class RawQuery
     {
         if (limit <= 0) throw new ArgumentException("--limit 需要正整数。");
         var (source, segments) = RawTable.Find(store, table, device);
-        string? Observation(RawSegment s)
+        ObservationKind? Observation(RawSegment s)
         {
             using var db = SegmentDb.Open(s.Path);
             using var cmd = db.CreateCommand();
-            return cmd.Scalar("SELECT observation FROM _kinds WHERE name=$p0 AND shape='state'", source.Name) as string;
+            var value = cmd.Scalar("SELECT observation FROM _kinds WHERE name=$p0 AND shape='state'", source.Name);
+            return value is string text ? SegmentSchema.ParseObservation(text) : null;
         }
         var declared = segments.Select(s => (Segment: s, Observation: Observation(s))).Where(p => p.Observation != null).ToArray();
         if (declared.Length == 0) throw new ArgumentException($"只有状态表能折叠：{source.Source}.{source.Name}");
         if (range.From >= range.To) yield break;
-        var sampled = declared.Where(p => p.Observation == "sampled").Select(p => p.Segment).ToArray();
+        var sampled = declared.Where(p => p.Observation == ObservationKind.Sampled).Select(p => p.Segment).ToArray();
         if (sampled.Length > 0)
         {
             if (key == null)
@@ -486,7 +486,7 @@ public static class RawQuery
                 foreach (var reading in Samples(source, group, range, [key])) yield return reading;
             }
         }
-        foreach (var group in declared.Where(p => p.Observation == "continuous").GroupBy(p => p.Segment.Stream, p => p.Segment))
+        foreach (var group in declared.Where(p => p.Observation == ObservationKind.Continuous).GroupBy(p => p.Segment.Stream, p => p.Segment))
         {
             var stream = group.Key;
             var paths = stream.RunSegments(range.From, range.To).Intersect(group.Select(s => s.Path)).ToList();
@@ -563,75 +563,39 @@ public static class RawQuery
                 history.Add(sample);
         }
 
-        var name = SegmentDb.Identifier(table.Name);
-        var selected = new JsonArray(keys.Select(k => (JsonNode?)k).ToArray()).ToJsonString();
-        const string filter = " AND v.key IN (SELECT value FROM json_each($keys))";
-        int? previousSegment = null;
-        foreach (var segment in segments.OrderBy(s => s.File.SegmentNo))
+        var ordered = segments.OrderBy(s => s.File.SegmentNo).ToArray();
+        var first = ordered[0];
+        foreach (var row in SampleRow.Read(ordered.Select(s => s.Path), table.Name, before: range.To, keys: keys))
         {
-            var contiguous = previousSegment + 1 == segment.File.SegmentNo;
-            previousSegment = segment.File.SegmentNo;
-            using var db = SegmentDb.Open(segment.Path);
-            using var cmd = db.CreateCommand();
-            cmd.Execute("BEGIN");
-            var fields = RawTable.Units(db, table.Name);
-            var hasCleared = SegmentDb.Columns(db, table.Name).ContainsKey("cleared");
-            var confirmations = new Dictionary<(long Seq, string Field), FieldObservation>();
-            cmd.Parameters.AddWithValue("$keys", selected);
-            cmd.Parameters.AddWithValue("$to", range.To);
-            cmd.CommandText = $"""
-                SELECT c.value_seq,c.field,c.requested_at,c.observed_at,c.confirmed_run
-                FROM _confirmed c JOIN {name} v ON v.seq=c.value_seq WHERE c.observed_at<$to{filter}
-                """;
-            using (var rows = cmd.ExecuteReader())
-                while (rows.Read())
-                    confirmations.Add((rows.GetInt64(0), rows.GetString(1)), new(rows.Number(2), rows.GetInt64(3), rows.GetInt64(4)));
-
-            cmd.CommandText = $"SELECT * FROM {name} v WHERE v.at<$to{filter} ORDER BY v.seq";
-            using var r = cmd.ExecuteReader();
-            while (r.Read())
+            if (row.Op == "gone")
             {
-                var id = (string)r["key"];
-                var at = (long)r["at"];
-                var op = (string)r["op"];
-                if (op == "gone")
+                if (current.Remove(row.Key, out var previous))
+                    foreach (var old in previous.Values) Retire(old, row.At);
+                continue;
+            }
+            if (!current.TryGetValue(row.Key, out var state)) current.Add(row.Key, state = []);
+            var entity = new EntityKey(table.Source, first.Stream.Id, row.Run, table.Name, row.Key);
+            var stamp = new FactStamp(row.At, new(table.Source, first.Stream.Id, row.Seq));
+            var requested = row.Fields.GetValueOrDefault(SegmentSchema.StartedAtColumn) as long?;
+            foreach (var (field, value) in row.Fields)
+            {
+                var (confirmation, inherited) = row.Confirmations.GetValueOrDefault(field);
+                if (row.Repeated && confirmation == null) continue;
+                var status = row.Unknown.Contains(field) ? FieldStatus.Unknown :
+                    row.Cleared.Contains(field) ? FieldStatus.Cleared : FieldStatus.Known;
+                if (state.TryGetValue(field, out var old))
                 {
-                    if (current.Remove(id, out var previous))
-                        foreach (var old in previous.Values) Retire(old, at);
-                    continue;
-                }
-                if (!current.TryGetValue(id, out var state)) current.Add(id, state = []);
-                var entity = new EntityKey(table.Source, segment.Stream.Id, (long)r["run"], table.Name, id);
-                var seq = (long)r["seq"];
-                var stamp = new FactStamp(at, new(table.Source, segment.Stream.Id, seq));
-                var requested = fields.ContainsKey("started_at") ? r["started_at"] as long? : null;
-                var unknown = SegmentDb.Names(r["unknown"] as string);
-                var cleared = hasCleared ? SegmentDb.Names(r["cleared"] as string) : [];
-                foreach (var field in fields.Keys)
-                {
-                    // A carry repeats each field's own request time. Only replay these in original
-                    // sequence order when the preceding segment is unavailable.
-                    if (contiguous && op == "carry" && field == "started_at") continue;
-                    object? value = r[field];
-                    if (value is DBNull) value = null;
-                    var status = unknown.Contains(field) ? FieldStatus.Unknown :
-                        cleared.Contains(field) ? FieldStatus.Cleared : FieldStatus.Known;
-                    if (value == null && status == FieldStatus.Known) continue;
-                    var confirmation = confirmations.GetValueOrDefault((seq, field));
-                    if (state.TryGetValue(field, out var old))
+                    // A gap may hide a change. Collapse only copies of the same observation.
+                    if (row.Op == "carry" && old.Stamp.At == row.At && old.Value.Entity.Run == entity.Run &&
+                        old.RequestedAt == requested && old.Value.Status == status &&
+                        System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(old.Value.Value, value))
                     {
-                        // A gap may hide a change. Collapse only copies of the same observation.
-                        if (op == "carry" && old.Stamp.At == at && old.Value.Entity.Run == entity.Run &&
-                            old.RequestedAt == requested && old.Value.Status == status &&
-                            System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(old.Value.Value, value))
-                        {
-                            if (confirmation == null || confirmation == old.Confirmation) continue;
-                        }
-                        else Retire(old, at);
+                        if (confirmation == null || inherited && confirmation == old.Confirmation) continue;
                     }
-                    state[field] = new(new(segment.Device.Key, entity, field, status, value),
-                        stamp, RequestedAt: requested, Confirmation: confirmation);
+                    else Retire(old, row.At);
                 }
+                state[field] = new(new(first.Device.Key, entity, field, status, value),
+                    stamp, RequestedAt: requested, Confirmation: confirmation);
             }
         }
         return history.Concat(current.Values.SelectMany(s => s.Values).Select(s => s with { LastKnown = true }))

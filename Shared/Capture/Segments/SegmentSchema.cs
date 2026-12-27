@@ -8,6 +8,8 @@ using Orisumi.Core;
 namespace Orisumi.Capture.Segments;
 
 public enum KindShape { State, Event }
+public enum ObservationKind { Continuous, Sampled, Event }
+public enum IdentityScope { Device, Profile, Account, Global }
 
 public sealed record FieldSpec(string Name, string SqlType, string Description, string Unit = "", string Channel = "",
     string Together = "", string EmptyMeaning = "", bool NotNull = false)
@@ -18,7 +20,7 @@ public sealed record FieldSpec(string Name, string SqlType, string Description, 
         SqlType.Contains("CLOB", StringComparison.OrdinalIgnoreCase);
 }
 
-public sealed record KindSpec(string Name, KindShape Shape, string Observation, string IdentityScope, bool Carry, string Mode, string KeyMeaning,
+public sealed record KindSpec(string Name, ObservationKind Observation, IdentityScope IdentityScope, bool Carry, string Mode, string KeyMeaning,
     string Description, string Limitations, IReadOnlyList<FieldSpec> Fields, bool HasCleared = false, bool MinimalEnvelope = false)
 {
     public IReadOnlyList<FieldSpec> Fields
@@ -26,6 +28,22 @@ public sealed record KindSpec(string Name, KindShape Shape, string Observation, 
         get;
         init => field = Array.AsReadOnly(value.ToArray());
     } = Array.AsReadOnly(Fields.ToArray());
+    public KindShape Shape => Observation == ObservationKind.Event ? KindShape.Event : KindShape.State;
+    internal string ObservationText => Observation switch
+    {
+        ObservationKind.Continuous => "continuous",
+        ObservationKind.Sampled => "sampled",
+        ObservationKind.Event => "event",
+        _ => throw new ArgumentOutOfRangeException(nameof(Observation))
+    };
+    internal string IdentityScopeText => IdentityScope switch
+    {
+        IdentityScope.Device => "device",
+        IdentityScope.Profile => "profile",
+        IdentityScope.Account => "account",
+        IdentityScope.Global => "global",
+        _ => throw new ArgumentOutOfRangeException(nameof(IdentityScope))
+    };
     internal string ShapeText => Shape.ToString().ToLowerInvariant();
     internal IEnumerable<IGrouping<string, FieldSpec>> Groups => Fields.Where(f => f.Together != "").GroupBy(f => f.Together);
 
@@ -81,9 +99,9 @@ public sealed record StreamSchema(string Category, string Source, IReadOnlyList<
         var tables = new HashSet<string>(SegmentSchema.Tables, StringComparer.OrdinalIgnoreCase);
         foreach (var k in Kinds)
         {
-            if (!tables.Add(k.Name) || k.Name.StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase) || !Enum.IsDefined(k.Shape) || (k.MinimalEnvelope && k.Shape != KindShape.Event) ||
-                (k.Shape == KindShape.Event ? k.Observation != "event" : k.Observation is not ("continuous" or "sampled")) ||
-                k.IdentityScope is not ("device" or "profile" or "account" or "global") ||
+            if (!tables.Add(k.Name) || k.Name.StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase) ||
+                !Enum.IsDefined(k.Observation) || !Enum.IsDefined(k.IdentityScope) ||
+                (k.MinimalEnvelope && k.Shape != KindShape.Event) ||
                 (k.HasCleared && k.Shape != KindShape.State) || (k.Shape == KindShape.Event && k.Carry))
                 throw new ArgumentException($"Invalid kind declaration: {k.Name}");
             SegmentDb.Identifier(k.Name);
@@ -95,6 +113,8 @@ public sealed record StreamSchema(string Category, string Source, IReadOnlyList<
             {
                 SegmentDb.Identifier(f.Name);
                 if (!names.Add(f.Name) || string.IsNullOrWhiteSpace(f.SqlType) || f.SqlType.Contains('\0') ||
+                    (k.Observation == ObservationKind.Sampled && f.Name == SegmentSchema.StartedAtColumn &&
+                        (f.SqlType != "INTEGER" || f.Unit != "utc_ms")) ||
                     (k.Shape != KindShape.Event && f.NotNull))
                     throw new ArgumentException($"Invalid field declaration: {k.Name}.{f.Name}");
             }
@@ -117,8 +137,8 @@ public sealed record StreamSchema(string Category, string Source, IReadOnlyList<
                 Add(k.Ddl);
                 Add(k.Name);
                 Add(k.ShapeText);
-                Add(k.Observation);
-                Add(k.IdentityScope);
+                Add(k.ObservationText);
+                Add(k.IdentityScopeText);
                 Add(k.Carry ? "1" : "0");
                 Add(k.Mode);
                 Add(k.KeyMeaning);
@@ -139,6 +159,7 @@ public sealed record StreamSchema(string Category, string Source, IReadOnlyList<
 
 internal static class SegmentSchema
 {
+    internal const string StartedAtColumn = "started_at";
     internal static IEnumerable<string> Tables => SegmentDescriptions.Tables.Keys;
 
     internal const string SharedDdl = """
@@ -188,7 +209,7 @@ internal static class SegmentSchema
         foreach (var k in schema.Kinds)
         {
             cmd.Execute(k.Ddl);
-            cmd.InsertRow("_kinds", k.Name, k.ShapeText, k.Observation, k.IdentityScope, k.Carry, k.Mode, k.KeyMeaning, k.Description, k.Limitations);
+            cmd.InsertRow("_kinds", k.Name, k.ShapeText, k.ObservationText, k.IdentityScopeText, k.Carry, k.Mode, k.KeyMeaning, k.Description, k.Limitations);
             for (var i = 0; i < k.Fields.Count; i++)
             {
                 var f = k.Fields[i];
@@ -196,6 +217,14 @@ internal static class SegmentSchema
             }
         }
     }
+
+    internal static ObservationKind ParseObservation(string value) => value switch
+    {
+        "continuous" => ObservationKind.Continuous,
+        "sampled" => ObservationKind.Sampled,
+        "event" => ObservationKind.Event,
+        _ => throw new InvalidDataException($"Invalid observation: {value}")
+    };
 
     internal static StreamSchema Read(SqliteConnection db, string category, string source)
     {
@@ -207,12 +236,18 @@ internal static class SegmentSchema
         {
             var name = r.GetString(0);
             var columns = SegmentDb.Columns(db, name);
-            var shape = r.GetString(1) switch
+            var observation = ParseObservation(r.GetString(2));
+            var scope = r.GetString(3) switch
             {
-                "state" => KindShape.State,
-                "event" => KindShape.Event,
-                var invalid => throw new InvalidDataException($"Invalid shape: {invalid}")
+                "device" => IdentityScope.Device,
+                "profile" => IdentityScope.Profile,
+                "account" => IdentityScope.Account,
+                "global" => IdentityScope.Global,
+                var invalid => throw new InvalidDataException($"Invalid identity scope: {invalid}")
             };
+            var isEvent = observation == ObservationKind.Event;
+            if (r.GetString(1) != (isEvent ? "event" : "state"))
+                throw new InvalidDataException($"Invalid kind declaration: {name} (shape and observation disagree)");
             using var fields = db.CreateCommand();
             fields.CommandText = "SELECT ordinal,name,sql_type,description,unit,channel,together,empty_meaning FROM _fields WHERE kind=$name ORDER BY ordinal";
             fields.Parameters.AddWithValue("$name", name);
@@ -223,11 +258,11 @@ internal static class SegmentSchema
                 if (rows.GetInt32(0) != list.Count) throw new InvalidDataException($"Invalid _fields ordinal: {name}");
                 var field = rows.GetString(1);
                 list.Add(new(field, rows.GetString(2), rows.GetString(3), rows.GetString(4), rows.GetString(5),
-                    rows.GetString(6), rows.GetString(7), shape == KindShape.Event && columns.TryGetValue(field, out var c) && c.NotNull));
+                    rows.GetString(6), rows.GetString(7), isEvent && columns.TryGetValue(field, out var c) && c.NotNull));
             }
-            kinds.Add(new(name, shape, r.GetString(2), r.GetString(3), r.GetBoolean(4), r.GetString(5),
-                r.GetString(6), r.GetString(7), r.GetString(8), list, shape == KindShape.State && columns.ContainsKey("cleared"),
-                shape == KindShape.Event && !columns.ContainsKey("via")));
+            kinds.Add(new(name, observation, scope, r.GetBoolean(4), r.GetString(5),
+                r.GetString(6), r.GetString(7), r.GetString(8), list, !isEvent && columns.ContainsKey("cleared"),
+                isEvent && !columns.ContainsKey("via")));
         }
         return new(category, source, kinds);
     }

@@ -139,6 +139,7 @@ internal static class Catalog
             if (!new FileInfo(target).IsReadOnly) Store.SetReadOnly(target, true);
             return false;
         }
+        if (entry.Progress.Seq < same.Progress.Seq) throw new Refusal("Older revision");
         // Confirmation-only writes can leave all three of max(run), seq_max and max(run time) unchanged.
         if (entry.Progress.WriteVersion < same.Progress.WriteVersion) throw new Refusal("Older revision");
         return entry.Sealed || entry.Progress.WriteVersion > same.Progress.WriteVersion;

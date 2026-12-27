@@ -5,7 +5,7 @@
 **升级宿主前，先让浏览器扩展把待发队列发完，再停采并备份。** 新接收端会拒收旧扩展排队的 B站 `triple` 动作。旧库需要手动迁到分段契约 5，安装包不自动迁移。桌面包改用 Zstd 压缩，从旧格式升级请用[新包里的宿主](https://github.com/shenxianovo/Orisumi/blob/main/Docs/content/docs/development/release.mdx#首次安装)指定版本号更新；所有同步设备升级完成后再恢复同步。浏览器扩展握手字段已变，升级后需在 Chrome / Edge 扩展页手动重载一次原扩展（保留原路径）；若曾在 Edge 上使用旧版扩展，历史段中的 `chrome/` 键和配置需同步重写，否则书签和下载会重复统计。
 
 - 浏览器扩展在连接时上报实际浏览器产品名（`chrome` 或 `edge`），不再将 Edge 记录为 `chrome`；`download`、`bookmark`、`page` 的对象键前缀改为 `<browser>/<profile_id>/…`。
-- X 从已加载的帖子识别回复、引用和提及，记录本人帖子的点赞者、转帖者、互动统计和双向关注关系。关注、点赞和书签按请求开始时间 `started_at` 合并，避免跨设备晚到的旧响应覆盖较新状态；采集只看本流，陌生对象的普通否定标记不入库。快照区分首次读取和最后确认，跨设备可识别重新点赞、重新关注和统计回落。补读没接上时保留旧位置，扩展详情页可从头翻到底。`orisumi x` 可查最近已知关系和最新统计：`likes`、`bookmarks`、`metrics` 用 `author` 标出帖子作者（前两项用 `--author` 筛选），`reactions`、`followers`、`following`、`account` 用 `user`，`kind` 统一为单数（如 `like`、`bookmark`、`follower`）。
+- X 从已加载的帖子识别回复、引用和提及，记录本人帖子的点赞者、转帖者、互动统计和双向关注关系。关注、点赞和书签按请求开始时间 `started_at` 合并，避免跨设备晚到的旧响应覆盖较新状态；采集只看本流，陌生对象的普通否定标记不入库。本人帖子统计随段结转作者 ID，只同步新段也能查到对应账号。快照区分首次读取和最后确认，跨设备可识别重新点赞、重新关注和统计回落。补读没接上时保留旧位置，扩展详情页可从头翻到底。`orisumi x` 可查最近已知关系和最新统计：`likes`、`bookmarks`、`metrics` 用 `author` 标出帖子作者（前两项用 `--author` 筛选），`reactions`、`followers`、`following`、`account` 用 `user`，`kind` 统一为单数（如 `like`、`bookmark`、`follower`）。
 - B站一键三连按实际成功项记录，列表保留请求开始时间。只同步浏览器流也能过滤 X 和 B站的后台补读访问。
 - ChatGPT 消息、运动健康和站点活动跨设备合并。云端活动用 `observed_by` 列出来源，无法确定行为设备时 `device` 为空。`day` 和按天的 `overview` 用 `accounts` 单列这些活动。
 - `raw state` 把抽样状态显示为观测点和最后已知值，`show` 可查逐字段确认时间。缺段后连续区间不再向前延伸到缺失的历史。
@@ -19,7 +19,7 @@
 - Android 按屏幕密度生成启动图标，APK 缩小约 1.4 MB。
 - Codex 采集器从 ChatGPT 桌面端本地缓存读取云会话，单独保存已见的消息和分支。`orisumi said --source chatgpt --replies` 可查看当前分支的提问和回复。缓存可能只覆盖部分会话或页面。
 - `orisumi said` 按消息中的原始顺序显示 Claude、Codex 和 ChatGPT 的文字、图片和文档占位符；Claude 混合块中的多个工具调用与工具结果分别记录。
-- 分段契约升至 5，同步协议升至 v4。热段只更新观测确认时间也会同步。查询拒绝未迁移的分段。`capture coverage` 运行证据的 `scope` 统一为来源名；浏览器扩展握手字段统一为 `extensionIdentity` / `receiverIdentity`。
+- 分段契约升至 5，同步协议升至 v4。热段只更新观测确认时间也会同步。同一修订的热段拒收事实序号倒退的副本，传输记录增加进度对应的写入版本号。查询拒绝未迁移的分段。`capture coverage` 运行证据的 `scope` 统一为来源名；浏览器扩展握手字段统一为 `extensionIdentity` / `receiverIdentity`。
 - 公开查询与采集状态 JSON 命名收口：`day` 的 `databases` / `database`、`capture coverage` 的 `database` / `no_database`、`capture status` 与 `capture drift` 的 `database` 统一改为 `streams` / `stream` / `no_stream`；`show` 的 `device` 改为稳定设备键并新增 `device_name`；`orisumi x` 与 `events` 的 X 统计去掉 `_json` 后缀。
 - 修复 `orisumi sync now` 在对端拒收分段时仍返回退出码 0 的问题。
 - `orisumi update` 连续更新同一版本的本地生产构建时按 `<版本>-local-<短提交>` 分别保留分段备份，不再覆盖上一份备份；更新完成后自动输出当前采集状态。

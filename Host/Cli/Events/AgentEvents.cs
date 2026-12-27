@@ -22,7 +22,7 @@ internal static class AgentEvents
             events.Accompanying.AddRange(AgentTurns.Read(source, streams, range, metadata).Select(AccompanyingFact.Agent));
         if (!sessions && !messages) return;
 
-        var lines = SaidMessages.Lines(source == "chatgpt" ? null : events.Facts, source, streams, metadata, range, replies: messages, agents: false);
+        var lines = SaidMessages.Lines(SourceTables.IsShared(source) ? null : events.Facts, source, streams, metadata, range, replies: messages, agents: false);
         if (messages)
         {
             if (sessions) lines = lines.ToArray();

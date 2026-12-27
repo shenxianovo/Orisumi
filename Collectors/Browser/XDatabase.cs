@@ -27,13 +27,15 @@ internal static class XDatabase
 
         // Tracks latest request timestamps for skipped unknown negative observations within this connection
         // without bloating SQLite _progress for every stranger seen on the timeline.
-        internal Dictionary<string, Request> RecentNegativeFollows { get; } = new(StringComparer.Ordinal);
-        internal Dictionary<(string Key, string Flag), Request> RecentNegativeEngagements { get; } = new();
+        internal Dictionary<string, FieldObservation> RecentNegativeFollows { get; } = new(StringComparer.Ordinal);
+        internal Dictionary<(string Key, string Flag), FieldObservation> RecentNegativeEngagements { get; } = new();
     }
 
     private static bool OwnPost(Observation o, string account, string post, Context? context)
     {
-        if (o.Round.GetProgress("x-author:" + post) is string owner) return owner == account;
+        var owner = o.Round.GetState("post_metrics", post)?.Values.GetValueOrDefault("account") as string
+            ?? o.Round.GetProgress("x-author:" + post);
+        if (owner != null) return owner == account;
         var current = o.Round.GetState("tweet", post)?.Values;
         if (current?.GetValueOrDefault("retweet_of_id") != null) return false;
         var author = current?.GetValueOrDefault("author_id") as string ?? context?.ArchivedAuthor(post);
@@ -86,7 +88,7 @@ internal static class XDatabase
         var account = Id(data, "account");
         var viewer = data.Has("viewer") ? User.Parse(data.Field("viewer")) : null;
         if (viewer != null && viewer.Id != account) throw Invalid("viewer");
-        var started = data.Has("startedAt") ? Number(data, "startedAt") : long.MaxValue;
+        long? started = data.Has("startedAt") ? Number(data, "startedAt") : null;
         Action<Observation> capture = kind switch
         {
             "page" => Page(data, account, started, context),
@@ -113,10 +115,10 @@ internal static class XDatabase
     private static Fields Counts(JsonElement data, (string Field, string Column)[] columns) =>
         columns.Where(c => data.Has(c.Field)).ToDictionary(c => c.Column, c => (object?)Number(data, c.Field));
 
-    private static void PatchCounts(Observation o, string kind, string key, string id, Fields counts, long started)
+    private static void PatchCounts(Observation o, string kind, string key, string id, Fields counts, long? started, string? author = null)
     {
-        if (counts.Count == 0) return;
-        var request = Request.From(o, started);
+        if (counts.Count == 0 && author == null) return;
+        var request = Request(o, started);
         if (kind == "user")
         {
             // Other users' counters are not carried into the next month.
@@ -125,6 +127,8 @@ internal static class XDatabase
             return;
         }
         var sample = new Sample(o, kind, key, request, new() { [id] = key });
+        if (counts.Count == 0 && sample.Previous == null) return;
+        if (author != null) sample.Set("account", author);
         foreach (var (name, value) in counts) sample.Set(name, value);
         sample.Save();
     }
@@ -142,7 +146,7 @@ internal static class XDatabase
                 Flag(user, "viewerFollows"), Flag(user, "followsViewer"));
         }
 
-        internal void Write(Observation o, string account, long started, Context? context)
+        internal void Write(Observation o, string account, long? started, Context? context)
         {
             o.Patch("user", Id, new(Profile));
             if (Id == account) PatchCounts(o, "account_metrics", Id, "account", Metrics, started);
@@ -155,12 +159,12 @@ internal static class XDatabase
         }
     }
 
-    private static void Follow(Observation o, Context? context, string account, string from, string to, bool present, long started,
+    private static void Follow(Observation o, Context? context, string account, string from, string to, bool present, long? started,
         bool recordedEvent = false)
     {
         if (from == to) return;
         var key = $"{from}/{to}";
-        var request = Request.From(o, started);
+        var request = Request(o, started);
         if (o.Round.GetState("follow", key) == null)
         {
             if (context?.RecentNegativeFollows.TryGetValue(key, out var negative) == true && request.Order.CompareTo(negative.Order) < 0)
@@ -182,7 +186,7 @@ internal static class XDatabase
         sample.Save();
     }
 
-    private static Action<Observation> People(JsonElement data, string account, long started, Context? context)
+    private static Action<Observation> People(JsonElement data, string account, long? started, Context? context)
     {
         var list = data.Text("list");
         if (list is not ("likers" or "retweeters" or "following" or "followers" or "verified_followers"))
@@ -197,7 +201,7 @@ internal static class XDatabase
             // A user can open the reposts of someone else's post. The list itself does not identify its author.
             if (post != null && !OwnPost(o, account, post, context)) return;
             o.Round.WriteEvent("people_read", o.Time, new Fields { ["account"] = account, ["list"] = list,
-                ["started_at"] = started == long.MaxValue ? null : started,
+                ["started_at"] = started,
                 ["post_id"] = post, ["first_page"] = first ? 1L : 0L, ["last_page"] = last == true ? 1L : null,
                 ["user_ids"] = "[" + string.Join(",", users.Select(u => $"\"{u.Id}\"")) + "]", ["sync_id"] = sync }, "web");
             foreach (var user in users)
@@ -289,13 +293,14 @@ internal static class XDatabase
             }, Counts(data.Field("metrics"), PostCounts));
         }
 
-        internal void Write(Observation o, string account, long started, Context? context)
+        internal void Write(Observation o, string account, long? started, Context? context)
         {
             Author?.Write(o, account, started, context);
             if (Author?.Id == account && Content["retweet_of_id"] == null)
             {
-                if (o.Round.GetProgress("x-author:" + Id) == null) o.Round.SetProgress("x-author:" + Id, account);
-                PatchCounts(o, "post_metrics", Id, "post_id", Metrics, started);
+                // A post without counters still needs to be recognized when its audience is opened later.
+                if (Metrics.Count == 0 && o.Round.GetProgress("x-author:" + Id) == null) o.Round.SetProgress("x-author:" + Id, account);
+                PatchCounts(o, "post_metrics", Id, "post_id", Metrics, started, Author.Id);
             }
             // tweet has no carry. Keep a one-bit deduplication marker across segments.
             var marker = "complete_text:" + Id;
@@ -313,7 +318,7 @@ internal static class XDatabase
         }
     }
 
-    private static Action<Observation> Page(JsonElement data, string account, long started, Context? context)
+    private static Action<Observation> Page(JsonElement data, string account, long? started, Context? context)
     {
         var quoteId = OptionalId(data, "quoteId");
         var posts = Array(data, "posts").Select(post =>
@@ -350,7 +355,7 @@ internal static class XDatabase
     private static string? Inbox(JsonElement post) => !post.Has("inbox") ? null :
         post.Text("inbox") is ("reply" or "quote" or "mention") and var kind ? kind : throw Invalid("inbox");
 
-    private static void WriteTweets(Observation o, string account, long started, IEnumerable<Tweet> tweets, HashSet<string> roots, Context? context)
+    private static void WriteTweets(Observation o, string account, long? started, IEnumerable<Tweet> tweets, HashSet<string> roots, Context? context)
     {
         var selected = new HashSet<string>(roots);
         foreach (var t in tweets)
@@ -363,12 +368,12 @@ internal static class XDatabase
             if (selected.Contains(t.Id) && (t.Content["retweet_of_id"] == null || t.Author?.Id == account)) t.Write(o, account, started, context);
     }
 
-    private static bool Engagement(Observation o, Context? context, string account, string id, long started,
+    private static bool Engagement(Observation o, Context? context, string account, string id, long? started,
         bool? liked, bool? bookmarked, bool? reposted, bool recordedEvent = false)
     {
         var key = $"{account}/{id}";
-        var request = Request.From(o, started);
-        Sample NewSample(Request source) => new(o, "engagement", key, source, new() { ["account"] = account, ["post_id"] = id });
+        var request = Request(o, started);
+        Sample NewSample(FieldObservation source) => new(o, "engagement", key, source, new() { ["account"] = account, ["post_id"] = id });
         var recent = context?.RecentNegativeEngagements;
         // Ignore stale flags before deciding whether the post is related to this account.
         liked = Filter("liked", liked);
@@ -411,10 +416,10 @@ internal static class XDatabase
         }
     }
 
-    private static void Folder(Observation o, string account, string id, string? name, long started)
+    private static void Folder(Observation o, string account, string id, string? name, long? started)
     {
         var key = $"{account}/{id}";
-        var request = Request.From(o, started);
+        var request = Request(o, started);
         var sample = new Sample(o, "folder", key, request, new() { ["account"] = account, ["folder_id"] = id });
         if (name == null)
         {
@@ -427,16 +432,16 @@ internal static class XDatabase
         sample.Save();
     }
 
-    private static void Item(Observation o, string account, string folder, string post, bool present, long started)
+    private static void Item(Observation o, string account, string folder, string post, bool present, long? started)
     {
         var key = $"{account}/{folder}/{post}";
-        var sample = new Sample(o, "folder_item", key, Request.From(o, started),
+        var sample = new Sample(o, "folder_item", key, Request(o, started),
             new() { ["account"] = account, ["folder_id"] = folder, ["post_id"] = post });
         sample.Set("present", present ? 1L : 0L);
         sample.Save();
     }
 
-    private static Action<Observation> Folders(JsonElement data, string account, long started)
+    private static Action<Observation> Folders(JsonElement data, string account, long? started)
     {
         var folders = Array(data, "folders").Select(f => (id: Id(f, "id"), name: f.Text("name") ?? throw Invalid("name"))).ToArray();
         return o =>
@@ -445,7 +450,7 @@ internal static class XDatabase
         };
     }
 
-    private static Action<Observation> ActionEvent(JsonElement data, string account, long started, Context? context)
+    private static Action<Observation> ActionEvent(JsonElement data, string account, long? started, Context? context)
     {
         var action = data.Text("action");
         var post = action switch
@@ -465,7 +470,7 @@ internal static class XDatabase
         return o =>
         {
             o.Round.WriteEvent("action", o.Time, new Fields { ["account"] = account, ["action"] = action,
-                ["started_at"] = started == long.MaxValue ? null : started,
+                ["started_at"] = started,
                 ["post_id"] = post, ["repost_id"] = repost, ["user_id"] = user?.Id, ["folder_id"] = folder }, via: "web");
             user?.Write(o, account, started, context);
             switch (action)
@@ -492,7 +497,7 @@ internal static class XDatabase
         };
     }
 
-    private static Action<Observation> ListRead(JsonElement data, string account, long started, Context? context)
+    private static Action<Observation> ListRead(JsonElement data, string account, long? started, Context? context)
     {
         var list = data.Text("list");
         if (list is not ("likes" or "bookmarks" or "posts" or "reposts" or "folder")) throw Invalid("list");
@@ -506,7 +511,7 @@ internal static class XDatabase
         return o =>
         {
             o.Round.WriteEvent("list_read", o.Time, new Fields { ["account"] = account, ["list"] = list,
-                ["started_at"] = started == long.MaxValue ? null : started,
+                ["started_at"] = started,
                 ["folder_id"] = folder, ["first_page"] = first ? 1L : 0L, ["last_page"] = last == true ? 1L : null,
                 ["post_ids"] = json, ["sync_id"] = sync }, via: "web");
             if (list is "likes" or "bookmarks")

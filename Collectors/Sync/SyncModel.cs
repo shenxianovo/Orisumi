@@ -117,7 +117,8 @@ internal sealed class Session(string role, string endpoint)
                 ["payload_bytes"] = t.PayloadBytes,
                 ["progress_run"] = t.Progress?.Run,
                 ["progress_seq"] = t.Progress?.Seq,
-                ["progress_at"] = t.Progress?.AtUtcMs
+                ["progress_at"] = t.Progress?.AtUtcMs,
+                ["progress_write_version"] = t.Progress?.WriteVersion
             });
         return true;
     }, failureScope: "sync");

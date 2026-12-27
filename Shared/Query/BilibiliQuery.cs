@@ -198,31 +198,10 @@ public sealed class BilibiliQuery
         return WithActions(records, actions, kind, removals);
     }
 
-    // Old triple responses could succeed only in part. Require evidence from that same delivery.
-    private IEnumerable<SiteRow> Actions(IEnumerable<SiteRow> engagements)
-    {
-        ILookup<(string Stream, long Run, long At, string Key), SiteRow>? evidence = null;
-        foreach (var row in facts.Rows("action", "account", "action", "media_key", "folder_id", "coins", "started_at"))
-        {
-            if (row.Text("action") != "triple") { yield return row; continue; }
-            evidence ??= engagements.Where(e => !e.Baseline).ToLookup(e => (e.Stamp.Ref.Stream, e.Run, e.At, e.Key));
-            var key = $"{row.Text("account")}/{row.Text("media_key")}";
-            var same = evidence[(row.Stamp.Ref.Stream, row.Run, row.At, key)];
-            foreach (var (action, field) in new[] { ("like", "liked"), ("coin", "coins"), ("favorite", "favorited") })
-            {
-                var state = same.FirstOrDefault(e => e.Number(field) > 0);
-                if (state == null && !(action == "coin" && row.Number("coins") > 0)) continue;
-                var fields = new Dictionary<string, object?>(row.Fields) { ["action"] = action };
-                if (action == "coin") fields["coins"] = row.Number("coins") ?? state?.Number(field);
-                yield return row with { Fields = fields, Stamp = state == null ? row.Stamp : row.Stamp.WithObservations([state.Stamp]) };
-            }
-        }
-    }
-
     private IEnumerable<Event<Activity>> Engagements()
     {
-        var engagements = facts.Points("engagement", "liked", "coins", "coined_at", "favorited").ToArray();
-        var actions = Actions(engagements).ToArray();
+        var engagements = facts.Points("engagement", "liked", "coins", "coined_at").ToArray();
+        var actions = facts.Rows("action", "account", "action", "media_key", "folder_id", "coins", "started_at").ToArray();
         if (facts.Wants("like"))
         foreach (var (row, account, kind, id, after) in facts.Reactions(actions, engagements))
             yield return new(row.At, Item(row, kind, account, id) with { After = after }, row.Stamp);
@@ -253,22 +232,21 @@ public sealed class BilibiliQuery
     private IEnumerable<Record> WithActions(List<Record> records, SiteRow[] actions, string kind,
         ILookup<string, SiteRow>? removals = null)
     {
-        static (long Started, long Observed) Order(SiteRow row) => (row.Started, row.At);
         bool Matches(Record action, Record item)
         {
             if (action.Folder != null && action.Folder != item.Folder || Math.Abs(action.At - item.At) >= 600_000) return false;
-            var start = Order(action.Row);
-            var end = Order(item.Row);
+            var start = action.Row.Order;
+            var end = item.Row.Order;
             if (start.CompareTo(end) > 0) return false;
             // The same object may reappear within minutes of an explicit removal.
-            return removals == null || !removals[item.Row.Key].Any(r => start.CompareTo(Order(r)) < 0 && Order(r).CompareTo(end) <= 0);
+            return removals == null || !removals[item.Row.Key].Any(r => start.CompareTo(r.Order) < 0 && r.Order.CompareTo(end) <= 0);
         }
 
         var pending = actions.Where(r => r.Text("action") == kind || kind == "follow" && r.Text("action") == "follow_season")
             .Select(r => new Record(r, r.At, r.Text("account")!, r.Text(kind == "follow" ? "target" : "media_key")!, r.Text("folder_id"), r.Number("coins")))
-            .DistinctBy(r => (r.Account, r.Media, r.Folder, r.Row.Started, r.At)).GroupBy(r => (r.Account, r.Media))
-            .ToDictionary(g => g.Key, g => g.OrderBy(a => Order(a.Row)).ToList());
-        // The next list supplies the site's timestamp for an acknowledged action. A triple has no folder ID,
+            .DistinctBy(r => (r.Account, r.Media, r.Folder, r.Row.Order)).GroupBy(r => (r.Account, r.Media))
+            .ToDictionary(g => g.Key, g => g.OrderBy(a => a.Row.Order).ToList());
+        // The next list supplies the site's timestamp for an acknowledged action. Some actions omit the folder ID,
         // and the same video may sit in another folder for months, so the two times must agree.
         foreach (var group in records.OrderBy(r => r.Row.At).GroupBy(r => (r.Account, r.Media, r.Folder, r.At)))
         {

@@ -594,7 +594,8 @@ public sealed class SegmentStreamWriter : IDisposable
         var oldKinds = SegmentSchema.Read(db, schema.Category, schema.Source).Kinds;
         foreach (var old in oldKinds.Where(k => k.Carry))
         {
-            if (!kinds.TryGetValue(old.Name, out var kind) || !kind.Carry || kind.Shape != old.Shape) continue;
+            if (!kinds.TryGetValue(old.Name, out var kind) || !kind.Carry || kind.Shape != old.Shape ||
+                kind.Observation != old.Observation || kind.IdentityScope != old.IdentityScope) continue;
             Dictionary<string, SegmentState> states;
             if (cachedPath == predecessor && cachedSeq == predecessorMax && live.TryGetValue(old.Name, out var cached))
             {
@@ -648,10 +649,10 @@ public sealed class SegmentStreamWriter : IDisposable
                     if (values.Count == 0 && unknown.Count == 0 && cleared.Count == 0) continue;
                     var origin = group.First().Prov;
                     var confirmations = new Dictionary<string, FieldObservation>();
-                    if (kind.Observation == "sampled")
+                    if (kind.Observation == ObservationKind.Sampled)
                     {
-                        if (origin.RequestedAt is { } request && fieldsByName.ContainsKey("started_at"))
-                            values["started_at"] = request;
+                        if (origin.RequestedAt is { } request && fieldsByName.ContainsKey(SegmentSchema.StartedAtColumn))
+                            values[SegmentSchema.StartedAtColumn] = request;
                         foreach (var (name, prov) in group)
                         {
                             if (!presentNames.Contains(name) || prov.Confirmation is not { } confirmation) continue;

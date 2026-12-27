@@ -29,34 +29,36 @@ internal static class SiteData
         return json;
     }
 
-    internal readonly record struct Request(long? Started, long Observed)
-    {
-        internal static Request From(Observation o, long started) => new(started == long.MaxValue ? null : started, o.Time);
-        internal (long At, long Observed) Order => (Started ?? Observed, Observed);
+    internal static FieldObservation Request(Observation o, long? started) => new(started, o.Time, o.Round.RunId);
 
-        // Only needed when there is no carried value (e.g. a deleted folder or an unknown coin total).
-        internal bool AcceptCursor(Observation o, string scope, bool advance = false)
+    // Uncarried values need a durable cursor. History sorts first by viewing time, then by request order.
+    internal static bool AcceptCursor(this FieldObservation request, Observation o, string scope, bool advance = false, long? viewed = null)
+    {
+        var (started, observed) = request.Order;
+        if (o.Round.GetProgress(scope) is string json)
         {
-            if (o.Round.GetProgress(scope) is string json)
-            {
-                using var doc = JsonDocument.Parse(json);
-                var last = doc.RootElement;
-                if (Order.CompareTo((last[0].GetInt64(), last[1].GetInt64())) < 0) return false;
-            }
-            if (advance) o.Round.SetProgress(scope, FormattableString.Invariant($"[{Order.At},{Observed}]"));
-            return true;
+            using var doc = JsonDocument.Parse(json);
+            var last = doc.RootElement;
+            var offset = viewed.HasValue ? 1 : 0;
+            long? previousView = viewed.HasValue ? last[0].GetInt64() : null;
+            var previous = (previousView, last[offset].GetInt64(), last[offset + 1].GetInt64());
+            if ((viewed, started, observed).CompareTo(previous) < 0) return false;
         }
+        if (advance) o.Round.SetProgress(scope, viewed.HasValue
+            ? FormattableString.Invariant($"[{viewed},{started},{observed}]")
+            : FormattableString.Invariant($"[{started},{observed}]"));
+        return true;
     }
 
     // A mixed response can confirm one field, change another and be stale for a third.
-    internal sealed class Sample(Observation o, string kind, string key, Request request, Fields values)
+    internal sealed class Sample(Observation o, string kind, string key, FieldObservation request, Fields values)
     {
         internal SegmentState? Previous { get; } = o.Round.GetState(kind, key);
         private readonly List<string> unknown = [], cleared = [];
         private bool changed;
 
         internal int Compare(string field) => Previous?.LastObservation(field) is { } last
-            ? request.Order.CompareTo((last.RequestedAt ?? last.ObservedAt, last.ObservedAt)) : 1;
+            ? request.Order.CompareTo(last.Order) : 1;
 
         // A null value means an explicit clear unless the source time is unknown.
         internal bool Set(string field, object? value, bool isUnknown = false)
@@ -67,7 +69,7 @@ internal static class SiteData
                 Previous != null && Previous.Values.TryGetValue(field, out var old) && Equals(value, old);
             if (same)
             {
-                if (order > 0) o.Round.ConfirmField(kind, key, field, request.Started, request.Observed);
+                if (order > 0) o.Round.ConfirmField(kind, key, field, request.RequestedAt, request.ObservedAt);
                 return true;
             }
             if (isUnknown) unknown.Add(field);
@@ -80,9 +82,9 @@ internal static class SiteData
         internal void Save()
         {
             if (!changed) return;
-            if (request.Started == null && Previous?.Values.GetValueOrDefault("started_at") != null)
+            if (request.RequestedAt == null && Previous?.Values.GetValueOrDefault("started_at") != null)
                 unknown.Add("started_at");
-            o.Patch(kind, key, new(values, unknown, cleared), request.Started, request.Observed);
+            o.Patch(kind, key, new(values, unknown, cleared), request.RequestedAt, request.ObservedAt);
         }
     }
 

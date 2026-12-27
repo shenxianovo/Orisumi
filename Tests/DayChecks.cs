@@ -839,7 +839,7 @@ try
 
     // The excluded desktop source is unreadable. Time columns in this source are deliberately not alphabetical.
     var schema = new StreamSchema("facts", "fixture", [
-        new("sample", KindShape.Event, "event", "device", false, "notify", "", "", "", [
+        new("sample", ObservationKind.Event, IdentityScope.Device, false, "notify", "", "", "", [
             new("started_at", "INTEGER", "", "utc_ms"), new("ended_at", "INTEGER", "", "utc_ms"),
             new("note", "TEXT", ""), new("payload", "BLOB", "")])
     ]);

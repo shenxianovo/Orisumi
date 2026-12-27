@@ -126,6 +126,16 @@ try
             return r.WriteState("folder_item", "1/2/av:7", "set", after + 86_400_000, null,
                 new Dictionary<string, object?> { ["present"] = 1 });
         });
+    using (var writer = new SegmentStreamWriter(store.Root, XSchema.Schema, "fixture", clockUtcMs: () => at))
+        writer.Run(r =>
+        {
+            long Likes(long time, string ids) => r.WriteEvent("list_read", time, new Dictionary<string, object?>
+            {
+                ["account"] = "1", ["list"] = "likes", ["started_at"] = time, ["first_page"] = 1, ["post_ids"] = ids
+            });
+            Likes(at - 1000, """["2"]""");
+            return Likes(at, """["4","3","2"]""");
+        });
     using (var writer = new SegmentStreamWriter(store.Root, BrowserSchema.Schema, "fixture", clockUtcMs: () => at))
         foreach (var browser in new[] { "chrome", "" })
             writer.Run(r => r.WriteEvent("visit", at, new Dictionary<string, object?>
@@ -249,7 +259,13 @@ try
     Check(measures.GetProperty("controls")[0].GetProperty("button").GetInt32() == 0 &&
         measures.GetProperty("presses")[0][4].GetDouble() == 72.5, "mouse playback");
     Check((await Page("inventory", "?time-zone=UTC")).GetProperty("first").GetString() == "2026", "first year");
-    Check((await Page("tracks")).GetProperty("rooms").GetArrayLength() == 0, "no unrelated tracks");
+    var tracks = await Page("tracks");
+    Check(tracks.GetProperty("rooms").GetArrayLength() == 0, "no unrelated tracks");
+    var likes = tracks.GetProperty("liked");
+    Check(likes.GetArrayLength() == 2 && likes.EnumerateArray().All(p => p.GetProperty("at").GetInt64() == at) &&
+        likes[0].GetProperty("id").GetString() != likes[1].GetProperty("id").GetString() &&
+        likes[0].GetProperty("ref").GetString() is { Length: > 0 } reference && reference == likes[1].GetProperty("ref").GetString(),
+        "two likes inferred from one list page have distinct IDs and the same evidence");
     using (var writer = new SegmentStreamWriter(store.Root, VRChatSchema.Schema, "fixture", clockUtcMs: () => at))
         writer.Run(r =>
         {

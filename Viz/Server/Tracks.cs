@@ -6,7 +6,7 @@ namespace Orisumi.Viz;
 
 internal static class Tracks
 {
-    private sealed record Point(string Id, long At, string Text, string Note, string? Url,
+    private sealed record Point(string Id, string Ref, long At, string Text, string Note, string? Url,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Of = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? After = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Phone = null);
@@ -14,17 +14,21 @@ internal static class Tracks
     // Order within each lane, including ties between two sites' likes and between two devices.
     private sealed class Lane(QueryRange range)
     {
-        private readonly List<(string? Device, string Ref, Point Point)> points = [];
+        private readonly List<(string? Device, Point Point)> points = [];
 
-        internal void Add(string? device, string kind, long at, FactStamp stamp, string? url, string text,
+        internal void Add(string? device, string kind, string? account, string? key, long at, FactStamp stamp, string? url, string text,
             string note, string? of = null, long? after = null, bool? phone = null)
         {
             var reference = stamp.Ref.ToString();
-            points.Add((device, reference, new($"{kind} {reference} {range.Format(at)}", at, text, note, url, of, after, phone)));
+            // A single list page can establish multiple activities at the same instant.
+            var id = $"{kind} {reference} {range.Format(at)}";
+            if (account != null) id += $" {account}";
+            if (key != null) id += $" {key}";
+            points.Add((device, new(id, reference, at, text, note, url, of, after, phone)));
         }
 
         internal IEnumerable<Point> Points => points.OrderBy(p => p.Point.At).ThenBy(p => p.Device, StringComparer.Ordinal)
-            .ThenBy(p => p.Ref, StringComparer.Ordinal).Select(p => p.Point);
+            .ThenBy(p => p.Point.Ref, StringComparer.Ordinal).Select(p => p.Point);
     }
 
     private static string Words(params string?[] parts) => string.Join("　", parts.Where(s => !string.IsNullOrEmpty(s)));
@@ -44,6 +48,8 @@ internal static class Tracks
         foreach (var (at, a, stamp) in XQuery.Read(store, range))
         {
             var text = string.IsNullOrEmpty(a.Text) ? a.Summary : a.Text;
+            void Add(Lane lane, string body, string note, string? of = null) =>
+                lane.Add(a.Device, a.Kind, a.Account, a.Id, at, stamp!, a.Url, body, note, of, a.After);
             switch (a.Kind)
             {
                 case "post":
@@ -51,20 +57,20 @@ internal static class Tracks
                     string? Count(string field, string label) => a.Latest?.Count(field) is > 0 and var n ? $"{n} {label}" : null;
                     var counts = Words(Count("like_count", "赞"), Count("reply_count", "回复"), Count("repost_count", "转帖"),
                         Count("quote_count", "引用"), Count("bookmark_count", "收藏"));
-                    x.Add(a.Device, a.Kind, at, stamp!, a.Url, text,
+                    Add(x, text,
                         Words(action == null ? null : $"{action} {Name(a.TargetAuthor)}", counts.Length == 0 ? null : "最近统计 " + counts),
                         a.Type == "repost" ? null : a.TargetText);
                     break;
                 case "follow" or "unfollow":
-                    x.Add(a.Device, a.Kind, at, stamp!, a.Url, Words(Name(a.Author), a.Author.Handle == null ? a.Id : "@" + a.Author.Handle),
-                        a.Kind == "follow" ? "关注" : "取消关注", after: a.After);
+                    Add(x, Words(Name(a.Author), a.Author.Handle == null ? a.Id : "@" + a.Author.Handle),
+                        a.Kind == "follow" ? "关注" : "取消关注");
                     break;
                 case "received":
-                    x.Add(a.Device, a.Kind, at, stamp!, a.Url, text, Received(a.Type, Name(a.Author)), a.TargetText);
+                    Add(x, text, Received(a.Type, Name(a.Author)), a.TargetText);
                     break;
                 case "like" or "bookmark":
-                    liked.Add(a.Device, a.Kind, at, stamp!, a.Url, text,
-                        Words("X", a.Kind == "bookmark" ? "书签" : null, Name(a.Author)), after: a.After);
+                    Add(liked, text,
+                        Words("X", a.Kind == "bookmark" ? "书签" : null, Name(a.Author)));
                     break;
             }
         }
@@ -75,8 +81,9 @@ internal static class Tracks
         {
             var title = a.Title ?? a.Summary;
             string Body() => string.IsNullOrEmpty(a.Text) ? a.Summary : a.Text;
-            void Add(string body, string note, string? of = null, bool? phone = null) =>
-                bilibili.Add(a.Device, a.Kind, at, stamp!, a.Url, body, note, of, phone: phone);
+            void Add(Lane lane, string body, string note, string? of = null, bool? phone = null) =>
+                lane.Add(a.Device, a.Kind, a.Account, a.Watch?.Key ?? a.Target ?? a.MediaKey, at, stamp!, a.Url,
+                    body, note, of, a.After, phone);
             switch (a.Kind)
             {
                 case "watch":
@@ -85,34 +92,33 @@ internal static class Tracks
                     var seen = w.Business == "article" ? "专栏" : w.Finished ? "看完" :
                         w.DurationMs is long length && length != 0 && w.ProgressMs is long progress && progress != 0
                             ? $"看到 {Math.Floor((double)progress / length * 100 + 0.5)}%" : null;
-                    Add(title, Words(a.Author, seen, phone ? "手机" : null), phone: phone);
+                    Add(bilibili, title, Words(a.Author, seen, phone ? "手机" : null), phone: phone);
                     break;
                 case "follow" or "unfollow":
-                    bilibili.Add(a.Device, a.Kind, at, stamp!, a.Url, title, a.Kind == "follow" ? "关注" : "取消关注", after: a.After);
+                    Add(bilibili, title, a.Kind == "follow" ? "关注" : "取消关注");
                     break;
                 case "coin":
-                    Add(title, Words(a.Coins is null or 0 ? "投币" : $"投币 {a.Coins}", a.Author));
+                    Add(bilibili, title, Words(a.Coins is null or 0 ? "投币" : $"投币 {a.Coins}", a.Author));
                     break;
                 case "favorite":
-                    bilibili.Add(a.Device, a.Kind, at, stamp!, a.Url, title,
-                        Words(string.IsNullOrEmpty(a.Folder) ? "收藏" : $"收藏到 {a.Folder}", a.Author), after: a.After);
+                    Add(bilibili, title,
+                        Words(string.IsNullOrEmpty(a.Folder) ? "收藏" : $"收藏到 {a.Folder}", a.Author));
                     break;
                 case "comment":
-                    Add(Body(), Words(a.To?.Author is { Length: > 0 } name ? $"回复 {name}" : "评论", a.Title), a.To?.Text);
+                    Add(bilibili, Body(), Words(a.To?.Author is { Length: > 0 } name ? $"回复 {name}" : "评论", a.Title), a.To?.Text);
                     break;
                 case "received":
-                    Add(Body(), Received(a.Type, a.From), a.Post);
+                    Add(bilibili, Body(), Received(a.Type, a.From), a.Post);
                     break;
                 case "like":
-                    liked.Add(a.Device, a.Kind, at, stamp!, a.Url, title,
-                        Words("B站", a.Author), after: a.After);
+                    Add(liked, title, Words("B站", a.Author));
                     break;
             }
         }
         foreach (var (at, d, stamp) in BrowserQuery.Downloads(store, range))
-            browser.Add(d.Device, "download", at, stamp!, d.Url, d.Summary, "下载");
+            browser.Add(d.Device, "download", null, null, at, stamp!, d.Url, d.Summary, "下载");
         foreach (var (at, b, stamp) in BrowserQuery.Bookmarks(store, range))
-            if (b.Kind == "bookmark_added") browser.Add(b.Device, b.Kind, at, stamp!, b.Url, b.Summary, "书签");
+            if (b.Kind == "bookmark_added") browser.Add(b.Device, b.Kind, null, b.Item, at, stamp!, b.Url, b.Summary, "书签");
 
         return new
         {

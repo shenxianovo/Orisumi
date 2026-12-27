@@ -64,6 +64,13 @@ try
     {
         edgeRun = edge.RunId;
         edge.Run(r => { r.ConfirmField("engagement", "a/p", "liked", observed - 100, observed); return 0; });
+        edge.Run(r =>
+        {
+            r.WriteState("engagement", "a/same", "set", start, null, Fields(("liked", 1L), ("bookmarked", 1L)));
+            r.ConfirmField("engagement", "a/same", "liked", null, observed);
+            r.ConfirmField("engagement", "a/same", "bookmarked", null, observed);
+            return 0;
+        });
         observed = now;
         edge.Run(r => r.WriteState("engagement", "a/p", "set", observed, null, Fields(("bookmarked", 1L))));
         edge.Run(r => r.WriteState("engagement", "a/gap", "set", observed, null, Fields(("liked", 0L))));
@@ -73,6 +80,7 @@ try
         edge.Run(r => r.WriteState("engagement", "a/p", "gone", observed, null, null));
         observed += 32 * 86_400_000L;
         edge.Run(r => r.WriteState("engagement", "a/gap", "set", observed, null, Fields(("bookmarked", 1L))));
+        edge.Run(r => { r.ConfirmField("engagement", "a/same", "bookmarked", null, start + 2000); return 0; });
     }
     static string Instant(long t) => DateTimeOffset.FromUnixTimeMilliseconds(t).ToString("O");
     Task<JsonElement[]> Samples(long from, long to) => Lines("raw", "state", "x.engagement", "--key", "a/p", "--from", Instant(from), "--to", Instant(to));
@@ -98,9 +106,26 @@ try
 
     async Task<JsonElement[]> Requests() => (await Lines("raw", "state", "x.engagement", "--key", "a/order",
         "--from", Instant(start), "--to", Instant(observed + 1))).Where(row => Text(row, "field") == "started_at").ToArray();
+    RawQuery.StateReading[] SameTime() =>
+        RawQuery.ReadState(store, "x.engagement", new(TimeZoneInfo.Utc, start, observed + 1), key: "a/same").ToArray();
+    var same = SameTime();
+    Check(same.Length == 2 && same.All(s => s.Confirmation?.ObservedAt == start + 2000) &&
+        same.Single(s => s.Value.Field == "bookmarked").Stamp.Ref.Seq > same.Single(s => s.Value.Field == "liked").Stamp.Ref.Seq,
+        "only a local confirmation moves the ref to its carry, even at the same time");
     var requests = await Requests();
     Check(requests.Length == 2 && requests.Single(r => r.GetProperty("last_known").GetBoolean()).GetProperty("value").GetInt64() == start - 30,
         "contiguous carries repeat the per-field request metadata without adding observations");
+
+    using (var writer = Writer(BilibiliSchema.Schema))
+        writer.Run(r =>
+        {
+            r.WriteState("follow", "a/b", "set", start, null, Fields(("following", 1L), ("followed_at", start)));
+            return r.WriteState("follow", "a/b", "set", start + 1, null, unknownFields: ["following"], clearedFields: ["followed_at"]);
+        });
+    var missingFields = RawQuery.ReadState(store, "bilibili.follow", new(TimeZoneInfo.Utc, start + 2, now), key: "a/b")
+        .ToDictionary(s => s.Value.Field, s => s.Value.Status);
+    Check(missingFields["following"] == RawQuery.FieldStatus.Unknown && missingFields["followed_at"] == RawQuery.FieldStatus.Cleared,
+        "sampled fields retain distinct unknown and cleared states");
 
     using (var browser = Writer(BrowserSchema.Schema))
         browser.Run(r =>
@@ -204,7 +229,7 @@ try
     var next = DateTimeOffset.Parse("2026-11-02T00:00:00-05:00").ToUnixTimeMilliseconds();
     var future = DateTimeOffset.Parse("2099-01-01T12:00:00Z").ToUnixTimeMilliseconds();
     using (var writer = Writer(new("facts", "sample",
-        [new("item", KindShape.Event, "event", "device", false, "log", "", "samples", "",
+        [new("item", ObservationKind.Event, IdentityScope.Device, false, "log", "", "samples", "",
             [new("n", "INTEGER", ""), new("stamp", "INTEGER", "", "ns"), new("score", "REAL", ""),
              new("label", "TEXT", ""), new("data", "BLOB", ""), new("expires", "INTEGER", "", "utc_ms")])])))
         writer.Run(r =>
@@ -280,6 +305,8 @@ try
     File.Move(xFiles[1].Path, moved);
     var afterGap = RawQuery.ReadState(store, "x.engagement", new(TimeZoneInfo.Utc, observed, observed + 1), key: "a/gap");
     Check(afterGap.Single(s => s.Value.Field == "liked").Value.Value is 0L, "a new carry value after a gap replaces stale evidence");
+    Check(SameTime().Select(s => s.Stamp.Ref).SequenceEqual(same.Select(s => s.Stamp.Ref)),
+        "a gap retains a new confirmation even when the previous copy had the same timestamp");
     File.Move(moved, xFiles[1].Path);
     Store.SetReadOnly(xFiles[0].Path, false);
     File.Delete(xFiles[0].Path);

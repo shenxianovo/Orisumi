@@ -63,7 +63,7 @@ internal static class AgentSessions
         foreach (var (at, item, stamp) in AgentQuery.Activity(source, streams, metadata, range))
         {
             var session = Include(item.Root, new(at, stamp!));
-            if (source == "chatgpt") (session.Observations ??= []).Add(stamp!);
+            if (SourceTables.IsShared(source)) (session.Observations ??= []).Add(stamp!);
             if (overview) continue;
             if (item.Root != item.Session) session.Children.Add(item.Session);
             else if (source == "claude" && item.Branch != null && !(session.ClaudeBranch?.At > at))

@@ -5561,6 +5561,16 @@
             "together": "",
             "emptyMeaning": "",
             "notNull": false
+          },
+          {
+            "name": "progress_write_version",
+            "sqlType": "INTEGER",
+            "description": "进度对应的写入版本号",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
           }
         ]
       }
@@ -6104,7 +6114,7 @@
           {
             "name": "started_at",
             "sqlType": "INTEGER",
-            "description": "操作请求开始时间，用于排除晚到的旧响应",
+            "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
             "channel": "",
             "together": "",
@@ -6183,7 +6193,7 @@
           {
             "name": "started_at",
             "sqlType": "INTEGER",
-            "description": "状态请求开始时间，用于排除晚到的旧响应",
+            "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
             "channel": "",
             "together": "",
@@ -6380,7 +6390,7 @@
           {
             "name": "started_at",
             "sqlType": "INTEGER",
-            "description": "关注状态或名单请求开始时间，用于排除晚到的旧响应",
+            "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
             "channel": "",
             "together": "",
@@ -6468,7 +6478,7 @@
           {
             "name": "started_at",
             "sqlType": "INTEGER",
-            "description": "列表请求开始时间，用于排除晚到的旧响应",
+            "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
             "channel": "",
             "together": "",
@@ -6557,7 +6567,7 @@
           {
             "name": "started_at",
             "sqlType": "INTEGER",
-            "description": "名单请求开始时间，用于排除晚到的旧响应",
+            "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
             "channel": "",
             "together": "",
@@ -6637,6 +6647,16 @@
             "name": "post_id",
             "sqlType": "TEXT",
             "description": "本人帖子 ID",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "account",
+            "sqlType": "TEXT",
+            "description": "帖子作者 ID",
             "unit": "",
             "channel": "",
             "together": "",

@@ -4,7 +4,8 @@ namespace Orisumi.Capture.Segments;
 
 public sealed record FieldObservation(long? RequestedAt, long ObservedAt, long Run)
 {
-    internal (long Request, long Observed) Order => (RequestedAt ?? ObservedAt, ObservedAt);
+    public (long Request, long Observed) Order => OrderOf(RequestedAt, ObservedAt);
+    internal static (long Request, long Observed) OrderOf(long? requested, long observed) => (requested ?? observed, observed);
 }
 
 internal readonly record struct FieldProvenance(long Run, long At, long Seq, long? RequestedAt,
@@ -49,7 +50,7 @@ internal static class StatePatch
         var missing = previous == null ? [] : new HashSet<string>(previous.Unknown);
         var provenance = previous == null ? [] : new Dictionary<string, FieldProvenance>(previous.Provenance);
         // The request timestamp belongs to this sparse row, never to the last update of the object.
-        long? requestedAt = sampled && values.GetValueOrDefault("started_at") is { } start ? Convert.ToInt64(start) : null;
+        long? requestedAt = sampled && values.GetValueOrDefault(SegmentSchema.StartedAtColumn) is { } start ? Convert.ToInt64(start) : null;
         var mark = new FieldProvenance(run, at, seq, requestedAt);
         foreach (var (name, value) in values)
         {
@@ -107,7 +108,7 @@ internal static class StatePatch
                 var cleared = kind.HasCleared ? SegmentDb.Names(r["cleared"] as string) : [];
                 foreach (var f in kind.Fields)
                     if (r[f.Name] is var value && value != DBNull.Value) values.Add(f.Name, value);
-                states[key] = Apply(previous, (long)r["run"], (long)r["at"], (long)r["seq"], values, unknown, cleared, kind.Observation == "sampled");
+                states[key] = Apply(previous, (long)r["run"], (long)r["at"], (long)r["seq"], values, unknown, cleared, kind.Observation == ObservationKind.Sampled);
             }
         RefreshConfirmations(db, kind, states);
     }
@@ -115,7 +116,7 @@ internal static class StatePatch
     internal static void RefreshConfirmations(SqliteConnection db, KindSpec kind, Dictionary<string, SegmentState> states)
     {
         // Another writer may have changed a confirmation without appending a single row.
-        if (kind.Observation != "sampled" || states.Count == 0) return;
+        if (kind.Observation != ObservationKind.Sampled || states.Count == 0) return;
         using var cmd = db.CreateCommand();
         cmd.CommandText = $"""
             SELECT v.key,c.value_seq,c.field,c.requested_at,c.observed_at,c.confirmed_run

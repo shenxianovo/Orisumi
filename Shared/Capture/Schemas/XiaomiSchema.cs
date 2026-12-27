@@ -5,7 +5,7 @@ namespace Orisumi.Capture.Schemas;
 public static class XiaomiSchema
 {
     public static StreamSchema Schema { get; } = new("facts", "xiaomi", [
-        new("sample", KindShape.Event, "event", "account", false, "replay", "",
+        new("sample", ObservationKind.Event, IdentityScope.Account, false, "replay", "",
             "小米运动健康记录的一个版本，按账号、指标、运动键、sid 和来源时间识别，睡眠用 content 中的 bedtime 代替来源时间。优先取 updated_at 最新的版本，相同时依次按 at、流 ID、seq 取最大值",
             "云端快照可能延迟或修订，sid 可能重复。缺测不能当作零，来源不提供删除通知", [
                 new("account", "TEXT", "小米账号 ID 的 SHA-256 摘要", NotNull: true),

@@ -570,6 +570,7 @@ static async Task BilibiliFacts()
     using var db = fixture.Database(path);
     Equal(0L, Value(db, "SELECT count(*) FROM _coverage"), "accepted Bilibili messages");
     Equal(0L, Value(db, "SELECT count(*) FROM history_item WHERE progress_ms=9"), "history breaks equal request time ties by observation");
+    Equal("[600,700,720]", Value(db, "SELECT value_json FROM _progress WHERE scope LIKE 'viewed:%'"), "history keeps its full cursor");
     Equal(600L, Value(db, "SELECT started_at FROM action WHERE action='like'"), "Bilibili action keeps its outer request start");
     Equal("400,600", Value(db, "SELECT group_concat(viewed_at,',' ORDER BY seq) FROM history_item"), "rewatch and stale history");
     Equal("progress_ms", Value(db, "SELECT unknown FROM history_item WHERE finished=1"), "finished without a position cannot retain the old progress");
@@ -1080,13 +1081,22 @@ static async Task XAudience()
     Equal(0L, Value(db, "SELECT count(*) FROM follow WHERE key='1/6'"),
         "initial negative observation blocks older late positive response without persisting stranger");
     Equal("4,5", Value(db, "SELECT group_concat(like_count,',' ORDER BY seq) FROM post_metrics"), "no stationary or late metric patches");
+    Equal(2L, Value(db, "SELECT count(*) FROM post_metrics"), "repeated authors do not produce patches");
+    Equal("1", Value(db, "SELECT group_concat(account) FROM post_metrics"), "post metrics record the author once");
     Equal(1L, Value(db, "SELECT count(*) FROM post_metrics WHERE impression_count=0 AND reply_count IS NULL"), "zero and missing counts");
     Equal(1L, Value(db, "SELECT count(*) FROM account_metrics WHERE followers=4 AND posts=5"), "owner counters");
-    Equal("followers,impression_count,posts", Value(db, """
+    Equal("account,followers,impression_count,posts", Value(db, """
         SELECT group_concat(field,',' ORDER BY field) FROM _confirmed WHERE requested_at=810
         """), "stationary profile and post metrics confirm independently of changed counters");
     Equal(1L, Value(db, "SELECT count(*) FROM tweet WHERE in_reply_to_user_id='9' AND article_text='body' AND json_extract(media_json,'$[0].variants[0].bitrate')=500"), "rich content");
     Equal(1L, Value(db, "SELECT count(*) FROM user WHERE avatar_url='https://example.org/u' AND bio='a'"), "profile");
+    var unchanged = page.Replace("\"likes\":4", "\"likes\":5");
+    var corrected = unchanged.Replace("\"1\"", "\"3\"");
+    await Send("page", corrected.Replace("800", "820"));
+    await Send("page", corrected.Replace("800", "840"));
+    await Send("page", unchanged.Replace("800", "830"));
+    Equal("1,3", Value(db, "SELECT group_concat(account,',' ORDER BY seq) FROM post_metrics"),
+        "unchanged counts accept an author correction and reject a stale author after reconfirmation");
 }
 
 static async Task XTextRollover()
@@ -1098,12 +1108,15 @@ static async Task XTextRollover()
         {
             r.WriteState("tweet", "700", "set", 999, "export", new Dictionary<string, object?> {
                 ["post_id"] = "700", ["author_id"] = "17", ["text"] = "my earlier post" });
+            r.WriteState("post_metrics", "701", "set", 999, "export", new Dictionary<string, object?> {
+                ["post_id"] = "701", ["like_count"] = 4L });
             return 0;
         });
     await using (var first = await fixture.Connect())
     {
         await first.Deliver(1, "x", "page", JsonNode.Parse("""
-            {"account":"17","startedAt":1010,"posts":[{"id":"8","liked":true,"content":{"text":"complete","textComplete":true}}]}
+            {"account":"17","startedAt":1010,"posts":[{"id":"8","liked":true,"content":{"text":"complete","textComplete":true}},
+             {"id":"701","content":{"author":{"id":"17"},"text":"mine","textComplete":true,"metrics":{"likes":4}}}]}
             """)!);
         await first.Deliver(2, "x", "people", JsonNode.Parse("""
             {"account":"17","postId":"700","list":"likers","firstPage":true,"users":[{"id":"18"}]}
@@ -1125,6 +1138,13 @@ static async Task XTextRollover()
     var liveStream = store.ReadSegmentStreamId("facts", "x")!;
     var paths = store.LatestSegments("facts", "x", liveStream).Select(s => s.Path).ToArray();
     Equal(true, paths.Length >= 2, "closed X segment");
+    using (var db = fixture.Database(paths[0]))
+        Equal(1L, Value(db, "SELECT count(*) FROM post_metrics WHERE key='701' AND account='17' AND like_count IS NULL"),
+            "an unchanged counter can gain its missing author");
+    Equal(false, SegmentFolder.FoldLatest([paths[^1]], "tweet").ContainsKey("701"), "post body is not carried");
+    var metrics = SegmentFolder.FoldLatest([paths[^1]], "post_metrics")["701"];
+    Equal("17", metrics.Values["account"], "the author survives rollover without the tweet");
+    Equal(4L, metrics.Values["like_count"], "the carried count keeps its original value");
     Equal(true, SegmentFolder.FoldLatest(paths, "post_reaction").ContainsKey("17/700/like/18"), "list opened in import segment");
     Equal(true, SegmentFolder.FoldLatest(paths, "post_reaction").ContainsKey("17/700/like/19"), "list opened directly for an archived post");
     var tweet = SegmentFolder.FoldLatest(paths, "tweet")["8"];

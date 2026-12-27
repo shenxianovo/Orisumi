@@ -55,7 +55,7 @@ try
     var beforeSix = start + 350 * 60_000;
     var afterSix = start + 370 * 60_000;
     var observed = afterSix + 600_000;
-    string postRef = "", watchRef = "", tripleRef = "";
+    string postRef = "", watchRef = "", coinRef = "", favoriteRef = "";
     var mainStore = store;
     store = new Store(Path.Combine(temp.FullName, "bilibili-actions"));
     Write(BilibiliSchema.Schema, (r, _) =>
@@ -112,8 +112,12 @@ try
 
     var legacy = XSchema.Schema with
     {
-        Kinds = XSchema.Schema.Kinds.Select(k => k.Name == "engagement"
-            ? k with { Fields = k.Fields.Where(f => f.Name != "started_at").ToArray() } : k).ToArray()
+        Kinds = XSchema.Schema.Kinds.Select(k => k.Name switch
+        {
+            "engagement" => k with { Fields = k.Fields.Where(f => f.Name != "started_at").ToArray() },
+            "post_metrics" => k with { Fields = k.Fields.Where(f => f.Name != "account").ToArray() },
+            _ => k
+        }).ToArray()
     };
     Write(legacy, (r, stream) =>
     {
@@ -191,9 +195,10 @@ try
         Likes(-1, 1, """["av:1"]""");
         Likes(1, 1, """["av:3"]""");
         Likes(2, 0, """["av:2","av:1","av:4"]""");
-        var triple = r.WriteEvent("action", start + 4, Fields(("action", "triple"), ("account", "1"), ("media_key", "av:7"), ("coins", 2)));
-        Set(r, 4, "engagement", "1/av:7", ("favorited", 1));
-        tripleRef = $"bilibili/{stream}/{triple}";
+        var coin = r.WriteEvent("action", start + 4, Fields(("action", "coin"), ("account", "1"), ("media_key", "av:7"), ("coins", 2)));
+        var favorite = r.WriteEvent("action", start + 4, Fields(("action", "favorite"), ("account", "1"), ("media_key", "av:7")));
+        coinRef = $"bilibili/{stream}/{coin}";
+        favoriteRef = $"bilibili/{stream}/{favorite}";
         Set(r, 24, "engagement", "1/av:7", ("account", "1"), ("media_key", "av:7"), ("coined_at", start + 3), ("coins", 2));
         Set(r, 25, "folder", "1/8", ("account", "1"), ("folder_id", "8"), ("name", "Music"));
         Set(r, 26, "folder_item", "1/8/av:7", ("account", "1"), ("folder_id", "8"), ("media_key", "av:7"), ("favorited_at", start + 3), ("present", 1));
@@ -322,9 +327,9 @@ try
         e.Data["after"]!.ToString() == range.Format(start - 3)), "Bilibili paged likes use the previous first page");
     Check(coins.Length == 3 && coins[0].At == start + 3 && coins[0].Data["coins"]!.ToString() == "2" && coins[1].Summary == "ep:3" &&
         coins[1].Data["url"]!.ToString().EndsWith("/bangumi/play/ep3") && favorites.Select(e => e.At - start).SequenceEqual([3, 28, 33]) &&
-        favorites.Take(2).All(e => e.Data["folder"]!.ToString() == "Music") && coins[0].Ref == tripleRef && favorites[0].Ref == tripleRef &&
+        favorites.Take(2).All(e => e.Data["folder"]!.ToString() == "Music") && coins[0].Ref == coinRef && favorites[0].Ref == favoriteRef &&
         coins[2].Data["coins"]?.ToString() == "1",
-        "triple, source times, clear and action fallbacks");
+        "distinct actions, source times, clear and action fallbacks");
     Check(coins[0].Device != null && favorites[0].Device == coins[0].Device &&
         Kind("bilibili", "comment").Single().Device == coins[0].Device && Kind("bilibili", "received").Single().Device == null &&
         likes[2].Device != null && likes[0].Device == null && received.Device == null && received.ObservedBy.Count == 2,
@@ -524,8 +529,6 @@ try
         Page(edge, "2", 10, 11, 1, """["av:5","av:4"]""");
         chrome.Run(r =>
         {
-            r.WriteEvent("action", start + 12, Fields(("account", "1"), ("action", "triple"), ("media_key", "av:90")));
-            Set(r, 12, "engagement", "1/av:90", ("favorited", 1));
             r.WriteEvent("action", start + 13, Fields(("account", "1"), ("action", "favorite"), ("media_key", "av:91")));
             r.WriteEvent("action", start + 15, Fields(("account", "1"), ("action", "follow"), ("target", "mid:10")));
             Set(r, 16, "follow", "1/mid:10", ("following", 1), ("followed_at", start + 14));
@@ -551,9 +554,8 @@ try
     var changes = BilibiliQuery.Read(store, range).OrderBy(e => e.At).ToArray();
     Check(changes.Where(e => e.At < start + 12).Single().Value is { Kind: "like", MediaKey: "av:2" } prefix &&
         prefix.After == start + 1, "same-stream connections never mix pages and missing request time supplies no bound");
-    var partial = changes.Where(e => e.Value.MediaKey is "av:90" or "av:91").ToArray();
-    Check(partial.Length == 2 && partial.All(e => e.Value.Kind == "favorite" && e.Value.Device != null),
-        "a historical favorite-only triple and a split favorite never imply a like or coin");
+    Check(changes.Single(e => e.Value.MediaKey == "av:91").Value is { Kind: "favorite", Device: not null },
+        "a favorite never implies a like or coin");
     var direct = changes.Single(e => e.Value.Target == "mid:10");
     Check(direct.At == start + 14 && direct.Value.Device != null && direct.Stamp!.Observations.Count == 2,
         "a local follow and service timestamp describe one action");
@@ -609,8 +611,11 @@ try
             Set(r, 5, "engagement", "1/42", ("account", "1"), ("liked", 1));
             Set(r, 5, "engagement", "1/44", ("account", "1"), ("liked", 1));
             Set(r, 5, "follow", "1/9", ("present", 1));
+            Set(r, 4, "tweet", "45", ("author_id", "9"));
             Set(r, 5, "post_metrics", "45", ("like_count", 5));
-            r.SetProgress("x-author:45", "1");
+            Set(r, 6, "post_metrics", "45", ("account", "1"));
+            Set(r, 6, "post_metrics", "46", ("like_count", 6));
+            r.SetProgress("x-author:46", "1");
             r.ConfirmField("engagement", "1/42", "liked", start + 9, start + 10);
             r.ConfirmField("post_metrics", "45", "like_count", start + 9, start + 10);
             return 0;
@@ -625,6 +630,8 @@ try
         });
         var all = (await ListX("likes", "--post", "42")).Single();
         Check(all.GetProperty("observed_by").GetArrayLength() == 1, "no repeated confirmation from carry");
+        Check((await ListX("metrics", "--post", "45")).Single().GetProperty("account").GetString() == "9",
+            "the tweet's author takes precedence over the carried fallback");
         var old = store.LatestSegments("facts", "x", writer.StreamId)[0].Path;
         Store.SetReadOnly(old, false);
         File.Delete(old);
@@ -635,9 +642,11 @@ try
         DateTimeOffset.Parse(baseline.GetProperty("confirmed_at").GetString()!).ToUnixTimeMilliseconds() == start + 10 &&
         (await ListX("following", "--account", "1")).Length == 1, "current likes and follows include carry-only baselines");
     var carriedMetric = (await ListX("metrics", "--account", "1")).Single();
-    Check(carriedMetric.GetProperty("metrics").GetProperty("like_count").GetInt64() == 5 &&
+    Check(carriedMetric.GetProperty("post_id").GetString() == "45" &&
+        !carriedMetric.GetProperty("metrics").TryGetProperty("account", out _) &&
+        carriedMetric.GetProperty("metrics").GetProperty("like_count").GetInt64() == 5 &&
         carriedMetric.GetProperty("metrics_confirmed_at").TryGetProperty("like_count", out _),
-        "current metrics retain the stream's author evidence when the original tweet is absent");
+        "carried author evidence identifies post 45 while the private cursor alone cannot identify post 46");
     Check(!XQuery.Read(store, range with { From = nextMonth, To = nextMonth + day }).Any(),
         "unchanged carry and its inherited confirmation do not create a new activity");
 

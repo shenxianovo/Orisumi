@@ -4,10 +4,10 @@ namespace Orisumi.Capture.Schemas;
 
 internal static class SiteSchema
 {
-    internal static readonly FieldSpec StartedAt = new("started_at", "INTEGER", "请求开始时间，用于排除晚到的旧响应", Unit: "utc_ms");
+    internal static readonly FieldSpec StartedAt = new(SegmentSchema.StartedAtColumn, "INTEGER", "请求开始时间，用于排除晚到的旧响应", Unit: "utc_ms");
 
     internal static KindSpec Sync(bool riskBlocked) =>
-        new("sync", KindShape.Event, "event", "account", false, "mixed", "",
+        new("sync", ObservationKind.Event, IdentityScope.Account, false, "mixed", "",
             "一次后台列表刷新", "按运行时的浏览器配置、网址和含两端的时间区间匹配访问。跳过刷新时没有标签页", [
             new("sync_id", "TEXT", "刷新 UUID", NotNull: true),
             new("trigger", "TEXT", "触发方式，alarm 为定时，manual 为手动", NotNull: true),

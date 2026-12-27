@@ -9,34 +9,26 @@ public static partial class XQuery
     public sealed record Metric(object Value, long ReadAt, FactStamp Stamp, long? ConfirmedAt = null);
     public sealed record Metrics(Dictionary<string, Metric> Values)
     {
+        internal string? Account { get; set; }
         public long? Count(string name) => Values.GetValueOrDefault(name)?.Value as long?;
     }
 
     internal sealed record Snapshot(string Account, string Kind, FactStamp Stamp, long ReadAt, string? PostId = null,
         string? Text = null, Person? User = null, Metrics? Counts = null, long? ConfirmedAt = null, string? Device = null);
 
-    // tweet is not carried. Its own stream retains proof of authorship for the next segment.
-    private static Dictionary<(string Stream, string Id), string> Authors(FactDevice[] devices)
-    {
-        var owners = new Dictionary<(string Stream, string Id), string>();
-        foreach (var stream in FactDevice.Streams(devices, "x"))
-        foreach (var row in SegmentRows.Read([stream.Paths[^1]], "SELECT scope,value_json FROM _progress WHERE scope GLOB 'x-author:*'"))
-            owners[(stream.Id, row.GetString(0)["x-author:".Length..])] = row.GetString(1);
-        return owners;
-    }
-
     private static Dictionary<string, Metrics> LatestMetrics(SiteFacts facts, string table)
     {
         string[] fields = table == "account_metrics" ? ["posts", "likes", "followers", "following", "media", "listed"]
-            : ["like_count", "reply_count", "quote_count", "repost_count", "bookmark_count", "impression_count",
+            : ["account", "like_count", "reply_count", "quote_count", "repost_count", "bookmark_count", "impression_count",
                 "non_public_json", "organic_json"];
         var results = new Dictionary<string, Metrics>();
-        foreach (var row in facts.Points(table, fields).OrderBy(r => r.Started).ThenBy(r => r.At))
+        foreach (var row in facts.Points(table, fields).OrderBy(r => r.Order))
         {
             if (!results.TryGetValue(row.Key, out var counts)) results[row.Key] = counts = new(new());
             foreach (var (name, value) in row.Fields)
             {
-                if (name is "read_at" or "started_at") continue;
+                if (name == "account") { counts.Account = value as string; continue; }
+                if (name is "read_at" or SegmentSchema.StartedAtColumn) continue;
                 if (value == null) counts.Values.Remove(name);
                 else if (counts.Values.TryGetValue(name, out var old) && Equals(old.Value, value))
                 {
@@ -53,17 +45,10 @@ public static partial class XQuery
     private static IEnumerable<SiteFacts.Signal> PostSignals(SiteFacts facts, string list, string kind)
     {
         var flag = list == "likes" ? "liked" : "bookmarked";
-        var undo = "un" + kind;
-        foreach (var row in PostActions(facts))
-            if (row.Text("action") == kind || row.Text("action") == undo)
-                yield return new(row, row.Text("account")!, kind, row.Text("post_id")!, row.Text("action") == kind, Action: true);
-        foreach (var row in facts.Points("engagement", flag))
-        {
-            if (row.Number(flag) is not long value) continue;
-            var key = row.Key.Split('/');
-            yield return new(row, key[0], kind, key[1], value == 1);
-        }
-        foreach (var row in facts.Rows("list_read", "account", "list", "post_ids", "started_at"))
+        foreach (var signal in facts.Signals(PostActions(facts), facts.Points("engagement", flag)))
+            if (signal.Kind == kind) yield return signal;
+        // A single list page confirms membership even when it cannot date the action.
+        foreach (var row in facts.Rows("list_read", "account", "list", "post_ids", SegmentSchema.StartedAtColumn))
         {
             if (row.Text("list") != list) continue;
             using var ids = JsonDocument.Parse(row.Text("post_ids")!);
@@ -81,10 +66,10 @@ public static partial class XQuery
             var key = row.Key.Split('/');
             yield return new(row, key[0], "follow", key[1], row.Number("present") != 0);
         }
-        foreach (var row in facts.Rows("action", "account", "action", "user_id", "started_at"))
+        foreach (var row in facts.Rows("action", "account", "action", "user_id", SegmentSchema.StartedAtColumn))
             if (row.Text("action") is "follow" or "unfollow" && row.Text("user_id") is string user)
                 yield return new(row, row.Text("account")!, "follow", user, row.Text("action") == "follow", Action: true);
-        foreach (var row in facts.Rows("people_read", "account", "list", "user_ids", "started_at"))
+        foreach (var row in facts.Rows("people_read", "account", "list", "user_ids", SegmentSchema.StartedAtColumn))
         {
             if (row.Text("list") is not ("following" or "followers" or "verified_followers")) continue;
             var account = row.Text("account")!;
@@ -99,44 +84,6 @@ public static partial class XQuery
         }
     }
 
-    private sealed class Active(SiteRow first)
-    {
-        private readonly Dictionary<string, FactStamp> observations = [];
-        private long? actionAt;
-        internal long PeriodAt => actionAt ?? First.At;
-        internal SiteRow First { get; private set; } = first;
-        internal string? Device { get; private set; }
-        internal long? ConfirmedAt { get; private set; }
-        internal FactStamp Stamp => First.Stamp.WithObservations(observations.Values);
-
-        internal void Observe(SiteRow row)
-        {
-            if (row.Confirmation || row.ReadAt != First.ReadAt)
-                ConfirmedAt = Math.Max(ConfirmedAt ?? First.ReadAt, row.ReadAt);
-            if (row.ReadAt < First.ReadAt) First = row;
-            if (row.Device != null) (Device, actionAt) = (row.Device, row.At);
-            var stream = row.Stamp.Ref.Stream;
-            if (!observations.TryGetValue(stream, out var prior) || row.At < prior.At ||
-                row.At == prior.At && string.CompareOrdinal(row.Stamp.Ref.ToString(), prior.Ref.ToString()) < 0)
-                observations[stream] = row.Stamp;
-        }
-    }
-
-    // Request order decides which period is active. Response order determines when it was first seen.
-    private static Dictionary<(string Account, string Id), Active> Current(IEnumerable<SiteFacts.Signal> signals)
-    {
-        var active = new Dictionary<(string Account, string Id), Active>();
-        foreach (var signal in SiteFacts.Ordered(signals))
-        {
-            var key = (signal.Account, signal.Id);
-            if (!signal.Present) { active.Remove(key); continue; }
-            if (!active.TryGetValue(key, out var item) || signal.Action && item.PeriodAt != signal.Row.At)
-                active[key] = item = new(signal.Row);
-            item.Observe(signal.Row);
-        }
-        return active;
-    }
-
     internal static IEnumerable<Snapshot> Snapshots(Store store, string list) =>
         Snapshots(FactDevice.Read(store, ["x"]).ToArray(), list);
 
@@ -149,11 +96,11 @@ public static partial class XQuery
         {
             var accounts = facts.Accounts();
             var kind = list == "followers" ? "follower" : "following";
-            foreach (var ((from, to), edge) in Current(Follows(facts)))
+            foreach (var (from, to, edge, confirmed) in SiteFacts.Current(Follows(facts)))
             {
                 var (account, user) = list == "followers" ? (to, from) : (from, to);
                 if (accounts.Contains(account))
-                    yield return new(account, kind, edge.Stamp, edge.First.ReadAt, User: Lookup(users, user), ConfirmedAt: edge.ConfirmedAt, Device: edge.Device);
+                    yield return new(account, kind, edge.Stamp, edge.ReadAt, User: Lookup(users, user), ConfirmedAt: confirmed, Device: edge.Device);
             }
             yield break;
         }
@@ -176,30 +123,24 @@ public static partial class XQuery
         if (list is "likes" or "bookmarks")
         {
             var kind = list == "likes" ? "like" : "bookmark";
-            foreach (var ((account, id), item) in Current(PostSignals(facts, list, kind)))
+            foreach (var (account, id, item, confirmed) in SiteFacts.Current(PostSignals(facts, list, kind)))
             {
                 var tweet = tweets.GetValueOrDefault(id);
                 if (tweet?.Text("retweet_of_id") != null) continue;
-                yield return new(account, kind, item.Stamp, item.First.ReadAt, id, BodyOf(tweets, tweet),
-                    Lookup(users, tweet?.Text("author_id")), ConfirmedAt: item.ConfirmedAt, Device: item.Device);
+                yield return new(account, kind, item.Stamp, item.ReadAt, id, BodyOf(tweets, tweet),
+                    Lookup(users, tweet?.Text("author_id")), ConfirmedAt: confirmed, Device: item.Device);
             }
             yield break;
         }
         var profile = list == "account";
-        Dictionary<(string Stream, string Id), string>? owners = null;
         foreach (var (key, metrics) in LatestMetrics(facts, profile ? "account_metrics" : "post_metrics"))
         {
             if (metrics.Values.Count == 0) continue;
             var latest = metrics.Values.Values.MaxBy(m => m.ConfirmedAt ?? m.ReadAt)!;
             var tweet = profile ? null : tweets.GetValueOrDefault(key);
-            var owner = profile ? key : tweet?.Text("author_id");
+            var owner = profile ? key : tweet?.Text("author_id") ?? metrics.Account;
+            if (owner == null) continue;
             var stamp = latest.Stamp.WithObservations(metrics.Values.Values.Select(v => v.Stamp));
-            if (owner == null)
-            {
-                owners ??= Authors(devices);
-                owner = stamp.Observations.Select(s => owners.GetValueOrDefault((s.Ref.Stream, key))).FirstOrDefault(id => id != null);
-                if (owner == null) continue;
-            }
             yield return new(owner, list, stamp, latest.ReadAt, profile ? null : key,
                 BodyOf(tweets, tweet), Lookup(users, owner), metrics, latest.ConfirmedAt);
         }

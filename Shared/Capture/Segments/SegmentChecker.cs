@@ -206,17 +206,17 @@ public static class SegmentChecker
                     }
                 }
                 if (op == "gone") continue;
-                if (kind.Observation == "sampled" && confirmations.Remove((long)seq, out var fields))
+                if (kind.Observation == ObservationKind.Sampled && confirmations.Remove((long)seq, out var fields))
                 {
                     var at = (long)row["at"];
-                    var started = fieldsByName.ContainsKey("started_at") ? row["started_at"] as long? : null;
+                    var started = fieldsByName.ContainsKey(SegmentSchema.StartedAtColumn) ? row[SegmentSchema.StartedAtColumn] as long? : null;
                     foreach (var (field, observation, inherited) in fields)
                     {
                         if (!fieldsByName.ContainsKey(field) || (!mentioned.Contains(field) && row[field] == DBNull.Value))
                             errors.Add($"Invalid _confirmed field {kind.Name}.{field} at seq {seq}");
                         if (inherited && op != "carry")
                             errors.Add($"Invalid _confirmed.inherited for {kind.Name}.{field} at seq {seq}");
-                        if (observation.Order.CompareTo((started ?? at, at)) < 0)
+                        if (observation.Order.CompareTo(FieldObservation.OrderOf(started, at)) < 0)
                             errors.Add($"Invalid _confirmed order for {kind.Name}.{field} at seq {seq}");
                     }
                 }

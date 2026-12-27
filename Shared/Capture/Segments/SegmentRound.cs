@@ -137,7 +137,7 @@ public sealed class SegmentRound
             var activeUnknown = unknown.Where(IsActive);
             var activeCleared = cleared.Where(IsActive);
             changes[(kind, key)] = StatePatch.Apply(Previous(kind, key), RunId, atUtcMs, seq,
-                activeValues, activeUnknown, activeCleared, spec.Observation == "sampled");
+                activeValues, activeUnknown, activeCleared, spec.Observation == ObservationKind.Sampled);
         }
         return seq;
 
@@ -147,7 +147,7 @@ public sealed class SegmentRound
     public void ConfirmField(string kind, string key, string field, long? requestedAt, long observedAt)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(observedAt);
-        if (Kind(kind, KindShape.State).Observation != "sampled" || Previous(kind, key) is not { } state ||
+        if (Kind(kind, KindShape.State).Observation != ObservationKind.Sampled || Previous(kind, key) is not { } state ||
             !state.Provenance.TryGetValue(field, out var origin))
             throw new ArgumentException($"Missing sampled value: {kind}.{field} ({key})");
         var confirmation = new FieldObservation(requestedAt, observedAt, RunId);

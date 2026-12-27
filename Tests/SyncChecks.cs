@@ -43,6 +43,8 @@ try
         using var cmd = db.CreateCommand();
         Check(cmd.Scalar("SELECT count(*) FROM clock_sample JOIN session USING(session_id) WHERE local_sent_us<=local_received_us") is 5L &&
             cmd.Scalar("SELECT count(*) FROM transfer JOIN session USING(session_id) WHERE transfer.outcome='created'") is 1L, "session joins");
+        Check(cmd.Scalar("SELECT progress_write_version FROM transfer") is long version &&
+            version == first.Transfers.Single().Progress!.WriteVersion, "transfer records the snapshot write version");
         Check(cmd.Scalar("SELECT peer_identity FROM session") is string peer && peer == SyncEngine.Collector.Identity, "the peer's identity is recorded");
     }
 
@@ -147,16 +149,18 @@ try
         catch (Refusal) { }
     }
     finally { Directory.Delete(linked.FactsRoot); }
-    // A stale sealed r1 with lower progress must NOT overwrite a newer local hot r1.
+    // Neither fact sequence nor write version may move backwards within a hot revision.
     var (newerHotId, newerHotPath) = Fixture(b, ClaudeSchema.Schema, false);
     Update(newerHotPath, "UPDATE _segment SET seq_max=500,write_version=50; UPDATE _runs SET confirmed_until_at=5000");
-    var staleSealedEntry = Catalog.Read(b.Store).Single(e => e.StreamId == newerHotId) with
+    var localHot = Catalog.Read(b.Store).Single(e => e.StreamId == newerHotId);
+    var sealedOffer = localHot with { Sealed = true, Sha256 = Catalog.Digest(newerHotPath) };
+    RefusalFor(sealedOffer with { Progress = new(2, 501, 5001, 49) }, "Older revision");
+    foreach (var offer in new[] { localHot, sealedOffer })
     {
-        Sealed = true,
-        Sha256 = Catalog.Digest(newerHotPath),
-        Progress = new Progress(2, 501, 5001, 49)
-    };
-    RefusalFor(staleSealedEntry, "Older");
+        var fewerFacts = offer with { Progress = new(2, 499, 5001, 51) };
+        RefusalFor(fewerFacts, "Older revision");
+        Check(Catalog.Want(b.Store, host, fast, fewerFacts with { Revision = 2 }, 0), "a new revision may have fewer facts");
+    }
     foreach (var invalidConfig in new[] { """{"sources":["../escape"]}""", """{"since_days":0}""" })
     {
         File.WriteAllText(b.Store.SyncConfig, invalidConfig);

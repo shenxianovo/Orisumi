@@ -13,8 +13,8 @@ internal static class EventQuery
         var opened = sources.ToList();
         if (sources.Any(s => s is "macos" or "windows"))
         {
-            if (kinds.Length == 0 || kinds.Contains("attention")) opened.AddRange(["browser", "macos", "windows", "claude", "codex", "antigravity", "chatgpt"]);
-            if (kinds.Length == 0 || kinds.Contains("presence")) opened.AddRange(["claude", "codex", "antigravity", "vrchat"]);
+            if (kinds.Length == 0 || kinds.Contains("attention")) opened.AddRange(["browser", "macos", "windows", .. AgentQuery.Sources]);
+            if (kinds.Length == 0 || kinds.Contains("presence")) opened.AddRange([.. AgentQuery.LocalSources, "vrchat"]);
         }
         var inputs = FactDevice.Read(store, [.. opened]).ToArray();
         var byStream = FactDevice.ByStream(inputs);
@@ -34,9 +34,9 @@ internal static class EventQuery
                     } : null));
         }
         SiteEvents.Read(inputs, devices, shared);
-        if (shared.Emits("chatgpt") && FactDevice.Streams(inputs, "chatgpt") is { Length: > 0 } chats)
-            AgentEvents.Read("chatgpt", chats, shared);
-        if (shared.Emits("xiaomi") && FactDevice.Streams(inputs, "xiaomi") is { Length: > 0 } health)
+        foreach (var (source, streams) in AgentQuery.SharedGroups(inputs))
+            if (shared.Emits(source)) AgentEvents.Read(source, streams, shared);
+        if (shared.Emits(SourceTables.Xiaomi) && FactDevice.Streams(inputs, SourceTables.Xiaomi) is { Length: > 0 } health)
             SourceEvents.Xiaomi(health, shared);
         RemoteDesktop.Resolve(timelines.Where(s => !s.Device.IsPhone), deduct: false);
         foreach (var summary in timelines)
@@ -58,10 +58,10 @@ internal static class EventQuery
             switch (source)
             {
                 case "browser" when emit: BrowserEvents.Read(streams, events, store); break;
-                case "claude" or "codex" or "antigravity": AgentEvents.Read(source, streams, events); break;
+                case var agent when AgentQuery.LocalSources.Contains(agent): AgentEvents.Read(agent, streams, events); break;
                 case "vrchat" when emit || events.NeedsIdleFacts: VRChatEvents.Read(streams, events); break;
                 case "valorant" when emit: SourceEvents.Valorant(streams, events); break;
-                case "chatgpt" when events.NeedsAttention:
+                case SourceTables.ChatGpt when events.NeedsAttention:
                     events.Agents.AddChatGpt(streams);
                     break;
             }
@@ -74,7 +74,7 @@ internal static class EventQuery
                 events.Names(kind) && (!covered.Contains(kind) || desktop && kind is "key_press" or "mouse_press");
             foreach (var (at, row, stamp) in GenericReader.Events(source, streams, events.Range, Include))
             {
-                var sink = source is "x" or "bilibili" && row.Kind is not ("action" or "playback") ? shared : events;
+                var sink = SourceTables.HasBehaviorDevice(source, row.Kind) ? events : shared;
                 sink.Add(source, row.Kind, at, row.Summary, stamp, row.Data);
             }
         }

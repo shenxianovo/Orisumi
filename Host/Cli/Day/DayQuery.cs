@@ -41,21 +41,21 @@ internal static class DayQuery
             else AccountAt(at, source, account).Count(kind);
         }
         foreach (var (at, item, _) in SiteActivities.X(facts, range))
-            Site(at, "x", item.Device, item.Account, item.Kind);
+            Site(at, SourceTables.X, item.Device, item.Account, item.Kind);
         foreach (var (at, item, _) in SiteActivities.Bilibili(facts, range))
-            Site(at, "bilibili", item.Device, item.Account, item.Kind);
-        foreach (var (id, record) in XiaomiQuery.Latest(FactDevice.Streams(facts, "xiaomi"), range, null))
-            if (range.Contains(record.Time)) AccountAt(record.Time, "xiaomi", id.Account).Count(id.Metric);
-        if (FactDevice.Streams(facts, "chatgpt") is { Length: > 0 } chats)
+            Site(at, SourceTables.Bilibili, item.Device, item.Account, item.Kind);
+        foreach (var (id, record) in XiaomiQuery.Latest(FactDevice.Streams(facts, SourceTables.Xiaomi), range, null))
+            if (range.Contains(record.Time)) AccountAt(record.Time, SourceTables.Xiaomi, id.Account).Count(id.Metric);
+        foreach (var (source, chats) in AgentQuery.SharedGroups(facts))
         {
             var byStream = FactDevice.ByStream(facts);
             var metadata = new AgentMetadata();
-            metadata.Read("chatgpt", [.. chats.Select(s => s.Paths)], folders: !overview);
-            var messages = SaidMessages.Lines(null, "chatgpt", chats, metadata, range, replies: true, agents: false).ToArray();
-            foreach (var line in messages) AccountAt(line.Message.At, "chatgpt", null).Count("message");
-            foreach (var session in AgentSessions.Read("chatgpt", chats, range, metadata, messages, overview))
+            metadata.Read(source, [.. chats.Select(s => s.Paths)], folders: !overview);
+            var messages = SaidMessages.Lines(null, source, chats, metadata, range, replies: true, agents: false).ToArray();
+            foreach (var line in messages) AccountAt(line.Message.At, source, null).Count("message");
+            foreach (var session in AgentSessions.Read(source, chats, range, metadata, messages, overview))
             {
-                var account = AccountAt(session.Start, "chatgpt", null);
+                var account = AccountAt(session.Start, source, null);
                 account.Sessions.Add(overview ? session : session with { ObservedBy = Observer.Resolve(session.First, byStream) });
                 account.Count("session");
             }
@@ -117,6 +117,16 @@ internal sealed class DeviceDays(FactDevice facts, bool thisHost, QueryRange ran
     {
         foreach (var (source, streams) in facts.Sources)
         {
+            if (SourceTables.IsShared(source))
+            {
+                if (!overview && source == SourceTables.ChatGpt) agents.AddChatGpt(streams);
+                if (SourceTables.HasBehaviorDevice(source, "playback"))
+                    foreach (var stream in streams)
+                    foreach (var row in SegmentRows.Read(stream.Paths,
+                        "SELECT started_at FROM playback WHERE started_at >= $from AND started_at < $to", range.From, range.To))
+                        At(row.GetInt64(0)).Count(source, "playback");
+                continue;
+            }
             switch (source)
             {
                 case "macos" or "windows":
@@ -127,17 +137,7 @@ internal sealed class DeviceDays(FactDevice facts, bool thisHost, QueryRange ran
                     foreach (var stream in streams) phone.Read(stream);
                     break;
                 case "browser": Browser(streams, titles); break;
-                case "claude" or "codex" or "antigravity": Agent(source, streams); break;
-                case "chatgpt":
-                    if (!overview) agents.AddChatGpt(streams);
-                    continue;
-                case "x" or "xiaomi": continue;
-                case "bilibili":
-                    foreach (var stream in streams)
-                    foreach (var row in SegmentRows.Read(stream.Paths,
-                        "SELECT started_at FROM playback WHERE started_at >= $from AND started_at < $to", range.From, range.To))
-                        At(row.GetInt64(0)).Count(source, "playback");
-                    continue;
+                case var agent when AgentQuery.LocalSources.Contains(agent): Agent(agent, streams); break;
                 case "vrchat": DayVRChat.Read(streams, this); break;
                 case "valorant":
                     foreach (var (_, _, at, kind) in ValorantQuery.Entries(streams, range, null).Keys)

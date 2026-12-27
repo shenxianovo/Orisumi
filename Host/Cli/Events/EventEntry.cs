@@ -48,7 +48,7 @@ internal sealed class EventSink(FactDevice? device, QueryRange range, string[] s
         var line = EventText.Summary(summary ?? "");
         if (match != null && !line.Contains(match, StringComparison.OrdinalIgnoreCase) &&
             fullText?.Contains(match, StringComparison.OrdinalIgnoreCase) != true && !Matches(data, match)) return;
-        var shared = source is "x" or "bilibili" or "chatgpt" or "xiaomi";
+        var shared = SourceTables.IsShared(source);
         Entries.Add(new(at, end, device?.Key, device?.Name, source, kind, line, stamp?.Ref.ToString(),
             stamp?.At > at + 300_000 ? stamp.At : null, data, shared ? Observer.Resolve(stamp, byStream) : []));
     }

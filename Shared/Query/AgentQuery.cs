@@ -13,16 +13,25 @@ public sealed record AgentActivity(string? Device, string Source, IEnumerable<Ev
 
 public static class AgentQuery
 {
-    internal static readonly string[] Sources = ["claude", "codex", "antigravity", "chatgpt"];
+    internal static readonly string[] Sources = ["claude", "codex", "antigravity", SourceTables.ChatGpt];
+
+    internal static readonly string[] LocalSources = [.. Sources.Where(s => !SourceTables.IsShared(s))];
+
+    internal static IEnumerable<(string Source, FactStream[] Streams)> SharedGroups(IReadOnlyList<FactDevice> devices)
+    {
+        foreach (var source in Sources.Where(SourceTables.IsShared))
+            if (FactDevice.Streams(devices, source) is { Length: > 0 } streams)
+                yield return (source, streams);
+    }
 
     internal static IEnumerable<(FactDevice? Device, string Source, IReadOnlyList<FactStream> Streams)> Groups(
         IReadOnlyList<FactDevice> devices)
     {
         foreach (var device in devices)
         foreach (var (source, streams) in device.Sources)
-            if (source != "chatgpt" && Sources.Contains(source)) yield return (device, source, streams);
-        var cloud = FactDevice.Streams(devices, "chatgpt");
-        if (cloud.Length > 0) yield return (null, "chatgpt", cloud);
+            if (LocalSources.Contains(source)) yield return (device, source, streams);
+        foreach (var (source, streams) in SharedGroups(devices))
+            yield return (null, source, streams);
     }
 
     public static IEnumerable<AgentActivity> Read(Store store, QueryRange range)
@@ -41,7 +50,7 @@ public static class AgentQuery
     internal static IEnumerable<Event<AgentSession>> Activity(string source, IReadOnlyList<FactStream> streams,
         AgentMetadata metadata, QueryRange range)
     {
-        if (source == "chatgpt")
+        if (source == SourceTables.ChatGpt)
         {
             foreach (var message in ChatGptMessages.Read(streams, range, true, null, null, includeText: false))
                 yield return new(message.At, new(message.Session, message.Session, metadata.Get(message.Session).Title, null, null),

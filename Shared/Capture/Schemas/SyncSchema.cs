@@ -5,7 +5,7 @@ namespace Orisumi.Capture.Schemas;
 public static class SyncSchema
 {
     public static StreamSchema Schema { get; } = new("facts", "sync", [
-        new("session", KindShape.Event, "event", "device", false, "notify", "", "与对端的一次同步会话", "", [
+        new("session", ObservationKind.Event, IdentityScope.Device, false, "notify", "", "与对端的一次同步会话", "", [
             new("session_id", "TEXT", "关联同步会话的 ID", NotNull: true),
             new("role", "TEXT", "本机角色，发起方或响应方", NotNull: true),
             new("peer_endpoint", "TEXT", "对端地址", NotNull: true),
@@ -18,14 +18,14 @@ public static class SyncSchema
             new("error", "TEXT", "错误信息"),
             new("bytes_sent", "INTEGER", "发送的字节数", NotNull: true),
             new("bytes_received", "INTEGER", "接收的字节数", NotNull: true)], MinimalEnvelope: true),
-        new("clock_sample", KindShape.Event, "event", "device", false, "notify", "", "与对端一次时钟交换的四个时间戳", "", [
+        new("clock_sample", ObservationKind.Event, IdentityScope.Device, false, "notify", "", "与对端一次时钟交换的四个时间戳", "", [
             new("session_id", "TEXT", "关联同步会话的 ID", NotNull: true),
             new("sample_index", "INTEGER", "样本序号", NotNull: true),
             new("local_sent_us", "INTEGER", "发起方发送请求的时间", Unit: "utc_us", NotNull: true),
             new("peer_received_us", "INTEGER", "响应方收到请求的时间", Unit: "utc_us", NotNull: true),
             new("peer_sent_us", "INTEGER", "响应方发送响应的时间", Unit: "utc_us", NotNull: true),
             new("local_received_us", "INTEGER", "发起方收到响应的时间", Unit: "utc_us", NotNull: true)], MinimalEnvelope: true),
-        new("transfer", KindShape.Event, "event", "device", false, "notify", "", "一次分段传输决策", "", [
+        new("transfer", ObservationKind.Event, IdentityScope.Device, false, "notify", "", "一次分段传输决策", "", [
             new("session_id", "TEXT", "关联同步会话的 ID", NotNull: true),
             new("direction", "TEXT", "传输方向，拉取或推送", NotNull: true),
             new("category", "TEXT", "数据类别", NotNull: true),
@@ -40,6 +40,7 @@ public static class SyncSchema
             new("payload_bytes", "INTEGER", "传输的数据帧有效载荷大小", Unit: "bytes", NotNull: true),
             new("progress_run", "INTEGER", "进度对应的运行 ID"),
             new("progress_seq", "INTEGER", "进度对应的序号"),
-            new("progress_at", "INTEGER", "进度对应的时间", Unit: "utc_ms")], MinimalEnvelope: true),
+            new("progress_at", "INTEGER", "进度对应的时间", Unit: "utc_ms"),
+            new("progress_write_version", "INTEGER", "进度对应的写入版本号")], MinimalEnvelope: true),
     ]);
 }

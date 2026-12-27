@@ -138,16 +138,7 @@ internal static class BilibiliDatabase
         var values = Project("history_item", row, account);
         return o =>
         {
-            // history_item does not carry. Keep the full ordering cursor across segments.
-            var marker = "viewed:" + key;
-            if (o.Round.GetProgress(marker) is string last)
-            {
-                using var cursor = JsonDocument.Parse(last);
-                var previous = cursor.RootElement;
-                var order = (previous[0].GetInt64(), previous[1].GetInt64(), previous[2].GetInt64());
-                if ((viewed, started, o.Time).CompareTo(order) < 0) return;
-            }
-            o.Round.SetProgress(marker, FormattableString.Invariant($"[{viewed},{started},{o.Time}]"));
+            if (!Request(o, started).AcceptCursor(o, "viewed:" + key, advance: true, viewed: viewed)) return;
             var noPosition = values.GetValueOrDefault("finished") is 1L && !values.ContainsKey("progress_ms");
             o.Patch("history_item", key, new(values, noPosition ? ["progress_ms"] : null));
         };
@@ -163,7 +154,7 @@ internal static class BilibiliDatabase
         if (delta > 2 || delta > 0 && values.ContainsKey("coins")) throw Invalid("coin_delta");
         return o =>
         {
-            var request = Request.From(o, started);
+            var request = Request(o, started);
             var sample = new Sample(o, "engagement", key, request, new() { ["account"] = account, ["media_key"] = media });
             foreach (var field in new[] { "liked", "favorited", "coined_at" })
                 if (values.TryGetValue(field, out var value)) sample.Set(field, value);
@@ -189,7 +180,7 @@ internal static class BilibiliDatabase
         var values = Project("folder", row, account);
         return o =>
         {
-            var sample = new Sample(o, "folder", key, Request.From(o, started),
+            var sample = new Sample(o, "folder", key, Request(o, started),
                 new() { ["account"] = account, ["folder_id"] = values["folder_id"] });
             foreach (var field in new[] { "name", "private" })
                 if (values.TryGetValue(field, out var value)) sample.Set(field, value);
@@ -211,7 +202,7 @@ internal static class BilibiliDatabase
         var identity = new Fields(values);
         identity.Remove(field);
         identity.Remove(time);
-        var sample = new Sample(o, kind, key, Request.From(o, started), identity);
+        var sample = new Sample(o, kind, key, Request(o, started), identity);
         var present = values[field] is 1L;
         var knownMember = sample.Previous?.Values.GetValueOrDefault(field) is 1L;
         var accepted = sample.Set(field, values[field]);
