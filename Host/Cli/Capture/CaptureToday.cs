@@ -11,6 +11,19 @@ namespace Orisumi.Cli.Capture;
 /// problem is here, so the shells only place and word it. Times are UTC milliseconds, spans are [start, end].
 internal static partial class CaptureToday
 {
+    private const string NoSources = "no_sources";
+    private const string AllOn = "all_on";
+    private const string AllOff = "all_off";
+    private const string SomeOff = "some_off";
+    private const string Wrong = "wrong";
+    internal static readonly string[] HeadlineCodes = [NoSources, AllOn, AllOff, SomeOff, Wrong];
+
+    private const string Capturing = "capturing";
+    private const string Waiting = "waiting";
+    private const string Idle = "idle";
+    private const string ChannelDown = "channel_down";
+    internal static readonly string[] StateCodes = [Capturing, Waiting, Idle, ChannelDown];
+
     /// A run confirmed this recently is drawn up to now.
     private const long StaleMs = 5 * 60_000;
     /// Runs and states that touch within a minute are one span, so restarts don't break the bar.
@@ -25,13 +38,13 @@ internal static partial class CaptureToday
     // Nothing to read while the session is locked or the machine sleeps, and no title without a focused window.
     // macOS says session_paused; Windows says which of these it is.
     private static readonly HashSet<string> ExpectedGaps = ["session_paused", "session_inactive", "system_sleep", "no_focused_window"];
-    private static readonly HashSet<string> Issues =
+    internal static readonly string[] Issues =
         ["read_failed", "delivery_rejected", "snapshot_timeout", "reconciliation_changed", "source_records_removed"];
     /// The browser's own housekeeping: worth a line under the browser, not among the day's latest.
     private static readonly HashSet<string> Quiet = ["reconciliation_changed", "source_records_removed", "unavailable"];
 
     /// What the person did first, then the devices and the session around it.
-    private static readonly string[] ChannelOrder =
+    internal static readonly string[] ChannelOrder =
     [
         "applications", "windows", "taskbar_windows", "window_title", "window_focus", "input", "afk",
         "audio_output", "microphone", "camera", "screen_lock", "user_session", "display_sleep", "system_sleep",
@@ -82,8 +95,8 @@ internal static partial class CaptureToday
     {
         var wrong = healths.Count(health => health != "ok");
         var stopped = healths.Count(health => health == "stopped");
-        return healths.Count == 0 ? ("no_sources", 0) : wrong == 0 ? ("all_on", healths.Count) : stopped == healths.Count ? ("all_off", stopped)
-            : stopped == wrong ? ("some_off", stopped) : ("wrong", wrong);
+        return healths.Count == 0 ? (NoSources, 0) : wrong == 0 ? (AllOn, healths.Count) : stopped == healths.Count ? (AllOff, stopped)
+            : stopped == wrong ? (SomeOff, stopped) : (Wrong, wrong);
     }
 
     /// Local midnight before and after the moment, with every third hour between; a day with a clock change isn't 24 hours.
@@ -186,9 +199,9 @@ internal static partial class CaptureToday
         // One code for what the source is doing: its first problem, or a channel that is down while its process runs, or
         // that it captures. The browser has no open run while it is closed; that is not a problem.
         var state = collector.Problems.Count > 0 ? collector.Problems[0]
-            : live ? "capturing" : collector.Name == "browser" ? "waiting" : "idle";
+            : live ? Capturing : collector.Name == "browser" ? Waiting : Idle;
         var lost = collector.Health == "ok" ? named.FirstOrDefault(channel => channel.Down is not null) : null;
-        return new(collector.Name, lost is null ? collector.Health : "attention", lost is null ? state : "channel_down", lost?.Scope,
+        return new(collector.Name, lost is null ? collector.Health : "attention", lost is null ? state : ChannelDown, lost?.Scope,
             live ? runs[^1][0] : null, live ? null : runs.Count > 0 ? runs[^1][1] : day.Start,
             streams.SelectMany(entry => entry.Rows).Concat(attached ?? []).Count(row => row.Kind == "read_failed" && row.Start >= day.Start), runs, named, Repeated(issues));
     }

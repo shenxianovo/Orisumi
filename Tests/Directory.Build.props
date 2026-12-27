@@ -1,9 +1,12 @@
 <Project>
   <Import Project="../Directory.Build.props" />
-
   <PropertyGroup>
     <IsOrisumiTest>true</IsOrisumiTest>
     <PublishAot>false</PublishAot>
-    <AssemblyName Condition="'$(MSBuildProjectName)' != 'FixtureTool.cs'">Orisumi.Tests</AssemblyName>
+    <OutputType>Exe</OutputType>
+    <DefineConstants>$(DefineConstants);$(OrisumiPlatform)</DefineConstants>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/TestRunner.cs" />
+  </ItemGroup>
 </Project>

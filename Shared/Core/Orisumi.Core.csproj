@@ -5,6 +5,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Orisumi.Capture;Orisumi.Desktop" />
+    <InternalsVisibleTo Include="Orisumi.Tests.Dev" />
     <InternalsVisibleTo Include="orisumi;orisumi-supervisor;orisumi-dev;Orisumi.Collectors.Browser" />
   </ItemGroup>
 </Project>

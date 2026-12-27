@@ -36,12 +36,12 @@ internal static class DevPlatform
 
     internal static CheckCommand.Check[] NativeChecks() =>
     [
-        FileCheck("MacOSCaptureStartup", requiresBuild: true),
-        FileCheck("MacOSCaptureStatus"),
-        FileCheck("MacOSInstance"),
-        FileCheck("MacOSObservation"),
-        FileCheck("VizService"),
-        FileCheck("WindowsApp"),
+        Test("MacOSCaptureStartup"),
+        Test("MacOSCaptureStatus"),
+        Test("MacOSInstance", Repository.DevTests),
+        Test("MacOSObservation"),
+        Test("VizService", Repository.VizTests),
+        Test("WindowsApp", Repository.WindowsAppTests),
         new("Viz", (context, _) => Task.FromResult<(string, string[])[]>([
             .. TypeCheck(context.Checkout, DevCommand.VizDirectory),
             (RunProcess.Dotnet, [.. PublishCommand.VizArguments(Path.Combine(context.Temporary, "viz"), "dev"),

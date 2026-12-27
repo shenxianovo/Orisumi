@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Host/Platforms/Windows/App/Shell/*.cs" />
+    <Compile Include="../../Host/Platforms/Windows/App/Tray.cs" />
+    <Compile Include="../../Shared/Core/BuildIdentity.cs" />
+  </ItemGroup>
+</Project>

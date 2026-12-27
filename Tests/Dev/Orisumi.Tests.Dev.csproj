@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../Shared/MemoryJobs.cs" />
+    <Compile Remove="MacOSInstanceChecks.cs" Condition="'$(OrisumiPlatform)' != 'MacOS'" />
+    <ProjectReference Include="../../Host/Cli/Orisumi.Cli.csproj" />
+    <ProjectReference Include="../../Tools/Dev/Orisumi.Dev.csproj" />
+  </ItemGroup>
+</Project>

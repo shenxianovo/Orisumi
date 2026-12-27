@@ -48,13 +48,13 @@ internal static class AndroidBuild
         return (name, checked(version.Major * 10000 + version.Minor * 100 + version.Build));
     }
 
-    internal static async Task<string> Build(string checkout, Version version, Channel channel, CancellationToken token)
+    internal static async Task<string> Build(string checkout, Version version, Channel channel, CancellationToken token, string dotnet = "dotnet")
     {
         var identity = await BuildInputs.Identity(checkout, ReleasePlan.Android, token);
         var (display, versionCode) = PackageVersion(version, channel, identity);
         var release = channel != Channel.Dev;
         var configuration = release ? "Release" : "Debug";
-        var code = await Development.Run("dotnet", checkout, token, "build", Project, "-c", configuration, "-t:SignAndroidPackage",
+        var code = await Development.Run(dotnet, checkout, token, "build", Project, "-c", configuration, "-t:SignAndroidPackage",
             "-p:OrisumiPlatform=Android", $"-p:AndroidSdkDirectory={Tool("ANDROID_HOME")}", $"-p:JavaSdkDirectory={Tool("JAVA_HOME")}",
             $"-p:ApplicationDisplayVersion={display}", $"-p:ApplicationVersion={versionCode}",
             $"-p:Version={version}", $"-p:OrisumiIdentity={identity}", "-p:IncludeSourceRevisionInInformationalVersion=false");

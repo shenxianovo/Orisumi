@@ -23,6 +23,12 @@
   <Project Path="Shared/Core/Orisumi.Core.csproj" />
   <Project Path="Shared/Desktop/Orisumi.Desktop.csproj" />
   <Project Path="Shared/Query/Orisumi.Query.csproj" />
+  <Folder Name="/Tests/">
+    <Project Path="Tests/Core/Orisumi.Tests.csproj" />
+    <Project Path="Tests/Dev/Orisumi.Tests.Dev.csproj" />
+    <Project Path="Tests/Viz/Orisumi.Tests.Viz.csproj" />
+    <Project Path="Tests/WindowsApp/Orisumi.Tests.WindowsApp.csproj" />
+  </Folder>
   <Project Path="Tools/Dev/Orisumi.Dev.csproj" />
   <Project Path="Viz/Server/Orisumi.Viz.csproj" />
   <Project Path="Viz/Sync/Orisumi.Sync.csproj">

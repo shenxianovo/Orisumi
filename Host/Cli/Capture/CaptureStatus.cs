@@ -11,6 +11,15 @@ namespace Orisumi.Cli.Capture;
 
 internal static partial class CaptureStatus
 {
+    private const string NotInstalled = "not_installed";
+    private const string NotLoaded = "not_loaded";
+    private const string NotRunning = "not_running";
+    private const string Restarting = "restarting";
+    private const string RunFailed = "run_failed";
+    private const string Stale = "stale";
+    private const string DriftBroken = "drift_broken";
+    internal static readonly string[] ProblemCodes = [NotInstalled, NotLoaded, NotRunning, Restarting, RunFailed, Stale, DriftBroken];
+
     private const string Ok = "ok";
     private const string Attention = "attention";
     private const string Stopped = "stopped";
@@ -73,22 +82,22 @@ internal static partial class CaptureStatus
         // Registered but not supervised: the Windows supervisor died, or launchd didn't take the job. It is still wanted.
         var wanted = job.Supervised || job.Registered;
         var stopped = identity is not null && !wanted;
-        if (identity is null) problems.Add("not_installed");
-        if (stopped) problems.Add("not_loaded");
-        if (wanted && job.State != "running") problems.Add("not_running");
+        if (identity is null) problems.Add(NotInstalled);
+        if (stopped) problems.Add(NotLoaded);
+        if (wanted && job.State != "running") problems.Add(NotRunning);
         // A process restarted after a failed exit that has not started a run yet, as when it fails at every start. The
         // browser starts a run only when Chrome connects, so a healthy one can have none.
         if (name != "browser" && job is { State: "running", StartedAtUtcMs: long started } && Failed(job.LastExitCode) &&
             !(run?.StartedAtUtcMs >= started))
-            problems.Add("restarting");
-        if (run?.StopReason == "failed") problems.Add("run_failed");
+            problems.Add(Restarting);
+        if (run?.StopReason == "failed") problems.Add(RunFailed);
         if (run is { StoppedAtUtcMs: null } &&
             Math.Max(run.ConfirmedUntilUtcMs ?? run.StartedAtUtcMs, run.StartedAtUtcMs) < now - 300_000)
-            problems.Add("stale");
+            problems.Add(Stale);
 
         if (broken > 0)
         {
-            problems.Add("drift_broken");
+            problems.Add(DriftBroken);
             return (Attention, problems);
         }
         return (stopped ? Stopped : problems.Count > 0 ? Attention : Ok, problems);

@@ -27,9 +27,10 @@ internal static class ReleaseCommand
         var build = new Command("build", "构建正式包到 bin/release，不上传。") { version, local, android, destination, store };
         var publish = new Command("publish", "复用或构建正式包，发布到 GitHub Release。") { version, android, store };
         string Target(ParseResult result) => result.GetValue(android) ? ReleasePlan.Android : rid;
+        string Dotnet(ParseResult result) => dotnet ?? (result.GetValue(android) ? "dotnet" : RunProcess.Dotnet);
         Task Official(ParseResult result, CancellationToken token) =>
             Run(Repository.Require(), result.GetValue(version), result.GetRequiredValue(store), Target(result),
-                dotnet ?? RunProcess.Dotnet, Console.Out, token, host, buildOnly: result.CommandResult.Command == build);
+                Dotnet(result), Console.Out, token, host, buildOnly: result.CommandResult.Command == build);
 
         plan.SetAction((_, token) => ReleasePlan.Preview(Repository.Require(), null, Instance.DevelopmentRoot(), token));
         verify.SetAction((result, token) => ReleasePlan.Preview(Repository.Require(), Target(result), result.GetRequiredValue(store), token));
@@ -46,7 +47,7 @@ internal static class ReleaseCommand
             var checkout = Repository.Require();
             var number = result.GetValue(version) is { } requested ? ReleaseVersion.Require(requested)
                 : ReleaseChangelog.Resolve(ReleaseChangelog.Read(checkout), null).Version;
-            await BuildLocal(checkout, directory, number, Target(result), dotnet ?? RunProcess.Dotnet, host, token);
+            await BuildLocal(checkout, directory, number, Target(result), Dotnet(result), host, token);
         });
         return new Command("release", "按平台验证、构建和发布。") { plan, verify, build, publish };
     }
@@ -57,7 +58,7 @@ internal static class ReleaseCommand
         var directory = destination is null ? Path.Combine(checkout, "bin", "local") : Path.GetFullPath(destination);
         if (rid == ReleasePlan.Android)
         {
-            var built = await AndroidBuild.Build(checkout, version, AndroidBuild.Channel.Local, token);
+            var built = await AndroidBuild.Build(checkout, version, AndroidBuild.Channel.Local, token, dotnet);
             var apk = Path.Combine(Directory.CreateDirectory(directory).FullName, ReleaseVersion.AssetPrefix(version, rid) + ".apk");
             File.Copy(built, apk, overwrite: true);
             Console.WriteLine(apk);
@@ -173,7 +174,7 @@ internal static class ReleaseCommand
             }
             if (prepare == Preparation.Build)
             {
-                var built = await AndroidBuild.Build(checkout, version, AndroidBuild.Channel.Release, token);
+                var built = await AndroidBuild.Build(checkout, version, AndroidBuild.Channel.Release, token, dotnet);
                 if (await ReleaseBuild.Source(checkout, token) != source)
                     throw new InvalidDataException("构建改动了源码，请重新运行 release。");
                 Directory.CreateDirectory(local);

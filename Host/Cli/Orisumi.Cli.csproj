@@ -6,6 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Orisumi.Tests.Dev" />
     <ProjectReference Include="../../Shared/Capture/Orisumi.Capture.csproj" />
     <ProjectReference Include="../../Shared/Query/Orisumi.Query.csproj" />
     <ProjectReference Include="../../Shared/Desktop/Orisumi.Desktop.csproj" />

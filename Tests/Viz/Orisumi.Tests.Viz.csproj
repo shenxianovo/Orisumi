@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../Viz/Server/Orisumi.Viz.csproj" />
+  </ItemGroup>
+</Project>

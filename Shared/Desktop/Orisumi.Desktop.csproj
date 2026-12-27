@@ -8,6 +8,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Orisumi.Tests.Dev" />
     <InternalsVisibleTo Include="orisumi;orisumi-supervisor;orisumi-dev" />
   </ItemGroup>
 </Project>

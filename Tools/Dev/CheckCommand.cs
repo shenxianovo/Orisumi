@@ -9,11 +9,11 @@ namespace Orisumi.Dev;
 
 internal static class CheckCommand
 {
-    internal sealed record Check(string Name, Func<Context, CancellationToken, Task<Step[]>> Steps, bool RequiresBuild = false)
+    internal sealed record Check(string Name, Func<Context, CancellationToken, Task<Step[]>> Steps, string? TestProject = null)
     {
         internal IReadOnlyDictionary<string, string>? Environment { get; init; }
 
-        internal Check(string name, Step[] steps, bool requiresBuild = false) : this(name, (_, _) => Task.FromResult(steps), requiresBuild) { }
+        internal Check(string name, Step[] steps, string? testProject = null) : this(name, (_, _) => Task.FromResult(steps), testProject) { }
     }
 
     private static Check[] Checks(string devRoot)
@@ -23,42 +23,42 @@ internal static class CheckCommand
         [
             new("Build", Build),
             .. !OperatingSystem.IsWindows() ? new[] { new Check("Windows compile", WindowsCompile) } : [],
-            FileCheck("Platform"),
-            FileCheck("WindowsPath"),
-            FileCheck("CaptureStartup", requiresBuild: true),
-            FileCheck("CaptureStatus"),
-            FileCheck("Schema", requiresBuild: true),
-            FileCheck("Segment"),
-            FileCheck("CaptureIntegration", requiresBuild: true),
-            FileCheck("BrowserIntegration", requiresBuild: true),
+            Test("Platform"),
+            Test("WindowsPath"),
+            Test("CaptureStartup"),
+            Test("CaptureStatus"),
+            Test("Schema"),
+            Test("Segment"),
+            Test("CaptureIntegration"),
+            Test("BrowserIntegration"),
             new("DocsContent", (context, _) => Task.FromResult<Step[]>([
-                context.RunFile("DocsContent"), Dotnet(dev, "dev", "docs", "schema", "--check")])),
-            FileCheck("CaptureCoverage"),
-            FileCheck("CaptureToday"),
-            FileCheck("Shell"),
-            FileCheck("CaptureDrift"),
-            FileCheck("Query"),
-            FileCheck("Day"),
-            FileCheck("SiteQuery"),
-            FileCheck("VRChatQuery"),
-            FileCheck("Said"),
-            FileCheck("Raw"),
-            FileCheck("Rules"),
-            FileCheck("Export"),
-            FileCheck("Sync", requiresBuild: true),
-            FileCheck("Android"),
-            FileCheck("AntigravityIncremental"),
-            FileCheck("ClaudeIncremental"),
-            FileCheck("CodexIncremental"),
-            FileCheck("Valorant"),
-            FileCheck("VRChatIncremental"),
-            .. OperatingSystem.IsMacOS() ? new[] { FileCheck("Xiaomi") } : [],
-            FileCheck("Instance", referencesDev: true),
+                context.RunTest(Repository.CoreTests, "DocsContent"), Dotnet(dev, "dev", "docs", "schema", "--check")]), Repository.CoreTests),
+            Test("CaptureCoverage"),
+            Test("CaptureToday"),
+            Test("Shell"),
+            Test("CaptureDrift"),
+            Test("Query"),
+            Test("Day"),
+            Test("SiteQuery"),
+            Test("VRChatQuery"),
+            Test("Said"),
+            Test("Raw"),
+            Test("Rules"),
+            Test("Export"),
+            Test("Sync"),
+            Test("Android"),
+            Test("AntigravityIncremental"),
+            Test("ClaudeIncremental"),
+            Test("CodexIncremental"),
+            Test("Valorant"),
+            Test("VRChatIncremental"),
+            .. OperatingSystem.IsMacOS() ? new[] { Test("Xiaomi") } : [],
+            Test("Instance", Repository.DevTests),
             DevPlatform.PlatformCheck,
-            FileCheck("OnCommand", referencesDev: true),
+            Test("OnCommand", Repository.DevTests),
             .. DevPlatform.NativeChecks(),
             new("AOT", [Dotnet(dev, "dev", "aot", "--dev-store", devRoot)]),
-            new("SourceLauncher", SourceLauncherSteps),
+            new("SourceLauncher", SourceLauncherSteps, Repository.DevTests),
             new("Browser extension", [("npm", ["--prefix", DevCommand.ExtensionDirectory, "ci"]),
                 ("npm", ["--prefix", DevCommand.ExtensionDirectory, "test"])])
             {
@@ -93,13 +93,20 @@ internal static class CheckCommand
         if (unknown.Length > 0)
             throw new ArgumentException($"未知检查项：{string.Join(", ", unknown)}。可用检查项：{available}");
         if (requested.Count == 0) return checks;
-        var needsBuild = checks.Any(item => item.RequiresBuild && requested.Contains(item.Name));
+        var needsBuild = checks.Any(item => item.TestProject is not null && requested.Contains(item.Name));
         return checks.Where(item => requested.Contains(item.Name) || needsBuild && item.Name == "Build").ToArray();
     }
 
-    private static Task<Step[]> Build(Context context, CancellationToken token) =>
-        Task.FromResult(Repository.ManagedBuild(context.Checkout, context.Temporary, ["-warnaserror"], context.DevArtifacts)
-            .Select(Dotnet).ToArray());
+    private static Task<Step[]> Build(Context context, CancellationToken token)
+    {
+        var builds = Repository.ManagedBuild(context.Checkout, context.Temporary, ["-warnaserror"], context.DevArtifacts);
+        var tests = Checks("").Where(check => check.TestProject is not null).ToLookup(check => check.TestProject, check => check.Name);
+        string[] projects = OperatingSystem.IsWindows()
+            ? [Repository.CoreTests, Repository.DevTests, Repository.WindowsAppTests]
+            : [Repository.CoreTests, Repository.DevTests, Repository.WindowsAppTests, Repository.VizTests];
+        return Task.FromResult<Step[]>([.. builds.Select(Dotnet),
+            .. projects.Select(project => context.RunTest(project, "--verify", [.. tests[project]]))]);
+    }
 
     private static Task<Step[]> WindowsCompile(Context context, CancellationToken token)
     {
@@ -119,7 +126,7 @@ internal static class CheckCommand
 
     private static async Task<Step[]> SourceLauncherSteps(Context context, CancellationToken token)
     {
-        var (checkout, temporary, _) = context;
+        var (checkout, temporary) = context;
         var packages = Path.Combine(temporary, "packages");
         var tools = Path.Combine(temporary, "tools");
         var launcher = Path.Combine(tools, OperatingSystem.IsWindows() ? "orisumi-dev.exe" : "orisumi-dev");
@@ -127,24 +134,24 @@ internal static class CheckCommand
             ["msbuild", Repository.CliProject, "-nologo", "-p:Configuration=Debug", "-getProperty:TargetPath"])).Trim();
         return [Dotnet("pack", Repository.DevProject, "-c", "Release", "-o", packages, "--artifacts-path", Path.Combine(temporary, "pack")),
             Dotnet("tool", "install", "Orisumi.Dev", "--tool-path", tools, "--source", packages),
-            context.RunFile("SourceLauncher", [launcher, Path.GetDirectoryName(host)!])];
+            context.RunTest(Repository.DevTests, "SourceLauncher", launcher, Path.GetDirectoryName(host)!)];
     }
 
-    private static async Task<int> Run(string checkout, Check[] checks, TextWriter output, CancellationToken token)
+    internal static async Task<int> Run(string checkout, Check[] checks, TextWriter output, CancellationToken token)
     {
         var total = Stopwatch.StartNew();
         var count = checks.Length;
         var temporary = Directory.CreateTempSubdirectory("orisumi-check-");
         var failed = new List<string>();
-        using var references = new SemaphoreSlim(1);
-        var context = new Context(checkout, temporary.FullName, Built: false);
+        var built = false;
+        var context = new Context(checkout, temporary.FullName);
         try
         {
             if (checks is [{ Name: "Build" } build, ..])
             {
                 var result = await RunOne(build);
                 Report(result);
-                context = context with { Built = result.Error is null };
+                built = result.Error is null;
                 checks = checks[1..];
             }
 
@@ -155,6 +162,7 @@ internal static class CheckCommand
 
             async Task<Result> RunLimited(Check check)
             {
+                if (!built && check.TestProject is not null) return new(check.Name, 0, "Build 失败，未运行此检查。");
                 await slots.WaitAsync(token);
                 try { return await RunOne(check); }
                 finally { slots.Release(); }
@@ -184,15 +192,9 @@ internal static class CheckCommand
                 foreach (var (executable, arguments) in await check.Steps(context, token))
                 {
                     var command = Development.Command(executable, arguments);
-                    var gate = !context.Built && arguments is ["run", "--file", ..] ? references : null;
-                    if (gate is not null) await gate.WaitAsync(token);
-                    try
-                    {
-                        if (await RunProcess.Run(command.Executable, command.Arguments, capture, token, directory: checkout,
-                            errors: capture, environment: check.Environment) == 0)
-                            continue;
-                    }
-                    finally { gate?.Release(); }
+                    if (await RunProcess.Run(command.Executable, command.Arguments, capture, token, directory: checkout,
+                        errors: capture, environment: check.Environment) == 0)
+                        continue;
                     token.ThrowIfCancellationRequested();
                     return new(check.Name, elapsed.Elapsed.TotalSeconds, log.ToString().TrimEnd());
                 }
@@ -210,22 +212,20 @@ internal static class CheckCommand
 
     private sealed record Result(string Name, double Seconds, string? Error);
 
-    internal static Check FileCheck(string name, bool requiresBuild = false, bool referencesDev = false) =>
-        new(name, (context, _) => Task.FromResult<Step[]>([context.RunFile(name, referencesDev: referencesDev)]), requiresBuild);
+    internal static Check Test(string name, string project = Repository.CoreTests) =>
+        new(name, (context, _) => Task.FromResult<Step[]>([context.RunTest(project, name)]), project);
 
-    internal sealed record Context(string Checkout, string Temporary, bool Built)
+    internal sealed record Context(string Checkout, string Temporary)
     {
         internal string DevArtifacts => Path.Combine(Temporary, "dev");
 
-        internal Step RunFile(string name, string[]? arguments = null, bool referencesDev = false)
+        internal Step RunTest(string project, string name, params string[] arguments)
         {
-            // Windows locks the running tool. Instance also needs Cli, which isn't in the isolated Dev build.
-            var isolated = OperatingSystem.IsWindows() && referencesDev;
-            var instance = isolated && name == "Instance";
-            string[] artifacts = isolated ? ["--artifacts-path", instance ? Path.Combine(Temporary, "instance") : DevArtifacts] : [];
-            string[] reuse = Built && !instance ? ["-p:BuildProjectReferences=false", "-p:RestoreRecursive=false"] : [];
-            string[] forwarded = arguments is { Length: > 0 } ? ["--", .. arguments] : [];
-            return Dotnet(["run", "--file", $"Tests/{name}Checks.cs", .. artifacts, .. reuse, .. forwarded]);
+            var assembly = Path.GetFileNameWithoutExtension(project);
+            var output = OperatingSystem.IsWindows() && project == Repository.DevTests
+                ? Path.Combine(DevArtifacts, "bin", assembly, "debug")
+                : Path.Combine(Path.GetDirectoryName(project)!, "bin", "Debug", "net11.0");
+            return Dotnet([Path.Combine(output, assembly + ".dll"), name, .. arguments]);
         }
     }
 }

@@ -1,0 +1,41 @@
+await Dispatch(args, new()
+{
+    ["Android"] = Sync(AndroidChecks.Run),
+    ["AntigravityIncremental"] = _ => AntigravityIncrementalChecks.Run(),
+    ["BrowserIntegration"] = BrowserIntegrationChecks.Run,
+    ["CaptureCoverage"] = _ => CaptureCoverageChecks.Run(),
+    ["CaptureDrift"] = _ => CaptureDriftChecks.Run(),
+    ["CaptureIntegration"] = _ => CaptureIntegrationChecks.Run(),
+    ["CaptureStartup"] = _ => CaptureStartupChecks.Run(),
+    ["CaptureStatus"] = _ => CaptureStatusChecks.Run(),
+    ["CaptureToday"] = Sync(CaptureTodayChecks.Run),
+    ["ClaudeIncremental"] = _ => ClaudeIncrementalChecks.Run(),
+    ["CodexIncremental"] = _ => CodexIncrementalChecks.Run(),
+    ["Day"] = _ => DayChecks.Run(),
+    ["DocsContent"] = Sync(DocsContentChecks.Run),
+    ["Export"] = Sync(ExportChecks.Run),
+    ["Platform"] = _ => PlatformChecks.Run(),
+    ["Query"] = Sync(QueryChecks.Run),
+    ["Raw"] = _ => RawChecks.Run(),
+    ["Rules"] = _ => RulesChecks.Run(),
+    ["Said"] = _ => SaidChecks.Run(),
+    ["Schema"] = _ => SchemaChecks.Run(),
+    ["Segment"] = SegmentChecks.Run,
+    ["Shell"] = Sync(() => Environment.ExitCode = ShellChecks.Run()),
+    ["SiteQuery"] = _ => SiteQueryChecks.Run(),
+    ["Sync"] = _ => SyncChecks.Run(),
+    ["VRChatIncremental"] = Sync(VRChatIncrementalChecks.Run),
+    ["VRChatQuery"] = _ => VRChatQueryChecks.Run(),
+    ["Valorant"] = Sync(ValorantChecks.Run),
+    ["WindowsPath"] = Sync(WindowsPathChecks.Run),
+#if MacOS
+    ["MacOSCaptureStartup"] = _ => MacOSCaptureStartupChecks.Run(),
+    ["MacOSCaptureStatus"] = _ => MacOSCaptureStatusChecks.Run(),
+    ["MacOSObservation"] = MacOSObservationChecks.Run,
+    ["Xiaomi"] = _ => XiaomiChecks.Run(),
+#endif
+#if Windows
+    ["WindowsObservation"] = Sync(WindowsObservationChecks.Run),
+    ["WindowsSupervisor"] = async args => Environment.ExitCode = await WindowsSupervisorChecks.Run(args),
+#endif
+});

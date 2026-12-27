@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/MemoryJobs.cs" />
+    <Compile Include="../../Host/Platforms/Android/PhoneDay.cs" />
+    <ProjectReference Include="../../Host/Cli/Orisumi.Cli.csproj" />
+    <ProjectReference Include="../../Collectors/Android/Orisumi.Collectors.Android.csproj" />
+    <ProjectReference Include="../../Collectors/Valorant/Orisumi.Collectors.Valorant.csproj" />
+    <ProjectReference Include="../../Collectors/VRChat/Orisumi.Collectors.VRChat.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(OrisumiPlatform)' == 'Windows'">
+    <Compile Remove="MacOS*Checks.cs;XiaomiChecks.cs" />
+    <ProjectReference Include="../../Host/Platforms/Windows/App/Orisumi.App.Windows.csproj" />
+    <ProjectReference Include="../../Host/Platforms/Windows/Supervisor/Orisumi.Supervisor.Windows.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(OrisumiPlatform)' != 'Windows'">
+    <Compile Remove="WindowsObservationChecks.cs;WindowsSupervisorChecks.cs" />
+    <Compile Include="../../Shared/Desktop/Platforms/Windows/WindowsPath.cs" />
+  </ItemGroup>
+</Project>

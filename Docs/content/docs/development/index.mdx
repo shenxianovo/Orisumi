@@ -45,7 +45,7 @@ orisumi-dev check
 orisumi-dev check CaptureStatus Instance
 ```
 
-默认运行当前平台的全部检查。用 `orisumi-dev check --help` 查看可选名称，名称含空格时加引号。选中 `Build` 时先完成构建，其余检查受控并行运行；结果和耗时按定义顺序逐项打印，最后汇总。检查失败时打印输出并以 1 退出，名称无效时整批不执行并以 2 退出。
+默认运行当前平台的全部检查。用 `orisumi-dev check --help` 查看可选名称，名称含空格时加引号。选择 C# 检查会自动加入 `Build`，先构建源码和测试项目并核对检查名。其余检查受控并行运行，结果和耗时按定义顺序逐项打印，最后汇总。检查失败时打印输出并以 1 退出，名称无效时整批不执行并以 2 退出。
 
 `orisumi-dev dev aot` 验证当前平台整包的 NativeAOT 发布。构建标识与开发实例相同时跳过，其他情况使用[工作树内的增量构建目录](./release.mdx#开发部署)。验证不签名、不安装。
 
@@ -53,7 +53,9 @@ orisumi-dev check CaptureStatus Instance
 
 macOS 上的 Viz 和 Docs 检查直接使用本地依赖；干净检出缺少 `node_modules` 时会先执行 `npm ci`。
 
-集成测试使用临时实例，构建警告视为错误。每项检查覆盖什么，见 `Tools/Dev/CheckCommand.cs` 和它调用的 `Tests/` 文件。
+`Tests/Core` 覆盖采集、查询、CLI 和平台观察，`Tests/Dev` 覆盖开发工具，`Tests/Viz` 和 `Tests/WindowsApp` 分别验证站点服务和 Windows 应用。每个 C# 检查都在独立进程中运行，集成测试使用临时实例，构建警告视为错误。`Instance` 和 `SiteQuery` 各自包含多个文件，仍按原名运行。
+
+新增 C# 检查时，在对应项目的 `Program.cs` 和 `Tools/Dev/CheckCommand.cs` 中登记同一个名称。平台专属检查见 `Tools/Dev/Platforms` 下的 `DevPlatform.cs`。
 
 新增采集器的要求见[采集开发](../capture/index.mdx)。
 

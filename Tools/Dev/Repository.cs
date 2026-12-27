@@ -10,6 +10,11 @@ internal static class Repository
     internal const string AppProject = "Host/Platforms/Windows/App/Orisumi.App.Windows.csproj";
     internal const string CliProject = "Host/Cli/Orisumi.Cli.csproj";
 
+    internal const string CoreTests = "Tests/Core/Orisumi.Tests.csproj";
+    internal const string DevTests = "Tests/Dev/Orisumi.Tests.Dev.csproj";
+    internal const string VizTests = "Tests/Viz/Orisumi.Tests.Viz.csproj";
+    internal const string WindowsAppTests = "Tests/WindowsApp/Orisumi.Tests.WindowsApp.csproj";
+
     internal static string[] HostProjects(string rid) =>
         Platforms.Name(rid) == "windows" ? [CliProject, SupervisorProject, AppProject] : [CliProject];
 
@@ -21,14 +26,13 @@ internal static class Repository
         if (!OperatingSystem.IsWindows()) return [["build", "Orisumi.slnx", .. options]];
 
         // Windows locks the running tool. Checks build it separately for tests that reference Dev.
-        // AndroidChecks also needs the Android collector, which isn't referenced by the Windows host.
         string[] projects = devArtifacts is null ? [.. ManagedProjects(Platforms.CurrentRid)] :
-            [.. HostProjects(Platforms.CurrentRid), "Collectors/Android/Orisumi.Collectors.Android.csproj"];
+            [.. HostProjects(Platforms.CurrentRid), CoreTests, WindowsAppTests];
         var path = Path.Combine(temporary, "build.slnx");
         new XElement("Solution", projects.Select(file =>
             new XElement("Project", new XAttribute("Path", Path.GetFullPath(file, checkout))))).Save(path);
         string[] build = ["build", path, "-tl:off", .. options];
-        return devArtifacts is null ? [build] : [["build", DevProject, "--artifacts-path", devArtifacts, .. options], build];
+        return devArtifacts is null ? [build] : [["build", DevTests, "--artifacts-path", devArtifacts, .. options], build];
     }
 
     internal static string? Find(string start)
