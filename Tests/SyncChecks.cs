@@ -1,6 +1,4 @@
 #:project ../Collectors/Sync/Orisumi.Collectors.Sync.csproj
-#:property AssemblyName=SyncChecks
-#:property PublishAot=false
 
 using System.Diagnostics;
 using System.Net;

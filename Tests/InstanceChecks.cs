@@ -4,8 +4,6 @@
 #:include Fixtures/FixtureProgram.cs
 #:include Fixtures/TemporaryGit.cs
 #:include Fixtures/MemoryJobs.cs
-#:property AssemblyName=InstanceChecks
-#:property PublishAot=false
 
 using System.CommandLine;
 using System.Security.Cryptography;
@@ -57,10 +55,10 @@ void Resolution()
     Check(Path.GetFileName(Instance.ProductionRoot()) == "Orisumi" &&
         Path.GetFileName(Instance.DevelopmentRoot()) == "Orisumi-dev", "default instance roots");
     Expect<ArgumentException>(() => Instance.Create(Under("invalid"), "../prod"));
-    Orisumi.Dev.CheckCommand.Check[] sample = [new("Build", []), new("Schema", [], requiresBuild: true), new("Loc", [])];
+    Orisumi.Dev.CheckCommand.Check[] sample = [new("Build", []), new("Schema", [], requiresBuild: true), new("OnCommand", [])];
     Check(Orisumi.Dev.CheckCommand.Select(sample, ["schema"]).Select(c => c.Name).SequenceEqual(["Build", "Schema"]) &&
         Orisumi.Dev.CheckCommand.Select(sample, ["build", "schema"]).Select(c => c.Name).SequenceEqual(["Build", "Schema"]) &&
-        Orisumi.Dev.CheckCommand.Select(sample, ["loc"]).Select(c => c.Name).SequenceEqual(["Loc"]),
+        Orisumi.Dev.CheckCommand.Select(sample, ["oncommand"]).Select(c => c.Name).SequenceEqual(["OnCommand"]),
         "selecting a build-dependent check automatically prepends Build once");
     var standalone = new Orisumi.Dev.CheckCommand.Context(checkout, temp.FullName, Built: false);
     var built = standalone with { Built = true };
@@ -71,10 +69,10 @@ void Resolution()
     if (OperatingSystem.IsWindows())
     {
         var instance = built.RunFile("Instance", referencesDev: true).Arguments;
-        var loc = built.RunFile("Loc", ["dev.dll"], referencesDev: true).Arguments;
+        var onCommand = built.RunFile("OnCommand", referencesDev: true).Arguments;
         Check(instance.Contains("--artifacts-path") && !instance.Contains(built.DevArtifacts) &&
-            !instance.Contains("-p:BuildProjectReferences=false") && loc.Contains(built.DevArtifacts) &&
-            loc is [.., "--", "dev.dll"], "Windows isolates mixed Cli and Dev references from the running tool and Dev readers");
+            !instance.Contains("-p:BuildProjectReferences=false") && onCommand.Contains(built.DevArtifacts) &&
+            onCommand.Contains("-p:BuildProjectReferences=false"), "Windows isolates mixed Cli and Dev references from the running tool and Dev readers");
     }
     Check(ReleaseCommand.FormatUpdateCommand(new Version(6, 3, 0), "/tmp/a'b$c", "osx-arm64") == "orisumi update 6.3.0 --from '/tmp/a'\\''b$c'" &&
         ReleaseCommand.FormatUpdateCommand(new Version(6, 3, 0), @"E:\a'b$c", "win-x64") == @"orisumi update 6.3.0 --from 'E:\a''b$c'",
@@ -325,8 +323,11 @@ async Task<string> Identity()
     var referenced = await Id();
     Check(referenced != untracked, "transitive references evaluated through props count");
     Write("Shared/Directory.Build.props", File.ReadAllText(Path.Combine(source, "Shared/Directory.Build.props")) + "\n<!-- props -->");
+    var withProps = await Id();
+    Check(withProps != referenced, "ancestor Directory.Build.props counts");
+    Write("Shared/Directory.Packages.props", "<Project />");
     var beforeCommit = await Id();
-    Check(beforeCommit != referenced, "ancestor Directory.Build.props counts");
+    Check(beforeCommit != withProps, "ancestor Directory.Packages.props counts");
     Check(File.ReadAllBytes(index).SequenceEqual(originalIndex), "the real index is byte-for-byte unchanged");
 
     await Git("add", "-A");
@@ -355,7 +356,7 @@ async Task<string> Identity()
     Task<string> Git(params string[] args) => Repository.Query("git", source, default, args);
     void Write(string name, string content)
     {
-        if (Path.GetExtension(name) == ".csproj" || Path.GetFileName(name).StartsWith("Directory.Build.", StringComparison.Ordinal))
+        if (Path.GetExtension(name) == ".csproj" || Repository.MSBuildFiles.Contains(Path.GetFileName(name)))
             references.Clear();
         var path = Path.Combine(source, name);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -1109,6 +1110,9 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     var latest = await ReleasePlan.Latest(source, default);
     Check(latest[rid] == new Version(6, 13, 0) && latest[otherRid] == new Version(6, 0, 0) &&
         latest[ReleasePlan.Android] == new Version(6, 1, 0), "each platform uses its latest complete upload");
+    await Targets("Directory.Build.targets", "win-x64", "osx-arm64", ReleasePlan.Android);
+    await Targets("Directory.Packages.props", "win-x64", "osx-arm64", ReleasePlan.Android);
+    await Targets("Shared/Core/Platforms/Desktop/ChromeExtension.cs", "win-x64", "osx-arm64");
     await Targets("Host/Platforms/Windows/Tray.cs", "win-x64");
     await Targets("Collectors/Xiaomi/New.cs", "osx-arm64");
     await Targets("Host/Platforms/Android/App/New.kt", ReleasePlan.Android);

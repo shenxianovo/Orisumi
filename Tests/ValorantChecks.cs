@@ -1,7 +1,5 @@
 #:project ../Collectors/Valorant/Orisumi.Collectors.Valorant.csproj
 #:project ../Host/Cli/Orisumi.Cli.csproj
-#:property AssemblyName=ValorantChecks
-#:property PublishAot=false
 
 using System.Text;
 using Microsoft.Data.Sqlite;

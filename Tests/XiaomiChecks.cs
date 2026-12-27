@@ -1,7 +1,5 @@
 #:project ../Collectors/Xiaomi/Orisumi.Collectors.Xiaomi.csproj
 #:project ../Host/Cli/Orisumi.Cli.csproj
-#:property AssemblyName=XiaomiChecks
-#:property PublishAot=false
 
 using System.Net;
 using System.Security.Cryptography;

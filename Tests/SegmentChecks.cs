@@ -1,6 +1,5 @@
 #!/usr/bin/env dotnet
 #:project ../Host/Cli/Orisumi.Cli.csproj
-#:property PublishAot=false
 
 using System.Text.Json;
 using Microsoft.Data.Sqlite;

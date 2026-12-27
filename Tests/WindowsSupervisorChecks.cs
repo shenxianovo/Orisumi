@@ -1,8 +1,6 @@
 #:project ../Host/Platforms/Windows/Supervisor/Orisumi.Supervisor.Windows.csproj
 #:project ../Shared/Desktop/Orisumi.Desktop.csproj
 #:project ../Shared/Capture/Orisumi.Capture.csproj
-#:property AssemblyName=WindowsSupervisorChecks
-#:property PublishAot=false
 
 using System.Diagnostics;
 using System.Reflection;

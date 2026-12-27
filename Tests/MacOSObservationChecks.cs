@@ -1,6 +1,4 @@
 #:project ../Collectors/MacOS/Orisumi.Collectors.MacOS.csproj
-#:property AssemblyName=MacOSObservationChecks
-#:property PublishAot=false
 
 using System.Diagnostics;
 using System.Reflection;

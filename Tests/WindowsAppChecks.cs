@@ -2,8 +2,6 @@
 #:include ../Host/Platforms/Windows/AppCore/*.cs
 #:include ../Host/Platforms/Windows/App/Tray.cs
 #:include ../Shared/Core/BuildIdentity.cs
-#:property AssemblyName=WindowsAppChecks
-#:property PublishAot=false
 #:property AllowUnsafeBlocks=true
 
 using System.Drawing;

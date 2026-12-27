@@ -4,11 +4,10 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Core/Orisumi.Core.csproj" />
-    <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />
+    <PackageReference Include="ZstdSharp.Port" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="orisumi;orisumi-supervisor;orisumi-dev" />
-    <InternalsVisibleTo Include="InstanceChecks;CaptureStartupChecks;CaptureStatusChecks;CaptureTodayChecks;WindowsSupervisorChecks" />
   </ItemGroup>
 </Project>

@@ -4,6 +4,7 @@ namespace Orisumi.Dev;
 
 internal static class Repository
 {
+    internal static readonly string[] MSBuildFiles = ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"];
     internal const string DevProject = "Tools/Dev/Orisumi.Dev.csproj";
     internal const string SupervisorProject = "Host/Platforms/Windows/Supervisor/Orisumi.Supervisor.Windows.csproj";
     internal const string AppProject = "Host/Platforms/Windows/App/Orisumi.App.Windows.csproj";

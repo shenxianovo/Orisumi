@@ -1,6 +1,4 @@
 #:project ../Collectors/Windows/Orisumi.Collectors.Windows.csproj
-#:property AssemblyName=WindowsObservationChecks
-#:property PublishAot=false
 #:property AllowUnsafeBlocks=true
 
 using System.Reflection;

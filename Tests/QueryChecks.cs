@@ -1,5 +1,4 @@
 #:project ../Shared/Query/Orisumi.Query.csproj
-#:property PublishAot=false
 
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Schemas;

@@ -1,8 +1,6 @@
 #!/usr/bin/env dotnet
 #:project ../Collectors/Claude/Orisumi.Collectors.Claude.csproj
 #:include Fixtures/TranscriptSegments.cs
-#:property PublishAot=false
-#:property AssemblyName=ClaudeIncrementalChecks
 #:property JsonSerializerIsReflectionEnabledByDefault=true
 
 using System.Text.Json;

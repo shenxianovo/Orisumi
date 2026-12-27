@@ -2,8 +2,6 @@
 #:project ../Collectors/Codex/Orisumi.Collectors.Codex.csproj
 #:property JsonSerializerIsReflectionEnabledByDefault=true
 #:include Fixtures/TranscriptSegments.cs
-#:property PublishAot=false
-#:property AssemblyName=CodexIncrementalChecks
 
 using System.Text.Json;
 using System.Text;

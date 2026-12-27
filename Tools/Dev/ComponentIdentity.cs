@@ -35,7 +35,7 @@ internal static class ComponentIdentity
             for (var parent = new DirectoryInfo(directory); parent is not null && DirectoryPaths.Contains(checkout, parent.FullName);
                 parent = parent.Parent)
             {
-                foreach (var name in new[] { "Directory.Build.props", "Directory.Build.targets" })
+                foreach (var name in Repository.MSBuildFiles)
                 {
                     var file = Path.Combine(parent.FullName, name);
                     if (File.Exists(file)) inputs.Add(Relative(file));

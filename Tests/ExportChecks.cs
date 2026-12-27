@@ -1,6 +1,4 @@
 #:project ../Host/Cli/Orisumi.Cli.csproj
-#:property AssemblyName=ExportChecks
-#:property PublishAot=false
 
 using System.Security.Cryptography;
 using System.Text.Json;

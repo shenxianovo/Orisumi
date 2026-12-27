@@ -1,7 +1,5 @@
 #:project ../Host/Cli/Orisumi.Cli.csproj
 #:project ../Tools/Dev/Orisumi.Dev.csproj
-#:property AssemblyName=InstanceChecks
-#:property PublishAot=false
 
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -43,6 +41,8 @@ async Task Viz()
         !PublishCommand.ValidHost("viz:unexpected") && !PublishCommand.ValidHost("host other"), "only an SSH alias");
     Check(PublishCommand.VizArguments("stage", "test").Contains("linux-arm64"), "build Viz for Linux ARM64");
     await ExpectAsync<IOException>(() => PublishCommand.Upload(root, "unreachable", default), "Orisumi.Viz");
+    Check(Directory.EnumerateFiles(checkout, "Directory.*").Select(Path.GetFileName).All(PublishCommand.VizInputs.Contains),
+        "include root MSBuild files in the Viz archive");
     Check(PublishCommand.VizInputs.Contains("Shared/Query") && !PublishCommand.VizInputs.Contains("Host/Cli"),
         "publish the site's own query library independently of the desktop");
 }

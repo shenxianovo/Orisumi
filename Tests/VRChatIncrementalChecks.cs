@@ -1,7 +1,5 @@
 #!/usr/bin/env dotnet
 #:project ../Collectors/VRChat/Orisumi.Collectors.VRChat.csproj
-#:property PublishAot=false
-#:property AssemblyName=VRChatIncrementalChecks
 
 using System.Text;
 using Microsoft.Data.Sqlite;

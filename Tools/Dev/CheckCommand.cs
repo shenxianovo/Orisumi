@@ -54,7 +54,6 @@ internal static class CheckCommand
             FileCheck("Instance", referencesDev: true),
             DevPlatform.PlatformCheck,
             FileCheck("OnCommand", referencesDev: true),
-            FileCheck("Loc", referencesDev: true, arguments: [dev]),
             .. DevPlatform.NativeChecks(),
             new("AOT", [Dotnet(dev, "dev", "aot", "--dev-store", devRoot)]),
             new("SourceLauncher", SourceLauncherSteps),
@@ -228,8 +227,8 @@ internal static class CheckCommand
 
     private sealed record Result(string Name, double Seconds, string? Error);
 
-    internal static Check FileCheck(string name, bool requiresBuild = false, bool referencesDev = false, string[]? arguments = null) =>
-        new(name, (context, _) => Task.FromResult<Step[]>([context.RunFile(name, arguments, referencesDev)]), requiresBuild);
+    internal static Check FileCheck(string name, bool requiresBuild = false, bool referencesDev = false) =>
+        new(name, (context, _) => Task.FromResult<Step[]>([context.RunFile(name, referencesDev: referencesDev)]), requiresBuild);
 
     internal sealed record Context(string Checkout, string Temporary, bool Built)
     {

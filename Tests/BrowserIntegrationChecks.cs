@@ -2,8 +2,6 @@
 #:project ../Collectors/Browser/Orisumi.Collectors.Browser.csproj
 #:project ../Shared/Query/Orisumi.Query.csproj
 #:include Fixtures/TerminationSignal.cs
-#:property AssemblyName=BrowserIntegrationChecks
-#:property PublishAot=false
 
 using System.Diagnostics;
 using System.Net;

@@ -1,6 +1,4 @@
 #:project ../Viz/Server/Orisumi.Viz.csproj
-#:property AssemblyName=VizServiceChecks
-#:property PublishAot=false
 
 using System.Net;
 using System.Security.Claims;

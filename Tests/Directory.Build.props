@@ -1,0 +1,9 @@
+<Project>
+  <Import Project="../Directory.Build.props" />
+
+  <PropertyGroup>
+    <IsOrisumiTest>true</IsOrisumiTest>
+    <PublishAot>false</PublishAot>
+    <AssemblyName Condition="'$(MSBuildProjectName)' != 'FixtureTool.cs'">Orisumi.Tests</AssemblyName>
+  </PropertyGroup>
+</Project>

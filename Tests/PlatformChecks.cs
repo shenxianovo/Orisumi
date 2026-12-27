@@ -1,5 +1,4 @@
 #:project ../Shared/Capture/Orisumi.Capture.csproj
-#:property PublishAot=false
 
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Schemas;

@@ -1,13 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
-    <Compile Condition="'$(OrisumiPlatform)' == 'Linux'" Remove="ChromeExtension.cs" />
-    <Compile Condition="'$(OrisumiPlatform)' == 'Android'" Remove="RunProcess.cs;Platforms/Unix/RunProcess.cs;ProgramDescription.cs;ChromeExtension.cs" />
+    <Compile Condition="'$(OrisumiPlatform)' == 'Android'" Remove="RunProcess.cs;Platforms/Unix/RunProcess.cs;ProgramDescription.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Orisumi.Capture;Orisumi.Desktop" />
     <InternalsVisibleTo Include="orisumi;orisumi-supervisor;orisumi-dev;orisumi-browser" />
-    <InternalsVisibleTo Include="InstanceChecks;ExportChecks;SchemaChecks;BrowserIntegrationChecks;WindowsSupervisorChecks" />
-    <InternalsVisibleTo Include="CaptureStartupChecks;CaptureCoverageChecks;CaptureStatusChecks" />
   </ItemGroup>
 </Project>

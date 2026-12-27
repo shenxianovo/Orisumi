@@ -10,11 +10,12 @@ internal static class AndroidBuild
     private const string Project = "Host/Platforms/Android/Orisumi.App.Android.csproj";
     internal static readonly string[] Inputs =
     [
-        ":(top,literal)Directory.Build.props", ":(top,literal)Collectors/Directory.Build.props", ":(top,literal)Assets/android.png",
+        .. Repository.MSBuildFiles.Select(name => ":(top,literal)" + name),
+        ":(top,literal)Collectors/Directory.Build.props", ":(top,literal)Assets/android.png",
         ":(top,literal)Shared/Core", ":(top,literal)Shared/Capture", ":(top,literal)Shared/Query", ":(top,literal)Collectors/Android", ":(top,literal)Collectors/Sync",
         ":(top,literal)Host/Platforms/Android", ":(top,literal)Host/Shell",
         ":(top,exclude,glob)**/Platforms/MacOS/**", ":(top,exclude,glob)**/Platforms/Windows/**",
-        ":(top,exclude,glob)**/Platforms/Linux/**",
+        ":(top,exclude,glob)**/Platforms/Linux/**", ":(top,exclude,glob)**/Platforms/Desktop/**",
         ":(top,exclude,glob)**/Tests/**", ":(top,exclude,glob)**/androidTest/**", ":(top,exclude,glob)**/test/**",
     ];
 

@@ -1,8 +1,6 @@
 #!/usr/bin/env dotnet
 #:project ../Host/Cli/Orisumi.Cli.csproj
 #:include Fixtures/MemoryJobs.cs
-#:property AssemblyName=CaptureStartupChecks
-#:property PublishAot=false
 
 using Orisumi.Cli;
 using Orisumi.Cli.Capture;

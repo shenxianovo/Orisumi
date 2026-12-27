@@ -1,0 +1,50 @@
+<Project>
+  <PropertyGroup>
+    <DefaultItemExcludes Condition="'$(OrisumiPlatform)' != 'Linux'">$(DefaultItemExcludes);**/Platforms/Linux/**</DefaultItemExcludes>
+    <DefaultItemExcludes Condition="'$(OrisumiPlatform)' != 'MacOS'">$(DefaultItemExcludes);**/Platforms/MacOS/**</DefaultItemExcludes>
+    <DefaultItemExcludes Condition="'$(OrisumiPlatform)' != 'Windows'">$(DefaultItemExcludes);**/Platforms/Windows/**</DefaultItemExcludes>
+    <DefaultItemExcludes Condition="'$(OrisumiPlatform)' != 'Android'">$(DefaultItemExcludes);**/Platforms/Android/**</DefaultItemExcludes>
+    <DefaultItemExcludes Condition="'$(OrisumiPlatform)' == 'Windows'">$(DefaultItemExcludes);**/Platforms/Unix/**</DefaultItemExcludes>
+    <DefaultItemExcludes Condition="'$(OrisumiPlatform)' != 'MacOS' and '$(OrisumiPlatform)' != 'Windows'">$(DefaultItemExcludes);**/Platforms/Desktop/**</DefaultItemExcludes>
+    <OrisumiSupportedOSPlatform Condition="'$(OrisumiSupportedOSPlatform)' == ''">$(OrisumiPlatform.ToLowerInvariant())</OrisumiSupportedOSPlatform>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.csproj' and '$(IsOrisumiTest)' != 'true'">
+    <InternalsVisibleTo Include="Orisumi.Tests" />
+  </ItemGroup>
+
+  <Target Name="AddOrisumiIdentity" BeforeTargets="GetAssemblyAttributes"
+          Condition="'$(OrisumiIdentity)' != '' and ('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe' or '$(OrisumiPlatform)' == 'Android')">
+    <ItemGroup>
+      <AssemblyMetadata Include="OrisumiIdentity" Value="$(OrisumiIdentity)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Keep native and referenced project symbols in the build tree. -->
+  <PropertyGroup Condition="'$(OrisumiPlatform)' == 'Windows' or '$(OrisumiPlatform)' == 'MacOS'">
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <PublishReferencesSymbols>false</PublishReferencesSymbols>
+  </PropertyGroup>
+
+  <!-- The SDK's strip step also runs dsymutil against unavailable Swift modules.
+       Strip only the published copy, before the host is signed and linked. -->
+  <PropertyGroup Condition="'$(OrisumiPlatform)' == 'MacOS'">
+    <StripSymbols>false</StripSymbols>
+  </PropertyGroup>
+  <Target Name="StripMacExecutable" AfterTargets="Publish"
+          Condition="'$(OrisumiPlatform)' == 'MacOS' and '$(PublishAot)' == 'true' and '$(OutputType)' == 'Exe'">
+    <Exec Command="/usr/bin/strip -S -x &quot;$(PublishDir)/$(AssemblyName)&quot;" />
+  </Target>
+
+  <ItemGroup Condition="'$(OrisumiPlatform)' != '' and '$(OrisumiPlatform)' != 'Android' and '$(MSBuildProjectExtension)' == '.csproj'">
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>$(OrisumiSupportedOSPlatform)</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <Target Name="CheckOrisumiPlatform" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(OrisumiPlatform)' == ''" Text="Unsupported Orisumi target '$(OrisumiRuntimeIdentifier)'. Choose osx-arm64, win-x64 or linux-arm64 (Viz and sync only)." />
+    <Error Condition="'$(OrisumiRequires)' != '' and '$(OrisumiRequires)' != '$(OrisumiPlatform)'"
+           Text="$(MSBuildProjectName) requires $(OrisumiRequires), got $(OrisumiPlatform)." />
+  </Target>
+</Project>

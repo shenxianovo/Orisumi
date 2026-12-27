@@ -1,5 +1,4 @@
 #:include ../Shared/Desktop/Platforms/Windows/WindowsPath.cs
-#:property PublishAot=false
 
 using Orisumi.Desktop;
 

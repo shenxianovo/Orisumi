@@ -1,6 +1,4 @@
 #:project ../Host/Cli/Orisumi.Cli.csproj
-#:property AssemblyName=CaptureStartupChecks
-#:property PublishAot=false
 
 using System.Diagnostics;
 using System.Reflection;

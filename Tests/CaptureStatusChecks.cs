@@ -1,8 +1,6 @@
 #!/usr/bin/env dotnet
 #:include Fixtures/FixtureProgram.cs
 #:project ../Host/Cli/Orisumi.Cli.csproj
-#:property AssemblyName=CaptureStatusChecks
-#:property PublishAot=false
 #:property JsonSerializerIsReflectionEnabledByDefault=false
 
 using System.CommandLine;

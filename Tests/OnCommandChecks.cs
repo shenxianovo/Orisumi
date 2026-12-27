@@ -1,8 +1,6 @@
 #!/usr/bin/env dotnet
 #:project ../Tools/Dev/Orisumi.Dev.csproj
 #:include Fixtures/TemporaryGit.cs
-#:property AssemblyName=OnCommandChecks
-#:property PublishAot=false
 
 using System.IO.Compression;
 using Orisumi.Dev;

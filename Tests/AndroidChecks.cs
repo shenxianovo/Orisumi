@@ -2,7 +2,6 @@
 #:project ../Collectors/Android/Orisumi.Collectors.Android.csproj
 #:project ../Shared/Query/Orisumi.Query.csproj
 #:include ../Host/Platforms/Android/PhoneDay.cs
-#:property PublishAot=false
 
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Schemas;

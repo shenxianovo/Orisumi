@@ -7,7 +7,7 @@ namespace Orisumi.Dev;
 internal static class PublishCommand
 {
     internal static readonly string[] VizInputs =
-        ["Directory.Build.props", DevCommand.VizDirectory, "Shared/Core", "Shared/Capture", "Shared/Query"];
+        [.. Repository.MSBuildFiles, DevCommand.VizDirectory, "Shared/Core", "Shared/Capture", "Shared/Query"];
 
     internal static Command Create()
     {

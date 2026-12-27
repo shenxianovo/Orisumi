@@ -1,8 +1,6 @@
 #!/usr/bin/env dotnet
 #:project ../Collectors/Antigravity/Orisumi.Collectors.Antigravity.csproj
 #:include Fixtures/TranscriptSegments.cs
-#:property PublishAot=false
-#:property AssemblyName=AntigravityIncrementalChecks
 
 using System.Text.Json;
 using Microsoft.Data.Sqlite;

@@ -5,10 +5,10 @@
   <ItemGroup>
     <ProjectReference Include="../Core/Orisumi.Core.csproj" />
     <ProjectReference Include="../Capture/Orisumi.Capture.csproj" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.14" />
-    <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="ZstdSharp.Port" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="orisumi;Orisumi.App.Android;AndroidChecks;BrowserIntegrationChecks;DayChecks" />
+    <InternalsVisibleTo Include="orisumi;Orisumi.App.Android" />
   </ItemGroup>
 </Project>

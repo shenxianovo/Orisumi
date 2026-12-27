@@ -3,7 +3,6 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>orisumi</AssemblyName>
     <IsAotCompatible>true</IsAotCompatible>
-    <PublishAot Condition="'$(_IsPublishing)' == 'true'">true</PublishAot>
   </PropertyGroup>
 
   <ItemGroup>
@@ -13,14 +12,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.14" />
-    <PackageReference Include="Spectre.Console" Version="0.57.2" />
-    <PackageReference Include="System.CommandLine" Version="3.0.0" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <InternalsVisibleTo Include="SourceLauncherChecks;InstanceChecks;ExportChecks;SchemaChecks" />
-    <InternalsVisibleTo Include="CaptureStartupChecks;CaptureStatusChecks;CaptureCoverageChecks;CaptureTodayChecks;CaptureDriftChecks" />
-    <InternalsVisibleTo Include="DayChecks;ValorantChecks;XiaomiChecks;SiteQueryChecks;VRChatQueryChecks;SaidChecks;RawChecks;RulesChecks" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="Spectre.Console" />
+    <PackageReference Include="System.CommandLine" />
   </ItemGroup>
 </Project>

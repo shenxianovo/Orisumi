@@ -1,7 +1,5 @@
 #:project ../Host/Cli/Orisumi.Cli.csproj
 #:project ../Shared/Capture/Orisumi.Capture.csproj
-#:property PublishAot=false
-#:property AssemblyName=SchemaChecks
 
 using System.Reflection;
 using System.Runtime.CompilerServices;

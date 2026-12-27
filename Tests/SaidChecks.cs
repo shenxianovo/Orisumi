@@ -1,6 +1,4 @@
 #:project ../Host/Cli/Orisumi.Cli.csproj
-#:property AssemblyName=SaidChecks
-#:property PublishAot=false
 
 using System.CommandLine;
 using System.Text.Json;

@@ -4,7 +4,6 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="WindowsSupervisorChecks" />
     <ProjectReference Include="../../../../Shared/Desktop/Orisumi.Desktop.csproj" />
   </ItemGroup>
 </Project>

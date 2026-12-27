@@ -19,7 +19,7 @@ switch (name, args)
         var root = Environment.CurrentDirectory;
         var request = new StringBuilder(Path.GetRelativePath(root, projectFile)).Append('\0').AppendJoin('\0', args[2..]);
         foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", SearchOption.AllDirectories)
-            .Where(file => file.Extension == ".csproj" || file.Name.StartsWith("Directory.Build.", StringComparison.Ordinal))
+            .Where(file => file.Extension == ".csproj" || file.Name is "Directory.Build.props" or "Directory.Build.targets" or "Directory.Packages.props")
             .OrderBy(file => file.FullName, StringComparer.Ordinal))
             request.Append('\0').Append(Path.GetRelativePath(root, file.FullName)).Append('\0')
                 .Append(File.ReadAllText(file.FullName).Replace("\r\n", "\n", StringComparison.Ordinal));

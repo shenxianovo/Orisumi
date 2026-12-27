@@ -40,7 +40,7 @@ internal static class ReleasePlan
     {
         if (previous is null) return true;
         var paths = rid == Android ? AndroidBuild.Inputs :
-            ComponentIdentity.DesktopPaths(rid, ["Directory.Build.props", "Directory.Build.targets", "Host", "Shared", "Collectors"]);
+            ComponentIdentity.DesktopPaths(rid, [.. Repository.MSBuildFiles, "Host", "Shared", "Collectors"]);
         // A move across platforms must count as both a removal and an addition.
         var diff = await Repository.Query("git", checkout, token,
             ["diff", "--no-renames", "--name-only", "-z", $"refs/tags/v{previous}", tree, "--", .. paths]);

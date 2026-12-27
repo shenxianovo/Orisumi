@@ -1,6 +1,6 @@
 ---
 title: 开发入口与命令
-description: 安装开发入口、命令一览、验证和行数统计。
+description: 安装开发入口、命令一览和验证。
 ---
 
 ## 安装
@@ -35,7 +35,7 @@ dotnet run --project Tools/Dev -- dev setup
 
 共享项目职责、构建目标和 Windows 命令范围见[平台](./release.mdx#平台)。省略 `--store` 时用程序所在的[实例](./release.mdx#实例)。
 
-`orisumi` 作用于生产，`orisumi-dev` 作用于开发实例；`orisumi <来源> …` 转给采集器 `orisumi-<来源>`，参数、标准输入输出、退出码和 SIGTERM 原样传递。命令和选项见 `--help`，各命令的语义在对应页面：[采集启停与状态](./release.mdx#安装与启停)、[覆盖](../capture/recovery.mdx)、[一天](../query/day.mdx)、[规则](../query/index.mdx#规则)、[导出](../overview/storage.mdx#导出)、[同步](../overview/devices.mdx#同步)、[部署、发布与更新](./release.mdx)、[行数统计](#行数统计)。
+`orisumi` 作用于生产，`orisumi-dev` 作用于开发实例；`orisumi <来源> …` 转给采集器 `orisumi-<来源>`，参数、标准输入输出、退出码和 SIGTERM 原样传递。命令和选项见 `--help`，各命令的语义在对应页面：[采集启停与状态](./release.mdx#安装与启停)、[覆盖](../capture/recovery.mdx)、[一天](../query/day.mdx)、[规则](../query/index.mdx#规则)、[导出](../overview/storage.mdx#导出)、[同步](../overview/devices.mdx#同步)、[部署、发布与更新](./release.mdx)。
 
 ## 验证
 
@@ -71,9 +71,3 @@ Gradle 负责原生界面和系统取数，.NET 把 AAR 和共享库打进同一
 `dev android` 只在本地打包，取 `CHANGELOG.md` 最新版本节[换算安装版本](./release.mdx#组件与版本)。命令最后打印显示名称和 APK 路径。加 `--release` 的包与正式发布共用包名和签名，用 `adb install -r <APK>` 会覆盖已安装的生产应用并保留数据。正式发布和下载见[按平台发布](./release.mdx#发布)。
 
 `orisumi-dev check Android Schema Day Sync` 验证回放、事务、分段、查询和同步。在 `Host/Platforms/Android/App` 运行 `./gradlew testDebugUnitTest lintDebug` 验证按小时分行、取色和同步结果，不用连手机。联调时在手机切换应用、锁屏、唤醒，再同步，核对桌面 `events --source android` 和手机时间线。
-
-## 行数统计
-
-`orisumi-dev dev loc [--json]` 统计当前工作区，包括未提交的修改和未被忽略的新文件。统计时跳过空行、纯注释和符号链接。文档、配置和生成文件（含锁文件）单列为 `Outside code`，无法分类的文件列在 `Unclassified files`，都不计入代码总数。
-
-文件归最近的项目（`.csproj`、`package.json` 或 `Package.swift`）。独立测试按直接引用归属，C# 测试项目看 `ProjectReference`，单文件测试看 `#:project`。能确定唯一的非测试项目时，测试行数归入该项目，其余归 `Cross-module`。`orisumi-dev check Loc` 会用 .NET SDK 核对仓库里单文件测试的归属。

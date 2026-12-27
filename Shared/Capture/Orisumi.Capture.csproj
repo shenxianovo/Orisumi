@@ -5,14 +5,12 @@
 
   <ItemGroup>
     <Compile Condition="'$(OrisumiPlatform)' == 'Android'" Remove="Hosting/CaptureLifetime.cs;Hosting/CollectorCommand.cs" />
-    <Compile Condition="'$(OrisumiPlatform)' == 'Android' or '$(OrisumiPlatform)' == 'Linux'" Remove="Storage/FileIdentity.cs;Storage/JsonlReader.cs;Segments/SourceFileState.cs" />
     <ProjectReference Include="../Core/Orisumi.Core.csproj" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.14" />
-    <PackageReference Include="System.CommandLine" Version="3.0.0" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="System.CommandLine" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Orisumi.Query;Orisumi.App.Android;orisumi;orisumi-dev" />
-    <InternalsVisibleTo Include="SchemaChecks;AndroidChecks;CaptureDriftChecks;CaptureTodayChecks;DayChecks;SaidChecks;XiaomiChecks" />
   </ItemGroup>
 </Project>

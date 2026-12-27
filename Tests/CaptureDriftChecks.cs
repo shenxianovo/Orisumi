@@ -1,6 +1,4 @@
 #:project ../Host/Cli/Orisumi.Cli.csproj
-#:property AssemblyName=CaptureDriftChecks
-#:property PublishAot=false
 #:property JsonSerializerIsReflectionEnabledByDefault=false
 
 using System.CommandLine;

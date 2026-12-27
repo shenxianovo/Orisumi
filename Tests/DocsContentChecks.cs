@@ -1,7 +1,5 @@
 #!/usr/bin/env dotnet
 #:project ../Shared/Capture/Orisumi.Capture.csproj
-#:property AssemblyName=DocsContentChecks
-#:property PublishAot=false
 
 using System.Reflection;
 using System.Runtime.CompilerServices;

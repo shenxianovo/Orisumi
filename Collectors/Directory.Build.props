@@ -5,13 +5,12 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>orisumi-$(MSBuildProjectName.Replace('Orisumi.Collectors.', '').ToLowerInvariant())</AssemblyName>
     <IsAotCompatible>true</IsAotCompatible>
-    <PublishAot Condition="'$(_IsPublishing)' == 'true'">true</PublishAot>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="$(MSBuildThisFileDirectory)../Shared/Capture/Orisumi.Capture.csproj" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)../Shared/Core/Orisumi.Core.csproj" />
-    <PackageReference Include="System.CommandLine" Version="3.0.0" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.14" />
+    <PackageReference Include="System.CommandLine" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
   </ItemGroup>
 </Project>

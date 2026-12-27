@@ -37,7 +37,7 @@ flowchart TD
 
 [Android](./index.mdx#android) 构建目标为 `android-arm64`。宿主随 APK 安装，界面、系统取数和调度使用 Kotlin，C# 采集器和同步引擎作为库在同一进程中运行。
 
-根目录的 `Directory.Build.props` 按目标运行时标识（RID）选择桌面端源文件。例如 `dotnet build Host/Cli -r win-x64` 编入各项目的 `Platforms/Windows/`，而 `-r osx-arm64` 编入 `Platforms/MacOS/`。省略 `-r` 时取本机 SDK 的 RID。CA1416 按目标平台检查 API，用错平台会构建失败。只属于一个平台的整个程序也按这条规则放：`Host/Platforms/<平台>/`。
+根目录的 `Directory.Build.props` 按目标运行时标识（RID）确定平台，`Directory.Build.targets` 据此筛选源文件。例如 `dotnet build Host/Cli -r win-x64` 编入各项目的 `Platforms/Windows/`，而 `-r osx-arm64` 编入 `Platforms/MacOS/`。两者都编入 `Platforms/Desktop/`。省略 `-r` 时取本机 SDK 的 RID。CA1416 按目标平台检查 API，用错平台会构建失败。只属于一个平台的整个程序也按这条规则放：`Host/Platforms/<平台>/`。
 
 主机标识和存储路径在 `Shared/Core`，分段读写和文件身份在 `Shared/Capture`。查询层的分工见[派生与规则](../query/index.mdx)。安装、启停和部署通过 `Shared/Desktop` 的 `ICollectorJobs` 查询和修改托管状态。macOS 实现读写 plist、调用 launchd，Windows 实现见 [Windows 托管](#windows-托管)。
 
@@ -55,7 +55,7 @@ flowchart TD
 | 本地生产构建 `local` | `7.1.0 (local · 01234567*)` | `7.1.0-local.89abcdef` |
 | 开发构建 `dev` | `dev · 01234567*` | `dev-89abcdef` |
 
-桌面的短哈希来自检出提交。新建的 Android 包用打包输入的短哈希，`versionCode` 按主版本 × 10000 + 次版本 × 100 + 修订号算。桌面组件（宿主和各采集器）的 `identity` 是输入文件的 Git tree 哈希，包含组件目录、递归引用的项目、各级 `Directory.Build.*` 和未提交的文件。同样的内容提交后标识不变。
+桌面的短哈希来自检出提交。新建的 Android 包用打包输入的短哈希，`versionCode` 按主版本 × 10000 + 次版本 × 100 + 修订号算。桌面组件（宿主和各采集器）的 `identity` 是输入文件的 Git tree 哈希，包含组件目录、递归引用的项目、各级 `Directory.Build.*`、`Directory.Packages.props` 和未提交的文件。同样的内容提交后标识不变。
 
 `capture status --json` 用 `display_version` 显示版本，排查问题可看 `source`、`host_identity` 和 `collectors[].identity`。程序的 `describe` 返回 `identity`。清单中的 `source` 不含构建机路径。`_runs.collector_identity` 和 `sync.session.peer_identity` 存构建标识。
 

@@ -1,6 +1,4 @@
 #:project ../Host/Cli/Orisumi.Cli.csproj
-#:property AssemblyName=DayChecks
-#:property PublishAot=false
 
 using System.CommandLine;
 using System.Diagnostics;

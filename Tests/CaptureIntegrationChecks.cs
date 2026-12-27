@@ -2,7 +2,6 @@
 #:project ../Collectors/Claude/Orisumi.Collectors.Claude.csproj
 #:project ../Collectors/Codex/Orisumi.Collectors.Codex.csproj
 #:include Fixtures/TranscriptSegments.cs
-#:property PublishAot=false
 #:property JsonSerializerIsReflectionEnabledByDefault=true
 
 using System.Diagnostics;

@@ -1,6 +1,4 @@
 #:project ../Host/Cli/Orisumi.Cli.csproj
-#:property AssemblyName=CaptureTodayChecks
-#:property PublishAot=false
 
 using System.Text.Json.Nodes;
 using Orisumi.Capture.Schemas;

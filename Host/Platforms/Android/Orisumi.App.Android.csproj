@@ -37,7 +37,7 @@
     <ProjectReference Include="../../../Shared/Query/Orisumi.Query.csproj" />
     <AndroidGradleProject Include="App/build.gradle.kts" />
     <_GradleInputs Include="../../../Collectors/Android/Native/**/*.kt;../../../Assets/android.png;../../Shell/*" />
-    <PackageReference Include="Xamarin.Kotlin.StdLib" Version="2.4.0.1" />
+    <PackageReference Include="Xamarin.Kotlin.StdLib" />
     <AndroidMavenLibrary Include="dev.rikka.shizuku:api;dev.rikka.shizuku:provider;dev.rikka.shizuku:aidl;dev.rikka.shizuku:shared"
         Version="13.1.5" Bind="false" />
     <!-- Shizuku's code only carries its annotations, which nothing reads while it runs. -->

@@ -3,12 +3,8 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <OrisumiRequires>Windows</OrisumiRequires>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <IsAotCompatible>true</IsAotCompatible>
-    <PublishAot Condition="'$(_IsPublishing)' == 'true'">true</PublishAot>
   </PropertyGroup>
-
-  <Target Name="CheckWindowsHostTarget" BeforeTargets="PrepareForBuild" Condition="'$(OrisumiPlatform)' != 'Windows'">
-    <Error Text="The Windows host requires the win-x64 target." />
-  </Target>
 </Project>

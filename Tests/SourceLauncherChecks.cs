@@ -1,7 +1,5 @@
 #:project ../Host/Cli/Orisumi.Cli.csproj
 #:include Fixtures/TerminationSignal.cs
-#:property AssemblyName=SourceLauncherChecks
-#:property PublishAot=false
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
