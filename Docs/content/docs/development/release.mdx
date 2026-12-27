@@ -7,13 +7,13 @@ description: 生产和开发实例，开发部署、正式发布与更新，以�
 
 ```mermaid
 flowchart TD
-  W["工作树"] --> P{"release --plan"}
+  W["工作树"] --> P{"release plan"}
   P -->|有变化| M["macOS 部署与检查"]
   P -->|有变化| X["Windows 部署与检查"]
   P -->|有变化| A["Android 开发包与检查"]
   M & X & A --> C["所选平台通过后，提交并推送"]
-  C --> L["只打包所选平台，保存到 bin/release/"]
-  L --> R["同一个 GitHub Release"]
+  C --> L["release build 打包所选平台到 bin/release/"]
+  L -->|release publish| R["同一个 GitHub Release"]
   R --> D["桌面端 orisumi update"]
   R --> F["Android 下载并安装 APK"]
 ```
@@ -69,7 +69,7 @@ orisumi-dev deploy
 
 把当前工作树安装到开发实例。整包标识相同时只更新来源信息，跳过构建和重启。若没有采集任务在托管中，部署结束时执行 `capture start`。多个检出共用一个开发实例，后一次部署覆盖前一次。
 
-`deploy` 和 `dev aot` 共用工作树内的 `.build/aot/<rid>/<项目>/`，按目录加锁，与 Debug 构建隔离。`release` 和 `release --local` 每次编译都用全新的临时目录。
+`deploy` 和 `dev aot` 共用工作树内的 `.build/aot/<rid>/<项目>/`，按目录加锁，与 Debug 构建隔离。正式包和本地生产包每次编译都用全新的临时目录。
 
 `orisumi-dev reset` 停掉开发采集，删掉它的 `facts/`、`readings/`、`derived/`、`logs/` 和运行状态，保留安装锁、安装工作目录、装好的程序、`statements/` 和 `archive/`；只接受开发实例。
 
@@ -77,32 +77,34 @@ orisumi-dev deploy
 
 例如只改了 Windows 托盘，新版本就只发 Windows 包。macOS 和 Android 继续用各自的上一版。改了共享的 `Collectors/Sync`，三端都发。需要手动迁移数据、同步两端必须一起升级或删除对外接口时升主版本，兼容的新功能升次版本，修复升修订号。
 
-1. 在 Mac 上运行 `orisumi-dev release --plan`。每个平台取 GitHub 上最近一次有完整产物的正式版，对比该标签与工作树的打包输入，含未提交的文件。首次发布或输入有变化显示 `BUILD`，其余显示 `SKIP`。全跳过就结束。
+1. 在 Mac 上运行 `orisumi-dev release plan`。每个平台取 GitHub 上最近一次有完整产物的正式版，对比该标签与工作树的打包输入，含未提交的文件。首次发布或输入有变化显示 `BUILD`，其余显示 `SKIP`。全跳过就结束。
 2. 只运行 `BUILD` 行对应的验证命令。桌面端先[部署开发实例](#开发部署)再跑全套检查，Android 构建开发包并跑 `Android Schema Day Sync`，真机联调见 [Android](./index.mdx#android)。Windows 需配置[远端](./windows.mdx#开发循环)。
 3. 验证通过后，把 `CHANGELOG.md` 中 `## [Unreleased]` 下的条目移到新节 `## [主版本.次版本.修订号] - YYYY-MM-DD`，提交并推送到 `main`。
-4. 运行所选平台的发布命令，可并行。默认取第一个版本节，也可指定 `release <版本>`。先完成的一端创建 GitHub Release，说明取该节正文。其余端核对标签后追加自己的文件。验证和发布都会重新判断目标平台有无变化。
+4. 运行所选平台的 `release publish`，可并行。命令会复用已校验的正式包，缺少可用包时先构建。先完成的一端创建 GitHub Release，说明取该版本节正文。其余端核对标签后追加自己的文件。
 
-| 平台 | 验证工作树 | 本地生产构建 | 发布已推送的提交 |
+| 平台 | 验证工作树 | 只构建正式包 | 发布 |
 | --- | --- | --- | --- |
-| macOS | `orisumi-dev release --verify` | `orisumi-dev release --local [版本]` | `orisumi-dev release` |
-| Windows | `orisumi-dev on windows-pc release --verify` | `orisumi-dev on windows-pc release --local [版本]` | `orisumi-dev on windows-pc release` |
-| Android | `orisumi-dev release --verify --android` | `orisumi-dev release --local [版本] --android` | `orisumi-dev release --android` |
+| macOS | `orisumi-dev release verify` | `orisumi-dev release build` | `orisumi-dev release publish` |
+| Windows | `orisumi-dev on windows-pc release verify` | `orisumi-dev on windows-pc release build` | `orisumi-dev on windows-pc release publish` |
+| Android | `orisumi-dev release verify --android` | `orisumi-dev release build --android` | `orisumi-dev release publish --android` |
 
-本地生产构建直接从当前工作树打包 `local` 渠道的完整包与清单（或正式签名 APK），可用 `--out <目录>` 指定输出目录（默认 `bin/local/`，与正式发布的 `bin/release/` 隔离），不访问 GitHub 也不上传。省略版本时取 `CHANGELOG.md` 最新版本节。
+验证、正式构建和发布都会重新判断目标平台有无变化。桌面端可用 `--dev-store <目录>` 指定开发实例。`build [版本]` 和 `publish [版本]` 默认取 `CHANGELOG.md` 最新版本节。`release build` 只校验和打包到 `bin/release/`，不会创建 GitHub Release 或上传。
+
+用 `orisumi-dev release build [版本] --local` 从当前工作树打包本地生产包和清单，含未提交的改动。加 `--android` 构建正式签名的本地生产 APK。默认输出到 `bin/local/`，可用 `--out <目录>` 覆盖。本地生产构建不访问 GitHub。
 
 平台选择和构建标识使用[同一组输入](#构建与版本)，包括扩展构建脚本和对应平台的宿主构建代码。只改测试、文档或 Viz 时，已有发布的平台会跳过。
 
-`HEAD` 必须等于拉取后的 `origin/main`，已有的版本标签也必须指向这个提交。允许 detached HEAD。`release` 在临时目录检出这个提交再构建，工作树里没提交的改动不会进包，也不会被动到；只有 `Tools/Dev` 不能有未提交的改动，它决定怎么构建和打包。桌面包的标识必须与本机开发实例一致。
+正式构建和发布时，`HEAD` 必须等于拉取后的 `origin/main`，已有的版本标签也必须指向这个提交。允许 detached HEAD。命令在独立的临时工作树检出该提交。`Tools/Dev` 决定构建和打包方式，必须先提交其中的改动。桌面包的标识必须与本机开发实例一致。
 
 桌面包为 `.tar.zst`。macOS 在签名前剥离 NativeAOT 符号。调试符号只留在构建目录，正式发布结束后随临时检出一起清理。
 
 macOS 解包和安装需要支持硬链接的文件系统，各来源的启动入口共享同一份宿主文件。
 
-桌面端在 `bin/release/` 保留本平台当前版本的包和清单，先上传包，再上传清单；加 `--no-upload` 可先在本地完成正式构建和校验，之后重跑 `release` 直接复用本地产物并上传。支持当前清单格式的宿主可在构建机另开终端执行打印的更新命令，最后确认发布命令成功退出。网络中断后重跑同一命令，版本、平台、提交、整包标识和包的 SHA-256 校验通过就复用本地产物。远端只有包时，只补缺少或摘要不符的包和清单。已有清单时，全部文件摘要都与本地一致就跳过，否则拒绝覆盖。
+桌面端在 `bin/release/` 保留本平台当前版本的包和清单。发布时先传包，再传清单。网络中断后重跑 `release publish`，版本、平台、提交、整包标识、包的 SHA-256 和包内外清单都核对通过就复用本地产物。远端只有包时，摘要相同就只补清单。已有清单时，全部文件摘要都与本地一致就跳过，否则拒绝覆盖。支持当前清单格式的宿主可在构建机另开终端执行打印的更新命令，最后确认发布命令成功退出。
 
-Android 在 Mac 上构建[正式签名](#android-签名)的 APK，保存到 `bin/release/` 并上传。重跑时，远端已上传完成的同版本 APK 会跳过。运行 `orisumi-dev dev android download [版本]` 下载到同一目录，覆盖本地同名文件。省略版本时取最新有 APK 的正式版。用 `adb install -r <APK>` 安装。
+Android 在 Mac 上构建[正式签名](#android-签名)的 APK。`bin/release/` 中随包保存的 `.apk.build` 记录提交、SHA-256 和文件名，仅供本机核对复用。发布只上传 APK，已上传且与本地摘要一致时跳过。运行 `orisumi-dev dev android download [版本]` 下载到同一目录，覆盖本地同名文件。省略版本时取最新有 APK 的正式版。用 `adb install -r <APK>` 安装。
 
-Mac 上传慢时，可另开终端运行 `ssh -N -L 127.0.0.1:17897:127.0.0.1:7897 windows-pc`，再用 `HTTPS_PROXY=http://127.0.0.1:17897 orisumi-dev release` 借用 Windows 代理。Mac 的签名证书和 `gh` 登录在登录钥匙串里，远程运行 Mac 的 `deploy`、`release` 要放进图形会话（如一次性的 LaunchAgent）。
+Mac 上传慢时，可另开终端运行 `ssh -N -L 127.0.0.1:17897:127.0.0.1:7897 windows-pc`，再用 `HTTPS_PROXY=http://127.0.0.1:17897 orisumi-dev release publish` 借用 Windows 代理。Mac 的签名证书和 `gh` 登录在登录钥匙串里，远程运行 Mac 的 `deploy`、`release build` 或 `release publish` 要放进图形会话（如一次性的 LaunchAgent）。
 
 ## 更新
 
@@ -110,7 +112,7 @@ Mac 上传慢时，可另开终端运行 `ssh -N -L 127.0.0.1:17897:127.0.0.1:78
 orisumi update [版本] [--from <目录>]
 ```
 
-只用于生产。`release` 只打印更新命令，由你手动执行。构建机用 `--from` 从本地目录读取清单和包。其他设备默认从 GitHub Release 读取。首次安装取有本平台清单的最新正式版。已有安装默认只更新到当前主版本内更高的正式版。跨主版本更新、降级或换用同版本的其他构建时显式指定版本。
+只用于生产。`release build` 和 `release publish` 只打印更新命令，由你手动执行。构建机用 `--from` 从本地目录读取清单和包。其他设备默认从 GitHub Release 读取。首次安装取有本平台清单的最新正式版。已有安装默认只更新到当前主版本内更高的正式版。跨主版本更新、降级或换用同版本的其他构建时显式指定版本。
 
 同一主版本、同一构建类型且整包标识相同就跳过更新。
 

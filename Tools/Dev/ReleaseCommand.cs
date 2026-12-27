@@ -1,12 +1,10 @@
 using System.CommandLine;
 using System.ComponentModel;
-using System.Formats.Tar;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Orisumi.Core;
 using Orisumi.Desktop;
-using ZstdSharp;
 
 namespace Orisumi.Dev;
 
@@ -15,44 +13,42 @@ internal static class ReleaseCommand
     internal static Command Create(string rid, IHostBuilder host, string? dotnet = null)
     {
         var version = new Argument<string?>("version") { Arity = ArgumentArity.ZeroOrOne };
-        var store = DevInstance.StoreOption("--dev-store");
-        var plan = new Option<bool>("--plan") { Description = "列出工作树需要发布的平台。" };
-        var verify = new Option<bool>("--verify") { Description = "仅在目标平台有变化时部署开发版并检查，不发布。" };
-        var android = new Option<bool>("--android") { Description = "目标为 Android，默认目标为本机桌面平台。" };
-        var local = new Option<bool>("--local") { Description = "用当前工作树构建本地生产包，不发布。" };
-        var noUpload = new Option<bool>("--no-upload") { Description = "完成正式发布校验和打包，暂不创建发布或上传文件。" };
-        var destination = new Option<string?>("--out") { Description = "本地构建输出目录，默认 bin/local。" };
-        var command = new Command("release", "按平台构建本地生产包或发布正式版。")
-            { version, store, plan, verify, android, local, noUpload, destination };
-        command.SetAction(async (result, token) =>
+        version.Validators.Add(result =>
         {
-            var checkout = Repository.Require();
-            var target = result.GetValue(android) ? ReleasePlan.Android : rid;
-            var requested = result.GetValue(version);
-            var directory = result.GetValue(destination);
-            if (result.GetValue(noUpload) && (result.GetValue(plan) || result.GetValue(verify) || result.GetValue(local)))
-                throw new ArgumentException("--no-upload 不能与 --plan、--verify 或 --local 同时使用。");
-            if (result.GetValue(local))
-            {
-                if (result.GetValue(plan) || result.GetValue(verify))
-                    throw new ArgumentException("--local 不能与 --plan 或 --verify 同时使用。");
-                var number = requested is null ? ReleaseChangelog.Resolve(ReleaseChangelog.Read(checkout), null).Version
-                    : ReleaseVersion.Require(requested);
-                await BuildLocal(checkout, directory, number, target, dotnet ?? RunProcess.Dotnet, host, token);
-                return 0;
-            }
-            if (directory is not null) throw new ArgumentException("--out 只能与 --local 一起使用。");
-            var root = result.GetRequiredValue(store);
-            if (result.GetValue(plan) || result.GetValue(verify))
-            {
-                if (requested is not null || result.GetValue(plan) && (result.GetValue(verify) || result.GetValue(android)))
-                    throw new ArgumentException("用法：release --plan 或 release --verify [--android]");
-                return await ReleasePlan.Preview(checkout, result.GetValue(verify) ? target : null, root, token);
-            }
-            await Run(checkout, requested, root, target, dotnet ?? RunProcess.Dotnet, Console.Out, token, host, result.GetValue(noUpload));
-            return 0;
+            if (result.Tokens is [var token] && ReleaseVersion.Parse(token.Value) is null)
+                result.AddError($"无效的发布版本：{token.Value}");
         });
-        return command;
+        var store = DevInstance.StoreOption("--dev-store");
+        var android = new Option<bool>("--android") { Description = "目标为 Android，默认目标为本机桌面平台。" };
+        var local = new Option<bool>("--local") { Description = "用当前工作树构建本地生产包。" };
+        var destination = new Option<string?>("--out") { Description = "本地构建输出目录，默认 bin/local。" };
+        var plan = new Command("plan", "列出工作树需要发布的平台。");
+        var verify = new Command("verify", "仅在目标平台有变化时部署开发版并检查。") { android, store };
+        var build = new Command("build", "构建正式包到 bin/release，不上传。") { version, local, android, destination, store };
+        var publish = new Command("publish", "复用或构建正式包，发布到 GitHub Release。") { version, android, store };
+        string Target(ParseResult result) => result.GetValue(android) ? ReleasePlan.Android : rid;
+        Task Official(ParseResult result, CancellationToken token) =>
+            Run(Repository.Require(), result.GetValue(version), result.GetRequiredValue(store), Target(result),
+                dotnet ?? RunProcess.Dotnet, Console.Out, token, host, buildOnly: result.CommandResult.Command == build);
+
+        plan.SetAction((_, token) => ReleasePlan.Preview(Repository.Require(), null, Instance.DevelopmentRoot(), token));
+        verify.SetAction((result, token) => ReleasePlan.Preview(Repository.Require(), Target(result), result.GetRequiredValue(store), token));
+        publish.SetAction(Official);
+        build.SetAction(async (result, token) =>
+        {
+            var directory = result.GetValue(destination);
+            if (!result.GetValue(local))
+            {
+                if (directory is not null) throw new ArgumentException("--out 只能与 --local 一起使用。");
+                await Official(result, token);
+                return;
+            }
+            var checkout = Repository.Require();
+            var number = result.GetValue(version) is { } requested ? ReleaseVersion.Require(requested)
+                : ReleaseChangelog.Resolve(ReleaseChangelog.Read(checkout), null).Version;
+            await BuildLocal(checkout, directory, number, Target(result), dotnet ?? RunProcess.Dotnet, host, token);
+        });
+        return new Command("release", "按平台验证、构建和发布。") { plan, verify, build, publish };
     }
 
     private static async Task BuildLocal(string checkout, string? destination, Version version, string rid, string dotnet,
@@ -127,8 +123,8 @@ internal static class ReleaseCommand
         }
     }
 
-    internal static async Task Run(string checkout, string? requested, string devRoot, string rid, string dotnet, TextWriter output,
-        CancellationToken token, IHostBuilder host, bool noUpload = false)
+    private static async Task Run(string checkout, string? requested, string devRoot, string rid, string dotnet, TextWriter output,
+        CancellationToken token, IHostBuilder host, bool buildOnly = false)
     {
         await Git("fetch", "origin", "--tags", "--prune");
         var commit = (await Git("rev-parse", "HEAD")).Trim();
@@ -141,19 +137,19 @@ internal static class ReleaseCommand
         // Built from the commit in a checkout of its own: others may be editing this one.
         var copy = Path.Combine(DirectoryPaths.Resolve(Path.GetTempPath()), "orisumi-release-" + Path.GetRandomFileName());
         await Git("worktree", "add", "--detach", copy, commit);
-        try { await RunIn(copy, local, requested, devRoot, rid, dotnet, output, token, host, noUpload); }
+        try { await RunIn(copy, local, requested, devRoot, rid, dotnet, output, token, host, buildOnly); }
         finally { await Repository.Query("git", checkout, CancellationToken.None, ["worktree", "remove", "--force", copy]); }
 
         Task<string> Git(params string[] arguments) => Repository.Query("git", checkout, token, arguments);
     }
 
     private static async Task RunIn(string checkout, string local, string? requested, string devRoot, string rid, string dotnet,
-        TextWriter output, CancellationToken token, IHostBuilder host, bool noUpload)
+        TextWriter output, CancellationToken token, IHostBuilder host, bool buildOnly)
     {
         var source = await ReleaseBuild.Source(checkout, token);
         var entry = ReleaseChangelog.Resolve(ReleaseChangelog.Read(checkout), requested);
         var version = entry.Version;
-        var decision = new ReleaseDecision(version, rid, noUpload);
+        var decision = new ReleaseDecision(version, rid, buildOnly);
         var tag = decision.Tag;
         var hasTag = (await Git("tag", "--list", tag)).Trim() == tag;
         decision.RequireTag(source.Commit, hasTag ? await TagCommit() : null, requested is null);
@@ -168,18 +164,24 @@ internal static class ReleaseCommand
         var package = Path.Combine(local, decision.PackageName);
         if (target == ReleaseTarget.Android)
         {
-            if (decision.Prepare(false, await ExistingAssets()) == Preparation.AlreadyPublished)
+            var digest = AndroidBuild.CachedDigest(package, source.Commit);
+            var prepare = decision.Prepare(digest is not null, digest is null ? await ExistingAssets() : null);
+            if (prepare == Preparation.AlreadyPublished)
             {
                 output.WriteLine($"Already published: {tag} {rid}");
                 return;
             }
-            var built = await AndroidBuild.Build(checkout, version, AndroidBuild.Channel.Release, token);
-            if (await ReleaseBuild.Source(checkout, token) != source)
-                throw new InvalidDataException("构建改动了源码，请重新运行 release。");
-            Directory.CreateDirectory(local);
-            File.Copy(built, package, overwrite: true);
-            var published = noUpload ? [] : await EnsureRelease();
-            if (decision.Publish(published, ReleaseManifest.HashFile(package)) == Publication.UploadPackage)
+            if (prepare == Preparation.Build)
+            {
+                var built = await AndroidBuild.Build(checkout, version, AndroidBuild.Channel.Release, token);
+                if (await ReleaseBuild.Source(checkout, token) != source)
+                    throw new InvalidDataException("构建改动了源码，请重新运行 release。");
+                Directory.CreateDirectory(local);
+                digest = AndroidBuild.SaveRelease(built, package, source.Commit);
+            }
+            else output.WriteLine($"Reusing local release: {package}");
+            var published = buildOnly ? [] : await EnsureRelease();
+            if (decision.Publish(published, digest!) == Publication.UploadPackage)
                 await UploadFile(published, package);
             output.WriteLine(package);
             return;
@@ -195,7 +197,7 @@ internal static class ReleaseCommand
             release = await BuildPackage(local, version, rid, token, directory =>
                 ReleaseBuild.Build(checkout, directory, "prod", version.ToString(), rid, dotnet, token, host,
                     identity, official: true), cleanup: true, verify: VerifyBuild);
-            if (noUpload && LocalRelease(local, decision, source, installed) is null)
+            if (LocalRelease(local, decision, source, installed) is null)
                 throw new InvalidDataException($"本地发布包校验失败：{package}");
         }
         else
@@ -204,7 +206,7 @@ internal static class ReleaseCommand
             await WriteDevStatus(dev.Store, installed, output, token, host);
         }
 
-        var assets = noUpload ? await ExistingAssets() ?? [] : await EnsureRelease();
+        var assets = buildOnly ? await ExistingAssets() ?? [] : await EnsureRelease();
         var publication = ReportDesktopPublication(decision, assets, release!.Package!, local, output);
         if (publication.HasFlag(Publication.UploadPackage)) await UploadFile(assets, package);
         if (publication.HasFlag(Publication.UploadManifest)) await UploadFile(assets, manifest);
@@ -299,7 +301,6 @@ internal static class ReleaseCommand
         if (!filename.StartsWith(prefix, StringComparison.Ordinal)) return null;
         string rest;
         if (filename.EndsWith(ReleaseArchive.Extension, StringComparison.Ordinal)) rest = filename[prefix.Length..^ReleaseArchive.Extension.Length];
-        else if (filename.EndsWith(".tar.gz", StringComparison.Ordinal)) rest = filename[prefix.Length..^".tar.gz".Length];
         else if (filename.EndsWith(".json", StringComparison.Ordinal)) rest = filename[prefix.Length..^".json".Length];
         else return null;
         var dash = rest.IndexOf('-');
@@ -323,35 +324,7 @@ internal static class ReleaseCommand
         if (!decision.CanReuse(release, source, installed)) return null;
         var hash = ReleaseManifest.HashFile(package);
         if (!hash.Equals(release.Package!.Sha256, StringComparison.OrdinalIgnoreCase)) return null;
-        var packaged = ReadPackagedManifest(package);
-        if (packaged is null || !JsonElement.DeepEquals(
-                JsonSerializer.SerializeToElement(packaged, ReleaseJson.Default.ReleaseManifest),
-                JsonSerializer.SerializeToElement(release with { Package = null }, ReleaseJson.Default.ReleaseManifest)))
-            return null;
-        return release;
-    }
-
-    private static ReleaseManifest? ReadPackagedManifest(string package)
-    {
-        try
-        {
-            using var file = File.OpenRead(package);
-            using var input = new DecompressionStream(file);
-            using var tar = new TarReader(input);
-            while (tar.GetNextEntry() is { } entry)
-            {
-                if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile)) continue;
-                var name = entry.Name.Replace('\\', '/');
-                if (name.StartsWith("./", StringComparison.Ordinal)) name = name[2..];
-                if (name != ReleaseManifest.FileName || entry.DataStream is null) continue;
-                return JsonSerializer.Deserialize(entry.DataStream, ReleaseJson.Default.ReleaseManifest);
-            }
-            return null;
-        }
-        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or ZstdException)
-        {
-            return null;
-        }
+        return ReleaseArchive.MatchesManifest(ReleaseArchive.ReadPackagedManifest(package), release) ? release : null;
     }
 
     private static async Task WriteDevStatus(Store store, ReleaseManifest installed, TextWriter output,

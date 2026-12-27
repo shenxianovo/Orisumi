@@ -35,7 +35,7 @@ public static partial class RunProcess
 
     public static async Task<int> Run(string executable, string[] arguments, TextWriter? output, CancellationToken token,
         bool preserveExitCode = false, string? directory = null, TextWriter? errors = null,
-        IReadOnlyDictionary<string, string>? environment = null)
+        IReadOnlyDictionary<string, string>? environment = null, string? input = null)
     {
         token.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo(executable, arguments)
@@ -44,7 +44,7 @@ public static partial class RunProcess
             WorkingDirectory = directory ?? Environment.CurrentDirectory,
             RedirectStandardOutput = output is not null,
             RedirectStandardError = errors is not null,
-            RedirectStandardInput = output is not null,
+            RedirectStandardInput = output is not null || input is not null,
         };
 
         if (environment is not null)
@@ -52,9 +52,8 @@ public static partial class RunProcess
                 start.Environment[name] = value;
 
         using var process = Process.Start(start) ?? throw new IOException($"无法启动 {executable}。");
-        if (start.RedirectStandardInput)
-            process.StandardInput.Close();
         var copy = Task.WhenAll(
+            start.RedirectStandardInput ? WriteInput(process.StandardInput, input) : Task.CompletedTask,
             output is null ? Task.CompletedTask : CopyOutput(process.StandardOutput, output),
             errors is null ? Task.CompletedTask : CopyOutput(process.StandardError, errors));
         var exited = process.WaitForExitAsync();
@@ -77,6 +76,12 @@ public static partial class RunProcess
         }
         await copy;
         return process.ExitCode;
+    }
+
+    private static async Task WriteInput(StreamWriter writer, string? input)
+    {
+        using (writer)
+            if (input is not null) await writer.WriteAsync(input);
     }
 
     private static async Task CopyOutput(TextReader input, TextWriter output)

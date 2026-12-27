@@ -14,7 +14,7 @@ internal enum Preparation { AlreadyPublished, Build, ReuseLocal }
 [Flags]
 internal enum Publication { LocalOnly = 0, AlreadyPublished = 1, UploadPackage = 2, UploadManifest = 4 }
 
-internal sealed record ReleaseDecision(Version Version, string Rid, bool NoUpload)
+internal sealed record ReleaseDecision(Version Version, string Rid, bool BuildOnly)
 {
     internal string Tag => $"v{Version}";
     private string Prefix => ReleaseVersion.AssetPrefix(Version, Rid);
@@ -53,9 +53,9 @@ internal sealed record ReleaseDecision(Version Version, string Rid, bool NoUploa
 
     internal Preparation Prepare(bool reusable, IReadOnlyDictionary<string, ReleaseAsset>? assets)
     {
-        if (Rid == ReleasePlan.Android)
-            return assets?.GetValueOrDefault(PackageName).Uploaded == true ? Preparation.AlreadyPublished : Preparation.Build;
         if (reusable) return Preparation.ReuseLocal;
+        if (Rid == ReleasePlan.Android)
+            return !BuildOnly && assets?.GetValueOrDefault(PackageName).Uploaded == true ? Preparation.AlreadyPublished : Preparation.Build;
         if (assets?.GetValueOrDefault(ManifestName).Uploaded == true)
             throw new InvalidDataException($"发布 {Tag} 已有 {Rid} 的清单，本地没有可复用的发布包。");
         return Preparation.Build;
@@ -67,7 +67,7 @@ internal sealed record ReleaseDecision(Version Version, string Rid, bool NoUploa
         var package = assets.GetValueOrDefault(PackageName);
         if (Rid == ReleasePlan.Android)
         {
-            if (NoUpload) return Publication.LocalOnly;
+            if (BuildOnly) return Publication.LocalOnly;
             if (!package.Uploaded) return Publication.UploadPackage;
             if (!package.Matches(packageHash))
                 throw new InvalidDataException($"发布 {Tag} 已有不同的 {PackageName}。");
@@ -77,7 +77,7 @@ internal sealed record ReleaseDecision(Version Version, string Rid, bool NoUploa
         var manifest = assets.GetValueOrDefault(ManifestName);
         if (manifest.Uploaded && (!package.Matches(packageHash) || manifestHash is null || !manifest.Matches(manifestHash)))
             throw new InvalidDataException($"发布 {Tag} 已有 {Rid} 的清单，远端清单或发布包与本地不一致。");
-        if (NoUpload) return Publication.LocalOnly;
+        if (BuildOnly) return Publication.LocalOnly;
         if (manifest.Uploaded) return Publication.AlreadyPublished;
         return package.Matches(packageHash) ? Publication.UploadManifest : Publication.UploadPackage | Publication.UploadManifest;
     }

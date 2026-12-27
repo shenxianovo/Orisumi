@@ -648,7 +648,7 @@ static void ReleaseDecisions()
     foreach (var rid in ReleasePlan.PlatformsToCheck)
     foreach (var local in new[] { false, true })
     {
-        var plan = decision with { Rid = rid, NoUpload = local };
+        var plan = decision with { Rid = rid, BuildOnly = local };
         Check(plan.Target(false) == ReleaseTarget.SkipUnchanged, "unchanged platforms require no build or upload");
         var remote = new Dictionary<string, ReleaseAsset>();
         if (rid == ReleasePlan.Android)
@@ -659,7 +659,8 @@ static void ReleaseDecisions()
             Check(plan.Prepare(false, remote) == Preparation.Build &&
                 plan.Publish(remote, "abc") == (local ? Publication.LocalOnly : Publication.UploadPackage), "resume APK upload");
             remote[plan.PackageName] = package;
-            Check(plan.Prepare(false, remote) == Preparation.AlreadyPublished &&
+            Check(plan.Prepare(false, remote) == (local ? Preparation.Build : Preparation.AlreadyPublished) &&
+                plan.Prepare(true, remote) == Preparation.ReuseLocal &&
                 plan.Publish(remote, "abc") == (local ? Publication.LocalOnly : Publication.AlreadyPublished), "matching APK");
             if (!local) Expect<InvalidDataException>(() => plan.Publish(remote, "different"), "已有不同的");
             continue;
@@ -709,17 +710,25 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     var older = $"orisumi-7.0.0-{rid}.json";
     File.WriteAllText(Path.Combine(custom, older), "keep");
     var missing = Under("absent dev");
-    var cli = new RootCommand { ReleaseCommand.Create(rid, host, dotnet) };
+    var cli = new RootCommand { ReleaseCommand.Create(rid, host, dotnet), DevCommand.Create() };
     var config = new InvocationConfiguration { EnableDefaultExceptionHandler = false };
     var previousDirectory = Environment.CurrentDirectory;
     try
     {
         Environment.CurrentDirectory = source;
         File.WriteAllText("Orisumi.slnx", "<Solution />");
-        foreach (var option in new[] { "--local", "--plan", "--verify" })
-            await ExpectAsync<ArgumentException>(() => cli.Parse(["release", option, "--no-upload"]).InvokeAsync(config), "--no-upload");
+        foreach (string[] invalid in new string[][]
+        {
+            ["release"], ["release", "6.0.0"], ["release", "--local"], ["release", "--plan"], ["release", "--verify"],
+            ["release", "--no-upload"], ["release", "plan", "--android"], ["release", "verify", "6.0.0"],
+            ["release", "build", "--no-upload"], ["release", "publish", "--local"], ["release", "publish", "--out", custom],
+            ["dev", "android", "--release"],
+        })
+            Check(cli.Parse(invalid).Errors.Count > 0, $"accepted {string.Join(' ', invalid)}");
+        Check(cli.Parse(["dev", "android"]).Errors.Count == 0 &&
+            cli.Parse(["dev", "android", "download", "6.0.0"]).Errors.Count == 0, "Android dev and download commands");
         var sourceState = await ReleaseBuild.Source(source, default);
-        Check(await cli.Parse(["release", "--local", "8.0.0", "--out", custom, "--dev-store", missing]).InvokeAsync(config) == 0,
+        Check(await cli.Parse(["release", "build", "--local", "8.0.0", "--out", custom, "--dev-store", missing]).InvokeAsync(config) == 0,
             "build a local package without a remote or dev store");
         var prefix = $"orisumi-8.0.0-{rid}";
         var built = ReleaseManifest.Read(Path.Combine(custom, prefix + ".json"));
@@ -734,7 +743,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         File.WriteAllText(officialSentinel, "official-release-untouched");
         var defaults = Directory.CreateDirectory("bin/local").FullName;
         File.WriteAllText(Path.Combine(defaults, older), "obsolete");
-        Check(await cli.Parse(["release", "--local"]).InvokeAsync(config) == 0 &&
+        Check(await cli.Parse(["release", "build", "--local"]).InvokeAsync(config) == 0 &&
             File.Exists(Path.Combine(defaults, $"orisumi-7.1.0-{rid}.json")) && !File.Exists(Path.Combine(defaults, older)) &&
             File.ReadAllText(officialSentinel) == "official-release-untouched",
             "local defaults write to bin/local, prune obsolete local assets and never touch bin/release");
@@ -794,19 +803,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     await Git("switch", "--detach");
     var unfinished = Path.Combine(source, "Collectors", "Codex", "unfinished.txt");
     File.WriteAllText(unfinished, "someone else is still writing this");
-    var original = Console.Out;
-    try
-    {
-        Environment.CurrentDirectory = source;
-        Console.SetOut(output);
-        Check(await cli.Parse(["release", "6.0.0", "--no-upload", "--dev-store", dev.Store.Root]).InvokeAsync(config) == 0,
-            "package an official desktop release without uploading");
-    }
-    finally
-    {
-        Console.SetOut(original);
-        Environment.CurrentDirectory = previousDirectory;
-    }
+    await Run("6.0.0", buildOnly: true);
     Check(File.Exists(unfinished) && (await Git("worktree", "list", "--porcelain")).Split("worktree ").Length == 2,
         "release builds the pushed commit in a checkout of its own, leaves unfinished work alone and cleans up");
     File.Delete(unfinished);
@@ -814,7 +811,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     var staged = ReleaseManifest.Read(localManifest);
     Check(Builds() == builds + 1 && staged.Channel == "release" && staged.HasSameBuild(installed) &&
         staged.Package?.Sha256 == ReleaseManifest.HashFile(localPackage) && Events().Length == 0,
-        "no-upload builds the whole package and writes both assets locally");
+        "release build writes both assets locally without uploading");
     Check(output.ToString().Contains($"dev installedAtUtcMs: {installed.InstalledAtUtcMs}") &&
         output.ToString().Contains("dev health attention") && output.ToString().Contains("exit 19") &&
         output.ToString().Contains(updateCommand),
@@ -823,7 +820,7 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     await Run("v6.0.0");
     Check(Builds() == builds + 1 && output.ToString().Contains("Reusing local release") &&
         output.ToString().Contains("dev health attention") && ReleaseManifest.HashFile(remotePackage) == staged.Package!.Sha256,
-        "upload the verified --no-upload package without rebuilding");
+        "upload the verified release build package without rebuilding");
     Check(Events().SequenceEqual(["assets v6.0.0", "create v6.0.0", $"upload v6.0.0 {package}", $"upload v6.0.0 {manifest}"]),
         "create an empty release, then upload the package before the manifest without clobber on first upload");
     var first = ReadAssets("v6.0.0");
@@ -831,6 +828,13 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
         first.Instance == "prod" && first.Source.Branch is null && first.HasSameBuild(installed) &&
         File.ReadAllText(Path.Combine(published, "notes")) == "- 首个受控正式发布。",
         "detached HEAD publishes prod with only the selected changelog notes");
+    await Invoke("plan");
+    Check(output.ToString().Contains($"SKIP {rid}") && output.ToString().Contains("BUILD android-arm64"), "plan lists all platforms");
+    await Invoke("verify", "--dev-store", missing);
+    Check(output.ToString().Trim() == $"SKIP {rid} (对比 v6.0.0)" && !Directory.Exists(missing), "unchanged desktop skips deployment");
+    await AndroidRelease();
+    await Invoke("verify", "--android");
+    Check(output.ToString().Trim() == "SKIP android-arm64 (对比 v6.0.0)", "unchanged Android skips verification");
     var prod = Instance.Create(Under("offline prod"), "prod");
     await UpdateCommand.Run(prod, "6.0.0", local, new FixtureInstallation(new MemoryJobs()), TextWriter.Null, default);
     Check(ReleaseManifest.Read(prod.Store.Manifest).Version == "6.0.0", "offline update installs the local package");
@@ -897,9 +901,9 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     {
         File.AppendAllText(remoteManifest, " ");
         output.GetStringBuilder().Clear();
-        await ExpectAsync<InvalidDataException>(() => Run("6.0.0", noUpload: true), $"已有 {rid} 的清单");
+        await ExpectAsync<InvalidDataException>(() => Run("6.0.0", buildOnly: true), $"已有 {rid} 的清单");
         Check(!output.ToString().Contains("orisumi update") && Builds() == builds,
-            "end-to-end --no-upload refuses a conflicting remote manifest without rebuilding or printing update");
+            "end-to-end release build refuses a conflicting remote manifest without rebuilding or printing update");
         output.GetStringBuilder().Clear();
         await ExpectAsync<InvalidDataException>(() => Run("6.0.0"), $"已有 {rid} 的清单");
         Check(!output.ToString().Contains("orisumi update") && Builds() == builds && !Events().Skip(before).Any(e => e.StartsWith("upload ")),
@@ -927,7 +931,6 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     var otherRid = rid == "win-x64" ? "osx-arm64" : "win-x64";
     var otherPackage = Path.Combine(local, $"orisumi-6.0.0-{otherRid}.tar.zst");
     var unrelatedNote = Path.Combine(local, "orisumi-notes.txt");
-    File.WriteAllText(Path.Combine(local, $"orisumi-5.0.0-{rid}.tar.gz"), "old package format");
     File.WriteAllText(otherPackage, "other platform");
     File.WriteAllText(unrelatedNote, "keep me");
     File.WriteAllText(Path.Combine(local, nextManifest), "invalid");
@@ -1013,11 +1016,60 @@ async Task Release(string source, string fixture, string dotnet, Instance dev, I
     await Targets("Shared/Core/Tests/New.cs");
     Console.WriteLine("PASS: local release reuse, offline update, parallel creation and resumable uploads");
 
-    int Builds() => Directory.GetFiles(fixture, "published-*").Length;
-    Task Run(string? version, bool noUpload = false)
+    async Task AndroidRelease()
     {
-        output.GetStringBuilder().Clear();
-        return ReleaseCommand.Run(source, version, dev.Store.Root, rid, dotnet, output, default, host, noUpload);
+        const string name = "orisumi-6.0.0-android-arm64.apk";
+        var apk = Path.Combine(local, name);
+        var sdk = Environment.GetEnvironmentVariable("ANDROID_HOME");
+        var java = Environment.GetEnvironmentVariable("JAVA_HOME");
+        var tool = program.Tool(fixture, "dotnet");
+        try
+        {
+            Environment.SetEnvironmentVariable("ANDROID_HOME", fixture);
+            Environment.SetEnvironmentVariable("JAVA_HOME", fixture);
+            await Invoke("build", "6.0.0", "--android", "--local", "--out", custom);
+            Check(File.ReadAllText(Path.Combine(custom, name)).StartsWith("6.0.0-local.") && !File.Exists(apk), "local APK");
+            await Invoke("build", "6.0.0", "--android");
+            Check(File.ReadAllText(apk) == "6.0.0" && !File.Exists(Path.Combine(published, name)), "official APK without uploading");
+            Check(AndroidBuild.CachedDigest(apk, "wrong") is null, "APK cache is bound to the commit");
+            File.AppendAllText(apk, "tampered");
+            Check(AndroidBuild.CachedDigest(apk, first.Source.Commit) is null, "APK digest mismatch");
+            await Invoke("publish", "6.0.0", "--android");
+            Check(File.ReadAllText(Path.Combine(published, name)) == "6.0.0", "rebuild damaged APK before publishing");
+            var start = Events().Length;
+            await Invoke("publish", "6.0.0", "--android");
+            Check(output.ToString().Contains("Reusing local release") && Events().Skip(start).SequenceEqual(["assets v6.0.0"]),
+                "reuse verified APK and compare uploaded digest");
+            File.Delete(apk);
+            File.Delete(apk + ".build");
+        }
+        finally
+        {
+            File.Delete(tool);
+            Environment.SetEnvironmentVariable("ANDROID_HOME", sdk);
+            Environment.SetEnvironmentVariable("JAVA_HOME", java);
+        }
+    }
+
+    int Builds() => Directory.GetFiles(fixture, "published-*").Length;
+    Task Run(string? version, bool buildOnly = false) =>
+        Invoke([buildOnly ? "build" : "publish", .. version is null ? Array.Empty<string>() : new[] { version }, "--dev-store", dev.Store.Root]);
+
+    async Task Invoke(params string[] arguments)
+    {
+        var original = Console.Out;
+        try
+        {
+            Environment.CurrentDirectory = source;
+            Console.SetOut(output);
+            output.GetStringBuilder().Clear();
+            Check(await cli.Parse(["release", .. arguments]).InvokeAsync(config) == 0, string.Join(' ', arguments));
+        }
+        finally
+        {
+            Console.SetOut(original);
+            Environment.CurrentDirectory = previousDirectory;
+        }
     }
     Task<string> Git(params string[] arguments) => Repository.Query("git", source, default, arguments);
     string[] Events() => File.Exists(Path.Combine(remote, "events")) ? File.ReadAllLines(Path.Combine(remote, "events")) : [];
@@ -1361,8 +1413,7 @@ async Task DeveloperCommands()
     File.WriteAllText(Path.Combine(testCheckout, Repository.DevProject), "<Project />");
     Directory.CreateDirectory(Path.Combine(testCheckout, "Tests"));
     File.WriteAllText(Path.Combine(testCheckout, "Tests/WindowsPathChecks.cs"), "return 0;");
-    foreach (var args in new string[][] { ["--local", "--plan"], ["--verify", "--local"], ["--out", "output"] })
-        Check((await InvokeDev(["release", .. args])).Code == 2, "reject incompatible release options");
+    Check((await InvokeDev("release", "build", "--out", "output")).Code == 2, "custom output requires a local build");
     Directory.CreateDirectory(Path.Combine(testCheckout, "Collectors"));
     var aot = await InvokeDev("check", "AOT", "--dev-store", prod.Root);
     Check(aot.Code == 1 && aot.Output.Contains("当前为 prod"), "check forwards the selected dev store to dev aot");

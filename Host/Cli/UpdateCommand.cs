@@ -58,8 +58,7 @@ internal static class UpdateCommand
             var extracted = Directory.CreateDirectory(Path.Combine(temporary.FullName, "release")).FullName;
             await ReleaseArchive.Extract(archive, extracted, token);
             var packaged = ReleaseManifest.Read(Path.Combine(extracted, ReleaseManifest.FileName));
-            if (!JsonElement.DeepEquals(JsonSerializer.SerializeToElement(packaged, ReleaseJson.Default.ReleaseManifest),
-                    JsonSerializer.SerializeToElement(release with { Package = null }, ReleaseJson.Default.ReleaseManifest)))
+            if (!ReleaseArchive.MatchesManifest(packaged, release))
                 throw new InvalidDataException("安装包中的清单与发布清单不符。");
             release.VerifyFiles(extracted);
             var host = await InstallCommand.VerifyHost(extracted, release, platform, requireReleaseCertificate: true, token);

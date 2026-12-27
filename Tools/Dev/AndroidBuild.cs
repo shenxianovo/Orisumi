@@ -11,13 +11,12 @@ internal static class AndroidBuild
 
     internal static Command Create()
     {
-        var release = new Option<bool>("--release") { Description = "用正式签名密钥打包本地生产构建。默认打包开发版。" };
-        var command = new Command("android", "打包 Android 应用，版本取 CHANGELOG.md 最新的版本节。") { release };
-        command.SetAction(async (result, token) =>
+        var command = new Command("android", "打包 Android 开发版，版本取 CHANGELOG.md 最新的版本节。");
+        command.SetAction(async (_, token) =>
         {
             var checkout = Repository.Require();
             var version = ReleaseChangelog.Resolve(ReleaseChangelog.Read(checkout), null).Version;
-            Console.WriteLine(await Build(checkout, version, result.GetValue(release) ? Channel.Local : Channel.Dev, token));
+            Console.WriteLine(await Build(checkout, version, Channel.Dev, token));
         });
         var requested = new Argument<string?>("version") { Arity = ArgumentArity.ZeroOrOne };
         var download = new Command("download", "下载指定版本或最新的 Android 正式 APK。") { requested };
@@ -63,6 +62,22 @@ internal static class AndroidBuild
         Console.WriteLine(display);
         return Path.Combine(checkout, "Host/Platforms/Android/bin", configuration, "net11.0-android/android-arm64",
             (release ? "dev.orisumi" : "dev.orisumi.dev") + "-Signed.apk");
+    }
+
+    // An APK downloaded into bin/release has no local build provenance. Only reuse our own verified build.
+    internal static string SaveRelease(string built, string package, string commit)
+    {
+        var digest = ReleaseManifest.HashFile(built);
+        File.Copy(built, package, overwrite: true);
+        File.WriteAllText(package + ".build", $"{commit} {digest} {Path.GetFileName(package)}");
+        return CachedDigest(package, commit) ?? throw new InvalidDataException($"本地发布包校验失败：{package}");
+    }
+
+    internal static string? CachedDigest(string package, string commit)
+    {
+        if (!File.Exists(package) || !File.Exists(package + ".build")) return null;
+        var digest = ReleaseManifest.HashFile(package);
+        return File.ReadAllText(package + ".build") == $"{commit} {digest} {Path.GetFileName(package)}" ? digest : null;
     }
 
     private static string Tool(string variable) => Environment.GetEnvironmentVariable(variable) is { Length: > 0 } path && Directory.Exists(path)

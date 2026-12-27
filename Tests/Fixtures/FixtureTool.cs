@@ -10,6 +10,11 @@ var name = Path.GetFileNameWithoutExtension(Environment.ProcessPath);
 var remote = Path.Combine(directory, "remote");
 switch (name, args)
 {
+    case ("dotnet", ["build", "Host/Platforms/Android/Orisumi.App.Android.csproj", "-c", "Release", "-t:SignAndroidPackage", ..]):
+        var apk = Directory.CreateDirectory("Host/Platforms/Android/bin/Release/net11.0-android/android-arm64");
+        var display = args.Single(arg => arg.StartsWith("-p:ApplicationDisplayVersion=")).Split('=')[1];
+        File.WriteAllText(Path.Combine(apk.FullName, "dev.orisumi-Signed.apk"), display);
+        return 0;
     case ("publish-fixture", ["publish", var project, "-c", "Release", "-r", var rid, "-p:PublishAot=true",
         var numeric, var build, "-p:IncludeSourceRevisionInInformationalVersion=false", "-p:TreatWarningsAsErrors=true", "-warnaserror", "-tl:off", "--artifacts-path", var artifacts, "-o", var target]):
         if (Path.GetFileName(project) != "Orisumi.Cli.csproj") return 18;

@@ -26,6 +26,7 @@
 - `orisumi update` 连续更新同一版本的本地生产构建时按 `<版本>-local-<短提交>` 分别保留分段备份，不再覆盖上一份备份；更新完成后自动输出当前采集状态。
 - `orisumi sync now` 新增 `--wait`，遇到正在进行的同步会话时自动等待其释放后再同步。
 - Windows 托盘和窗口共用 `orisumi-app.exe`，各自在独立进程中运行。宿主更新后，托盘监听到 `app/manifest.json` 变更会自动重启，已打开的窗口可以继续使用，关窗后再打开就会使用新版本。
+- `orisumi-dev release` 改用 `plan`、`verify`、`build` 和 `publish` 子命令。正式打包用 `release build`，上传用 `release publish`。本地生产 APK 改用 `release build --android --local`。远端 `on` 在槽位检出后回收本次同步的临时 Git 引用。
 
 ## [7.0.1] - 2026-12-26
 

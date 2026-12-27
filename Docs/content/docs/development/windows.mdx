@@ -24,7 +24,7 @@ description: Windows 的开发方式和已在真机核实的事实。
 
 ## 开发循环
 
-在 Mac 的 Orisumi 仓库配置一次 Git remote。Windows 登录 shell 找不到 `git-receive-pack`，所以指定 `git receive-pack`；远端 SSH 会话的 `PATH` 需能直接启动 `pwsh` 和全局工具 `orisumi-dev`。
+在 Mac 的 Orisumi 仓库配置一次 Git remote。Windows 登录 shell 找不到 `git-receive-pack`，所以指定 `git receive-pack`；远端 SSH 会话的 `PATH` 需能直接启动 PowerShell 7.5 以上的 `pwsh` 和全局工具 `orisumi-dev`。
 
 ```sh
 git remote add windows-pc windows-pc:E:/Code/Personal/Projects/Orisumi
@@ -42,7 +42,17 @@ orisumi-dev on --detach windows-pc check Instance  # 远端后台运行并立即
 orisumi-dev on --wait <作业 ID> windows-pc         # 断线重连并等待远端作业结束
 ```
 
-带命令运行时，`on` 默认把工作树快照推送到内容寻址引用，并在远端仓库旁的固定隔离槽位（`slot-1`、`slot-2`，保留忽略的构建缓存，每次复用会清理未忽略文件；持久本地产物请用 `--out` 写到槽位之外）里执行，不改写主检出且支持两个任务并发；仅同步、正式 `release`（保证 `bin/release/` 断点续传复用）或显式传 `--in-place` 时才在主检出执行（远端工作区有未提交改动时停止）。设备默认环境变量从 `remote.<设备>.orisumiEnv` 读取，可在设备名前加 `--env KEY=VAL` 临时覆盖。
+| 命令 | 同步内容 | 远端位置 |
+| --- | --- | --- |
+| `check`、`release plan`、`release verify`、`release build --local` 等 | 工作树快照，含未提交改动 | 仓库旁的 `.orisumi-on/slot-1` 或 `slot-2` |
+| 只同步或显式传 `--in-place` | 工作树快照 | 主检出 |
+| 正式 `release build` 和 `release publish` | 本地 HEAD 提交 | 主检出，复用 `bin/release/` |
+
+主检出有未提交改动时停止覆盖。隔离槽位允许两个任务并发，复用时清理未忽略文件，保留忽略的构建缓存。需长期保留的本地生产包用 `--out` 写到槽位外。每次槽位同步独占一个 `refs/orisumi-on/runs/<ID>`，远端检出提交并核验 tree 后，在执行命令前删除该引用。
+
+设备默认环境变量取自 `remote.<设备>.orisumiEnv`，设备名前加 `--env KEY=VAL` 可临时覆盖。参数和环境变量经 SSH 标准输入传入 JSON。前台和后台都用 `ConvertFrom-Json -DateKind String` 读取，保留空参数、引号和 ISO 时间文本。
+
+`--detach` 通过 Windows 的 `Win32_Process.Create` 在 SSH 会话外启动后台进程。进程接管槽位锁并复核 tree 后才返回作业 ID。`--wait` 可以重复运行，每次从头读取日志并返回远端退出码。保留最近 20 个已完成作业的记录，启动新后台作业时清理。
 
 Windows 检出使用 `core.autocrlf=true`，代码在 CRLF 工作树下也要正确。
 

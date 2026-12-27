@@ -2,7 +2,10 @@
 #:project ../Tools/Dev/Orisumi.Dev.csproj
 #:include Fixtures/TemporaryGit.cs
 
-using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Orisumi.Core;
 using Orisumi.Dev;
 
 Check(OnCommand.ParseRemote("windows-pc:E:/Code/Orisumi") == ("windows-pc", "E:/Code/Orisumi", null), "scp Windows");
@@ -39,7 +42,13 @@ try
     await Git("remote", "add", "mirror", "ssh://user@fixture.invalid:2200/E:/Work/O'Neil");
 
     var calls = 0;
-    var script = "";
+    JsonElement request = default;
+    var refs = new HashSet<string>();
+    string? temporaryRef = null;
+    bool InPlace() => request.GetProperty("temporaryRef").ValueKind == JsonValueKind.Null;
+    string? Env(string key) => request.GetProperty("environment").GetProperty(key).GetString();
+    bool CommandIs(params string[] expected) =>
+        request.GetProperty("command").EnumerateArray().Select(item => item.GetString()).SequenceEqual(expected);
     var exit = 0;
     var verified = true;
     var pushTarget = mirror;
@@ -50,14 +59,20 @@ try
     async Task<int> Run(params string[] arguments)
     {
         output.GetStringBuilder().Clear();
-        return await OnCommand.Run(arguments, output, default, async (args, stream, token) =>
+        return await OnCommand.Run(arguments, output, default, async (args, input, stream, token) =>
         {
             calls++;
             Check(args is ["-o", "BatchMode=yes", "-p", "2200", "user@fixture.invalid", "pwsh",
-                "-NoProfile", "-NonInteractive", "-Command", _] && args[^1].Length < 8100, "ssh options and command length");
-            var payload = Convert.FromBase64String(args[^1].Split('\'')[1]);
-            using var reader = new StreamReader(new GZipStream(new MemoryStream(payload), CompressionMode.Decompress));
-            script = reader.ReadToEnd();
+                "-NoProfile", "-NonInteractive", "-EncodedCommand", _] && args[^1].Length < 8100, "ssh options and command length");
+            var entry = Encoding.Unicode.GetString(Convert.FromBase64String(args[^1]));
+            Check(entry.Contains("ConvertFrom-Json -AsHashtable -DateKind String") && entry.Contains("ReadToEnd()"), "JSON input");
+            request = JsonSerializer.Deserialize<JsonElement>(input);
+            Check(request.GetProperty("path").GetString() == "E:/Work/O'Neil", "literal remote path");
+            if (!waiting)
+            {
+                Check(request.GetProperty("commit").GetString() == pushed &&
+                    request.GetProperty("temporaryRef").GetString() == temporaryRef, "script checks out the pushed commit and owns its ref");
+            }
             if (waiting)
             {
                 await stream.WriteAsync("日志\u001e".AsMemory(), token);
@@ -76,11 +91,12 @@ try
         }, async (_, refspec, token) =>
         {
             pushes++;
-            pushed = refspec.Split(':')[0];
-            var release = arguments is ["mirror", "release", ..] && !arguments.Contains("--plan") &&
-                !arguments.Contains("--verify") && !arguments.Contains("--local");
-            var main = arguments is ["mirror"] or ["--in-place", ..] || release;
-            Check(refspec == pushed + ":" + (main ? "refs/heads/sync" : $"refs/orisumi-on/commits/{pushed}"), "push ref " + refspec);
+            var parts = refspec.Split(':');
+            pushed = parts[0];
+            temporaryRef = parts[1] == "refs/heads/sync" ? null : parts[1];
+            if (temporaryRef is not null)
+                Check(Regex.IsMatch(temporaryRef, "^refs/orisumi-on/runs/[a-f0-9]{32}$") && refs.Add(temporaryRef),
+                    "unique temporary ref " + temporaryRef);
             await Repository.Query("git", local, token, ["push", "--force", pushTarget, refspec]);
         });
     }
@@ -102,11 +118,9 @@ try
     var index = File.ReadAllBytes(".git/index");
     Check(await Run("mirror") == 0 && calls == 1 && output.ToString().TrimEnd() == $"mirror {tree}: synced", "sync only");
     Check(await Remote("rev-parse", "refs/heads/sync") == head && index.SequenceEqual(File.ReadAllBytes(".git/index")), "clean HEAD and index");
-    Check(script.Contains("Set-Location -LiteralPath 'E:/Work/O''Neil' -ErrorAction Stop") &&
-        script.Contains("orisumi-on.lock") &&
-        script.Contains("远端工作区有未提交改动，已拒绝覆盖") && script.Contains("git --no-optional-locks status --porcelain=v1 --untracked-files=all") &&
-        script.Contains($"git checkout --no-overwrite-ignore --detach {head}") && !script.Contains("git checkout -f") && !script.Contains("git clean") &&
-        script.Contains("git rev-parse 'HEAD^{tree}'") && script.Contains(tree) && !script.Contains("& orisumi-dev"), "remote verification");
+    Check(InPlace() && request.GetProperty("tree").GetString() == tree && CommandIs(), "sync verifies the main checkout");
+    Check(await Run("mirror", "check") == 0 && !InPlace() && pushed == head &&
+        await Run("mirror", "check") == 0 && !InPlace() && pushed == head && refs.Count == 2, "independent refs for identical commits");
 
     File.WriteAllText("tracked", "staged\n");
     await Git("add", "tracked");
@@ -114,61 +128,53 @@ try
     File.WriteAllText("untracked", "new\n");
     index = File.ReadAllBytes(".git/index");
     exit = 23;
-    Check(await Run("--env", "A_2=one='two'", "--env=B=", "--", "mirror", "check", "--help") == exit && calls == 2, "remote exit");
-    Check(script.Contains(".orisumi-on") && script.Contains("slot-1") && script.Contains("slot-2") &&
-        script.Contains("$slot + '.lock'") && script.Contains("'ReadWrite', 'None'") && script.Contains("远端工作树正被占用") &&
-        script.Contains("slot=$slot") && !script.Contains("orisumi-on.lock") && script.Contains("git worktree add --detach") &&
-        script.Contains($"git checkout --detach --force {pushed}") && script.Split('\n').Any(line => line.Trim() == "git clean -fd") &&
-        script.IndexOf("git clean -fd", StringComparison.Ordinal) < script.IndexOf("git rev-parse 'HEAD^{tree}'", StringComparison.Ordinal) &&
-        script.Contains("Assert-Clean") && await Remote("rev-parse", "sync") == head, "isolated checkout leaves sync alone");
+    Check(await Run("--env", "A_2=one='two'", "--env=B=", "--", "mirror", "check", "--help") == exit, "remote exit");
+    Check(!InPlace() && await Remote("rev-parse", "sync") == head, "isolated checkout leaves sync alone");
     tree = await Remote("rev-parse", pushed + "^{tree}");
     Check(await Remote("rev-parse", pushed + "^") == head && await Git("rev-parse", "HEAD") == head &&
         index.SequenceEqual(File.ReadAllBytes(".git/index")), "temporary commit parent and unchanged local HEAD/index");
     Check(await Remote("show", pushed + ":tracked") == "worktree" && await Remote("show", pushed + ":untracked") == "new" &&
         await Remote("show", pushed + ":tracked.ignored") == "keep" && await Remote("ls-tree", pushed, "other.ignored") == "", "worktree snapshot");
-    Check(script.Contains(tree) && script.Contains("$env:A_2 = 'one=''two'''") && script.Contains("$env:B = ''") &&
-        script.Contains("@('check', '--help')") && script.Contains("& orisumi-dev @commandArgs") &&
+    Check(request.GetProperty("tree").GetString() == tree && Env("A_2") == "one='two'" && Env("B") == "" &&
+        CommandIs("check", "--help") &&
         output.ToString().TrimEnd() == $"progress{Environment.NewLine}mirror {tree}: check 退出码 23", "command, env and final line");
-    Check(await Run("mirror", "release", "--dev-store", "a’s b'$", "-c", "--json", "--", "") == exit &&
-        script.Contains("@('release', '--dev-store', 'a’’s b''$', '-c', '--json', '--', '')") &&
-        script.Contains("orisumi-on.lock") && !script.Contains("git clean"),
-        "remote options, empty argument and official release stays in place for bin/release reuse");
-    Check(pushed == head, "a release sends the commit, without unfinished work");
-    Check(await Run("mirror", "release", "--verify") == exit && await Remote("rev-parse", pushed + "^{tree}") == tree,
-        "pre-release verification uses the working tree including untracked changes");
+    foreach (var operation in new[] { "build", "publish" })
+        Check(await Run("mirror", "release", operation, "--dev-store", "a’s b'$") == exit &&
+            CommandIs("release", operation, "--dev-store", "a’s b'$") && InPlace() && pushed == head,
+            $"{operation} uses HEAD in the main checkout for bin/release reuse");
+    foreach (var operation in new[] { "plan", "verify" })
+        Check(await Run("mirror", "release", operation) == exit && !InPlace() && await Remote("rev-parse", pushed + "^{tree}") == tree,
+            $"{operation} uses the working tree including untracked changes");
     const string envKey = "remote.mirror.orisumiEnv";
     await Git("config", "--add", envKey, "A_2=default");
     await Git("config", "--add", envKey, "B=O'Neil=two ");
-    Check(await Run("mirror", "release", "--local") == exit && await Remote("rev-parse", pushed + "^{tree}") == tree &&
-        script.Contains("$env:A_2 = 'default'") && script.Contains("$env:B = 'O''Neil=two '"),
-        "local releases sync working changes and inherit all device environment entries");
-    Check(await Run("--env", "A_2=override", "mirror", "check") == exit &&
-        script.Contains("$env:A_2 = 'override'") && !script.Contains("'default'") && script.Contains("$env:B = 'O''Neil=two '"),
+    Check(await Run("mirror", "release", "build", "--local") == exit && !InPlace() && await Remote("rev-parse", pushed + "^{tree}") == tree &&
+        Env("A_2") == "default" && Env("B") == "O'Neil=two ", "local releases sync working changes and inherit device environment");
+    Check(await Run("--env", "A_2=override", "mirror", "check") == exit && Env("A_2") == "override" && Env("B") == "O'Neil=two ",
         "command-line values override only the named device setting");
     exit = 0;
-    Check(await Run("--in-place", "mirror", "check") == 0 && script.Contains("orisumi-on.lock") &&
-        script.Contains("git checkout --no-overwrite-ignore") && !script.Contains("git clean") && script.Contains("& orisumi-dev") &&
+    Check(await Run("--in-place", "mirror", "check") == 0 && InPlace() &&
         await Remote("rev-parse", "sync") == pushed, "in-place uses the protected main checkout");
-    Check(await Run("--detach", "--env", "A_2=override", "mirror", "check", "Windows compile", "2026-12-27T03:04:05Z") == 0 &&
-        script.Contains("$environment['A_2'] = 'override'") && script.Contains("@('check', 'Windows compile', '2026-12-27T03:04:05Z')") &&
-        script.Contains("Export-Clixml") && script.Contains("Import-Clixml") && script.Contains("Invoke-CimMethod") &&
-        script.Contains("Start-Process") && script.Contains("-WindowStyle Hidden") && script.Contains("runner.ps1") &&
-        script.Contains("$lock = [IO.File]::Open($params.lock") && script.Contains("job $job slot=$slot log=$log") &&
-        script.Contains("ReadAllText($params.owner)") && script.Contains("git rev-parse 'HEAD^{tree}'") &&
-        script.Contains("StartTime.ToUniversalTime().Ticks") && script.Contains("GetLastWriteTimeUtc") &&
-        script.Contains("2>&1") && script.Contains("output.log") && script.Contains("Publish 'exit.code'") &&
-        script.Contains("Publish 'meta.json'") && script.Contains("Publish 'runner.pid'") && script.Contains("Select-Object -Skip 20") &&
-        !output.ToString().Contains("退出码"), "detached job owns the lock and reports completion separately");
-    Check(await Run("--in-place", "--detach", "mirror", "check") == 0 && script.Contains("orisumi-on.lock") &&
-        script.Contains("runner.ps1") && !script.Contains("git clean"), "detached main checkout");
+    const string iso = "2026-12-27T03:04:05Z";
+    string[] literals = ["check", "Windows compile", iso, "", "a’s b'$", "中\\文\"引号", "--", "@file"];
+    Check(await Run(["--detach", "--env", "A_2=" + iso, "mirror", .. literals]) == 0 &&
+        Env("A_2") == iso && CommandIs(literals) && !InPlace() && !output.ToString().Contains("退出码"),
+        "detached JSON preserves literal arguments, including ISO timestamps");
+    var script = request.GetProperty("script").GetString()!;
+    var runner = request.GetProperty("runner").GetString()!;
+    Check(script.Contains("Invoke-CimMethod") && script.Contains("Win32_Process") && script.Contains("slot-2") &&
+        script.Contains(".handoff") && script.Contains("update-ref -d $temporaryRef $commit") &&
+        runner.Contains("ConvertFrom-Json -AsHashtable -DateKind String") && runner.Contains("ReadAllText($params.owner)") &&
+        runner.Contains("git rev-parse 'HEAD^{tree}'") && runner.Contains("Publish 'exit.code'"), "embedded slot and runner scripts");
+    Check(await Run("--in-place", "--detach", "mirror", "check") == 0 && InPlace() &&
+        request.GetProperty("runner").GetString() == runner, "detached main checkout");
     await Git("config", "--add", envKey, "bad-key=x");
     var beforeWait = pushes;
     waiting = true;
     exit = 37;
     Check(await Run("--wait", "abc123", "mirror") == 37 && output.ToString() == "日志\u001e" && pushes == beforeWait &&
-        script.Contains("'jobs' 'abc123'") && script.Contains("不存在") && script.Contains("output.log") &&
-        script.Contains("CopyTo($stdout)") && script.Contains("exit.code") && script.Contains("exit ([int]") && script.Contains("已中断") &&
-        !script.Contains("git ") && !script.Contains("orisumi-dev"), "wait streams raw logs and exits without syncing or reading env");
+        request.GetProperty("job").GetString() == "abc123" && request.GetProperty("script").GetString()!.Contains("CopyTo($stdout)"),
+        "wait streams raw logs and exits without syncing or reading env");
     waiting = false;
     try { await Run("mirror", "check"); throw new Exception("invalid configured key accepted"); }
     catch (ArgumentException error) when (error.Message.Contains(envKey)) { }
@@ -187,6 +193,53 @@ try
     try { await Run("mirror", "check"); throw new Exception("push should fail"); }
     catch (IOException e) when (e.Message.Contains("git push")) { }
     Check(calls == before, "SSH after failed push");
+    if (OperatingSystem.IsWindows()) await WindowsScripts();
+
+    async Task WindowsScripts()
+    {
+        var main = temp.CreateSubdirectory("remote O'Neil").FullName;
+        var tools = temp.CreateSubdirectory("fake tools").FullName;
+        await Git("clone", "-q", "--no-local", local, main);
+        await Git("remote", "add", "loopback", "fixture:" + main);
+        File.WriteAllText(Path.Combine(tools, "orisumi-dev.ps1"), """
+            @{ command = $args; stamp = $env:STAMP } | ConvertTo-Json -Compress
+            exit 23
+            """);
+        const string other = "refs/orisumi-on/runs/other";
+        string? own = null;
+        async Task<int> Execute(params string[] args)
+        {
+            output.GetStringBuilder().Clear();
+            return await OnCommand.Run(args, output, default, (ssh, input, writer, token) =>
+                RunProcess.Run("pwsh", ssh[4..], writer, token, input: input), async (_, refspec, token) =>
+            {
+                var parts = refspec.Split(':');
+                own = parts[1];
+                await Git("push", "--force", main, refspec, $"{parts[0]}:{other}");
+            });
+        }
+
+        string[] command = ["--env", $"PATH={tools};{Environment.GetEnvironmentVariable("PATH")}", "--env", "STAMP=" + iso, "loopback", .. literals];
+        foreach (var detached in new[] { false, true })
+        {
+            var code = await Execute(detached ? ["--detach", .. command] : command);
+            Check(own is not null && await Git("-C", main, "for-each-ref", "--format=%(refname)", "refs/orisumi-on/runs") == other,
+                "remove only this run's ref, preserving a concurrent ref to the same commit");
+            if (detached)
+            {
+                var job = Regex.Match(output.ToString(), @"job ([0-9a-f]{32}) ");
+                Check(code == 0 && job.Success, "launch detached runner: " + output);
+                code = await Execute("--wait", job.Groups[1].Value, "loopback");
+            }
+            Check(code == 23, $"remote exit {code}: {output}");
+            var line = output.ToString().Split('\n').Single(line => line.StartsWith('{'));
+            var echoed = JsonSerializer.Deserialize<JsonElement>(line);
+            Check(echoed.GetProperty("stamp").GetString() == iso &&
+                echoed.GetProperty("command").EnumerateArray().Select(item => item.GetString()).SequenceEqual(literals),
+                "PowerShell preserved environment and argv through JSON");
+        }
+    }
+
     Console.WriteLine("Remote parsing, sync snapshots, SSH script, arguments and exit status passed.");
 
     async Task<string> Git(params string[] args) => (await Repository.Query("git", local, default, args)).TrimEnd();
