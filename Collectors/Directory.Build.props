@@ -2,7 +2,6 @@
   <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
 
   <PropertyGroup>
-    <OutputType>Library</OutputType>
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
 

@@ -10,7 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.csproj' and '$(IsOrisumiTest)' != 'true'">
-    <InternalsVisibleTo Include="Orisumi.Tests" />
+    <InternalsVisibleTo Include="Orisumi.Tests;Orisumi.Tests.Dev;Orisumi.Tests.Viz" />
   </ItemGroup>
 
   <Target Name="AddOrisumiIdentity" BeforeTargets="GetAssemblyAttributes"

@@ -10,7 +10,6 @@
     <PackageVersion Include="Microsoft.Windows.CsWin32" Version="0.3.382" />
     <PackageVersion Include="Spectre.Console" Version="0.57.2" />
     <PackageVersion Include="System.CommandLine" Version="3.0.0" />
-    <PackageVersion Include="Xamarin.Kotlin.StdLib" Version="2.4.0.1" />
     <PackageVersion Include="ZstdSharp.Port" Version="0.8.8" />
   </ItemGroup>
 </Project>

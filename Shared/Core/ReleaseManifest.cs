@@ -134,6 +134,6 @@ internal sealed record ReleaseSource(
     [property: JsonRequired] bool Clean);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true,
-    RespectNullableAnnotations = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false)]
+    RespectNullableAnnotations = true, AllowDuplicateProperties = false)]
 [JsonSerializable(typeof(ReleaseManifest))]
 internal sealed partial class ReleaseJson : JsonSerializerContext;
