@@ -23,6 +23,7 @@ IDWriteFontFile
 IDWriteFontSetBuilder1
 IDWriteInlineObject
 IDWriteTextLayout1
+IDWriteTextLayout4
 IDWriteTypography
 InvalidateRect
 IsIconic

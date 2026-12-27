@@ -34,11 +34,11 @@ internal class SyncSheet(private val host: MainActivity) {
     private val plate = host.plate()
     private val moment = host.text(size = 13f, paint = side.muted)
     private val progress = Progress(host)
-    private val advice = host.text(size = 13f, paint = side.muted)
+    private val advice = host.prose()
     private val records = Figure(host, Shell.phone("fig_records"))
     private val bytes = Figure(host, Shell.phone("fig_bytes"))
     private val speed = Figure(host, Shell.phone("fig_speed"))
-    private val figures = host.figures(records, bytes, speed)
+    private val figures = Figures(host, records, bytes, speed)
     private val round = host.column(
         host.row(headline, plate, moment.at(start = 8)),
         progress.at(width = MATCH_PARENT, height = host.dp(3), top = 12),
@@ -78,7 +78,7 @@ internal class SyncSheet(private val host: MainActivity) {
                 host.text(Shell.phone("peers"), 12f, side.muted).wide(top = 24),
                 peers.wide(top = 6),
                 wrong.at(top = 8),
-                host.text(Shell.phone("peers_note"), 12f, side.muted).apply { setLineSpacing(0f, 1.25f) }.wide(top = 10),
+                host.prose(Shell.phone("peers_note"), 12f).wide(top = 10),
                 host.row(off, View(host).at(width = 0, height = 1, weight = 1f), start, stop).wide(top = 20),
             ).apply { setPadding(host.dp(20), host.dp(24), host.dp(20), host.dp(24)) })
         })

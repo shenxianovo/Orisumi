@@ -44,6 +44,12 @@ internal fun Context.text(words: CharSequence = "", size: Float = 14f, paint: In
         if (face == Shell.wide) letterSpacing = -0.02f
     }
 
+/** Text of more than a line. The lines stand 1.6 sizes apart in every language: Archivo's own are 1.088 high, the system's Chinese and Japanese higher. */
+internal fun Context.prose(words: CharSequence = "", size: Float = 13f) = text(words, size, side.muted).apply {
+    isFallbackLineSpacing = false
+    setLineSpacing(0f, 1.6f / 1.088f)
+}
+
 internal fun Context.column(vararg children: View) = LinearLayout(this).apply {
     orientation = LinearLayout.VERTICAL
     children.forEach(::addView)
@@ -141,11 +147,16 @@ internal class Figure(context: Context, name: String) : LinearLayout(context) {
     }
 }
 
-internal fun Context.figures(vararg all: Figure) = LinearLayout(this).apply {
-    all.forEachIndexed { index, figure ->
-        // The first stands at the left edge, the last at the right one.
-        if (index > 0) addView(View(context).at(width = 0, height = 1, weight = 1f))
-        addView(figure)
+/** Figures in columns of one width, so they stay in place from day to day. One too long for its column moves the next. */
+internal class Figures(context: Context, vararg all: Figure) : LinearLayout(context) {
+    init {
+        all.forEach { addView(it.apply { setPadding(0, 0, context.dp(8), 0) }) }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val column = MeasureSpec.getSize(widthMeasureSpec) / childCount
+        for (index in 0 until childCount) getChildAt(index).let { if (it.minimumWidth != column) it.minimumWidth = column }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 }
 

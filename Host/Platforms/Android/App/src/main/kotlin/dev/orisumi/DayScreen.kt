@@ -41,7 +41,7 @@ internal class DayScreen(private val host: MainActivity) {
     private val good = host.text(Shell.code("capturing"), face = Shell.bold)
     private val plate = host.plate()
     private val read = host.text(paint = side.muted)
-    private val note = host.text(size = 13f, paint = side.muted)
+    private val note = host.prose()
     private val pause = host.act(Shell.phone("pause")) { askToPause() }
     private val first = host.act(first = true)
     private val pauseToo = host.act(Shell.phone("pause")) { askToPause() }
@@ -49,7 +49,7 @@ internal class DayScreen(private val host: MainActivity) {
     private val used = Figure(host, Shell.phone("used"))
     private val switches = Figure(host, Shell.phone("switches"))
     private val taps = Figure(host, Shell.phone("taps"))
-    private val figures = host.figures(used, switches, taps)
+    private val figures = Figures(host, used, switches, taps)
     private val head: LinearLayout
     private val list = host.column()
     private val scroll = ScrollView(host)
@@ -74,7 +74,7 @@ internal class DayScreen(private val host: MainActivity) {
             host.row(good, plate, read.at(width = 0, weight = 1f, start = 8), pause).wide(top = 12).apply { minimumHeight = host.dp(44) },
             note.wide(top = 2),
             help.wide(top = 10),
-            figures.wide(top = 16).apply { visibility = View.INVISIBLE },
+            figures.wide(top = 24).apply { visibility = View.INVISIBLE },
         ).apply { setPadding(host.dp(20), host.dp(20), host.dp(20), host.dp(10)) }
         list.setPadding(host.dp(20), host.dp(4), host.dp(20), host.dp(28))
         scroll.apply {
@@ -217,8 +217,7 @@ internal class DayScreen(private val host: MainActivity) {
             clear()
             // Without access or while paused the note above says why.
             if (day.now == null || day.state.hasAccess && !day.state.paused)
-                list.addView(host.text(Shell.phone(if (day.now == null) "empty_day" else "empty_today"), 14f, side.muted)
-                    .apply { setLineSpacing(0f, 1.3f) }.wide(top = 24))
+                list.addView(host.prose(Shell.phone(if (day.now == null) "empty_day" else "empty_today"), 14f).wide(top = 24))
             return
         }
         hours.forEachIndexed { index, hour ->
@@ -250,7 +249,9 @@ internal class DayScreen(private val host: MainActivity) {
 
     /** What happens during a pause is lost for good, so a stray tap must not start one. */
     private fun askToPause() {
-        AlertDialog.Builder(host).setTitle(Shell.phone("pause_title")).setMessage(Shell.phone("paused_note"))
+        // One clause to a line: the dialog is just too narrow for both, and would leave a single character on the second.
+        val note = Shell.phone("paused_note").replaceFirst(Regex("(?<=[，、,]) ?"), "\n")
+        AlertDialog.Builder(host).setTitle(Shell.phone("pause_title")).setMessage(note)
             .setPositiveButton(Shell.phone("pause")) { _, _ -> host.pause(true) }.setNegativeButton(Shell.say("cancel"), null).show()
     }
 

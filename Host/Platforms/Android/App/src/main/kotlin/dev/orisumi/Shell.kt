@@ -33,15 +33,16 @@ internal object Shell {
 
     fun open(context: Context) {
         fun read(name: String) = JSONObject(context.assets.open("$name.json").use { it.readBytes().decodeToString() })
-        // Archivo has no Chinese or Japanese. The system's typeface fills in, at the same weight.
-        fun font(weight: Int, width: Int) = Typeface.Builder(context.assets, "Archivo.ttf")
-            .setFontVariationSettings("'wght' $weight, 'wdth' $width").setWeight(weight).setFallback("sans-serif").build()
+        // Archivo has no Chinese or Japanese. The system's typeface fills in, at the weight in [other].
+        fun font(weight: Int, width: Int, other: Int = weight) = Typeface.Builder(context.assets, "Archivo.ttf")
+            .setFontVariationSettings("'wght' $weight, 'wdth' $width").setWeight(other).setFallback("sans-serif").build()
         words = read("text")
         languages = words.getJSONArray("languages").let { all -> List(all.length(), all::getString) }
         look = Look.read(read("look"))
         wide = font(800, 125)
         plain = font(500, 100)
-        bold = font(600, 100)
+        // The system's typeface looks regular at 600.
+        bold = font(600, 100, other = 700)
         follow(context)
     }
 

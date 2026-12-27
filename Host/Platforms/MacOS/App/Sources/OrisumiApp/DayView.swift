@@ -65,7 +65,7 @@ struct DayView: View {
             ForEach(layout.rows, id: \.source.id) { row in
                 let dim = open != nil && !row.opened
                 Button { pick(row.source.name) } label: {
-                    Boxes(source: row.source, layout: layout, side: side, tall: row.tall, shown: shown,
+                    Boxes(source: row.source, opened: row.opened, layout: layout, side: side, tall: row.tall, shown: shown,
                           strength: !dim ? 1 : over == row.source.name ? 0.75 : 0.3)
                 }
                 .buttonStyle(.plain)
@@ -290,6 +290,7 @@ private struct Hours: View {
 /// ends, so gaps stay open and nothing reaches past the present.
 private struct Boxes: View, Animatable {
     let source: Source
+    let opened: Bool
     let layout: DayLayout
     let side: Look.Side
     var tall: CGFloat
@@ -356,12 +357,13 @@ private struct Boxes: View, Animatable {
         }
     }
 
-    /// The name, and right after it what is wrong: words beside the name don't pass for a time of the day.
+    /// The name, and right after it what is wrong: words beside the name don't pass for a time of the day. The opened
+    /// source says it under its title.
     private func label(_ g: GraphicsContext, _ paint: Paint) {
         let size = 13 + 12 * min(1, max(0, (tall - 20) / 22)), room = layout.size.width
         let name = Text(source.title).font(Shell.wide(size)).tracking(-0.02 * size)
         let wide = g.resolve(name).measure(in: CGSize(width: room, height: 100)).width
-        let words = source.health == .attention ? Text(source.words).font(Shell.plain(12, 600)) : nil
+        let words = source.health == .attention && !opened ? Text(source.words).font(Shell.plain(12, 600)) : nil
         let plate = words.map { g.resolve($0).measure(in: CGSize(width: room / 2, height: tall)) } ?? .zero
         let all = wide + (words == nil ? 0 : plate.width + 28)
         let (x, onBox) = layout.name(source, wide: wide, all: all)

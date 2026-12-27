@@ -17,6 +17,9 @@ internal sealed unsafe class Painter : IDisposable
 {
     /// The weight that also takes Archivo at its widest, for names and numbers.
     internal const int Wide = 800;
+    /// At this weight Archivo's strokes are about as thick as those of the Chinese and Japanese beside it.
+    internal const int Plain = 425;
+    internal const int Bold = 600;
 
     private readonly string locale;
     private readonly ID2D1Factory* drawing;
@@ -202,10 +205,10 @@ internal sealed unsafe class Painter : IDisposable
 
     // Words
 
-    internal float Width(string words, float size, int weight = 500) => Lay(words, size, weight, 0).Width;
+    internal float Width(string words, float size, int weight = Plain) => Lay(words, size, weight, 0).Width;
 
     /// Writes one line on a baseline and returns its width. What doesn't fit into `room` ends in "…".
-    internal float Write(string words, float x, float baseline, float size, Paint paint, int weight = 500, float room = 0)
+    internal float Write(string words, float x, float baseline, float size, Paint paint, int weight = Plain, float room = 0)
     {
         var line = Lay(words, size, weight, room);
         var from = new D2D_POINT_2F { x = X(x), y = Y(baseline) - line.Baseline };
@@ -217,7 +220,7 @@ internal sealed unsafe class Painter : IDisposable
     internal float Paragraph(string words, float x, float top, float size, Paint paint, float room)
     {
         IDWriteTextLayout* layout;
-        fixed (char* text = words) writing->CreateTextLayout(text, (uint)words.Length, Format(size, 500), room, 1000, &layout);
+        fixed (char* text = words) writing->CreateTextLayout(text, (uint)words.Length, Format(size, Plain), room, 1000, &layout);
         layout->SetWordWrapping(DWRITE_WORD_WRAPPING.DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
         DWRITE_TEXT_METRICS metrics;
         layout->GetMetrics(&metrics);
@@ -240,6 +243,17 @@ internal sealed unsafe class Painter : IDisposable
             layout->QueryInterface(&id, (void**)&spaced).ThrowOnFailure();
             spaced->SetCharacterSpacing(0, -0.02f * size, 0, all);
             spaced->Release();
+        }
+        // The system's Chinese font has nothing between regular and bold, and takes regular for this weight.
+        if (weight == Bold && locale == "zh-CN")
+        {
+            IDWriteTextLayout4* heavier;
+            var id = typeof(IDWriteTextLayout4).GUID;
+            layout->QueryInterface(&id, (void**)&heavier).ThrowOnFailure();
+            var axis = new DWRITE_FONT_AXIS_VALUE { axisTag = DWRITE_FONT_AXIS_TAG.DWRITE_FONT_AXIS_TAG_WEIGHT, value = 700 };
+            for (var at = 0; at < words.Length; at++)
+                if (words[at] >= '\u2e80') heavier->SetFontAxisValues(&axis, 1, new DWRITE_TEXT_RANGE { startPosition = (uint)at, length = 1 });
+            heavier->Release();
         }
         DWRITE_TEXT_METRICS metrics;
         layout->GetMetrics(&metrics);

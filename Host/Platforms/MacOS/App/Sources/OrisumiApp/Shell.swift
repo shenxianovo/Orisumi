@@ -127,7 +127,8 @@ enum Shell {
 
     /// Archivo at its widest and heaviest, for names and numbers.
     static func wide(_ size: CGFloat) -> Font { font(size, weight: 800, width: 125) }
-    static func plain(_ size: CGFloat, _ weight: CGFloat = 500) -> Font { font(size, weight: weight, width: 100) }
+    /// At 425 its strokes are about as thick as those of the Chinese and Japanese beside it.
+    static func plain(_ size: CGFloat, _ weight: CGFloat = 425) -> Font { font(size, weight: weight, width: 100) }
 
     private static var fonts: [String: Font] = [:]
     private static let registered: Void = { CTFontManagerRegisterFontsForURL(file("Archivo", "ttf") as CFURL, .process, nil) }()
@@ -139,11 +140,9 @@ enum Shell {
         _ = registered
         let axis = { (tag: String) in tag.utf8.reduce(0) { $0 << 8 | Int($1) } }
         // Archivo has no Chinese or Japanese; the same characters are drawn differently in the two.
-        let heavy = weight > 600
-        let other = switch words.languages[language] {
-        case "ja": [heavy ? "HiraginoSans-W7" : "HiraginoSans-W4", heavy ? "PingFangSC-Semibold" : "PingFangSC-Regular"]
-        default: [heavy ? "PingFangSC-Semibold" : weight > 500 ? "PingFangSC-Medium" : "PingFangSC-Regular"]
-        }
+        let chinese = weight > 600 ? "PingFangSC-Semibold" : weight > 500 ? "PingFangSC-Medium" : "PingFangSC-Regular"
+        let japanese = weight > 600 ? "HiraginoSans-W7" : weight > 500 ? "HiraginoSans-W6" : "HiraginoSans-W4"
+        let other = words.languages[language] == "ja" ? [japanese, chinese] : [chinese]
         let descriptor = CTFontDescriptorCreateWithAttributes([
             kCTFontNameAttribute: "Archivo-SemiBold",
             kCTFontVariationAttribute: [axis("wght"): weight, axis("wdth"): width],

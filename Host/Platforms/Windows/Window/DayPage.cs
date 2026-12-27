@@ -164,7 +164,7 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
             if (share < 1 && before.TryGetValue(row.Source.Name, out var was))
                 (track, tall, strength) = (Between(was.Track, track, share), Between(was.Tall, tall, share), Between(was.Strength, strength, share));
             drawn[row.Source.Name] = (track, tall, strength);
-            Boxes(row.Source, track, tall, strength, Progress(revealed, Reveal));
+            Boxes(row, track, tall, strength, Progress(revealed, Reveal));
         }
         foreach (var row in layout.Rows)
             zones.Add(new("row:" + row.Source.Name, new(Lead, Top + row.Track - 8, room.Width, row.Tall + 8), () => Pick(row.Source.Name)));
@@ -226,7 +226,7 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
     private void Note(long? time, string title, float y)
     {
         if (time is { } at) painter.Write(Shell.Clock(at), Left, y, 12, side.Muted);
-        painter.Write(title, Left + NoteIndent, y, 12, side.Ink, 600, LeftWidth - NoteIndent);
+        painter.Write(title, Left + NoteIndent, y, 12, side.Ink, Painter.Bold, LeftWidth - NoteIndent);
     }
 
     private void Issues(IEnumerable<Issue> issues, Func<Issue, string> about, float y)
@@ -259,7 +259,7 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
 
         var doing = shell.Doing(source);
         var when = (source.DownSince ?? source.SinceUtcMs) is { } since ? shell.Say("since", Shell.Clock(since)) : shell.Say("until", Shell.Clock(source.StoppedUtcMs ?? 0));
-        var wide = source.Health == Health.Attention ? Plate(doing, Left, 100, 13, side.Ink, side.Paper, LeftWidth) : painter.Write(doing, Left, 100, 13, side.Ink, 600, LeftWidth);
+        var wide = source.Health == Health.Attention ? Plate(doing, Left, 100, 13, side.Ink, side.Paper, LeftWidth) : painter.Write(doing, Left, 100, 13, side.Ink, Painter.Bold, LeftWidth);
         var beside = wide + 6 + painter.Width(when, 13) <= LeftWidth;
         painter.Write(when, beside ? Left + wide + 6 : Left, beside ? 100 : 122, 13, side.Muted);
 
@@ -270,7 +270,7 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
             if (lane.Channel.Down is { } down)
             {
                 var words = shell.Detail(down) ?? shell.Code("unavailable");
-                taken = painter.Width(words, 11, 600) + 10;
+                taken = painter.Width(words, 11, Painter.Bold) + 10;
                 Plate(words, Left + LeftWidth - taken, y, 11, side.Ink, side.Paper);
             }
             else if (lane.Channel.On.Length == 0)
@@ -293,7 +293,7 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
         {
             var words = shell.Say(key);
             Button(key, words, x, y, first, busy ? null : act);
-            x += painter.Width(words, 13, 600) + 32;
+            x += painter.Width(words, 13, Painter.Bold) + 32;
         }
         if (picked is null)
         {
@@ -314,14 +314,14 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
 
     private void Button(string key, string words, float x, float y, bool first, Action? act)
     {
-        var area = new RectangleF(x, y, painter.Width(words, 13, 600) + 24, 28);
+        var area = new RectangleF(x, y, painter.Width(words, 13, Painter.Bold) + 24, 28);
         if (act is not null) zones.Add(new(key, area, act));
         bool lit = act is not null && over == key, full = first || lit;
         var ground = first && lit ? look.Now : side.Ink;
         painter.Strength = act is null ? 0.4f : pressed == key ? 0.7f : 1;
         if (full) painter.Fill(area, ground);
         else painter.Frame(area, side.Edge);
-        painter.Write(words, x + 12, y + 18.5f, 13, first && lit ? look.InkOnPaint : full ? side.Paper : side.Ink, 600);
+        painter.Write(words, x + 12, y + 18.5f, 13, first && lit ? look.InkOnPaint : full ? side.Paper : side.Ink, Painter.Bold);
         painter.Strength = 1;
     }
 
@@ -329,10 +329,10 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
     private float Plate(string words, float x, float baseline, float size, Paint ground, Paint ink, float room = 0)
     {
         float edge = size < 13 ? 5 : 8, tall = size * 1.5f;
-        var wide = painter.Width(words, size, 600) + 2 * edge;
+        var wide = painter.Width(words, size, Painter.Bold) + 2 * edge;
         if (room > 0) wide = Math.Min(wide, room);
         painter.Fill(x, baseline - size * 0.35f - tall / 2, wide, tall, ground);
-        painter.Write(words, x + edge, baseline, size, ink, 600, wide - 2 * edge + 0.5f);
+        painter.Write(words, x + edge, baseline, size, ink, Painter.Bold, wide - 2 * edge + 0.5f);
         return wide;
     }
 
@@ -353,7 +353,7 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
     /// A source's day on its belt: a box for each stretch it captured, seen from the front with its top and right side
     /// showing, hatching where it broke off, and its name on the longest box. A box ends, side and all, where its stretch
     /// ends, so gaps stay open and nothing reaches past the present.
-    private void Boxes(Source source, float y, float tall, float strength, float shown)
+    private void Boxes(DayLayout.Row row, float y, float tall, float strength, float shown)
     {
         var width = layout!.Size.Width;
         painter.Fill(0, y, width, tall, side.Belt);
@@ -361,9 +361,9 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
         void Draw()
         {
             painter.Strength = strength;
-            Stand(source, y, tall);
+            Stand(row.Source, y, tall);
             painter.Strength = 1;
-            Name(source, y, tall, strength);
+            Name(row, y, tall, strength);
         }
         // Below 1 the day still runs in.
         if (shown < 1) painter.Clip(new(-20, y - 20, (width + 40) * shown, tall + 40), Draw);
@@ -400,14 +400,16 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
         }
     }
 
-    /// The name, and right after it what is wrong: words beside the name don't pass for a time of the day.
-    private void Name(Source source, float y, float tall, float strength)
+    /// The name, and right after it what is wrong: words beside the name don't pass for a time of the day. The opened
+    /// source says it under its title.
+    private void Name(DayLayout.Row row, float y, float tall, float strength)
     {
+        var source = row.Source;
         // Sizes in between show for a moment while a row opens; whole ones look the same and stay few.
         float size = MathF.Round(13 + 12 * Math.Clamp((tall - 20) / 22, 0, 1)), middle = y + tall / 2;
-        var (name, words) = (shell.Source(source.Name), source.Health == Health.Attention ? shell.Doing(source) : null);
+        var (name, words) = (shell.Source(source.Name), source.Health == Health.Attention && !row.Opened ? shell.Doing(source) : null);
         var wide = painter.Width(name, size, Painter.Wide);
-        var all = wide + (words is null ? 0 : painter.Width(words, 12, 600) + 24);
+        var all = wide + (words is null ? 0 : painter.Width(words, 12, Painter.Bold) + 24);
         var (x, onBox) = layout!.Name(source, wide, all);
         var ink = !onBox || strength < 0.6f ? side.Ink : look.Of(source.Name).Bright ? look.InkOnPaint : Paint.White;
         painter.Write(name, x, middle + size * 0.35f, size, ink, Painter.Wide);
