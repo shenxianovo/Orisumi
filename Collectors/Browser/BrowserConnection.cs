@@ -73,6 +73,8 @@ internal static class BrowserConnection
                     {
                         if (type == "history_poll")
                             await Write(database.PollHistory(Now()));
+                        else if (type == "x_articles")
+                            await Write(database.PollArticles(SiteData.Id(message, "account")));
                         else if (type == "delivery")
                         {
                             var reply = database.Receive(message, Now(), out var polledTabs);

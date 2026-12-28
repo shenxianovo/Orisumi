@@ -113,6 +113,8 @@ async function harness(t, { worker = "worker-dev+test.js" } = {}) {
         const history = harness.controls.history;
         harness.controls.history = undefined;
         queueMicrotask(() => this.reply({ ok: true, history }));
+      } else if (request.type === "x_articles") {
+        queueMicrotask(() => this.reply({ ok: true, articles: harness.controls.articles ?? [] }));
       } else if (!harness.controls.hold(request)) queueMicrotask(() => this.ack(request.sequence));
     }
   }
@@ -547,6 +549,57 @@ test("X runs one background sync, reads folders in order, stops at anchors or fi
   assert.deepEqual(h.storage.local.saved["xAnchors:15"], { bookmarks: ["2", "1"], "folder/30": ["5"], likes: "6", posts: ["10", "9"] });
   assert.deepEqual(h.storage.local.saved.xViewer, { id: "15", handle: "Alice" });
   assert.deepEqual(h.messages("diagnostic"), []);
+});
+
+test("X alarm polls after delivery, waits for the target article and stops on 429", async t => {
+  const h = await syncHarness(t);
+  h.controls.articles = ["32", "31", "30"];
+  h.viewer();
+  h.alarms.onAlarm.emit({ name: "orisumi-x" });
+  await eventually(() => h.opened.length);
+  h.emit("folders", { folders: [] });
+  for (const [i, list] of ["bookmarks", "likes", "posts", "reposts"].entries()) {
+    await eventually(() => h.navigated.length === i);
+    h.list(list, []);
+  }
+  await h.relationships();
+  await eventually(() => h.navigated.at(-1)?.url.endsWith("/status/32"));
+  const requests = h.ports[0].messages;
+  const poll = requests.findIndex(m => m.type === "x_articles");
+  assert.equal(requests[poll].account, "15");
+  assert.equal(requests[poll - 1].data.list, "followers");
+  h.emit("page", { posts: [{ id: "32", content: { articleTitle: "title" } }, { id: "31", content: { articleText: "other" } }] });
+  await eventually(() => h.messages("page").some(p => p.posts.length === 2));
+  assert.ok(h.navigated.at(-1).url.endsWith("/status/32"));
+  h.emit("page", { posts: [{ id: "32", articleText: "unrelated tab" }] }, 7);
+  h.emit("page", { posts: [{ id: "32", articleText: "quoted body" }] });
+  await eventually(() => h.navigated.at(-1)?.url.endsWith("/status/31"));
+  h.emit("diagnostic", { evidence: "http_error", operation: "TweetDetail", field: "status_429" });
+  const sync = await h.complete();
+  assert.equal(sync.result, "failed");
+  assert.deepEqual(sync.urls.slice(-2), ["https://x.com/i/status/32", "https://x.com/i/status/31"]);
+  assert.equal(h.storage.local.saved["xLastArticle:15"], "32");
+  assert.deepEqual(h.messages("page").slice(-2).map(p => p.posts[0].articleText), [undefined, "quoted body"]);
+  assert.deepEqual(h.closed, [23]);
+});
+
+test("X leaves completed lists queued offline and defers the article lookup", async t => {
+  const h = await syncHarness(t);
+  h.viewer();
+  h.alarms.onAlarm.emit({ name: "orisumi-x" });
+  await eventually(() => h.opened.length);
+  h.ports[0].close();
+  h.emit("folders", { folders: [] });
+  for (const [i, list] of ["bookmarks", "likes", "posts", "reposts"].entries()) {
+    await eventually(() => h.navigated.length === i);
+    h.list(list, list === "likes" ? ["20"] : [], true, { end: true });
+  }
+  await h.relationships();
+  const last = await eventually(() => h.storage.local.saved.xLastSync);
+  assert.equal(last.result, "anchor_reached");
+  assert.equal(last.lists.length, 6);
+  assert.ok(await h.outbox.count() >= 7);
+  assert.deepEqual(h.closed, [23]);
 });
 
 test("X ignores other tabs, continues after a page timeout and records a stalled scroll", async t => {

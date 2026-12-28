@@ -1,7 +1,7 @@
 import { readHistory, type Range } from "./history.js";
 import { openOutbox, type Playback, type Scope } from "./outbox.js";
 
-type Reply = { ok: boolean; sequence?: number; rejected?: boolean; history?: Range; error?: string; receiverIdentity?: string; reload?: boolean };
+type Reply = { ok: boolean; sequence?: number; rejected?: boolean; history?: Range; articles?: string[]; error?: string; receiverIdentity?: string; reload?: boolean };
 
 export const report = (error: unknown) => console.error("Orisumi browser capture", error);
 
@@ -52,6 +52,15 @@ export function browserConnection(extensionIdentity: string | null, onReady: () 
   let readingHistory = false;
   let retryDelay = 1000;
   let reloading = false;
+  let articles: { account: string; resolve: (ids: string[]) => void } | undefined;
+  function missingArticles(account: string) {
+    // The lists can still be queued offline. Defer choosing articles until the next sync.
+    if (!connected) return Promise.resolve([]);
+    return new Promise<string[]>(resolve => {
+      articles = { account, resolve };
+      wake();
+    });
+  }
   let retry: ReturnType<typeof setTimeout> | undefined;
   async function enqueue(scope: Scope, kind: string, data: unknown, observedAtUtcMs = Date.now(), session?: string) {
     const { outbox, browserSession } = await loadIdentity();
@@ -167,6 +176,12 @@ export function browserConnection(extensionIdentity: string | null, onReady: () 
           onDelivered(entry.scope, entry.kind, reply.rejected === true, entry.data);
           retryDelay = 1000;
           if (reply.history && !readingHistory && !closed) void history(reply.history).catch(report);
+        } else if (articles) {
+          // The list deliveries must be committed before deciding which articles are missing.
+          const reply = await request({ type: "x_articles", account: articles.account });
+          if (!Array.isArray(reply.articles)) throw new Error("Missing X article list");
+          articles.resolve(reply.articles);
+          articles = undefined;
         } else if (poll && !readingHistory) {
           poll = false;
           const reply = await request({ type: "history_poll" });
@@ -179,6 +194,8 @@ export function browserConnection(extensionIdentity: string | null, onReady: () 
     } finally {
       closed = true;
       connected = false;
+      articles?.resolve([]);
+      articles = undefined;
       if (socket.readyState < WebSocket.CLOSING) socket.close();
     }
   }
@@ -202,5 +219,6 @@ export function browserConnection(extensionIdentity: string | null, onReady: () 
     retryDelay = 1000;
     start();
   }
-  return { session, playback, closePlayback, recoverPlayback, enqueue, start, status, retryNow, pollHistory: () => { poll = true; wake(); } };
+  return { session, playback, closePlayback, recoverPlayback, enqueue, start, status, retryNow, missingArticles,
+    pollHistory: () => { poll = true; wake(); } };
 }

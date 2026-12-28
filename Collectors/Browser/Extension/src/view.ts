@@ -82,9 +82,9 @@ function connection(status: Status) {
 // What each site calls its account, lists and favorites.
 export type Site = "x" | "bilibili";
 const texts: Record<Site, { home: string; reads: string; folder: string; lists: Record<string, string> }> = {
-  x: { home: "x.com", reads: "X 的书签、点赞、帖子、关注、粉丝和互动", folder: "书签文件夹",
+  x: { home: "x.com", reads: "X 的书签、点赞、帖子、关注、粉丝、互动和文章正文", folder: "书签文件夹",
     lists: { bookmarks: "书签", likes: "点赞", posts: "帖子与回复", reposts: "转帖", following: "关注", followers: "粉丝",
-      likers: "点赞者", retweeters: "转帖者", replies: "帖子详情", quotes: "引用" } },
+      likers: "点赞者", retweeters: "转帖者", replies: "帖子详情", quotes: "引用", article: "文章正文" } },
   bilibili: { home: "B站", reads: "B站的观看历史、点赞、投币、追番、关注和收藏夹", folder: "收藏夹",
     lists: { history: "观看历史", likes: "最近点赞", coins: "最近投币", seasons: "追番追剧", followings: "关注", folders: "收藏夹目录" } },
 };
@@ -97,6 +97,7 @@ export const unknownAccount = (site: Site) => `在普通窗口打开并登录${s
 export const reads = (site: Site) => texts[site].reads;
 
 const errors: Record<string, string> = {
+  article_missing: "未读到正文", article_too_large: "正文超过 100 KiB",
   stalled: "翻页停滞，保留上次位置", partial: "尚未读完", tab_closed: "已关闭补读页", delivery_failed: "数据投递失败",
   timeout: "超时", account_switched: "中途切换了账号", folders_unread: "列表读取失败", invisible: "不可见",
   risk_blocked: "被风控拦下", schema_broken: "格式变了", status_401: "未登录", status_403: "未登录", status_429: "被限流",
@@ -112,7 +113,7 @@ export function outcome(last: SyncSummary): [string, Tone] {
     case "anchor_missing": return ["部分列表未读完", "idle"];
     case "risk_blocked": return ["被风控拦下，本轮已停", "bad"];
     case "failed": return last.lists.some(item => item.ok) ? ["部分失败", "bad"] : ["失败", "bad"];
-    default: return ["完成", "ok"];
+    default: return last.lists.some(item => item.list === "article" && !item.ok) ? ["部分文章未读到正文", "idle"] : ["完成", "ok"];
   }
 }
 

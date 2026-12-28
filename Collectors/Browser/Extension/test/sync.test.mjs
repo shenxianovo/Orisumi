@@ -7,7 +7,7 @@ import { xCapture } from "../bin/test-extension/x.js";
 
 const key = "bilibiliProgress:1";
 const user = "https://space.bilibili.com/1";
-function harness(t, saved = {}) {
+function harness(t, saved = {}, articles = async () => []) {
   const timers = new Map();
   t.mock.method(globalThis, "setTimeout", (fn, ms) => { timers.set(fn, ms); return fn; });
   t.mock.method(globalThis, "clearTimeout", fn => timers.delete(fn));
@@ -47,7 +47,7 @@ function harness(t, saved = {}) {
     };
   }
   const b = bilibiliCapture(send("bilibili"), queue);
-  const x = xCapture(send("x"), queue);
+  const x = xCapture(send("x"), queue, articles);
   const list = (list, extra) => b.observe(8, "observation", { account: "1", list, firstPage: true, keys: [], ...extra });
   const history = (times, firstPage = true) => list("history", { history: times.map(viewed_at => ({ viewed_at })),
     keys: times.map(String), firstPage, historyEnd: !times.length });
@@ -278,6 +278,36 @@ test("X continues beyond a page budget and rotates only the owner's interaction 
   assert.equal(h.calls.at(-1), "close 8");
   assert.ok(!h.calls.some(c => c.includes("notifications") || c.includes("status/5")));
   assert.equal((await h.x.lastSync()).result, "anchor_reached");
+});
+
+test("X rotates past a completed article, limits attempts and continues after a missing or oversized body", async t => {
+  const saved = { xViewer: { id: "4", handle: "A" }, "xLastArticle:4": "3" };
+  const h = harness(t, saved, async () => ["6", "5", "4", "2", "1"]);
+  const emit = async (kind, data) => { h.x.observe(8, kind, { account: "4", ...data }); await turn(); };
+  const job = h.x.sync("alarm");
+  await turn();
+  await emit("folders", { folders: [] });
+  for (const list of ["bookmarks", "likes", "posts", "reposts"])
+    await emit("list_read", { list, firstPage: true, postIds: list === "bookmarks" ? ["2"] : [], end: true });
+  for (const list of ["following", "followers"])
+    await emit("people", { list, firstPage: true, users: [], end: true });
+  for (const id of ["2", "1", "6", "5"]) {
+    assert.equal(h.calls.at(-1), "https://x.com/i/status/" + id);
+    if (id === "2") await h.tick(45000);
+    else if (id === "1") {
+      await emit("page", { posts: [{ id, articleTooLarge: true }] });
+      h.x.observe(8, "diagnostic", { evidence: "delivery_rejected", field: "articleText", bytes: 105000 });
+      await turn();
+    } else await emit("page", { posts: [{ id, content: { articleText: "body" } }] });
+  }
+  await job;
+  assert.equal(h.calls.at(-1), "close 8");
+  assert.equal(saved["xLastArticle:4"], "5");
+  const last = await h.x.lastSync();
+  assert.equal(last.result, "anchor_reached");
+  assert.equal(last.lists.find(l => l.name === "2").error, "article_missing");
+  assert.equal(last.lists.find(l => l.name === "1").error, "article_too_large");
+  assert.equal(last.lists.filter(l => l.list === "article" && l.ok).length, 2);
 });
 
 test("X deep refresh ignores old anchors and stops on a rate limit without advancing", async t => {

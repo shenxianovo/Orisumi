@@ -40,6 +40,7 @@ internal static partial class BrowserIntegrationChecks
         await BilibiliRollover();
         await XInteractions();
         await XTextRollover();
+        await XArticleBackfill();
         await XLists();
         await XDiagnostics();
         await XOptionalSchema();
@@ -1152,6 +1153,50 @@ internal static partial class BrowserIntegrationChecks
         var tweet = SegmentFolder.FoldLatest(paths, "tweet")["8"];
         Equal("complete", tweet.Values["text"], "a new segment cannot replace complete text with a preview");
         Equal("en", tweet.Values["lang"], "other fields are still observed across segments");
+    }
+
+    static async Task XArticleBackfill()
+    {
+        using var fixture = new Fixture();
+        using (var archive = new SegmentStreamWriter(fixture.Store, XSchema.Schema, "archive"))
+            archive.Run(r =>
+            {
+                r.WriteState("tweet", "21", "set", 900, "export", new Dictionary<string, object?> {
+                    ["post_id"] = "21", ["article_text"] = "imported body" });
+                return 0;
+            });
+        var future = DateTimeOffset.UtcNow.AddMonths(1).ToUnixTimeMilliseconds();
+        using (var rotate = new SegmentStreamWriter(fixture.Store, XSchema.Schema, "fixture", clockUtcMs: () => future))
+            rotate.Stop();
+        await using var port = await fixture.Connect();
+        await port.Deliver(1, "x", "page", JsonNode.Parse("""
+            {"account":"17","posts":[
+              {"id":"20","bookmarked":true,"content":{"text":"link","textComplete":true,"articleTitle":"missing"}},
+              {"id":"21","liked":true,"content":{"text":"link","textComplete":true,"articleTitle":"imported"}},
+              {"id":"22","liked":true,"content":{"text":"note","textComplete":true}},
+              {"id":"23","content":{"author":{"id":"17"},"text":"mine","textComplete":true,"quotedId":"24"}},
+              {"id":"24","content":{"text":"link","textComplete":true,"articleTitle":"quoted"}}]}
+            """)!);
+        async Task<string> Poll(string account) => string.Join(",", (await port.Exchange(new JsonObject {
+            ["type"] = "x_articles", ["account"] = account }))["articles"]!.AsArray().Select(v => v!.GetValue<string>()));
+        Equal("", await Poll("18"), "do not open another account's articles");
+        Equal("24,20", await Poll("17"), "only missing bodies, including direct references and excluding earlier imports");
+        await port.Deliver(2, "x", "page", JsonNode.Parse("""
+            {"account":"17","posts":[{"id":"20","bookmarked":true,"content":{"text":"link","textComplete":true,"articleText":"body"}}]}
+            """)!);
+        Equal("24", await Poll("17"), "completed articles drop out on the next poll");
+        await port.Deliver(3, "x", "page", JsonNode.Parse("""
+            {"account":"18","posts":[{"id":"24","articleText":"wrong account"}]}
+            """)!);
+        Equal("24", await Poll("17"), "a different account cannot backfill the quoted article");
+        await port.Deliver(4, "x", "page", JsonNode.Parse("""
+            {"account":"17","posts":[{"id":"24","articleText":"quoted body"}]}
+            """)!);
+        Equal("", await Poll("17"), "a standalone detail page can complete a direct reference");
+        var store = new Store(fixture.Store);
+        var paths = store.LatestSegments("facts", "x", store.FactStreams("x").Single()).Select(s => s.Path).ToArray();
+        Equal("quoted body", SegmentFolder.FoldLatest(paths, "tweet")["24"].Values["article_text"],
+            "preserve a body even when the detail response has no engagement");
     }
 
     static async Task XLists()

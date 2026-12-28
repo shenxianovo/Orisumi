@@ -2,7 +2,7 @@
 
 // Each installation has a separate isolated world. Ignore duplicate injections.
 (() => {
-  const installed = Symbol.for("orisumi.x.bridge.v2");
+  const installed = Symbol.for("orisumi.x.bridge.v3");
   if (Reflect.has(window, installed)) return;
   Reflect.set(window, installed, true);
 
@@ -42,6 +42,19 @@
     card: fitting(bounded(object({ title: optional(string), description: optional(string), url: optional(url) }))),
   });
   const base = { account: id, viewer: user, startedAt: number, partial: optional(bool) };
+  const post = object({
+    id, liked: optional(bool), bookmarked: optional(bool), reposted: optional(bool),
+    inFolder: optional(bool), inbox: optional(check(v => v === "reply" || v === "quote" || v === "mention")),
+    content: optional(content), articleText: fitting(bounded(string, false)),
+  });
+  // Identify the affected post before diagnostic messages are deduplicated by field.
+  const pagePost: Check = (value, field) => {
+    const before = oversized.length;
+    const result = post(value, field) as Record<string, unknown>;
+    if (oversized.length > before && oversized.slice(before).some(error => error.field === "articleText"))
+      result.articleTooLarge = true;
+    return result;
+  };
   const schema = bounded(object({ operation: token, variants: array(object({
     path: check(v => v === "operation" || v === "__typename"), value: token, shape,
   })) }));
@@ -53,11 +66,7 @@
     list: check(v => ["likers", "retweeters", "followers", "verified_followers", "following"].includes(v)) });
   const schemas = new Map<string, Check>([
     ["page", object({ ...base, users: optional(array(user)), detailId: optional(id), quoteId: optional(id),
-      firstPage: optional(bool), end: optional(bool), posts: array(object({
-      id, liked: optional(bool), bookmarked: optional(bool), reposted: optional(bool),
-      inFolder: optional(bool), inbox: optional(check(v => v === "reply" || v === "quote" || v === "mention")),
-      content: optional(content),
-    })) })],
+      firstPage: optional(bool), end: optional(bool), posts: array(pagePost) })],
     ["folders", object({ ...base, folders: array(object({ id, name: string })) })],
     ["list_read", object({ ...base, firstPage: bool, end: optional(bool), postIds: bounded(array(id)), folderId: optional(id),
       list: check(v => ["bookmarks", "likes", "posts", "reposts", "folder"].includes(v)) })],
@@ -74,7 +83,7 @@
   function send(kind: string, data: unknown) {
     void chrome.runtime.sendMessage({ type: "x", kind, data }).catch(() => {});
   }
-  document.addEventListener("orisumi:x:v2", event => {
+  document.addEventListener("orisumi:x:v3", event => {
     if (!chrome.runtime?.id) return;
     const { kind, data } = (event as CustomEvent).detail ?? {};
     const read = schemas.get(kind);

@@ -22,7 +22,8 @@ type Data = {
   end?: boolean;
   partial?: boolean;
   users?: Viewer[];
-  posts?: { id: string; content?: { author?: Viewer; retweetOfId?: string; metrics?: Metrics } }[];
+  posts?: { id: string; articleText?: string; articleTooLarge?: boolean;
+    content?: { author?: Viewer; retweetOfId?: string; metrics?: Metrics; articleText?: string } }[];
 };
 
 const operations = { bookmarks: "Bookmarks", folder: "BookmarkFolderTimeline", likes: "Likes",
@@ -57,8 +58,9 @@ function pageIds(target: Target, kind: string, data: Data) {
       target.list === "quotes" && data.quoteId === target.postId)) return data.posts?.map(post => post.id);
 }
 
-export function xCapture(send: Send, queue: SyncQueue) {
+export function xCapture(send: Send, queue: SyncQueue, missingArticles: (account: string) => Promise<string[]>) {
   let viewer: Viewer | undefined;
+  let article: { id: string; account: string } | undefined;
   let saving: Promise<void> | undefined;
   let audience: { key: string; checks: Record<string, Check> } | undefined;
   async function targetsFor(account: string) {
@@ -73,6 +75,10 @@ export function xCapture(send: Send, queue: SyncQueue) {
 
   function observe(tabId: number, kind: string, data: Data) {
     const { account } = data;
+    // Only the receiver's chosen article may bypass the normal relationship filter.
+    if (kind === "page") for (const post of data.posts ?? [])
+      if (post.articleText !== undefined && (post.id !== article?.id || article.account !== account || !queue.owns(tabId)))
+        delete post.articleText;
     if (account) {
       const handle = data.viewer?.id === account ? data.viewer.handle : undefined;
       saving = loadViewer().then(async () => {
@@ -92,7 +98,7 @@ export function xCapture(send: Send, queue: SyncQueue) {
   // Name the operations the page did request, so a renamed or missing one shows in coverage.
   async function seen(tabId: number) {
     const [frame] = await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN",
-      func: () => (Reflect.get(window, Symbol.for("orisumi.x.seen.v2")) as string[] | undefined)?.join("_") ?? "" })
+      func: () => (Reflect.get(window, Symbol.for("orisumi.x.seen.v3")) as string[] | undefined)?.join("_") ?? "" })
       .catch(() => [undefined]) ?? [];
     // Coverage fields stop at 80 characters. Keep the latest names.
     const names = String(frame?.result || "none");
@@ -206,6 +212,31 @@ export function xCapture(send: Send, queue: SyncQueue) {
       await read({ list, postId, name: postId, url: profile + "/status/" + postId + paths[list] }, check);
       check.checked = Date.now();
       await chrome.storage.local.set({ [checkKey]: checks });
+    }
+
+    const ids = await missingArticles(account.id);
+    if (!ids.length) return;
+    // Rotate past inaccessible articles rather than letting them occupy every slot.
+    const cursor = "xLastArticle:" + account.id;
+    const last = (await chrome.storage.local.get<Record<string, string>>(cursor))[cursor];
+    // IDs are decimal strings in descending order. The last success is no longer in the list.
+    const start = last ? Math.max(0, ids.findIndex(id => id.length < last.length || id.length === last.length && id < last)) : 0;
+    for (const id of [...ids.slice(start), ...ids.slice(0, start)].slice(0, 4)) {
+      const summary = run.summary("article", id);
+      article = { id, account: account.id };
+      try {
+        await run.open("https://x.com/i/status/" + id, (kind, data) => {
+          const target = kind === "page" && data.posts?.find(p => p.id === id);
+          if (!target) return;
+          if (target.articleTooLarge) summary.error = "article_too_large";
+          if (!(target.content?.articleText ?? target.articleText)?.trim()) return;
+          summary.pages = summary.posts = 1;
+          summary.ok = true;
+        });
+        await run.wait(() => summary.ok || summary.error === "article_too_large");
+      } finally { article = undefined; }
+      if (!summary.ok) summary.error ??= "article_missing";
+      await chrome.storage.local.set({ [cursor]: id });
     }
   });
 

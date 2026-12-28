@@ -10,7 +10,7 @@ type Journal = {
   site: Site; browserSession: string; syncId: string; trigger: Trigger; startedAt: number;
   tabId?: number; urls: string[];
 };
-type Signal = { evidence?: string; field?: string };
+type Signal = { evidence?: string; field?: string; bytes?: number };
 type Message = Signal & { account?: string; list?: string; issues?: Signal[] };
 const key = "activeSync";
 const cancelled = Symbol();
@@ -86,7 +86,9 @@ class SyncRun<Data extends Message> {
     if (status && this.current) this.current.error ??= status.field;
     if (this.journal.site === "x") {
       if (status?.field === "status_429") this.stop(status.field);
-      if (kind === "diagnostic" && data.evidence === "delivery_rejected") this.stop("delivery_failed");
+      // The X bridge still delivered the page when it dropped an oversized article.
+      if (kind === "diagnostic" && data.evidence === "delivery_rejected" &&
+          !(data.field === "articleText" && data.bytes !== undefined)) this.stop("delivery_failed");
     }
     const receive = this.receive;
     const payload = data.list ? { ...data, syncId: this.journal.syncId } : data;

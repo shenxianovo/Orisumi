@@ -62,7 +62,8 @@ internal sealed class BrowserDatabase : IDisposable
     internal sealed record Reply(bool Ok = true, long? Sequence = null, HistoryDatabase.Range? History = null, string? Error = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Rejected = false,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReceiverIdentity = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Reload = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Reload = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Articles = null);
 
     private DeliveryProgress Progress(SegmentRound r) => r.GetProgress(DeliveryKey) is string json
         ? JsonSerializer.Deserialize(json, BrowserJson.Default.DeliveryProgress)! : new(0, []);
@@ -179,6 +180,8 @@ internal sealed class BrowserDatabase : IDisposable
 
     internal Reply PollHistory(long now) =>
         writer.Run(r => new Reply(History: HistoryDatabase.Next(r, profile, now)), confirm: false);
+
+    internal Reply PollArticles(string account) => new(Articles: xContext.MissingArticles(account));
 
     internal void SnapshotTimeout(long started)
     {

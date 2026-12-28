@@ -25,6 +25,32 @@ internal static class XDatabase
                 .ToDictionary(p => p.Key, p => (string)p.Value.Values["author_id"]!));
         internal string? ArchivedAuthor(string post) => archived.Value.GetValueOrDefault(post);
 
+        // A title can be in a recent list and its body in an earlier import. Tweets
+        // do not carry into the next segment, and different accounts share them.
+        internal string[] MissingArticles(string account)
+        {
+            var paths = store.LatestSegments("facts", "x", stream).Select(s => s.Path).ToArray();
+            var tweets = SegmentFolder.FoldLatest(paths, "tweet");
+            var missing = tweets.Where(p => p.Value.Values.GetValueOrDefault("article_title") is string { Length: > 0 } &&
+                string.IsNullOrWhiteSpace(p.Value.Values.GetValueOrDefault("article_text") as string) &&
+                IsId(p.Key)).Select(p => p.Key).ToHashSet();
+            if (missing.Count == 0) return [];
+
+            var roots = new HashSet<string>();
+            foreach (var kind in new[] { "engagement", "folder_item", "inbox_message" })
+                foreach (var key in SegmentFolder.FoldLatest(paths, kind).Keys)
+                    if (key.StartsWith(account + "/", StringComparison.Ordinal))
+                        roots.Add(key[(key.LastIndexOf('/') + 1)..]);
+            foreach (var (id, tweet) in tweets)
+                if (tweet.Values.GetValueOrDefault("author_id") as string == account) roots.Add(id);
+            var related = new HashSet<string>(roots);
+            foreach (var id in roots)
+                if (tweets.TryGetValue(id, out var tweet))
+                    foreach (var field in References)
+                        if (tweet.Values.GetValueOrDefault(field) is string target) related.Add(target);
+            return missing.Where(related.Contains).OrderByDescending(id => id.Length).ThenByDescending(id => id, StringComparer.Ordinal).ToArray();
+        }
+
         // Tracks latest request timestamps for skipped unknown negative observations within this connection
         // without bloating SQLite _progress for every stranger seen on the timeline.
         internal Dictionary<string, FieldObservation> RecentNegativeFollows { get; } = new(StringComparer.Ordinal);
@@ -321,13 +347,24 @@ internal static class XDatabase
     private static Action<Observation> Page(JsonElement data, string account, long? started, Context? context)
     {
         var quoteId = OptionalId(data, "quoteId");
+        // A standalone detail response may have no current engagement. Recheck
+        // eligibility against this stream even after an outbox replay or reconnect.
+        (string Id, string Body)? article = null;
         var posts = Array(data, "posts").Select(post =>
         {
             var id = Id(post, "id");
             var tweet = post.Has("content") ? Tweet.Parse(id, post.Field("content")) : null;
+            if (post.Text("articleText") is string body)
+            {
+                if (article != null || tweet != null || string.IsNullOrWhiteSpace(body) ||
+                    Encoding.UTF8.GetByteCount(body) > 100 * 1024) throw Invalid("articleText");
+                article = (id, body);
+            }
             return (id, tweet, liked: Flag(post, "liked"), bookmarked: Flag(post, "bookmarked"),
                 reposted: Flag(post, "reposted"), inFolder: Flag(post, "inFolder") == true, inbox: Inbox(post));
         }).ToArray();
+        if (article is { } candidate && context?.MissingArticles(account).Contains(candidate.Id) != true)
+            article = null;
         var users = data.Has("users") ? Array(data, "users").Select(User.Parse).ToArray() : [];
         return o =>
         {
@@ -349,11 +386,15 @@ internal static class XDatabase
                 if (known || p.inFolder || inbox != null || p.tweet?.Author?.Id == account) related.Add(p.id);
             }
             WriteTweets(o, account, started, posts.Select(p => p.tweet).OfType<Tweet>(), related, context);
+            if (article is { } item)
+                o.Patch("tweet", item.Id, new(new Fields { ["post_id"] = item.Id, ["article_text"] = item.Body }));
         };
     }
 
     private static string? Inbox(JsonElement post) => !post.Has("inbox") ? null :
         post.Text("inbox") is ("reply" or "quote" or "mention") and var kind ? kind : throw Invalid("inbox");
+
+    private static readonly string[] References = ["quoted_id", "in_reply_to_id", "retweet_of_id"];
 
     private static void WriteTweets(Observation o, string account, long? started, IEnumerable<Tweet> tweets, HashSet<string> roots, Context? context)
     {
@@ -361,7 +402,7 @@ internal static class XDatabase
         foreach (var t in tweets)
         {
             if (!roots.Contains(t.Id)) continue;
-            foreach (var field in new[] { "quoted_id", "in_reply_to_id", "retweet_of_id" })
+            foreach (var field in References)
                 if (t.Content[field] is string id) selected.Add(id);
         }
         foreach (var t in tweets)

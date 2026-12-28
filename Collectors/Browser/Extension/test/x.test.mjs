@@ -330,7 +330,7 @@ test("X bridge rejects oversized text and non-HTTPS links, and drops only an ove
   const detail = { kind: "page", data: { account: "15", viewer: { id: "15" }, startedAt: 100, posts: [
     { id: "1", liked: true, content: { text: "body", textComplete: true, card: { title: "z".repeat(65536) } } },
   ] } };
-  const emit = () => document.dispatchEvent(new CustomEvent("orisumi:x:v2", { detail }));
+  const emit = () => document.dispatchEvent(new CustomEvent("orisumi:x:v3", { detail }));
   emit();
   detail.data.posts[0].content.card = { url: "http://example.test/" };
   emit();
@@ -452,7 +452,7 @@ test("X oversized schema and malformed issues leave actions and pages intact", a
   post("FavoriteTweet", { tweet_id: "1" }, { favorite_tweet: "Done", wide });
   await load("UserReplies" + "v".repeat(70), timeline(tweet("2")), { userId: "15" });
   for (const extra of [{ issues: [null] }, { schema: { operation: "HomeTimeline", variants: false } }])
-    document.dispatchEvent(new CustomEvent("orisumi:x:v2", { detail: { kind: "page", data: {
+    document.dispatchEvent(new CustomEvent("orisumi:x:v3", { detail: { kind: "page", data: {
       account: "15", viewer: { id: "15" }, startedAt: 10, posts: [], ...extra,
     } } }));
   assert.deepEqual(messages.filter(m => m.kind !== "diagnostic").map(m => m.data.action ?? m.kind),
@@ -468,10 +468,10 @@ test("X filters dynamic keys and reports invalid operations and types without id
   await load("HomeTimeline", timeline({ __typename: "Result.Item-v2", "a-b.c": 1, "81234": 0, "/private": 0 },
     { __typename: "81234" }, { __typename: null }));
   for (const [operation, value] of [["81234", "Tweet"], ["Feed", "81234"]])
-    document.dispatchEvent(new CustomEvent("orisumi:x:v2", { detail: { kind: "schema", data: {
+    document.dispatchEvent(new CustomEvent("orisumi:x:v3", { detail: { kind: "schema", data: {
       schema: { operation, variants: [{ path: "__typename", value, shape: {} }] },
     } } }));
-  assert.doesNotMatch(JSON.stringify([schemas, messages, window[Symbol.for("orisumi.x.seen.v2")]]), /81234|private/);
+  assert.doesNotMatch(JSON.stringify([schemas, messages, window[Symbol.for("orisumi.x.seen.v3")]]), /81234|private/);
   assert.deepEqual(schemas.at(-1).variants.at(-1), { path: "__typename", value: "Result.Item-v2", shape: { __typename: "", "a-b.c": 0 } });
   assert.deepEqual(messages.filter(m => m.data.evidence === "schema_broken").map(m => m.data.field), ["operation", "__typename"]);
 });
@@ -659,6 +659,21 @@ test("X reads profiles from both user shapes and leaves missing or invalid value
   ]);
 });
 
+test("An article opened on its own can supply just its body without engagement flags", async () => {
+  const { location, load, messages } = setup();
+  location.pathname = "/i/status/20";
+  const article = { article_results: { result: { title: "title", plain_text: "body" } } };
+  await load("TweetDetail", { timeline: timeline({ ...tweet("20"), article }, { ...tweet("21"), article }) },
+    { focalTweetId: "20" });
+  const [target, unrelated] = messages.at(-1).data.posts;
+  assert.equal(target.articleText, "body");
+  assert.equal(target.content, undefined);
+  assert.equal(unrelated.articleText, undefined);
+  article.article_results.result.plain_text = "  ";
+  await load("TweetDetail", { timeline: timeline({ ...tweet("20"), article }) }, { focalTweetId: "20" });
+  assert.equal(messages.at(-1).data.posts[0].articleText, undefined);
+});
+
 test("X reads article bodies, reply targets, video details and the viewer's own counts", async () => {
   const { messages, load } = setup();
   const counts = { favorite_count: 4, retweet_count: 0, reply_count: 2, quote_count: 1, bookmark_count: null };
@@ -724,6 +739,7 @@ test("X keeps a page whose article is too large or whose links and handles are u
   assert.deepEqual(page.data.posts.map(p => p.id), ["10", "11"]);
   assert.equal(page.data.posts[0].content.articleTitle, "title");
   assert.equal(page.data.posts[0].content.articleText, undefined);
+  assert.equal(page.data.posts[0].articleTooLarge, true);
   assert.deepEqual(page.data.posts[0].content.urls, ["http://plain.test/"]);
   assert.deepEqual(page.data.posts[0].content.mentions, [{ id: "98" }]);
   assert.deepEqual([dropped.data.evidence, dropped.data.field, dropped.data.bytes], ["delivery_rejected", "articleText", 105000]);
@@ -733,7 +749,7 @@ test("X keeps a page whose article is too large or whose links and handles are u
 test("X bridge projects forged people, profiles and content to the declared fields", () => {
   const { messages, document } = setup();
   const emit = (kind, data) => {
-    document.dispatchEvent(new CustomEvent("orisumi:x:v2", { detail: { kind, data: {
+    document.dispatchEvent(new CustomEvent("orisumi:x:v3", { detail: { kind, data: {
       account: "15", viewer: { id: "15" }, startedAt: 100, ...data } } }));
     return messages.splice(0).map(m => m.kind === "diagnostic" ? m.data.field : m.data);
   };

@@ -6,6 +6,7 @@
 
 - 桌面采集器合入 `orisumi`，每个来源仍独立运行，统一用 `orisumi <来源> capture`。macOS 和 Windows 默认开启全部观测通道。部署、安装和 NativeAOT 验证改为整包操作，`describe` 只报告宿主名和整包构建标识。
 - 浏览器扩展在连接时上报实际浏览器产品名（`chrome` 或 `edge`），不再将 Edge 记录为 `chrome`；`download`、`bookmark`、`page` 的对象键前缀改为 `<browser>/<profile_id>/…`。
+- X 补读会自动打开只有文章标题、缺少正文的帖子，每轮最多 4 篇。已有正文的文章会跳过。
 - X 从已加载的帖子识别回复、引用和提及，记录本人帖子的点赞者、转帖者、互动统计和双向关注关系。关注、点赞和书签按请求开始时间 `started_at` 合并，避免跨设备晚到的旧响应覆盖较新状态；采集只看本流，陌生对象的普通否定标记不入库。本人帖子统计随段结转作者 ID，只同步新段也能查到对应账号。快照区分首次读取和最后确认，跨设备可识别重新点赞、重新关注和统计回落。补读没接上时保留旧位置，扩展详情页可从头翻到底。`orisumi x` 可查最近已知关系和最新统计：`likes`、`bookmarks`、`metrics` 用 `author` 标出帖子作者（前两项用 `--author` 筛选），`reactions`、`followers`、`following`、`account` 用 `user`，`kind` 统一为单数（如 `like`、`bookmark`、`follower`）。
 - B站一键三连按实际成功项记录，列表保留请求开始时间。只同步浏览器流也能过滤 X 和 B站的后台补读访问。
 - ChatGPT 消息、运动健康和站点活动跨设备合并。云端活动用 `observed_by` 列出来源，无法确定行为设备时 `device` 为空。`day` 和按天的 `overview` 用 `accounts` 单列这些活动。

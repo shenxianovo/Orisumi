@@ -6,7 +6,7 @@ declare const xActions: [string, [string, string]][];
 
 // Share the hook only between installations speaking the same bridge protocol.
 (() => {
-  const installed = Symbol.for("orisumi.x.observer.v2");
+  const installed = Symbol.for("orisumi.x.observer.v3");
   if (Reflect.has(window, installed)) return;
   Reflect.set(window, installed, true);
 
@@ -41,7 +41,7 @@ declare const xActions: [string, [string, string]][];
   const handleOf = (v: unknown) => typeof v === "string" && /^\w{1,15}$/.test(v) ? v : undefined;
   const unwrap = (v?: Raw) => v?.__typename === "TweetWithVisibilityResults" ? v.tweet : v;
   const dispatch = (kind: string, data: Raw) =>
-    document.dispatchEvent(new CustomEvent("orisumi:x:v2", { detail: { kind, data } }));
+    document.dispatchEvent(new CustomEvent("orisumi:x:v3", { detail: { kind, data } }));
   type Emit = (kind: string, data: Raw) => void;
   // Replace each value with a constant of the same JSON type in the page world.
   function shape(row?: Raw) {
@@ -189,8 +189,8 @@ declare const xActions: [string, [string, string]][];
       quotedId: legacy.quoted_status_id_str ?? unwrap(tweet.quoted_status_result?.result)?.rest_id,
       retweetOfId: original?.rest_id ?? legacy.retweeted_status_id_str,
       articleTitle: article?.title,
-      articleText: text(article?.plain_text) || (Array.isArray(blocks) ? blocks.filter(b => b?.type !== "atomic" && text(b?.text))
-        .map(b => b.text).join("\n") : undefined) || undefined,
+      articleText: text(article?.plain_text)?.trim() || (Array.isArray(blocks) ? blocks.filter(b => b?.type !== "atomic" && text(b?.text))
+        .map(b => b.text).join("\n").trim() : undefined) || undefined,
       client: typeof tweet.source === "string" ? tweet.source.replace(/<[^>]*>/g, "") || undefined : undefined,
       editIds: tweet.edit_control?.edit_tweet_ids ?? tweet.edit_control?.edit_control_initial?.edit_tweet_ids,
     });
@@ -427,7 +427,13 @@ declare const xActions: [string, [string, string]][];
       if (p.content.author?.id === account && p.content.retweetOfId) roots.add(p.content.retweetOfId);
     }
     const selected = related(roots, posts, account);
-    const batch = entries.map(({ content, ...post }) => ({ ...post, content: selected.get(post.id) }));
+    // A direct quote or reply target can lose its link to the account when
+    // opened alone. Offer only that article's text to the backfill worker.
+    const focus = path.match(/^\/\w+\/(?:status|article)\/(\d+)\/?$/)?.[1];
+    const batch = entries.map(({ content, ...post }) => {
+      const articleText = post.id === focus && !selected.has(post.id) && text(content.articleText);
+      return { ...post, content: selected.get(post.id), ...(articleText ? { articleText } : {}) };
+    });
     for (const [id, content] of selected) if (!posts.has(id)) batch.push({ id, content });
     // A sync waits for these pages, so report them even without a post to record.
     const focal = operation === "TweetDetail" ? { detailId: variables.focalTweetId } : { quoteId };
@@ -490,7 +496,7 @@ declare const xActions: [string, [string, string]][];
   const ok = (status: number) => status >= 200 && status < 300;
   // Operation names this document requested. A sync that waits in vain reads them for its diagnostic.
   const seen: string[] = [];
-  Reflect.set(window, Symbol.for("orisumi.x.seen.v2"), seen);
+  Reflect.set(window, Symbol.for("orisumi.x.seen.v3"), seen);
   let requestNumber = 0;
   function observe(target: string, body: () => unknown) {
     const url = new URL(target, location.origin);
