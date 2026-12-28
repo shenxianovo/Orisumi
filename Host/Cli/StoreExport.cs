@@ -153,7 +153,8 @@ internal static partial class StoreExport
     }
 
     private sealed record ExportResult(string Store, string Destination, List<SegmentResult> Segments);
-    private sealed record SegmentResult(string Category, string Source, string StreamId, string Segment, string Status, long? Bytes, string? Detail);
+    private sealed record SegmentResult(string Category, string Source, [property: JsonPropertyName("stream")] string StreamId,
+        string Segment, string Status, long? Bytes, string? Detail);
 
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower, WriteIndented = true)]
     [JsonSerializable(typeof(ExportResult))]

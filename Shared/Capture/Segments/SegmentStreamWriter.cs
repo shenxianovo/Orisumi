@@ -616,10 +616,10 @@ public sealed class SegmentStreamWriter : IDisposable
                 var surviving = new List<(string Name, FieldProvenance Prov)>();
                 foreach (var (name, prov) in state.Provenance)
                 {
-                    if (!fieldsByName.TryGetValue(name, out var spec)) continue;
+                    if (!fieldsByName.TryGetValue(name, out var spec) || !oldFieldsByName.TryGetValue(name, out var oldSpec) ||
+                        oldSpec.SqlType != spec.SqlType || oldSpec.Unit != spec.Unit) continue;
                     // Check invalidation under both the old schema's channel and the new schema's channel.
-                    var oldChannel = oldFieldsByName.TryGetValue(name, out var oldSpec) ? oldSpec.Channel : "";
-                    if (channels.Invalidates(prov, oldChannel) || channels.Invalidates(prov, spec.Channel)) continue;
+                    if (channels.Invalidates(prov, oldSpec.Channel) || channels.Invalidates(prov, spec.Channel)) continue;
                     if (state.Values.TryGetValue(name, out var val) && val == null && (!kind.HasCleared || spec.IsText)) continue;
                     surviving.Add((name, prov));
                 }

@@ -26,12 +26,33 @@ internal sealed class RateLimiter(long bytesPerSecond)
     }
 }
 
+internal sealed class TransferError(Fault fault, Exception inner) : IOException(fault.Message, inner)
+{
+    internal Fault Fault { get; } = fault;
+}
+
 internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wire, Session session,
     SyncConfig config, CancellationToken stop)
 {
     private static SyncJson Json => SyncJson.Default;
     private Store Store => instance.Store;
     private const int BatchSize = 4096;
+    internal Fault? FirstRefusal { get; private set; }
+
+    private void Reject(Transfer transfer, Fault fault)
+    {
+        transfer.Reject(fault);
+        if (fault.Outcome == "refused") FirstRefusal ??= fault with { Source = transfer.Source };
+    }
+
+    private void Abort(Transfer transfer, Exception error)
+    {
+        var fault = Fault.From(error, transfer.Source);
+        if (transfer.Outcome is not ("created" or "replaced" or "superseded"))
+            transfer.Reject(fault);
+        session.Transfers.Add(transfer);
+        if (error is not PeerError) throw new TransferError(fault, error);
+    }
 
     internal void Offer(string direction)
     {
@@ -41,12 +62,16 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
         var offered = entries.Index().ToDictionary(item => item.Index, item => item.Item);
         // Requests follow the order of the catalog, so what lies before one is done or not wanted.
         var total = Math.Max(1.0, entries.Sum(e => e.Size));
+        Fault? offerRefusal = null;
         while (true)
         {
             var tag = wire.ReadHeader(out var length);
             if (tag == Tag.CatalogEnd)
             {
-                session.Refused = wire.Json(length, Json.CatalogEnd).Refused;
+                var end = wire.Json(length, Json.CatalogEnd);
+                if (end.Refused is { Outcome: not "refused" }) throw new InvalidDataException("Invalid catalog refusal");
+                if (end.Refused is not null) offerRefusal = end.Refused;
+                FirstRefusal ??= offerRefusal;
                 session.Fraction = 1;
                 session.SendingUntil = Environment.TickCount64;
                 return;
@@ -59,11 +84,15 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
             var transfer = new Transfer(direction, entry);
             var before = entries.Take(request.EntryIndex).Sum(e => e.Size);
             session.SendingFrom ??= Environment.TickCount64;
-            try { Send(entry, request, transfer, part => session.Fraction = (before + part * entry.Size) / total); }
+            try
+            {
+                Send(entry, request, transfer, part => session.Fraction = (before + part * entry.Size) / total);
+                if (transfer.Outcome == "refused")
+                    offerRefusal ??= new Fault("refused", transfer.ReasonCode ?? "segment_refused", transfer.Reason ?? "", transfer.Source);
+            }
             catch (Exception error)
             {
-                transfer.Reason = error.Message;
-                session.Transfers.Add(transfer);
+                Abort(transfer, error);
                 throw;
             }
         }
@@ -157,8 +186,8 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
         if (tag != Tag.Rejected) throw new InvalidDataException("Expected transfer acknowledgement");
         session.Sending = session.Sent;
         var fault = wire.Json(length, Json.Fault);
-        transfer.Outcome = fault.Outcome;
-        transfer.Reason = fault.Message;
+        if (fault.Outcome is not ("refused" or "failed")) throw new InvalidDataException("Invalid transfer outcome");
+        transfer.Reject(fault);
         session.Transfers.Add(transfer);
     }
 
@@ -167,7 +196,7 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
     internal void Fetch(string direction)
     {
         var entries = wire.Receive(Tag.Catalog, Json.EntryArray);
-        string? refused = null;
+        Fault? refused = null;
         foreach (var (index, entry) in entries.Index())
         {
             var transfer = new Transfer(direction, entry);
@@ -175,22 +204,29 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
             {
                 if (!Want(entry))
                 {
-                    if (entry.Category == "facts" && IsNews(entry.Source) && config.Sources?.Contains(entry.Source) == false)
-                        refused ??= $"Not subscribed to {entry.Source}";
+                    if (direction == "push" && entry.Category == "facts" && IsNews(entry.Source) &&
+                        config.Sources is { } sources && !sources.Contains(entry.Source))
+                    {
+                        var fault = new Fault("refused", "source_not_subscribed", $"Not subscribed to {entry.Source}", entry.Source);
+                        Reject(transfer, fault);
+                        refused ??= fault;
+                        session.Transfers.Add(transfer);
+                    }
                     continue;
                 }
                 Receive(index, entry, transfer);
+                if (transfer.Outcome == "refused")
+                    refused ??= new Fault("refused", transfer.ReasonCode ?? "segment_refused", transfer.Reason ?? "", transfer.Source);
             }
             catch (Refusal error)
             {
-                transfer.Outcome = "refused";
-                transfer.Reason = error.Message;
-                if (IsNews(entry.Source)) refused ??= error.Message;
+                var fault = Fault.From(error, entry.Source);
+                Reject(transfer, fault);
+                refused ??= fault;
             }
             catch (Exception error)
             {
-                transfer.Reason = error.Message;
-                session.Transfers.Add(transfer);
+                Abort(transfer, error);
                 throw;
             }
             session.Transfers.Add(transfer);
@@ -290,9 +326,9 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
             }
             catch (IOException error)
             {
-                transfer.Outcome = error is Refusal ? "refused" : "failed";
-                transfer.Reason = error.Message;
-                wire.Send(Tag.Rejected, new Fault(transfer.Outcome, error.Message), Json.Fault);
+                var fault = Fault.From(error, entry.Source);
+                Reject(transfer, fault);
+                wire.Send(Tag.Rejected, fault, Json.Fault);
                 return;
             }
             wire.Signal(Tag.Stored);

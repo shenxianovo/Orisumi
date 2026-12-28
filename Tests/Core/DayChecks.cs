@@ -871,16 +871,7 @@ internal static class DayChecks
                 var start = from + 1_000;
                 var end = start + 20_000;
                 var config = $$"""{"browser":"edge","profileId":"{{profile}}","browserSession":"{{session}}","extensionIdentity":"fixture"}""";
-                var xSync = Guid.NewGuid().ToString();
-                using (var x = new SegmentStreamWriter(target.Root, XSchema.Schema, "fixture", profile, config, clockUtcMs: () => end))
-                    x.Run(r => r.WriteEvent("sync", end, Fields(("sync_id", xSync), ("trigger", "alarm"),
-                        ("browser_session", session), ("tab_id", 17), ("started_at", start), ("ended_at", end),
-                        ("urls_json", $"""["{bookmarks}","{likes}"]"""), ("result", "anchor_reached"))));
                 const string bilibili = "https://www.bilibili.com/history";
-                using (var b = new SegmentStreamWriter(target.Root, BilibiliSchema.Schema, "fixture", profile, config, clockUtcMs: () => end))
-                    b.Run(r => r.WriteEvent("sync", end, Fields(("sync_id", Guid.NewGuid().ToString()), ("trigger", "manual"),
-                        ("browser_session", session), ("tab_id", 18), ("started_at", start), ("ended_at", end),
-                        ("urls_json", $"""["{bilibili}"]"""), ("result", "failed"))));
                 // History can arrive well after the sync tab has closed.
                 var observed = end + 60_000;
                 var legacy = BrowserSchema.Schema with { Kinds = BrowserSchema.Schema.Kinds.Where(k => k.Name != "site_sync").ToArray() };
@@ -908,6 +899,20 @@ internal static class DayChecks
                         Visit("4", other, home, start + 2);
                         return Visit("5", profile, likes, end + 1);
                     });
+                Check(BrowserQuery.Visits(target, day).Count() == 7, "history in a segment without site_sync remains readable");
+                using (var browser = new SegmentStreamWriter(target.Root, BrowserSchema.Schema, "fixture", profile, config, clockUtcMs: () => observed + 1))
+                {
+                    void Sync(string site, string urls) => browser.Run(r => r.WriteEvent("site_sync", observed + 1,
+                        Fields(("site", site), ("profile_id", profile), ("sync_id", Guid.NewGuid().ToString()), ("trigger", "alarm"),
+                            ("browser_session", session), ("started_at", start), ("ended_at", end), ("urls_json", urls), ("result", "anchor_reached"))));
+                    Sync("x", $"""["{bookmarks}","{likes}"]""");
+                    var afterX = BrowserQuery.Visits(target, day).ToArray();
+                    Check(afterX.Length == 5 && afterX.Any(v => v.Value.Url == bilibili) && afterX.All(v => v.At != end),
+                        "a new browser segment filters visits in the previous segment");
+                    Sync("bilibili", $"""["{bilibili}"]""");
+                    Check(BrowserQuery.Visits(target, day).All(v => v.Value.Url != bilibili),
+                        "a completion appended to the hot browser segment filters earlier visits");
+                }
                 var daily = DayQuery.Read(target, day).Devices.Single().Visits;
                 var filtered = await Lines(target, ["events", .. dates, "--source", "browser", "--kind", "visit"]);
                 var counted = DayQuery.Read(target, day).Devices.Single();
@@ -922,14 +927,14 @@ internal static class DayChecks
                     "--from", day.Format(end), "--to", day.Format(end + 2));
                 Equal(end + 1, At(clippedVisits.Single(), "at"), "sync started before query and ended at its lower bound");
 
-                // With both schemas present the browser's own completion wins for its sync ID.
-                using (var browser = new SegmentStreamWriter(target.Root, BrowserSchema.Schema, "fixture", profile, config, clockUtcMs: () => observed + 1))
-                    browser.Run(r => r.WriteEvent("site_sync", observed + 1, Fields(("site", "x"), ("profile_id", profile),
-                        ("sync_id", xSync), ("trigger", "alarm"), ("browser_session", session), ("started_at", start), ("ended_at", end),
-                        ("urls_json", $"""["{bookmarks}"]"""), ("result", "anchor_reached"))));
-                var mixed = BrowserQuery.Visits(target, day).ToArray();
-                Check(mixed.Any(v => v.At == end && v.Value.Url == likes) && mixed.All(v => v.Value.Url != bilibili),
-                    "prefer the browser completion and still apply older Bilibili syncs");
+                // Site streams cannot suppress visits, even when a browser segment predates site_sync.
+                using (var x = new SegmentStreamWriter(target.Root, XSchema.Schema, "fixture", profile, config, clockUtcMs: () => end))
+                    x.Run(r => r.WriteEvent("sync", end, Fields(("sync_id", Guid.NewGuid().ToString()), ("trigger", "alarm"),
+                        ("browser_session", session), ("tab_id", 17), ("started_at", start), ("ended_at", end),
+                        ("urls_json", $"""["{home}"]"""), ("result", "anchor_reached"))));
+                Check(BrowserQuery.Visits(target, day).Any(v => v.Value.Url == home) &&
+                    DayQuery.Read(target, day).Devices.Single().Visits.Any(v => v.Value.Url == home),
+                    "browser and day queries ignore site-stream syncs");
             }
 
             async Task CheckPresenceBoundaries()

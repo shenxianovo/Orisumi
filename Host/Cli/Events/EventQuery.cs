@@ -25,7 +25,7 @@ internal static class EventQuery
         foreach (var events in devices.Values)
         {
             var facts = events.Facts;
-            Scan(events, shared, store);
+            Scan(events, shared);
             if (ActivityQuery.HasPresence(facts) && (events.Wants("presence") || events.Wants("attention")))
                 timelines.Add(ActivityQuery.ReadDevice(facts, range, events.NeedsAttention ? titles.Value : null,
                     includeTabs: true, playing: events.NeedsIdleFacts ? span =>
@@ -50,14 +50,14 @@ internal static class EventQuery
             .ThenBy(e => e.Source, StringComparer.Ordinal).ThenBy(e => e.Ref, StringComparer.Ordinal);
     }
 
-    private static void Scan(EventSink events, EventSink shared, Store store)
+    private static void Scan(EventSink events, EventSink shared)
     {
         foreach (var (source, streams) in events.Facts.Sources)
         {
             var emit = events.Emits(source);
             switch (source)
             {
-                case "browser" when emit: BrowserEvents.Read(streams, events, store); break;
+                case "browser" when emit: BrowserEvents.Read(streams, events); break;
                 case var agent when AgentQuery.LocalSources.Contains(agent): AgentEvents.Read(agent, streams, events); break;
                 case "vrchat" when emit || events.NeedsIdleFacts: VRChatEvents.Read(streams, events); break;
                 case "valorant" when emit: SourceEvents.Valorant(streams, events); break;

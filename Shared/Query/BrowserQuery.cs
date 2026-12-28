@@ -20,7 +20,7 @@ public static partial class BrowserQuery
     // Site syncs also leave entries in the local history. Match them on the same device and profile.
     public static IEnumerable<Event<Visit>> Visits(Store store, QueryRange range, bool titles = true) =>
         Devices(store, range).SelectMany(d =>
-            Visits(d, range, d.Sources["browser"], titles, store));
+            Visits(d, range, d.Sources["browser"], titles));
 
     public static IEnumerable<Event<Download>> Downloads(Store store, QueryRange range) =>
         Devices(store, range).SelectMany(d => Downloads(d.Key, range, d.Sources["browser"]));
@@ -95,52 +95,29 @@ public static partial class BrowserQuery
         return history;
     }
 
-    private static Dictionary<Page, List<(long Start, long End)>> ReadSyncVisits(FactDevice device, QueryRange range, Store? store)
+    private static Dictionary<Page, List<(long Start, long End)>> ReadSyncVisits(FactDevice device, QueryRange range)
     {
         var intervals = new Dictionary<Page, List<(long Start, long End)>>();
-        var mirrored = new HashSet<string>();
-        var legacy = false;
         // History has no tab ID. Match the profile and the time Chrome visited each URL.
         foreach (var stream in device.Sources["browser"])
         foreach (var r in SegmentRows.Read(stream.Paths, """
-            SELECT json_extract(config_json,'$.browser'),s.profile_id,url.value,s.started_at,s.ended_at,s.sync_id
-            FROM site_sync s JOIN _runs USING(run) LEFT JOIN json_each(s.urls_json) url
-            WHERE s.started_at < $to AND s.ended_at >= $from
-            UNION ALL SELECT NULL,NULL,NULL,NULL,NULL,NULL WHERE NOT EXISTS (SELECT 1 FROM _kinds WHERE name='site_sync')
+            SELECT json_extract(config_json,'$.browser'),s.profile_id,url.value,s.started_at,s.ended_at
+            FROM site_sync s JOIN _runs USING(run) CROSS JOIN json_each(s.urls_json) url
+            WHERE s.started_at < $to AND s.ended_at >= $from AND url.value IS NOT NULL
             """, range.From, range.To))
         {
-            if (r.IsDBNull(5)) { legacy = true; continue; }
-            mirrored.Add(r.GetString(5));
-            if (!r.IsDBNull(2)) Add(new(r.Text(0), r.Text(1), r.Text(2)), r.GetInt64(3), r.GetInt64(4));
-        }
-        if (!legacy) return intervals;
-
-        // Older browser segments recorded syncs only in the site streams. Day queries already have them open.
-        var sites = store == null ? device : FactDevice.Read(store, ["x", "bilibili"]).FirstOrDefault(d => d.Key == device.Key);
-        if (sites == null) return intervals;
-        foreach (var source in new[] { "x", "bilibili" })
-        foreach (var stream in sites.Sources.GetValueOrDefault(source) ?? [])
-        foreach (var r in SegmentRows.Read(stream.Paths, """
-            SELECT json_extract(config_json,'$.browser'),json_extract(config_json,'$.profileId'),
-                   url.value,s.started_at,s.ended_at,s.sync_id
-            FROM sync s JOIN _runs USING(run) CROSS JOIN json_each(s.urls_json) url
-            WHERE s.started_at < $to AND s.ended_at >= $from
-            """, range.From, range.To))
-            if (!mirrored.Contains(r.GetString(5))) Add(new(r.Text(0), r.Text(1), r.Text(2)), r.GetInt64(3), r.GetInt64(4));
-        return intervals;
-
-        void Add(Page page, long start, long end)
-        {
+            var page = new Page(r.Text(0), r.Text(1), r.GetString(2));
             if (!intervals.TryGetValue(page, out var list)) intervals.Add(page, list = []);
-            list.Add((start, end));
+            list.Add((r.GetInt64(3), r.GetInt64(4)));
         }
+        return intervals;
     }
 
     internal static IEnumerable<Event<Visit>> Visits(FactDevice device, QueryRange range, IEnumerable<FactStream> streams,
-        bool includeTitles = true, Store? store = null)
+        bool includeTitles = true)
     {
         var groups = Ordered(streams).ToArray();
-        var syncVisits = ReadSyncVisits(device, range, store);
+        var syncVisits = ReadSyncVisits(device, range);
         var titles = includeTitles ? ReadTitles(groups) : null;
         (string? Title, long? ObservedAt) TitleAt(Page page, long observed)
         {

@@ -65,7 +65,7 @@ test("X preserves the last confirmed anchor when scrolling stalls", async t => {
   await h.tick(12000);
   h.x.observe(8, "diagnostic", { evidence: "account_mismatch" });
   await job;
-  assert.equal(h.saved["xAnchors:4"].bookmarks, "9");
+  assert.deepEqual(h.saved["xAnchors:4"].bookmarks, ["9"]);
 });
 
 test("Bilibili waits for durable complete pages across the boundary second, and for each expected response", async t => {

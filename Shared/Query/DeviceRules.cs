@@ -19,15 +19,15 @@ internal sealed class DeviceRules(Dictionary<string, DeviceRules.Rule> hosts)
         try
         {
             using var document = JsonDocument.Parse(json.TrimStart('\uFEFF'));
-            if (document.RootElement.ValueKind != JsonValueKind.Object ||
-                !document.RootElement.TryGetProperty("devices", out var devices) || devices.ValueKind != JsonValueKind.Array)
+            Rules.CheckProperties(document.RootElement, "devices");
+            if (!document.RootElement.TryGetProperty("devices", out var devices) || devices.ValueKind != JsonValueKind.Array)
                 throw new JsonException("devices 必须是数组。");
             var hosts = new Dictionary<string, Rule>(StringComparer.Ordinal);
             var ids = new HashSet<string>(StringComparer.Ordinal);
             foreach (var entry in devices.EnumerateArray())
             {
-                if (entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("hosts", out var list) ||
-                    list.ValueKind != JsonValueKind.Array || list.GetArrayLength() == 0)
+                Rules.CheckProperties(entry, "id", "name", "hosts");
+                if (!entry.TryGetProperty("hosts", out var list) || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() == 0)
                     throw new JsonException("hosts 必须是非空数组。");
                 var members = list.EnumerateArray().Select(h => Text(h, "hosts")).ToArray();
                 var id = entry.TryGetProperty("id", out var given) ? Text(given, "id") : members[0];

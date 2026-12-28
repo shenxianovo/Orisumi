@@ -101,6 +101,20 @@ internal static partial class BrowserIntegrationChecks
         using var fixture = new Fixture();
         var receiverIdentity = Fixture.HostIdentity;
         const string oldIdentity = "dev+old";
+        foreach (var protocol in new int?[] { null, 2 })
+        {
+            await using var rejected = await fixture.Connect(expectedOk: false, configureOpen: open =>
+            {
+                if (protocol == null) open.Remove("protocol");
+                else open["protocol"] = protocol.Value;
+            });
+            Equal(1, rejected.OpenReply["protocol"]?.GetValue<int>(), "host reports the required protocol");
+            Equal("browser protocol mismatch", rejected.OpenReply["error"]?.GetValue<string>(), "reject incompatible browser protocol");
+            Equal(true, rejected.OpenReply["reload"]?.GetValue<bool>(), "incompatible protocol requests reload");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await rejected.ExpectClose(deadline.Token);
+            Equal(0, fixture.Paths.Length, "protocol mismatch opens no browser database");
+        }
         foreach (var invalid in new string?[] { null, "", " " })
         {
             await using var rejected = await fixture.Connect(expectedOk: false, configureOpen: open =>
@@ -121,6 +135,7 @@ internal static partial class BrowserIntegrationChecks
         foreach (var (identity, reload) in new[] { (receiverIdentity, false), (oldIdentity, true) })
         {
             await using var port = await fixture.Connect(profile: Guid.NewGuid(), configureOpen: open => open["extensionIdentity"] = identity);
+            Equal(1, port.OpenReply["protocol"]?.GetValue<int>(), "open confirms the browser protocol");
             Equal(receiverIdentity, port.OpenReply["receiverIdentity"]?.GetValue<string>(), "open reports the receiver identity");
             Equal(reload, port.OpenReply["reload"]?.GetValue<bool>(), "open requests reload only for a known mismatch");
         }
@@ -681,7 +696,7 @@ internal static partial class BrowserIntegrationChecks
     static async Task XInteractions()
     {
         using var fixture = new Fixture();
-        var bookmark = JsonNode.Parse("""{"account":"17","action":"bookmark","postId":"123"}""")!;
+        var bookmark = JsonNode.Parse("""{"account":"17","viewer":{"id":"17"},"startedAt":1002,"action":"bookmark","postId":"123"}""")!;
         var page = JsonNode.Parse("""
             {"account":"17","viewer":{"id":"17","handle":"me"},"startedAt":1000,"posts":[
                 {"id":"123","liked":true,"bookmarked":false,"content":{"author":{"id":"90","handle":"writer"},
@@ -703,25 +718,25 @@ internal static partial class BrowserIntegrationChecks
             await port.Deliver(5, "x", "page", page);
             await port.Deliver(6, "x", "page", page);
             await port.Deliver(7, "x", "page", JsonNode.Parse("""
-                {"account":"44","posts":[{"id":"123","liked":true,"content":{"text":"full text","textComplete":true}}]}
+                {"account":"44","viewer":{"id":"44"},"startedAt":1007,"posts":[{"id":"123","liked":true,"content":{"text":"full text","textComplete":true}}]}
                 """)!);
             await port.Deliver(8, "x", "page", JsonNode.Parse("""
-                {"account":"17","posts":[{"id":"123","liked":false,"content":{"text":"full…","textComplete":false,"lang":"en"}}]}
+                {"account":"17","viewer":{"id":"17"},"startedAt":1008,"posts":[{"id":"123","liked":false,"content":{"text":"full…","textComplete":false,"lang":"en"}}]}
                 """)!);
             // A tombstone contributes at most an ID, without flags or content.
-            await port.Deliver(9, "x", "page", JsonNode.Parse("""{"account":"17","posts":[{"id":"123"}]}""")!);
+            await port.Deliver(9, "x", "page", JsonNode.Parse("""{"account":"17","viewer":{"id":"17"},"startedAt":1009,"posts":[{"id":"123"}]}""")!);
             await port.Deliver(10, "x", "action", JsonNode.Parse("""
-                {"account":"17","action":"repost","postId":"123","posts":[
+                {"account":"17","viewer":{"id":"17"},"startedAt":1010,"action":"repost","postId":"123","posts":[
                     {"id":"567","content":{"author":{"id":"17"},"createdAt":1009,"retweetOfId":"123","text":"RT","textComplete":true}}]}
                 """)!);
-            await port.Deliver(11, "x", "action", JsonNode.Parse("""{"account":"17","action":"unrepost","postId":"123"}""")!);
+            await port.Deliver(11, "x", "action", JsonNode.Parse("""{"account":"17","viewer":{"id":"17"},"startedAt":1011,"action":"unrepost","postId":"123"}""")!);
             await port.Deliver(12, "x", "action", JsonNode.Parse("""
-                {"account":"17","action":"follow","user":{"id":"91","handle":"friend","name":"A friend"}}
+                {"account":"17","viewer":{"id":"17"},"startedAt":1012,"action":"follow","user":{"id":"91","handle":"friend","name":"A friend"}}
                 """)!);
             // The viewer's notifications load the same reply again on every visit.
             foreach (var sequence in new[] { 13, 14 })
                 await port.Deliver(sequence, "x", "page", JsonNode.Parse("""
-                    {"account":"17","posts":[{"id":"700","liked":false,"inbox":"reply",
+                    {"account":"17","viewer":{"id":"17"},"startedAt":1013,"posts":[{"id":"700","liked":false,"inbox":"reply",
                         "content":{"author":{"id":"92"},"text":"incoming","textComplete":true,"inReplyToId":"701"}},
                       {"id":"701","content":{"author":{"id":"17"},"text":"mine","textComplete":true}},
                       {"id":"702","content":{"author":{"id":"93"},"text":"unrelated","textComplete":true}}]}
@@ -772,7 +787,7 @@ internal static partial class BrowserIntegrationChecks
         {
             await using var browser = await isolated.Connect();
             await browser.Deliver(1, "x", "page", JsonNode.Parse("""
-                {"account":"7","startedAt":5,"posts":[],"users":[{"id":"8","viewerFollows":true},{"id":"9","followsViewer":true}]}
+                {"account":"7","viewer":{"id":"7"},"startedAt":5,"posts":[],"users":[{"id":"8","viewerFollows":true},{"id":"9","followsViewer":true}]}
                 """)!, observedAt: 6);
             var onlyFollows = new Store(isolated.Store);
             Equal("8", XQuery.Snapshots(onlyFollows, "following").SingleOrDefault()?.User?.UserId,
@@ -824,16 +839,16 @@ internal static partial class BrowserIntegrationChecks
                  "users":[{"id":"42","viewerFollows":true},{"id":"52","viewerFollows":false}]}
                 """)!, observedAt: 21);
             await port.Deliver(3, "x", "list_read", JsonNode.Parse("""
-                {"account":"2","startedAt":10,"list":"likes","firstPage":true,"postIds":["43"]}
+                {"account":"2","viewer":{"id":"2"},"startedAt":10,"list":"likes","firstPage":true,"postIds":["43"]}
                 """)!);
             await port.Deliver(4, "x", "people", JsonNode.Parse("""
-                {"account":"2","postId":"53","list":"likers","firstPage":true,"users":[{"id":"54"}]}
+                {"account":"2","viewer":{"id":"2"},"startedAt":21,"postId":"53","list":"likers","firstPage":true,"users":[{"id":"54"}]}
                 """)!);
             await port.Deliver(5, "x", "page", JsonNode.Parse("""
-                {"account":"2","quoteId":"53","posts":[{"id":"55","content":{"author":{"id":"54"},"quotedId":"53","text":"q","textComplete":true}}]}
+                {"account":"2","viewer":{"id":"2"},"startedAt":22,"quoteId":"53","posts":[{"id":"55","content":{"author":{"id":"54"},"quotedId":"53","text":"q","textComplete":true}}]}
                 """)!);
             await port.Deliver(6, "x", "people", JsonNode.Parse("""
-                {"account":"2","list":"following","firstPage":true,"users":[{"id":"80"}]}
+                {"account":"2","viewer":{"id":"2"},"startedAt":23,"list":"following","firstPage":true,"users":[{"id":"80"}]}
                 """)!);
             CopyAfter(6);
             var path = store.LatestSegments("facts", "x", store.ReadSegmentStreamId("facts", "x")!)[^1].Path;
@@ -872,6 +887,13 @@ internal static partial class BrowserIntegrationChecks
         Equal(local, await Capture(0), "peer already present cannot change local facts");
     }
 
+    static JsonNode XObservation(string json)
+    {
+        var data = JsonNode.Parse(json)!;
+        data["viewer"] ??= new JsonObject { ["id"] = data["account"]!.GetValue<string>() };
+        return data;
+    }
+
     static async Task XFieldProgress()
     {
         using var fixture = new Fixture();
@@ -879,7 +901,7 @@ internal static partial class BrowserIntegrationChecks
         long sequence = 0;
         async Task Send(string kind, string json, long? observed = null)
         {
-            var reply = await port.Deliver(++sequence, "x", kind, JsonNode.Parse(json)!, observedAt: observed);
+            var reply = await port.Deliver(++sequence, "x", kind, XObservation(json), observedAt: observed);
             Equal(null, reply["rejected"], $"accepted X {kind}");
         }
         await Send("page", """
@@ -919,21 +941,21 @@ internal static partial class BrowserIntegrationChecks
 
         await Send("page", """{"account":"8","startedAt":1,"posts":[{"id":"26","liked":true},{"id":"27","liked":true}]}""");
         await Send("page", """{"account":"8","startedAt":5,"posts":[{"id":"27","liked":false}]}""");
-        await Send("page", """{"account":"8","posts":[{"id":"26","liked":false},{"id":"27","liked":false}],"users":[{"id":"28","followsViewer":false}]}""");
+        await Send("page", """{"account":"8","startedAt":20,"posts":[{"id":"26","liked":false},{"id":"27","liked":false}],"users":[{"id":"28","followsViewer":false}]}""");
         for (var i = 0; i < 2; i++)
         {
             await Send("list_read", """{"account":"8","startedAt":10,"list":"likes","firstPage":true,"postIds":["26","27"]}""");
             await Send("people", """{"account":"8","startedAt":10,"list":"followers","firstPage":true,"users":[{"id":"28"}]}""");
         }
-        Equal(1L, Value(db, "SELECT count(*) FROM engagement WHERE key='8/26' AND liked=0 AND unknown='started_at'"),
-            "unknown start clears the preceding start on changes");
+        Equal(1L, Value(db, "SELECT count(*) FROM engagement WHERE key='8/26' AND liked=0 AND started_at=20"),
+            "a changed like keeps its request time");
         Equal(1L, Value(db, """
             SELECT count(*) FROM engagement e JOIN _confirmed c ON e.seq=c.value_seq
-            WHERE e.key='8/27' AND liked=0 AND c.requested_at IS NULL AND c.observed_at>10
-            """), "a confirmation without a request time uses observation order");
+            WHERE e.key='8/27' AND liked=0 AND c.requested_at=20 AND c.observed_at>20
+            """), "an unchanged like advances its confirmation time");
         Equal(2L, Value(db, "SELECT count(*) FROM engagement WHERE key IN ('8/26','8/27') AND liked=0"), "no repeated confirmations");
-        Equal(1L, Value(db, "SELECT count(*) FROM follow WHERE key='28/8' AND present=0 AND started_at IS NULL"),
-            "unknown start stays absent on late incoming lists");
+        Equal(1L, Value(db, "SELECT count(*) FROM follow WHERE key='28/8' AND present=0 AND started_at=20"),
+            "a late incoming list restores the original request time");
         Equal(0L, Value(db, "SELECT count(*) FROM _progress WHERE scope LIKE 'request:%'"), "no request cursors for carried fields");
     }
 
@@ -944,7 +966,7 @@ internal static partial class BrowserIntegrationChecks
         long sequence = 0;
         async Task Send(string kind, string json)
         {
-            var reply = await port.Deliver(++sequence, "x", kind, JsonNode.Parse(json)!);
+            var reply = await port.Deliver(++sequence, "x", kind, XObservation(json));
             Equal(null, reply["rejected"], $"accepted X {kind}");
         }
 
@@ -1019,10 +1041,21 @@ internal static partial class BrowserIntegrationChecks
             """),
             "neither stale list revives the other flag on the same post");
 
-        await Send("page", """{"account":"7","startedAt":10,"posts":[{"id":"16","liked":true}],"users":[{"id":"17","viewerFollows":true}]}""");
-        await Send("page", """{"account":"7","posts":[{"id":"16","liked":false}],"users":[{"id":"17","viewerFollows":false}]}""");
-        Equal("started_at", Value(db, "SELECT unknown FROM engagement WHERE key='7/16' AND liked=0"), "missing engagement start");
-        Equal("started_at", Value(db, "SELECT unknown FROM follow WHERE key='7/17' AND present=0"), "missing follow start");
+        var page = JsonNode.Parse("""
+            {"account":"7","viewer":{"id":"7"},"startedAt":10,"posts":[{"id":"16","liked":true}],"users":[{"id":"17","viewerFollows":true}]}
+            """)!.AsObject();
+        foreach (var field in new[] { "startedAt", "viewer" })
+        {
+            var invalid = page.DeepClone().AsObject();
+            invalid.Remove(field);
+            var reply = await port.Deliver(++sequence, "x", "page", invalid);
+            Equal(true, reply["rejected"]?.GetValue<bool>(), $"missing X {field}");
+        }
+        page["viewer"]!["id"] = "8";
+        var mismatch = await port.Deliver(++sequence, "x", "page", page);
+        Equal(true, mismatch["rejected"]?.GetValue<bool>(), "viewer must match the account");
+        Equal(0L, Value(db, "SELECT count(*) FROM engagement WHERE key='7/16'"), "invalid pages leave no engagement");
+        Equal(0L, Value(db, "SELECT count(*) FROM follow WHERE key='7/17'"), "invalid pages leave no follow");
     }
 
     static async Task XAudience()
@@ -1032,7 +1065,7 @@ internal static partial class BrowserIntegrationChecks
         long sequence = 0;
         async Task Send(string kind, string json)
         {
-            var reply = await port.Deliver(++sequence, "x", kind, JsonNode.Parse(json)!);
+            var reply = await port.Deliver(++sequence, "x", kind, XObservation(json));
             Equal(null, reply["rejected"], $"accepted X {kind}");
         }
 
@@ -1053,8 +1086,8 @@ internal static partial class BrowserIntegrationChecks
         await Send("people", people);
         await Send("people", people.Replace("likers", "retweeters"));
         await Send("people", people.Replace("\"1\"", "\"3\""));
-        await Send("page", """{"account":"1","quoteId":"7","posts":[{"id":"70","content":{"author":{"id":"2"},"text":"quote","textComplete":true,"quotedId":"7"}}]}""");
-        await Send("page", """{"account":"3","quoteId":"7","posts":[{"id":"70","content":{"author":{"id":"2"},"text":"quote","textComplete":true,"quotedId":"7"}}]}""");
+        await Send("page", """{"account":"1","startedAt":900,"quoteId":"7","posts":[{"id":"70","content":{"author":{"id":"2"},"text":"quote","textComplete":true,"quotedId":"7"}}]}""");
+        await Send("page", """{"account":"3","startedAt":900,"quoteId":"7","posts":[{"id":"70","content":{"author":{"id":"2"},"text":"quote","textComplete":true,"quotedId":"7"}}]}""");
         await Send("people", """{"account":"1","list":"following","firstPage":true,"users":[{"id":"2"}],"startedAt":901}""");
         await Send("action", """{"account":"1","action":"unfollow","user":{"id":"2"},"startedAt":905}""");
         await Send("people", """{"account":"1","list":"following","firstPage":true,"users":[{"id":"2"}],"startedAt":903}""");
@@ -1118,11 +1151,11 @@ internal static partial class BrowserIntegrationChecks
         await using (var first = await fixture.Connect())
         {
             await first.Deliver(1, "x", "page", JsonNode.Parse("""
-                {"account":"17","startedAt":1010,"posts":[{"id":"8","liked":true,"content":{"text":"complete","textComplete":true}},
+                {"account":"17","viewer":{"id":"17"},"startedAt":1010,"posts":[{"id":"8","liked":true,"content":{"text":"complete","textComplete":true}},
                  {"id":"701","content":{"author":{"id":"17"},"text":"mine","textComplete":true,"metrics":{"likes":4}}}]}
                 """)!);
             await first.Deliver(2, "x", "people", JsonNode.Parse("""
-                {"account":"17","postId":"700","list":"likers","firstPage":true,"users":[{"id":"18"}]}
+                {"account":"17","viewer":{"id":"17"},"startedAt":1011,"postId":"700","list":"likers","firstPage":true,"users":[{"id":"18"}]}
                 """)!);
         }
         var future = DateTimeOffset.UtcNow.AddMonths(1).ToUnixTimeMilliseconds();
@@ -1131,10 +1164,10 @@ internal static partial class BrowserIntegrationChecks
         await using (var next = await fixture.Connect())
         {
             await next.Deliver(3, "x", "page", JsonNode.Parse("""
-                {"account":"17","posts":[{"id":"8","liked":true,"content":{"text":"com…","textComplete":false,"lang":"en"}}]}
+                {"account":"17","viewer":{"id":"17"},"startedAt":1012,"posts":[{"id":"8","liked":true,"content":{"text":"com…","textComplete":false,"lang":"en"}}]}
                 """)!);
             await next.Deliver(4, "x", "people", JsonNode.Parse("""
-                {"account":"17","postId":"700","list":"likers","firstPage":true,"users":[{"id":"19"}]}
+                {"account":"17","viewer":{"id":"17"},"startedAt":1013,"postId":"700","list":"likers","firstPage":true,"users":[{"id":"19"}]}
                 """)!);
         }
         var store = new Store(fixture.Store);
@@ -1170,7 +1203,7 @@ internal static partial class BrowserIntegrationChecks
             rotate.Stop();
         await using var port = await fixture.Connect();
         await port.Deliver(1, "x", "page", JsonNode.Parse("""
-            {"account":"17","posts":[
+            {"account":"17","viewer":{"id":"17"},"startedAt":1000,"posts":[
               {"id":"20","bookmarked":true,"content":{"text":"link","textComplete":true,"articleTitle":"missing"}},
               {"id":"21","liked":true,"content":{"text":"link","textComplete":true,"articleTitle":"imported"}},
               {"id":"22","liked":true,"content":{"text":"note","textComplete":true}},
@@ -1182,15 +1215,15 @@ internal static partial class BrowserIntegrationChecks
         Equal("", await Poll("18"), "do not open another account's articles");
         Equal("24,20", await Poll("17"), "only missing bodies, including direct references and excluding earlier imports");
         await port.Deliver(2, "x", "page", JsonNode.Parse("""
-            {"account":"17","posts":[{"id":"20","bookmarked":true,"content":{"text":"link","textComplete":true,"articleText":"body"}}]}
+            {"account":"17","viewer":{"id":"17"},"startedAt":1001,"posts":[{"id":"20","bookmarked":true,"content":{"text":"link","textComplete":true,"articleText":"body"}}]}
             """)!);
         Equal("24", await Poll("17"), "completed articles drop out on the next poll");
         await port.Deliver(3, "x", "page", JsonNode.Parse("""
-            {"account":"18","posts":[{"id":"24","articleText":"wrong account"}]}
+            {"account":"18","viewer":{"id":"18"},"startedAt":1002,"posts":[{"id":"24","articleText":"wrong account"}]}
             """)!);
         Equal("24", await Poll("17"), "a different account cannot backfill the quoted article");
         await port.Deliver(4, "x", "page", JsonNode.Parse("""
-            {"account":"17","posts":[{"id":"24","articleText":"quoted body"}]}
+            {"account":"17","viewer":{"id":"17"},"startedAt":1003,"posts":[{"id":"24","articleText":"quoted body"}]}
             """)!);
         Equal("", await Poll("17"), "a standalone detail page can complete a direct reference");
         var store = new Store(fixture.Store);
@@ -1210,19 +1243,19 @@ internal static partial class BrowserIntegrationChecks
             Equal(null, reply["rejected"], $"accepted X {kind}");
         }
 
-        await Send("folders", """{"account":"17","folders":[{"id":"7","name":"Read"}]}""");
-        await Send("action", """{"account":"17","action":"folder_rename","folderId":"7","name":"Later"}""");
-        await Send("page", """{"account":"17","posts":[{"id":"9","inFolder":true,"content":{"text":"Saved","textComplete":true}}]}""");
+        await Send("folders", """{"account":"17","viewer":{"id":"17"},"startedAt":1000,"folders":[{"id":"7","name":"Read"}]}""");
+        await Send("action", """{"account":"17","viewer":{"id":"17"},"startedAt":1001,"action":"folder_rename","folderId":"7","name":"Later"}""");
+        await Send("page", """{"account":"17","viewer":{"id":"17"},"startedAt":1002,"posts":[{"id":"9","inFolder":true,"content":{"text":"Saved","textComplete":true}}]}""");
         await Send("list_read", """
-            {"account":"17","list":"folder","folderId":"7","firstPage":true,"postIds":["9","3"],"syncId":"22222222-2222-2222-2222-222222222222"}
+            {"account":"17","viewer":{"id":"17"},"startedAt":1003,"list":"folder","folderId":"7","firstPage":true,"postIds":["9","3"],"syncId":"22222222-2222-2222-2222-222222222222"}
             """);
-        await Send("list_read", """{"account":"17","list":"folder","folderId":"7","firstPage":false,"postIds":[]}""");
+        await Send("list_read", """{"account":"17","viewer":{"id":"17"},"startedAt":1004,"list":"folder","folderId":"7","firstPage":false,"postIds":[]}""");
         await Send("sync", """
             {"syncId":"22222222-2222-2222-2222-222222222222","trigger":"alarm","tabId":21,"startedAt":1001,"endedAt":1005,
              "urls":["https://x.com/i/bookmarks/7"],"result":"anchor_missing"}
             """);
-        await Send("action", """{"account":"17","action":"folder_remove","folderId":"7","postId":"3"}""");
-        await Send("action", """{"account":"17","action":"folder_delete","folderId":"7"}""");
+        await Send("action", """{"account":"17","viewer":{"id":"17"},"startedAt":1006,"action":"folder_remove","folderId":"7","postId":"3"}""");
+        await Send("action", """{"account":"17","viewer":{"id":"17"},"startedAt":1007,"action":"folder_delete","folderId":"7"}""");
         using var db = fixture.Database(fixture.XPath);
         Equal("Read,Later", Value(db, "SELECT group_concat(name,',' ORDER BY seq) FROM folder"), "folder names retain changes");
         Equal("gone", Value(db, "SELECT op FROM folder WHERE key='17/7' ORDER BY seq DESC LIMIT 1"), "folder deletion is explicit");
@@ -1245,7 +1278,7 @@ internal static partial class BrowserIntegrationChecks
         using var fixture = new Fixture();
         var mismatch = JsonNode.Parse("""{"evidence":"schema_broken","reason":"schema_mismatch","operation":"Likes","field":"favorited"}""")!;
         var invalid = JsonNode.Parse("""
-            {"account":"17","posts":[{"id":"89","liked":true},
+            {"account":"17","viewer":{"id":"17"},"startedAt":1000,"posts":[{"id":"89","liked":true},
                 {"id":"90","liked":true,"content":{"text":"private","textComplete":true}}]}
             """)!;
         var content = invalid["posts"]![1]!["content"]!;
@@ -1267,7 +1300,7 @@ internal static partial class BrowserIntegrationChecks
             content["card"] = new JsonObject { ["url"] = "http://example.test/private" };
             var insecure = await port.Deliver(4, "x", "page", invalid);
             Equal(true, insecure["rejected"]?.GetValue<bool>(), "card URLs must be HTTPS");
-            var handle = await port.Deliver(5, "x", "page", JsonNode.Parse("""{"account":"@viewer","posts":[{"id":"8","liked":true}]}""")!);
+            var handle = await port.Deliver(5, "x", "page", JsonNode.Parse("""{"account":"@viewer","viewer":{"id":"17"},"startedAt":1000,"posts":[{"id":"8","liked":true}]}""")!);
             Equal(true, handle["rejected"]?.GetValue<bool>(), "handles cannot identify an account");
             await port.Deliver(6, "x", "diagnostic", mismatch);
             await port.Deliver(7, "x", "diagnostic", JsonNode.Parse("""{"evidence":"schema_broken","reason":"schema_mismatch","operation":"Bookmarks","field":"instructions"}""")!);
@@ -1288,7 +1321,7 @@ internal static partial class BrowserIntegrationChecks
             await next.Deliver(10, "x", "diagnostic", failed);
             await next.Deliver(11, "x", "diagnostic", http);
             await next.Deliver(12, "x", "page", JsonNode.Parse("""
-                {"account":"17","posts":[],"schema":{"operation":"UserRepliesV3","variants":[
+                {"account":"17","viewer":{"id":"17"},"startedAt":1010,"posts":[],"schema":{"operation":"UserRepliesV3","variants":[
                   {"path":"operation","value":"UserRepliesV3","shape":{"data":{}}},
                   {"path":"__typename","value":"Tweet","shape":{"__typename":"","legacy":{},"extra":false}}]}}
                 """)!);
@@ -1363,6 +1396,8 @@ internal static partial class BrowserIntegrationChecks
         foreach (var data in actions)
         {
             data["account"] = "17";
+            data["viewer"] = new JsonObject { ["id"] = "17" };
+            data["startedAt"] = 1000 + sequence;
             data["postId"] = "89";
             data["action"] = "like";
             await port.Deliver(++sequence, "x", "action", data);
@@ -1388,7 +1423,7 @@ internal static partial class BrowserIntegrationChecks
         receiver.Receive(diagnostic.RootElement, 1001, out _);
         using var delivery = JsonDocument.Parse($$$"""
             {"sequence":2,"observedAtUtcMs":1002,"scope":"x","kind":"action","browserSession":"{{{fixture.Hello.BrowserSession}}}",
-             "data":{"account":"17","action":"like","postId":"89",
+             "data":{"account":"17","viewer":{"id":"17"},"startedAt":1001,"action":"like","postId":"89",
               "schema":{"operation":"Feed","variants":[{"path":"__typename","value":"Tweet","shape":{"\ud800":1}}]},
               "issues":[{"evidence":"schema_broken","operation":"\ud800","reason":"hook"}]}}
             """);
@@ -1423,7 +1458,7 @@ internal static partial class BrowserIntegrationChecks
     {
         using var fixture = new Fixture();
         using var document = JsonDocument.Parse("""
-            {"account":"17","posts":[{"id":"89","liked":true}],
+            {"account":"17","viewer":{"id":"17"},"startedAt":499,"posts":[{"id":"89","liked":true}],
              "schema":{"operation":"Feed","variants":[{"path":"operation","value":"Feed","shape":{"data":{}}}]},
              "issues":[{"evidence":"schema_broken","reason":"schema_mismatch","operation":"Feed","field":"rest_id",
                         "shape":{"data":{}}}]}
@@ -1829,7 +1864,7 @@ internal static partial class BrowserIntegrationChecks
             {
                 var open = new JsonObject
                 {
-                    ["type"] = "open", ["profileId"] = profile ?? profileId, ["queueId"] = queue, ["browserSession"] = session,
+                    ["type"] = "open", ["protocol"] = BrowserDatabase.Protocol, ["profileId"] = profile ?? profileId, ["queueId"] = queue, ["browserSession"] = session,
                     ["extensionIdentity"] = HostIdentity, ["browser"] = "chrome",
                 };
                 configureOpen?.Invoke(open);

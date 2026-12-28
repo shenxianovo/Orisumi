@@ -7,11 +7,28 @@ namespace Orisumi.Collectors.Sync;
 
 internal sealed class PeerError(Fault fault) : IOException(fault.Message)
 {
-    internal string Outcome => fault.Outcome;
+    internal Fault Fault { get; } = fault;
 }
 
 // The big-endian length includes the one-byte message tag. Each state accepts only its own tags.
-internal enum Tag : byte { Hello, Clock, Catalog, Request, Metadata, Block, HashesEnd, Pages, Data, Stored, CatalogEnd, End, Error, Rejected, DataEnd }
+internal enum Tag : byte
+{
+    Hello = 0,
+    Clock = 1,
+    Catalog = 2,
+    Request = 3,
+    Metadata = 4,
+    Block = 5,
+    HashesEnd = 6,
+    Pages = 7,
+    Data = 8,
+    Stored = 9,
+    CatalogEnd = 10,
+    End = 11,
+    Error = 12,
+    Rejected = 13,
+    DataEnd = 14
+}
 
 internal sealed class Wire(TcpClient client, Session session)
 {
@@ -76,6 +93,8 @@ internal sealed class Wire(TcpClient client, Session session)
         if (tag == Tag.Error)
         {
             var fault = Json(length, SyncJson.Default.Fault);
+            if (fault.Outcome is not ("busy" or "refused" or "failed"))
+                throw new InvalidDataException("Invalid peer error outcome");
             throw new PeerError(fault);
         }
         return tag;

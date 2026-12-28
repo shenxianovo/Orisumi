@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Orisumi.Capture.Segments;
 using Orisumi.Core;
+using Orisumi.Query;
 
 namespace Orisumi.Cli.Capture;
 
@@ -18,6 +19,7 @@ internal static class CaptureCoverage
         json.WriteStartArray("sources");
         var location = new Store(store);
         var host = HostIdentity.Read();
+        var devices = DeviceRules.Read(location);
         foreach (var source in location.FactSources().Union(installed).Order(StringComparer.Ordinal))
         {
             var matched = false;
@@ -33,12 +35,13 @@ internal static class CaptureCoverage
         {
             var streamHost = stream?.Host;
             if (thisHost && streamHost?.IsThisHost(host) == false) return false;
+            var hostKey = stream?.Host.DeviceKey(stream.Id);
             json.WriteStartObject();
             json.WriteString("source", source);
             json.WriteString("stream", stream?.Id);
             json.WriteString("status", stream is null ? "no_stream" : "queried");
+            json.WriteString("device", hostKey is null ? null : devices.For(hostKey)?.Id ?? hostKey);
             json.WriteString("platform", streamHost?.Platform);
-            json.WriteString("hardware_uuid", streamHost?.HardwareUuid);
             json.WriteBoolean("this_host", streamHost?.IsThisHost(host) ?? true);
             json.WriteStartArray("evidence");
             if (stream != null) Query(json, source, stream, CeilingMilliseconds(from), CeilingMilliseconds(to));

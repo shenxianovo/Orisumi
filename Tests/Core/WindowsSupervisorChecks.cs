@@ -122,11 +122,33 @@ internal static class WindowsSupervisorChecks
             Check(history.Contains($"fixture force-killing pid={stubborn.Pid}") && history.Contains($"fixture exited pid={stubborn.Pid} code="),
                 "forced stop records the kill and exit code");
             host.Dispose();
-            JobFiles.Write(files.Desired("fixture"), "{"u8.ToArray());
+            var legacy = JsonSerializer.Serialize(fixture, JobJson.Default.JobSpec);
+            var invalid = new Dictionary<string, string>
+            {
+                ["corrupt"] = "{",
+                ["legacy"] = legacy.Insert(1, "\"version\":\"7.0\","),
+                ["duplicate"] = legacy.Insert(1, "\"identity\":\"other\","),
+                ["missing"] = legacy.Replace(",\"identity\":\"build-one\"", ""),
+                ["blank"] = JsonSerializer.Serialize(fixture with { Identity = " " }, JobJson.Default.JobSpec),
+                ["empty"] = JsonSerializer.Serialize(fixture with { Command = [] }, JobJson.Default.JobSpec),
+            };
+            foreach (var (name, content) in invalid)
+                JobFiles.Write(files.Desired(name), System.Text.Encoding.UTF8.GetBytes(content));
+            Set("fixture", fixture);
             host = Start();
-            await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            Check(host.ExitCode != 0 && Log(supervisorErr).Contains("JsonException"), "invalid job logs the exception before exit");
+            var healthy = await Running("fixture");
+            await Until(() => invalid.Keys.All(name => Log(supervisorErr).Contains($"{name} invalid job:")), "invalid jobs logged");
+            Check(files.Status().Count == 1, "invalid jobs stay out of status");
+            Set("corrupt", Spec("corrupt", fixture.Command));
+            await Running("corrupt");
+            JobFiles.Write(files.Desired("corrupt"), "{"u8.ToArray());
+            await Until(() => !files.Status().ContainsKey("corrupt"), "a broken replacement stops only the affected job");
+            Check(files.Status()["fixture"].Pid == healthy.Pid, "other jobs survive invalid configurations and repairs");
             Set("fixture", null);
+            await Until(() => files.Status().Count == 0, "supervisor waits for invalid jobs to be fixed");
+            foreach (var name in invalid.Keys) Set(name, null);
+            await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Check(host.ExitCode == 0, "removing the last invalid job exits cleanly");
             await CheckExtractThroughSymlink();
             CheckActivateWithOpenWindow();
             await CheckCaptureTask();
@@ -272,7 +294,7 @@ internal static class WindowsSupervisorChecks
         }
 
         JobSpec Spec(string name, string[] command) => new(command, store.Root, Path.Combine(store.Logs, name + ".out.log"),
-            Path.Combine(store.Logs, name + ".err.log"));
+            Path.Combine(store.Logs, name + ".err.log"), "build-one");
 
         Process Start(bool fast = false)
         {

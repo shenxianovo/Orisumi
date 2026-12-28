@@ -54,16 +54,16 @@ Windows 主机键中的 GUID 统一转成大写。
 
 ### 配置与拓扑
 
-例如手机把记录发到 Mac，Mac 和 Windows 双向同步，运行 Viz 的机器从 Mac 只拉取数据。各端的 `sync.json` 可以这样配，示例 IP 换成本机的 Tailnet 地址。
+例如手机把记录发到 Mac，Mac 和 Windows 双向同步，运行 Viz 的机器只收不发并由 Mac 主动推送。各端的 `sync.json` 可以这样配，示例 IP 换成本机的 Tailnet 地址。
 
 | 设备 | 配置 | 效果 |
 | --- | --- | --- |
 | [Android](../capture/sources/android.mdx#同步) | `{"peers":["mac-mini"],"sources":[]}` | 在应用里填 `mac-mini`，只发不收 |
-| Mac | `{"listen":"100.64.0.10"}` | 收发全部来源，也转发手机和 Windows 的副本 |
+| Mac | `{"listen":"100.64.0.10","peers":["100.64.0.20"]}` | 收发全部来源，并把本机、手机和 Windows 的副本推给 Viz 主机 |
 | Windows | `{"peers":["mac-mini"]}` | 与 Mac 双向同步 |
-| Viz 主机 | `{"peers":["mac-mini"],"share":false}` | 只收不发 |
+| Viz 主机 | `{"listen":"100.64.0.20","share":false}` | 只收不发，不配 `peers` |
 
-`listen` 和 `peers` 决定谁连接谁。也可以让 Viz 主机用 `{"listen":"100.64.0.20","share":false}` 等待连接，在采集设备的 `peers` 里加上它。这样即使 Mac 关机，直连的设备也能继续上传。
+`listen` 和 `peers` 决定谁连接谁。也可以把 Viz 主机直接加进其他采集设备的 `peers`，这样即使 Mac 关机，直连的设备也能继续上传。
 
 `share` 只控制本机是否提供分段，无需对端配置同样的值。
 

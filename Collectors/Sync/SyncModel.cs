@@ -16,8 +16,8 @@ internal sealed record Entry(string Category, string Source, string StreamId, in
 
 internal sealed record Signal;
 // Refused is why the receiver left out something it was offered. The sender would otherwise take it for up to date.
-internal sealed record CatalogEnd(string? Refused = null);
-internal sealed record Hello(int Protocol, string Instance, string DeviceKey, string Identity, int Contract)
+internal sealed record CatalogEnd([property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Fault? Refused = null);
+internal sealed record Hello(int Protocol, string Instance, string? DeviceKey, string Identity, int Contract)
 {
     internal const int CurrentProtocol = 4;
 }
@@ -27,22 +27,36 @@ internal sealed record Sample(long T1, long T2, long T3, long T4);
 internal sealed record Request(int EntryIndex, string[] Blocks, long Have);
 internal sealed record Metadata(long Size, int PageSize, string Sha256, bool Sealed, Progress Progress);
 internal sealed record Block(long Offset, string[] Hashes);
-internal sealed record Fault(string Outcome, string Message);
+internal sealed record Fault(string Outcome, string Code, string Message,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Source = null)
+{
+    internal static Fault From(Exception error, string? source = null) => error switch
+    {
+        Refusal refusal => new("refused", refusal.Code, refusal.Message, refusal.Source ?? source),
+        PeerError peer => peer.Fault,
+        _ => new("failed", "io_error", error.Message, source)
+    };
+}
 
 internal sealed class Transfer(string direction, Entry entry)
 {
     public string Direction { get; } = direction;
     public string Source { get; } = entry.Source;
     public string Category { get; } = entry.Category;
+    [JsonPropertyName("stream")]
     public string StreamId { get; } = entry.StreamId;
     public string Segment { get; } = entry.Segment;
     public string Mode { get; } = entry.Sealed ? "sealed_zstd" : "hot_pages";
     public string Outcome { get; set; } = "failed";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasonCode { get; set; }
     public string? Reason { get; set; }
     public long SizeBytes { get; set; } = entry.Size;
     public Progress? Progress { get; set; } = entry.Progress;
     public long Pages { get; set; }
     public long PayloadBytes { get; set; }
+
+    internal void Reject(Fault fault) => (Outcome, ReasonCode, Reason) = (fault.Outcome, fault.Code, fault.Message);
 }
 
 internal sealed class Session(string role, string endpoint)
@@ -54,6 +68,10 @@ internal sealed class Session(string role, string endpoint)
     public long StartedAtUtcMs { get; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     public long EndedAtUtcMs { get; set; }
     public string Outcome { get; set; } = "completed";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ErrorCode { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ErrorSource { get; set; }
     public string? Error { get; set; }
     public long BytesSent { get; set; }
     public long BytesReceived { get; set; }
@@ -67,8 +85,6 @@ internal sealed class Session(string role, string endpoint)
     internal long Sent { get; set; }
     internal long? SendingFrom { get; set; }
     internal long? SendingUntil { get; set; }
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? Refused { get; set; }
 
     internal void Record(SegmentStreamWriter writer) => writer.Run(round =>
     {
@@ -83,6 +99,8 @@ internal sealed class Session(string role, string endpoint)
             ["started_at"] = StartedAtUtcMs,
             ["ended_at"] = EndedAtUtcMs,
             ["outcome"] = Outcome,
+            ["error_code"] = ErrorCode,
+            ["error_source"] = ErrorSource,
             ["error"] = Error,
             ["bytes_sent"] = BytesSent,
             ["bytes_received"] = BytesReceived
@@ -111,6 +129,7 @@ internal sealed class Session(string role, string endpoint)
                 ["segment"] = t.Segment,
                 ["mode"] = t.Mode,
                 ["outcome"] = t.Outcome,
+                ["reason_code"] = t.ReasonCode,
                 ["reason"] = t.Reason,
                 ["size_bytes"] = t.SizeBytes,
                 ["pages"] = t.Pages,
@@ -125,7 +144,7 @@ internal sealed class Session(string role, string endpoint)
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower,
-    RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
+    RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true, AllowDuplicateProperties = false)]
 [JsonSerializable(typeof(Signal))]
 [JsonSerializable(typeof(CatalogEnd))]
 [JsonSerializable(typeof(Hello))]

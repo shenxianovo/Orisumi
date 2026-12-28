@@ -69,7 +69,7 @@ async function harness(t, { worker = "worker-dev+test.js" } = {}) {
     history: { onVisitRemoved: event(), search: async () => [], getVisits: async () => [] },
   };
   const harness = { ...base, ports: [], retries,
-    controls: { hold: () => false, history: undefined, acceptOpen: true, manifest: {}, openReply: { ok: true, receiverIdentity: "dev+test" } } };
+    controls: { hold: () => false, history: undefined, acceptOpen: true, manifest: {}, openReply: { ok: true, protocol: 1, receiverIdentity: "dev+test" } } };
   t.mock.method(globalThis, "fetch", async url => {
     if (url.startsWith("chrome-extension://fixture/icons/")) return new Response("png");
     assert.equal(url, "chrome-extension://fixture/config.json");
@@ -154,16 +154,50 @@ for (const [signal, navigator] of Object.entries({
 test("a cached worker reports its own build even when Chrome has read the new manifest", async t => {
   const h = await harness(t);
   h.controls.manifest = { version_name: "dev+new" };
-  h.controls.openReply = { ok: true, receiverIdentity: "dev+new", reload: false };
+  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+new", reload: false };
   const port = await h.ready();
   assert.equal(port.messages[0].extensionIdentity, "dev+test");
   assert.equal(h.reload.mock.callCount(), 0);
 });
 
+test("incompatible handshakes reload once and keep the queue until a compatible retry", async t => {
+  const h = await harness(t);
+  const outbox = await openOutbox();
+  await outbox.add({ scope: "tabs", kind: "tab_removed", data: { tabId: 7 }, observedAtUtcMs: 1000,
+    browserSession: crypto.randomUUID() });
+  const pending = await outbox.first();
+  h.controls.openReply = { ok: false, protocol: 2, error: "browser protocol mismatch", reload: true };
+  await h.worker();
+  await eventually(() => h.reload.mock.callCount() === 1);
+  assert.equal(h.retries.length, 0);
+  await h.worker();
+  await eventually(() => h.retries.length === 1);
+  for (const reply of [
+    { ok: false, protocol: 1, receiverIdentity: "dev+test" },
+    { ok: true, protocol: 2, receiverIdentity: "dev+test" },
+    { ok: true, receiverIdentity: "dev+test" },
+  ]) {
+    h.controls.openReply = reply;
+    const retry = h.retries.length;
+    h.retries.at(-1).callback();
+    await eventually(() => h.retries.length > retry);
+  }
+  for (const port of h.ports) {
+    assert.equal(port.readyState, 3);
+    assert.deepEqual(port.messages.map(m => [m.type, m.protocol]), [["open", 1]]);
+  }
+  assert.equal(h.reload.mock.callCount(), 1);
+  assert.deepEqual(await outbox.first(), pending);
+  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+test" };
+  h.retries.at(-1).callback();
+  const replay = await eventually(() => deliveries(h.ports.at(-1))[0]);
+  assert.deepEqual(replay, { type: "delivery", ...pending });
+});
+
 test("a requested reload closes the socket and preserves the pending outbox for the next worker", async t => {
   const h = await harness(t);
   h.controls.manifest = { version_name: "dev+new" };
-  h.controls.openReply = { ok: true, receiverIdentity: "dev+new", reload: true };
+  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+new", reload: true };
   const outbox = await openOutbox();
   await outbox.add({ scope: "tabs", kind: "tab_updated", data: { tabId: 7, change: { title: "Still pending" } },
     observedAtUtcMs: 1000, browserSession: crypto.randomUUID() });
@@ -184,13 +218,13 @@ test("a requested reload closes the socket and preserves the pending outbox for 
 
 test("returning to a previous dev build can reload again after a matching connection", async t => {
   const h = await harness(t);
-  h.controls.openReply = { ok: true, receiverIdentity: "dev+new", reload: true };
+  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+new", reload: true };
   await h.worker();
   await eventually(() => h.reload.mock.callCount() === 1);
-  h.controls.openReply = { ok: true, receiverIdentity: "dev+test", reload: false };
+  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+test", reload: false };
   await h.worker();
   await eventually(() => h.ports[1]?.messages.some(m => m.type === "history_poll"));
-  h.controls.openReply = { ok: true, receiverIdentity: "dev+new", reload: true };
+  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+new", reload: true };
   await h.worker();
   await eventually(() => h.reload.mock.callCount() === 2 || h.ports[2]?.messages.some(m => m.type === "history_poll"));
   assert.equal(h.reload.mock.callCount(), 2);
@@ -403,7 +437,7 @@ test("Bilibili messages require a matching site, extension and normal top-level 
   const port = await h.ready();
   chrome.runtime.id = "fixture";
   const sender = { id: "fixture", frameId: 0, origin: "https://www.bilibili.com", tab: { id: 7, incognito: false } };
-  const message = { type: "bilibili", version: 3, kind: "schema", data: { schema: { variants: [] } } };
+  const message = { type: "bilibili", version: 4, kind: "schema", data: { schema: { variants: [] } } };
   for (const origin of ["https://x.com", "https://bilibili.com", "http://www.bilibili.com", "https://evilbilibili.com",
     "https://www.bilibili.com.example.test", "https://live.bilibili.com", "https://passport.bilibili.com", "https://pay.bilibili.com"])
     chrome.runtime.onMessage.emit(message, { ...sender, origin });
@@ -443,7 +477,7 @@ test("X forwards explicit negatives without keeping an engagement index", async 
   const port = await h.ready();
   const sender = { frameId: 0, origin: "https://x.com", tab: { id: 1, incognito: false } };
   const page = (account, posts) => chrome.runtime.onMessage.emit({ type: "x", kind: "page",
-    data: { account, posts, startedAt: Date.now() } }, sender);
+    data: { account, viewer: { id: account }, posts, startedAt: Date.now() } }, sender);
   const inactive = { id: "9", liked: false, bookmarked: false };
   page("1", [{ id: "9", liked: true }]);
   page("2", [inactive]);
@@ -468,7 +502,7 @@ async function syncHarness(t) {
   } };
   const port = await h.ready();
   const emit = (kind, data, tabId = 23) => chrome.runtime.onMessage.emit({ type: "x", kind,
-    data: { account: "15", ...data } }, { frameId: 0, origin: "https://x.com", tab: { id: tabId, incognito: false } });
+    data: { account: "15", viewer: { id: "15", handle: "Alice", name: "A" }, startedAt: Date.now(), ...data } }, { frameId: 0, origin: "https://x.com", tab: { id: tabId, incognito: false } });
   const list = (list, postIds, firstPage = true, extra) => emit("list_read", { list, postIds, firstPage, end: !postIds.length, ...extra });
   const relationships = async () => {
     for (const list of ["following", "followers"]) {
@@ -508,11 +542,12 @@ test("X alarm and manual sync require a known account and a normal window", asyn
 
 test("X runs one background sync, reads folders in order, stops at anchors or five pages", async t => {
   const h = await syncHarness(t);
-  h.storage.local.saved["xAnchors:15"] = { bookmarks: "1", "folder/30": "5", likes: "6", posts: "9" };
+  h.storage.local.saved["xAnchors:15"] = { bookmarks: "1", "folder/30": ["5"], likes: "6", posts: "9" };
   h.viewer();
   await popup({ type: "x-sync" });
   h.alarms.onAlarm.emit({ name: "orisumi-x" });
   await eventually(() => h.opened.length);
+  assert.deepEqual(h.storage.local.saved["xAnchors:15"], { bookmarks: ["1"], "folder/30": ["5"], likes: ["6"], posts: ["9"] });
   h.list("bookmarks", ["2"]);
   h.emit("folders", { folders: [{ id: "30", name: "A" }, { id: "31", name: "B" }] });
   await eventually(() => h.scrolled.length === 1);
@@ -546,7 +581,7 @@ test("X runs one background sync, reads folders in order, stops at anchors or fi
   assert.ok(sync.syncId);
   assert.equal(h.messages("list_read").length, 11);
   assert.ok(h.messages("list_read").every(m => m.syncId === sync.syncId));
-  assert.deepEqual(h.storage.local.saved["xAnchors:15"], { bookmarks: ["2", "1"], "folder/30": ["5"], likes: "6", posts: ["10", "9"] });
+  assert.deepEqual(h.storage.local.saved["xAnchors:15"], { bookmarks: ["2", "1"], "folder/30": ["5"], likes: ["6"], posts: ["10", "9"] });
   assert.deepEqual(h.storage.local.saved.xViewer, { id: "15", handle: "Alice" });
   assert.deepEqual(h.messages("diagnostic"), []);
 });
@@ -797,7 +832,7 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
 test("status reports per-channel deliveries, rejections, read failures and open counts to both extension pages", async t => {
   const h = await harness(t);
   h.controls.manifest = { version_name: "dev+receiver" };
-  h.controls.openReply = { ok: true, receiverIdentity: "dev+receiver" };
+  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+receiver" };
   const port = await h.ready();
   const ask = (url, sender = {}) => new Promise(resolve =>
     chrome.runtime.onMessage.emit({ type: "status" }, { url, ...sender }, resolve));
@@ -830,7 +865,7 @@ test("status reports per-channel deliveries, rejections, read failures and open 
   assert.equal(answered, false);
 });
 
-const bili = (tabId, documentId, kind, data, version = 3) => chrome.runtime.onMessage.emit({
+const bili = (tabId, documentId, kind, data, version = 4) => chrome.runtime.onMessage.emit({
   type: "bilibili", version, kind, data, observedAt: 12345,
 }, { id: chrome.runtime.id, frameId: 0, origin: "https://www.bilibili.com", documentId, tab: { id: tabId, incognito: false } });
 
@@ -838,10 +873,12 @@ test("Bilibili preserves observation time, rejects the old protocol, separates t
   const h = await syncHarness(t);
   const observation = { operation: "x.web-interface.nav", account: "23", startedAt: 12300 };
   bili(7, "d", "observation", observation, 2);
+  bili(7, "d", "observation", { ...observation, operation: "x.web-interface.archive.like.triple",
+    actions: [{ action: "triple", media_key: "av:8" }] }, 3);
   bili(7, "d", "observation", observation);
   const messages = () => deliveries(h.ports[0]).filter(m => m.scope === "bilibili");
   await eventually(() => messages().length);
-  assert.deepEqual(messages().map(m => m.observedAtUtcMs), [12345]);
+  assert.deepEqual(messages().map(m => [m.observedAtUtcMs, m.data]), [[12345, observation]]);
   await popup({ type: "bilibili-auto", value: true });
   assert.equal((await popup({ type: "status" })).bilibili.account, "23");
   assert.equal(h.storage.local.saved.xAutoSync, true);

@@ -34,6 +34,7 @@ internal static class CaptureCoverageChecks
                 return r.WriteCoverage("history", "read", boundary + 20, boundary + 20, "read_failed", "after");
             });
             Check(store.LatestSegments("facts", "browser", browser.StreamId).Count == 2, "fixture rolled over");
+            var remotePlatform = Platforms.Current == "macos" ? "windows" : "macos";
             string foreign;
             using (var replica = new SegmentStreamWriter(store.Root, AntigravitySchema.Schema, "remote", clockUtcMs: () => now))
                 foreign = replica.CurrentPath;
@@ -41,7 +42,7 @@ internal static class CaptureCoverageChecks
             {
                 db.Open();
                 using var cmd = db.CreateCommand();
-                cmd.CommandText = $"UPDATE _segment SET platform='{(Platforms.Current == "macos" ? "windows" : "macos")}', hardware_uuid='remote'";
+                cmd.CommandText = $"UPDATE _segment SET platform='{remotePlatform}', hardware_uuid='remote'";
                 cmd.ExecuteNonQuery();
             }
 
@@ -49,9 +50,14 @@ internal static class CaptureCoverageChecks
             CaptureCoverage.Write(store.Root, from, from.AddMilliseconds(20), ["browser", "sync"], output);
             var sources = Sources();
             Check(sources.Select(s => Text(s, "source")).SequenceEqual(["antigravity", "browser", "sync"]), "source union");
-            Check(Text(sources[0], "hardware_uuid") == "remote" && !sources[0].GetProperty("this_host").GetBoolean(), "remote stream identity");
+            Check(Text(sources[0], "platform") == remotePlatform &&
+                Text(sources[0], "device") == (remotePlatform == "windows" ? "windows:REMOTE" : "macos:remote") &&
+                !sources[0].GetProperty("this_host").GetBoolean(), "remote stream identity");
+            Check(sources.All(s => !s.TryGetProperty("hardware_uuid", out _) && !s.TryGetProperty("machine_guid", out _)),
+                "coverage omits raw host identifiers");
             Check(Text(sources[0].GetProperty("evidence")[0], "scope") == "antigravity", "Antigravity run scope");
-            Check(Text(sources[2], "status") == "no_stream" && Text(sources[2], "stream") == null, "missing installed stream");
+            Check(Text(sources[2], "status") == "no_stream" && Text(sources[2], "stream") == null &&
+                Text(sources[2], "device") == null && Text(sources[2], "platform") == null, "missing installed stream");
             Check(Text(sources[1], "status") == "queried" && Text(sources[1], "stream") == browser.StreamId, "stream ID");
             var rows = sources[1].GetProperty("evidence").EnumerateArray().ToArray();
             Check(rows.Select(r => Text(r, "evidence")).SequenceEqual(["unconfirmed", "available", "reconciliation_changed", "read_failed", "unavailable"]),

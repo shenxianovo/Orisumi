@@ -20,20 +20,29 @@ internal static class RulesChecks
             using var output = new StringWriter();
             var cli = Commands.Create(null, output);
             Check((await Invoke("rules")).Contains("暂无声明"), "empty rules text");
-            const string rules = """{"rules":[{"field":"window_title","pattern":" [0-9]+$","replacement":""}]}""";
+            const string rules = """{"rules":[{"field":"window_title","pattern":" [0-9]+$","replacement":"","why":"Remove task number"}]}""";
             Console.SetIn(new StringReader(rules));
+            var file = Path.Combine(temp.FullName, "edited rules.json");
+            try
+            {
+                await Invoke("rules", "edit", "--file", file, "--from-stdin");
+                throw new Exception("accepted both --file and --from-stdin");
+            }
+            catch (ArgumentException e) when (e.Message.Contains("--file") && e.Message.Contains("--from-stdin")) { }
             await Invoke("rules", "edit", "--from-stdin", "--note", "initial");
-            using (var list = JsonDocument.Parse(await Invoke("rules", "--json")))
+            var id = store.StatementStreams().Single();
+            var listing = await Invoke("rules", "--json");
+            Check(listing == await Invoke("rules", "list", "--json"), "rules and rules list share the same JSON contract");
+            using (var list = JsonDocument.Parse(listing))
             {
                 var row = list.RootElement.EnumerateArray().Single();
-                Check(row.EnumerateObject().Select(p => p.Name).SequenceEqual(["key", "kind", "body_json", "note", "at", "stream_id", "seq"]) &&
+                Check(row.EnumerateObject().Select(p => p.Name).SequenceEqual(["key", "kind", "body_json", "note", "at", "stream", "seq"]) &&
+                    row.GetProperty("stream").GetString() == id &&
                     row.GetProperty("key").GetString() == "rule/titles" && row.GetProperty("body_json").GetString() == rules &&
                     row.GetProperty("note").GetString() == "initial", "rules JSON contract");
             }
 
-            var id = store.StatementStreams().Single();
             var path = store.LatestSegments("statements", "statements", id).Single().Path;
-            var file = Path.Combine(temp.FullName, "edited rules.json");
             File.WriteAllText(file, rules.Replace("{", "{\n ", StringComparison.Ordinal));
             var counts = Counts();
             Check((await Invoke("rules", "edit", "--file", file)).Contains("未修改") && counts == Counts(), "no-op creates neither run nor statement");
@@ -41,8 +50,19 @@ internal static class RulesChecks
             Check(Scalar("SELECT kind IS NULL AND body_json IS NULL AND note='changed rationale' FROM statement ORDER BY seq DESC LIMIT 1") is 1L,
                 "note-only edits append a sparse patch");
             counts = Counts();
-            File.WriteAllText(file, """{"rules":[{"field":"window_title","pattern":"[","replacement":"x"}]}""");
-            await Reject<InvalidDataException>();
+            foreach (var body in new[]
+            {
+                """{"rules":[{"field":"window_title","pattern":"[","replacement":"x"}]}""",
+                """{"rules":[],"extra":true}""",
+                """{"rules":[],"rules":[]}""",
+                """{"rules":[{"field":"window_title","appId":"app","pattern":"x","replacement":""}]}""",
+                """{"rules":[{"field":"tab_title","pattern":"x","pattern":"y","replacement":""}]}""",
+                """{"rules":[{"field":"tab_title","pattern":"x","replacement":"","why":false}]}"""
+            })
+            {
+                File.WriteAllText(file, body);
+                await Reject<InvalidDataException>();
+            }
             File.WriteAllText(file, "{");
             await Reject<JsonException>();
             Check(counts == Counts(), "validation happens before writing");
@@ -82,6 +102,10 @@ internal static class RulesChecks
             foreach (var (body, why) in new[]
             {
                 ("""{"rules":[]}""", "missing devices"),
+                ("""{"devices":[],"extra":true}""", "unknown root field"),
+                ("""{"devices":[],"devices":[]}""", "duplicate devices"),
+                ("""{"devices":[{"hosts":["db:a"],"label":"A"}]}""", "unknown device field"),
+                ("""{"devices":[{"hosts":["db:a"],"hosts":["db:b"]}]}""", "duplicate hosts property"),
                 ("""{"devices":[{"hosts":[]}]}""", "no hosts"),
                 ("""{"devices":[{"name":"","hosts":["db:a"]}]}""", "empty name"),
                 ("""{"devices":[{"hosts":["db:a"]},{"hosts":["db:a"]}]}""", "host listed twice"),

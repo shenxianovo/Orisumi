@@ -124,7 +124,7 @@ orisumi update [版本] [--from <目录>]
 
 1. 等浏览器扩展发完待发队列，用旧宿主运行 `capture stop`，退出菜单栏或托盘，备份实例。数据迁移要求见仓库的 `CHANGELOG.md`。
 2. 清理该实例残留的启动项。macOS 在 `~/Library/LaunchAgents` 卸载并移除对应的 `dev.orisumi.<实例>.capture.*` 和 `dev.orisumi.<实例>.app`，Windows 在任务计划程序中结束并删除 `\Orisumi\<实例>` 下的 Capture 和 App 任务，移走旧的 `state/jobs/`。重新启动采集时需要管理员权限。
-3. 把旧 `app/` 整个移出实例，保留数据、配置和分段指针。开发实例重新运行 `orisumi-dev deploy`，生产实例按下文安装。安装后在扩展页重载原扩展，路径和 ID 保持不变。
+3. 把旧 `app/` 整个移出实例，保留数据、配置和分段指针。开发实例重新运行 `orisumi-dev deploy`，生产实例按下文安装。安装后在扩展页重载原扩展，路径和 ID 保持不变，并刷新已打开的 B站页面。
 
 下载本平台的清单和压缩包，解包后用包里的宿主运行 `update`。之后宿主内置解压。没给 `--store`、而程序所在目录往上找不到 `instance.json` 时，`update` 在默认生产目录建 `prod` 实例。
 

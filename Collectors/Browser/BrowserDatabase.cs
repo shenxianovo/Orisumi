@@ -9,6 +9,7 @@ namespace Orisumi.Collectors.Browser;
 
 internal sealed class BrowserDatabase : IDisposable
 {
+    internal const int Protocol = 1;
     internal static readonly Collector Collector = new("browser", typeof(BrowserDatabase).Assembly);
     private readonly SegmentStreamWriter writer;
     private readonly SegmentStreamWriter xWriter;
@@ -61,6 +62,7 @@ internal sealed class BrowserDatabase : IDisposable
         string Scope, string Kind, JsonElement Data);
     internal sealed record Reply(bool Ok = true, long? Sequence = null, HistoryDatabase.Range? History = null, string? Error = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Rejected = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Protocol = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReceiverIdentity = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Reload = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Articles = null);

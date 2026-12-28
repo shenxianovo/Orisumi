@@ -118,9 +118,9 @@ abstract class Orisumi : Application() {
         }
     }
 
-    protected fun reportPeer(peer: String, outcome: String, reached: Boolean, error: String?, records: Long, bytes: Long,
-                             milliseconds: Long, sending: Long) {
-        peers.add(PeerResult(peer, outcome, reached, error, records, bytes, milliseconds, sending))
+    protected fun reportPeer(peer: String, outcome: String, reached: Boolean, errorCode: String?, errorSource: String?,
+                             error: String?, records: Long, bytes: Long, milliseconds: Long, sending: Long) {
+        peers.add(PeerResult(peer, outcome, reached, errorCode, errorSource, error, records, bytes, milliseconds, sending))
     }
 
     private fun scheduleSync(enabled: Boolean): Boolean {

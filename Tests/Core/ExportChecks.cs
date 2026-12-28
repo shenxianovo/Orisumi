@@ -120,7 +120,7 @@ internal static class ExportChecks
                 Sql(fk, "PRAGMA foreign_keys=OFF; INSERT INTO _coverage(seq,run,scope,mode,start_at,end_at,evidence,detail) VALUES(999999,9999,'tabs','read',1,1,'read_failed','dangling');");
             }
             var fkRows = Export(1);
-            Check(fkRows.Single(r => Text(r, "segment") == Path.GetFileName(hotPath) && Text(r, "stream_id") == Path.GetFileName(Path.GetDirectoryName(hotPath)))
+            Check(fkRows.Single(r => Text(r, "segment") == Path.GetFileName(hotPath) && Text(r, "stream") == Path.GetFileName(Path.GetDirectoryName(hotPath)))
                 .GetProperty("status").GetString() == "failed" && Hash(hotCopy) == prevTargetHash,
                 "contract-corrupt segment rejected by SegmentChecker without overwriting valid target");
 
@@ -164,7 +164,7 @@ internal static class ExportChecks
         finally { DirectoryPaths.DeleteTreeWithSegments(temp); }
 
         static string FilePath(Store store, JsonElement row) => store.SegmentFile(Text(row, "category")!, Text(row, "source")!,
-            Text(row, "stream_id")!, SegmentFileName.Parse(Text(row, "segment")!)!.Value);
+            Text(row, "stream")!, SegmentFileName.Parse(Text(row, "segment")!)!.Value);
         static string? Text(JsonElement row, string name) => row.GetProperty(name).GetString();
         static SqliteConnection Open(string path, SqliteOpenMode mode = SqliteOpenMode.ReadWrite)
         {

@@ -62,8 +62,8 @@ class DayTest {
     }
 
     @Test fun remembersARound() {
-        fun peer(name: String, outcome: String = "completed", records: Long = 5, reached: Boolean = true, error: String? = null) =
-            PeerResult(name, outcome, reached, error, records, 1000, 500, 250)
+        fun peer(name: String, outcome: String = "completed", records: Long = 5, reached: Boolean = true) =
+            PeerResult(name, outcome, reached, null, null, null, records, 1000, 500, 250)
         val round = SyncRound(7, listOf(peer("mac"), peer("pc", "failed", 0, reached = false)), null)
         assertEquals(round, SyncRound.read(round.write()))
         assertEquals("out_unreachable" to "unreachable_note", round.trouble to round.missed?.advice)
@@ -75,8 +75,24 @@ class DayTest {
         assertNull(SyncRound.read("{}"))
         assertFalse(SyncRound(0, listOf(peer("mac", records = 0)), null).moved)
         assertNull(SyncRound(0, listOf(peer("mac")), null).trouble)
-        assertEquals("refused_contract", peer("mac", "refused", error = "Segment contract mismatch").advice)
         val none = SyncRound(0, emptyList(), "no_round")
         assertEquals("no_round" to "out_none", SyncRound.read(none.write())!!.let { it.problem to it.trouble })
+    }
+
+    @Test fun refusalAdviceUsesTheCode() {
+        val refused = PeerResult("mac", "refused", true, "source_not_subscribed", "android", "来源未订阅", 0, 1000, 500, 0)
+        val round = SyncRound(7, listOf(refused), null)
+        assertEquals(round, SyncRound.read(round.write()))
+        assertEquals("refused_source", round.missed?.advice)
+        assertEquals("refused_protocol", refused.copy(errorCode = "protocol_mismatch").advice)
+        assertEquals("refused_contract", refused.copy(errorCode = "contract_mismatch").advice)
+        assertEquals("refused_instance", refused.copy(errorCode = "instance_mismatch").advice)
+        assertEquals("refused_other", refused.copy(errorCode = "segment_refused").advice)
+
+        val old = SyncRound.read("""{"at":7,"peers":[{"peer":"mac","outcome":"refused","reached":true,
+            "error":"Protocol mismatch","records":0,"bytes":1000,"milliseconds":500,"sending":0}]}""")!!.peers.single()
+        assertNull(old.errorCode)
+        assertNull(old.errorSource)
+        assertEquals("refused_other", old.advice)
     }
 }

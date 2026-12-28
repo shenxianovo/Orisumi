@@ -30,7 +30,13 @@ internal sealed class WindowsCollectorJobs(Instance instance, IWindowsScheduledT
         var status = alive ? files.Status() : [];
         var xml = forRestore ? task.Query(token)?.Xml : null;
         return Task.FromResult<IReadOnlyDictionary<string, SavedJob>>(names.ToDictionary(name => name, SavedJob (name) =>
-            new Snapshot(name, JobFiles.Read(files.Desired(name)), status.GetValueOrDefault(name), xml, alive)));
+            new Snapshot(name, TryReadDesired(files.Desired(name)), status.GetValueOrDefault(name), xml, alive)));
+    }
+
+    private static byte[]? TryReadDesired(string path)
+    {
+        try { return JobFiles.Read(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
     }
 
     public async Task StopSources(string[] sources, CancellationToken token)

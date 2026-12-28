@@ -42,6 +42,12 @@ internal sealed partial class InstanceChecks(DirectoryInfo temp)
         Check(Path.GetFileName(Instance.ProductionRoot()) == "Orisumi" &&
             Path.GetFileName(Instance.DevelopmentRoot()) == "Orisumi-dev", "default instance roots");
         Expect<ArgumentException>(() => Instance.Create(Under("invalid"), "../prod"));
+        var invalid = Directory.CreateDirectory(Under("invalid")).FullName;
+        foreach (var json in new[] { """{"name":"prod","extra":1}""", """{"name":"prod","name":"dev"}""", """{"name":1}""" })
+        {
+            File.WriteAllText(Path.Combine(invalid, "instance.json"), json);
+            Expect<InvalidDataException>(() => Instance.Open(invalid));
+        }
         CheckCommand.Check[] sample = [new("Build", []), CheckCommand.Test("Schema"), new("AOT", [])];
         Check(CheckCommand.Select(sample, ["schema"]).Select(c => c.Name).SequenceEqual(["Build", "Schema"]) &&
             CheckCommand.Select(sample, ["build", "schema"]).Select(c => c.Name).SequenceEqual(["Build", "Schema"]) &&

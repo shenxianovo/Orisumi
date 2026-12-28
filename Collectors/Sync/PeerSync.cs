@@ -11,8 +11,8 @@ public sealed record SyncProgress(string Peer, SyncStage Stage, double Fraction,
 
 // Outcome is that of the session, or "stopped" when the round was called off. Reached tells a peer that never answered
 // from one that broke off. Sending is the part of the time in which segments went out.
-public sealed record PeerResult(string Peer, string Outcome, bool Reached, string? Error, long Records, long Bytes,
-    long Milliseconds, long SendingMilliseconds);
+public sealed record PeerResult(string Peer, string Outcome, bool Reached, string? ErrorCode, string? ErrorSource,
+    string? Error, long Records, long Bytes, long Milliseconds, long SendingMilliseconds);
 
 // A scheduled mobile job owns one bounded outbound round instead of a resident listener.
 public static class PeerSync
@@ -27,7 +27,7 @@ public static class PeerSync
         {
             if (stop.IsCancellationRequested)
             {
-                results.Add(new(peer, "stopped", false, null, 0, 0, 0, 0));
+                results.Add(new(peer, "stopped", false, null, null, null, 0, 0, 0, 0));
                 break;
             }
             var session = new Session("initiator", peer);
@@ -35,13 +35,10 @@ public static class PeerSync
             if (report != null) await Watch(session, round, report).ConfigureAwait(false);
             await round.ConfigureAwait(false);
             session.Record(writer);
-            var broken = session.Transfers.FirstOrDefault(t => t.Outcome is "failed" or "refused");
-            var outcome = session.Outcome != "completed" ? stop.IsCancellationRequested ? "stopped" : session.Outcome
-                : broken?.Outcome ?? (session.Refused != null ? "refused" : session.Outcome);
-            results.Add(new(peer, outcome, session.Peer != null, session.Error ?? broken?.Reason ?? session.Refused,
+            results.Add(new(peer, session.Outcome, session.Peer != null, session.ErrorCode, session.ErrorSource, session.Error,
                 session.Sent, session.BytesSent, session.EndedAtUtcMs - session.StartedAtUtcMs,
                 session.SendingFrom is long from ? (session.SendingUntil ?? Environment.TickCount64) - from : 0));
-            if (outcome == "stopped") break;
+            if (stop.IsCancellationRequested) break;
         }
         return [.. results];
     }

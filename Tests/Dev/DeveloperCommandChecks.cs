@@ -53,7 +53,7 @@ internal sealed partial class InstanceChecks
 
         foreach (var directory in new[] { store.FactsRoot, store.StatementsRoot, store.ReadingsRoot, store.ArchiveRoot, store.DerivedRoot, store.State, store.Logs })
             Directory.CreateDirectory(directory);
-        await jobs.Set("browser", new JobSpec(["capture"], store.Root, "out", "err"), default);
+        await jobs.Set("browser", new JobSpec(["capture"], store.Root, "out", "err", "fixture"), default);
         var transient = Directory.CreateDirectory(Path.Combine(store.State, "capture")).FullName;
         Directory.CreateDirectory(store.Install);
         await DevInstance.Reset(store.Root, _ => jobs, default);

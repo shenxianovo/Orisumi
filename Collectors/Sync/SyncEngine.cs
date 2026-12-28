@@ -6,10 +6,10 @@ using Orisumi.Core;
 
 namespace Orisumi.Collectors.Sync;
 
-internal sealed class SyncEngine(Instance instance)
+internal sealed class SyncEngine(Instance instance, HostIdentity? identity = null)
 {
     internal static readonly Collector Collector = new("sync", typeof(SyncEngine).Assembly);
-    private readonly HostIdentity host = HostIdentity.Read();
+    private readonly HostIdentity host = identity ?? HostIdentity.Read();
     private static long Micros() => (DateTime.UtcNow.Ticks - DateTime.UnixEpoch.Ticks) / 10;
 
     internal Task<Session> Connect(string endpoint, SyncConfig config, CancellationToken stop) =>
@@ -28,6 +28,7 @@ internal sealed class SyncEngine(Instance instance)
         FileStream? guard = null;
         using var cancel = stop.Register(client.Dispose);
         Wire? wire = null;
+        Fault? fault = null;
         try
         {
             client.ReceiveTimeout = client.SendTimeout = 60_000;
@@ -38,8 +39,8 @@ internal sealed class SyncEngine(Instance instance)
             guard = TryLock(path);
             if (guard is null)
             {
-                result.Outcome = "busy";
-                wire?.Send(Tag.Error, new Fault("busy", "Session lock is held"), SyncJson.Default.Fault);
+                fault = new("busy", "session_busy", "Session lock is held");
+                Report(fault);
                 return result;
             }
             if (initiator)
@@ -50,27 +51,37 @@ internal sealed class SyncEngine(Instance instance)
                 client.ConnectAsync(address.Host, address.Port, timeout.Token).AsTask().GetAwaiter().GetResult();
                 wire = new(client, result);
             }
-            Exchange(wire!, result, initiator, config, stop);
+            fault = Exchange(wire!, result, initiator, config, stop);
+        }
+        catch (Exception) when (stop.IsCancellationRequested)
+        {
+            result.Outcome = "stopped";
         }
         catch (PeerError error)
         {
-            result.Outcome = error.Outcome switch { "busy" => "busy", "refused" => "refused", _ => "failed" };
-            if (result.Outcome != "busy") result.Error = error.Message;
+            fault = error.Fault;
         }
         catch (Exception error)
         {
-            result.Outcome = error is Refusal ? "refused" : "failed";
-            result.Error = error.Message;
-            try { wire?.Send(Tag.Error, new Fault(result.Outcome, error.Message), SyncJson.Default.Fault); }
-            catch (Exception sendError) when (sendError is IOException or SocketException or ObjectDisposedException) { }
+            fault = error is TransferError transfer ? transfer.Fault : Fault.From(error);
+            Report(fault);
         }
         finally
         {
             try { client.Dispose(); }
             finally { guard?.Dispose(); }
+            if (fault is not null)
+                (result.Outcome, result.ErrorCode, result.ErrorSource, result.Error) =
+                    (fault.Outcome, fault.Code, fault.Source, fault.Message);
             result.EndedAtUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         }
         return result;
+
+        void Report(Fault problem)
+        {
+            try { wire?.Send(Tag.Error, problem, SyncJson.Default.Fault); }
+            catch (Exception sendError) when (sendError is IOException or SocketException or ObjectDisposedException) { }
+        }
     }
 
     private static FileStream? TryLock(string path)
@@ -79,21 +90,21 @@ internal sealed class SyncEngine(Instance instance)
         catch (IOException error) when ((error.HResult & 0xffff) is 11 or 32 or 33 or 35) { return null; }
     }
 
-    private void Exchange(Wire wire, Session result, bool initiator, SyncConfig config, CancellationToken stop)
+    private Fault? Exchange(Wire wire, Session result, bool initiator, SyncConfig config, CancellationToken stop)
     {
         var json = SyncJson.Default;
-        var database = instance.Store.ReadSegmentStreamId("facts", "sync") ?? "sync";
+        var streamId = instance.Store.ReadSegmentStreamId("facts", "sync");
         var key = new DatabaseHost(host.Platform, host.HardwareUuid, host.MachineGuid)
-            .DeviceKey(database);
+            .TryDeviceKey(streamId);
         var hello = new Hello(Hello.CurrentProtocol, instance.Name, key, Collector.Identity, SegmentContract.Version);
         // The responder speaks first so a busy reply can close without unread client data.
         if (!initiator) wire.Send(Tag.Hello, hello, json.Hello);
         result.Peer = wire.Receive(Tag.Hello, json.Hello);
         if (initiator) wire.Send(Tag.Hello, hello, json.Hello);
-        if (result.Peer.Protocol != hello.Protocol) throw new Refusal("Protocol mismatch");
-        if (result.Peer.Contract != hello.Contract) throw new Refusal("Segment contract mismatch");
-        if (result.Peer.Instance != hello.Instance) throw new Refusal("Instance mismatch");
-        if (string.IsNullOrWhiteSpace(result.Peer.Identity)) throw new Refusal("Missing peer identity");
+        if (result.Peer.Protocol != hello.Protocol) throw new Refusal("protocol_mismatch", "Protocol mismatch");
+        if (result.Peer.Contract != hello.Contract) throw new Refusal("contract_mismatch", "Segment contract mismatch");
+        if (result.Peer.Instance != hello.Instance) throw new Refusal("instance_mismatch", "Instance mismatch");
+        if (string.IsNullOrWhiteSpace(result.Peer.Identity)) throw new Refusal("missing_peer_identity", "Missing peer identity");
         result.Stage = SyncStage.Comparing;
 
         for (var i = 0; i < 5; i++)
@@ -129,5 +140,7 @@ internal sealed class SyncEngine(Instance instance)
             wire.Expect(Tag.End);
             wire.Signal(Tag.End);
         }
+        var failed = result.Transfers.FirstOrDefault(t => t.Outcome == "failed");
+        return failed is null ? transfer.FirstRefusal : new Fault("failed", failed.ReasonCode!, failed.Reason!, failed.Source);
     }
 }

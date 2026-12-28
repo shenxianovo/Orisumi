@@ -164,7 +164,7 @@ internal sealed partial class InstanceChecks
         using var exported = new StringWriter();
         Check(StoreExport.Write(store.Root, Under("export after update"), exported) == 0, "export after update");
         using var json = JsonDocument.Parse(exported.ToString());
-        Check(json.RootElement.GetProperty("segments").EnumerateArray().Single().GetProperty("stream_id").GetString() == databaseId,
+        Check(json.RootElement.GetProperty("segments").EnumerateArray().Single().GetProperty("stream").GetString() == databaseId,
             "export only reads observations, excluding all backup databases");
         Console.WriteLine("PASS: local updates, up-to-date shortcut, hash refusals, backups, pruning, downgrade and export");
 

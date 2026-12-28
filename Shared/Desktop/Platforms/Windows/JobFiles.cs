@@ -7,7 +7,8 @@ namespace Orisumi.Desktop;
 
 internal sealed record JobStatus(string State, int? Pid, int? LastExitCode, string Hash, long? StartedAtUtcMs);
 
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower)]
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower,
+    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false)]
 [JsonSerializable(typeof(JobSpec))]
 [JsonSerializable(typeof(Dictionary<string, JobStatus>))]
 internal sealed partial class JobJson : JsonSerializerContext;
@@ -44,6 +45,19 @@ internal sealed class JobFiles(Store store)
             .OfType<string>().Where(name => name != "status" && Instance.IsName(name)) : [];
 
     internal static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    internal static JobSpec Parse(byte[] bytes)
+    {
+        var spec = JsonSerializer.Deserialize(bytes, JobJson.Default.JobSpec);
+        if (spec is null || string.IsNullOrWhiteSpace(spec.Identity)) throw new JsonException("Missing job identity");
+        if (spec.Command is not { Length: > 0 } || string.IsNullOrWhiteSpace(spec.Command[0]) ||
+            spec.Command.Any(arg => arg is null || arg.Contains('\0')))
+            throw new JsonException("Invalid job command");
+        if (string.IsNullOrWhiteSpace(spec.WorkingDirectory) || string.IsNullOrWhiteSpace(spec.StandardOutput) ||
+            string.IsNullOrWhiteSpace(spec.StandardError))
+            throw new JsonException("Missing job paths");
+        return spec;
+    }
 
     internal static byte[]? Read(string path)
     {

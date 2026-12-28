@@ -28,12 +28,16 @@ await CaptureLifetime.Run(async stop =>
         // A failed session may already have installed some complete segments.
         if (session.Transfers.Any(t => t.Outcome is "created" or "replaced" or "superseded"))
             File.Create(instance.Store.ReplicaUpdated).Dispose();
-        if (session.Error is not null) Console.Error.WriteLine($"Sync {session.Stage}: {session.Error}");
+        if (session.Error is not null)
+        {
+            var source = session.ErrorSource is null ? "" : $" {session.ErrorSource}";
+            Console.Error.WriteLine($"Sync {session.Stage} {session.ErrorCode}{source}: {session.Error}");
+        }
         var failures = 0;
         foreach (var transfer in session.Transfers.Where(t => t.Outcome is "failed" or "refused"))
         {
             failures++;
-            Console.Error.WriteLine($"{transfer.Source} {transfer.Segment} {transfer.Outcome}: {transfer.Reason}");
+            Console.Error.WriteLine($"{transfer.Source} {transfer.Segment} {transfer.Outcome} {transfer.ReasonCode}: {transfer.Reason}");
         }
         Console.WriteLine($"Sync {session.Outcome}, {session.Transfers.Count} transfers, {failures} failed or refused, {session.BytesReceived} bytes received.");
     }

@@ -59,10 +59,16 @@ internal static class BrowserConnection
                 if (database is null)
                 {
                     if (type != "open") throw new InvalidDataException("expected browser connection identity");
+                    var protocol = message.Field("protocol");
+                    if (protocol.ValueKind != JsonValueKind.Number || !protocol.TryGetInt32(out var version) || version != BrowserDatabase.Protocol)
+                    {
+                        await Write(new(Ok: false, Protocol: BrowserDatabase.Protocol, Error: "browser protocol mismatch", Reload: true));
+                        return;
+                    }
                     var hello = message.Deserialize(BrowserJson.Default.Hello)!;
                     database = new BrowserDatabase(store, hello, Now());
                     var receiverIdentity = BrowserDatabase.Collector.Identity;
-                    await Write(new(ReceiverIdentity: receiverIdentity,
+                    await Write(new(Protocol: BrowserDatabase.Protocol, ReceiverIdentity: receiverIdentity,
                         Reload: hello.ExtensionIdentity != receiverIdentity));
                     lastTick = clock.GetTimestamp();
                     lastSnapshot = Now();

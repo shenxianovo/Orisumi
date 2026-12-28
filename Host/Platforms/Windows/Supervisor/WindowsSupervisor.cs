@@ -32,34 +32,48 @@ internal static class WindowsSupervisor
         watcher.Error += (_, _) => changed.Set();
         watcher.EnableRaisingEvents = true;
         var jobs = new Dictionary<string, Child>();
+        var invalid = new Dictionary<string, byte[]?>();
         byte[]? published = null;
         try
         {
             Publish();
             do
             {
-                var desired = files.Names().Select(name => (Name: name, Bytes: JobFiles.Read(files.Desired(name))))
-                    .Where(item => item.Bytes is not null).ToDictionary(item => item.Name, item => item.Bytes!);
-                var retiring = jobs.Where(job => !desired.TryGetValue(job.Key, out var bytes) ||
-                    !bytes.AsSpan().SequenceEqual(job.Value.Configuration)).ToArray();
+                var names = files.Names().ToHashSet();
+                foreach (var removed in invalid.Keys.Except(names).ToArray()) invalid.Remove(removed);
+                var desired = new Dictionary<string, Child>();
+                foreach (var name in names)
+                {
+                    byte[]? bytes = null;
+                    try
+                    {
+                        bytes = JobFiles.Read(files.Desired(name));
+                        if (bytes is null) continue;
+                        if (invalid.TryGetValue(name, out var previous) && bytes.AsSpan().SequenceEqual(previous)) continue;
+                        desired[name] = jobs.TryGetValue(name, out var current) && bytes.AsSpan().SequenceEqual(current.Configuration)
+                            ? current : new Child(name, JobFiles.Parse(bytes), bytes, log, timing);
+                        invalid.Remove(name);
+                    }
+                    catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
+                    {
+                        if (bytes is not null || !invalid.TryGetValue(name, out var prior) || prior is not null)
+                            log.Error($"{name} invalid job: {error.Message}");
+                        invalid[name] = bytes;
+                    }
+                }
+                var retiring = jobs.Where(job => desired.GetValueOrDefault(job.Key) != job.Value).ToArray();
                 Task.WhenAll(retiring.Select(job => job.Value.Stop())).GetAwaiter().GetResult();
-                foreach (var job in retiring) jobs.Remove(job.Key);
-                if (desired.Count == 0)
+                jobs = desired;
+                if (names.Count == 0)
                 {
                     log.Info("exiting: no desired jobs");
                     return;
                 }
                 foreach (var job in retiring.Where(job => desired.ContainsKey(job.Key)))
                     log.Info($"{job.Key} restarting: configuration changed");
-                foreach (var (name, bytes) in desired)
+                foreach (var child in jobs.Values)
                 {
                     if (ending.WaitOne(0)) break;
-                    if (!jobs.TryGetValue(name, out var child))
-                    {
-                        var spec = JsonSerializer.Deserialize(bytes, JobJson.Default.JobSpec)
-                            ?? throw new InvalidDataException($"无效的任务：{name}");
-                        jobs.Add(name, child = new(name, spec, bytes, log, timing));
-                    }
                     child.Reconcile(group);
                 }
                 Publish();
@@ -118,11 +132,18 @@ internal static class WindowsSupervisor
                 started = now;
                 log.Info($"{name} started pid={process.Id}");
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException or NotSupportedException)
             {
                 log.Error($"{name} start failed: {error}");
-                Directory.CreateDirectory(Path.GetDirectoryName(spec.StandardError)!);
-                File.AppendAllText(spec.StandardError, $"{error.Message}{Environment.NewLine}");
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(spec.StandardError)!);
+                    File.AppendAllText(spec.StandardError, $"{error.Message}{Environment.NewLine}");
+                }
+                catch (Exception writeError) when (writeError is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                {
+                    log.Error($"{name} cannot write error log: {writeError.Message}");
+                }
             }
         }
 

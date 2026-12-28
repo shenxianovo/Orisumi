@@ -1,7 +1,8 @@
 import { readHistory, type Range } from "./history.js";
 import { openOutbox, type Playback, type Scope } from "./outbox.js";
 
-type Reply = { ok: boolean; sequence?: number; rejected?: boolean; history?: Range; articles?: string[]; error?: string; receiverIdentity?: string; reload?: boolean };
+const protocol = 1;
+type Reply = { ok: boolean; protocol?: number; sequence?: number; rejected?: boolean; history?: Range; articles?: string[]; error?: string; receiverIdentity?: string; reload?: boolean };
 
 export const report = (error: unknown) => console.error("Orisumi browser capture", error);
 
@@ -130,33 +131,43 @@ export function browserConnection(extensionIdentity: string | null, onReady: () 
         disconnected?.(error instanceof Error ? error : new Error(String(error)));
       }
     });
-    async function request(value: object) {
+    async function exchange(value: object) {
       if (closed) throw new Error("Orisumi WebSocket disconnected");
-      const reply = await new Promise<Reply>((resolve, reject) => {
+      return new Promise<Reply>((resolve, reject) => {
         response = resolve;
         disconnected = reject;
         socket.send(JSON.stringify(value));
       }).finally(() => { response = undefined; disconnected = undefined; });
+    }
+    async function request(value: object) {
+      const reply = await exchange(value);
       if (!reply.ok) throw new Error(reply.error ?? "Orisumi did not confirm the request");
       return reply;
+    }
+    async function reloadOnce(target: string) {
+      const { reloadTarget } = await chrome.storage.local.get("reloadTarget");
+      if (reloadTarget === target) return false;
+      await chrome.storage.local.set({ reloadTarget: target });
+      if (socket.readyState < WebSocket.CLOSING) socket.close();
+      chrome.runtime.reload();
+      reloading = true;
+      return true;
     }
     try {
       await ready;
       if (!extensionIdentity?.trim()) throw new Error("Missing Orisumi extension identity");
       const browser = browserName(navigator);
-      const { receiverIdentity, reload } = await request({ type: "open", browserSession, profileId, queueId, extensionIdentity, browser });
+      const reply = await exchange({ type: "open", protocol, browserSession, profileId, queueId, extensionIdentity, browser });
+      const { receiverIdentity, reload } = reply;
+      if (!reply.ok || reply.protocol !== protocol) {
+        if (reload === true && await reloadOnce("protocol:" + reply.protocol)) return;
+        throw new Error(reply.error ?? "Orisumi browser handshake failed");
+      }
       if (typeof receiverIdentity !== "string" || !receiverIdentity.trim())
         throw new Error("Missing Orisumi receiver identity");
       receiver = receiverIdentity;
       if (reload === true) {
-        const { reloadTarget } = await chrome.storage.local.get("reloadTarget");
-        if (reloadTarget !== receiver) {
-          await chrome.storage.local.set({ reloadTarget: receiver });
-          if (socket.readyState < WebSocket.CLOSING) socket.close();
-          chrome.runtime.reload();
-          reloading = true;
-          return;
-        }
+        if (await reloadOnce(receiver)) return;
       } else if (receiver === extensionIdentity) {
         // A later rollback or redeploy can legitimately request the same build again.
         await chrome.storage.local.remove("reloadTarget");

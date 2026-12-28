@@ -32,6 +32,9 @@ internal static partial class RulesCommand
         var edit = new Command("edit", "编辑 JSON 声明。") { kind, key, file, stdin, note };
         edit.SetAction(result =>
         {
+            var path = result.GetValue(file);
+            var fromStdin = result.GetValue(stdin);
+            if (path != null && fromStdin) throw new ArgumentException("--file 和 --from-stdin 不能同时使用。");
             var location = Location(result);
             var id = result.GetRequiredValue(key);
             var known = TryGetDefinition(id, out var rule);
@@ -40,8 +43,8 @@ internal static partial class RulesCommand
             var latest = Latest(location).GetValueOrDefault(id);
             var current = latest.Gone ? null : latest.Row;
             var initial = current?.BodyJson ?? (known ? rule.Empty : "{}\n");
-            var input = result.GetValue(file) is { } path ? File.ReadAllText(path, Encoding.UTF8)
-                : result.GetValue(stdin) ? Console.In.ReadToEnd() : FromEditor(initial);
+            var input = path != null ? File.ReadAllText(path, Encoding.UTF8)
+                : fromStdin ? Console.In.ReadToEnd() : FromEditor(initial);
             using var parsed = JsonDocument.Parse(input);
             if (known) rule.Check(input);
             var rationale = result.GetValue(note) ?? current?.Note ?? "";

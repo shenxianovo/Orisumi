@@ -4,17 +4,18 @@ using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
+using Orisumi.Query;
 
 namespace Orisumi.Cli.Capture;
 
-internal sealed partial class CaptureDrift(long now)
+internal sealed partial class CaptureDrift(long now, DeviceRules? devices = null)
 {
     private const long Day = 86_400_000, Week = 7 * Day;
     private readonly List<Observation> observations = [];
 
     private sealed record Observation(string Source, FactStream Stream, string? Identity, bool Current, string Evidence,
         DriftDetail Detail, long First, long Last, long Count);
-    private sealed record Origin(string Stream, string? Platform, string? HardwareUuid, string? MachineGuid, string?[] CollectorIdentities);
+    private sealed record Origin(string Stream, string Device, string Platform, string?[] CollectorIdentities);
     private sealed record Item(string Source, string Fp, string Severity, string Status, string Evidence, string Path, string? Value,
         Dictionary<string, string> Shape, string At, long FirstSeenUtcMs, long LastSeenUtcMs, long Count, Origin[] Streams);
     internal sealed record Counts(int Broken, int Additive, int Silent);
@@ -25,7 +26,7 @@ internal sealed partial class CaptureDrift(long now)
 
     internal static void Write(Store store, bool thisHost, bool all, bool json, TextWriter output)
     {
-        var report = new CaptureDrift(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        var report = new CaptureDrift(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), DeviceRules.Read(store));
         var host = HostIdentity.Read();
         foreach (var source in store.FactSources())
         foreach (var stream in FactStream.Read(store, source))
@@ -106,8 +107,11 @@ internal sealed partial class CaptureDrift(long now)
                 _ => "open"
             };
             var origins = group.GroupBy(o => o.Stream).OrderBy(g => g.Key.Id, StringComparer.Ordinal).Select(g =>
-                new Origin(g.Key.Id, g.Key.Host.Platform, g.Key.Host.HardwareUuid, g.Key.Host.MachineGuid,
-                    g.Select(o => o.Identity).Distinct().ToArray())).ToArray();
+            {
+                var hostKey = g.Key.Host.DeviceKey(g.Key.Id);
+                return new Origin(g.Key.Id, devices?.For(hostKey)?.Id ?? hostKey, g.Key.Host.Platform,
+                    g.Select(o => o.Identity).Distinct().ToArray());
+            }).ToArray();
             yield return new(last.Source, detail.Fp, severity, status, last.Evidence, detail.Path, detail.Value, detail.Shape,
                 detail.At, group.Min(o => o.First), last.Last, group.Sum(o => o.Count), origins);
         }

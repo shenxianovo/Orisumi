@@ -62,7 +62,8 @@ public sealed partial class PhoneApplication
             var peers = PeerSync.Run(instance.Value, config, stop.Token,
                 p => ReportProgress(p.Peer, (int)p.Stage, p.Fraction, p.Records, p.Bytes, p.BytesPerSecond)).GetAwaiter().GetResult();
             foreach (var p in peers)
-                ReportPeer(p.Peer, p.Outcome, p.Reached, p.Error, p.Records, p.Bytes, p.Milliseconds, p.SendingMilliseconds);
+                ReportPeer(p.Peer, p.Outcome, p.Reached, p.ErrorCode, p.ErrorSource, p.Error,
+                    p.Records, p.Bytes, p.Milliseconds, p.SendingMilliseconds);
             return null;
         }
         catch (MigrationRequiredException) { return "problem_migration"; }

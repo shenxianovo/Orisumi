@@ -31,9 +31,9 @@ public sealed partial class Instance
         var path = Path.Combine(root, FileName);
         if (!File.Exists(path)) throw new FileNotFoundException($"缺少实例配置：{path}");
         using var json = JsonDocument.Parse(File.ReadAllText(path));
-        if (json.RootElement.ValueKind != JsonValueKind.Object ||
+        if (json.RootElement.ValueKind != JsonValueKind.Object || json.RootElement.GetPropertyCount() != 1 ||
             !json.RootElement.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String)
-            throw new InvalidDataException($"实例配置缺少 name：{path}");
+            throw new InvalidDataException($"实例配置只能包含一个字符串字段 name：{path}");
         return new(root, name.GetString()!);
     }
 

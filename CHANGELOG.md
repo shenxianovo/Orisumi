@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-**升级宿主前，先让浏览器扩展把待发队列发完，再停采并备份。** 新接收端会拒收旧扩展排队的 B站 `triple` 动作。旧库需要手动迁到分段契约 5，安装包不自动迁移。升级到 8.0 时，每个实例先清理旧登录项和采集任务，移走旧 `app/`（含旧清单和独立采集器），保留数据与配置，再用[新包里的宿主](https://github.com/shenxianovo/Orisumi/blob/main/Docs/content/docs/development/release.mdx#首次安装)指定版本号更新。所有同步设备升级完成后再恢复同步。浏览器扩展握手字段已变，升级后需在 Chrome / Edge 扩展页手动重载一次原扩展（保留原路径）；若曾在 Edge 上使用旧版扩展，历史段中的 `chrome/` 键和配置需同步重写，否则书签和下载会重复统计。
+**升级宿主前，先让浏览器扩展把待发队列发完，再停采并备份。** 新接收端会拒收旧扩展排队的 B站 `triple` 动作。旧库需要手动迁到分段契约 5，安装包不自动迁移。升级到 8.0 时，每个实例先清理旧登录项和采集任务，移走旧 `app/`（含旧清单和独立采集器），保留数据与配置，再用[新包里的宿主](https://github.com/shenxianovo/Orisumi/blob/main/Docs/content/docs/development/release.mdx#首次安装)指定版本号更新。所有同步设备升级完成后再恢复同步。浏览器扩展握手字段已变，升级后需在 Chrome / Edge 扩展页手动重载一次原扩展（保留原路径），并刷新已打开的 B站页面；若曾在 Edge 上使用旧版扩展，历史段中的 `chrome/` 键和配置需同步重写，否则书签和下载会重复统计。
 
 - 桌面采集器合入 `orisumi`，每个来源仍独立运行，统一用 `orisumi <来源> capture`。macOS 和 Windows 默认开启全部观测通道。部署、安装和 NativeAOT 验证改为整包操作，`describe` 只报告宿主名和整包构建标识。
 - 浏览器扩展在连接时上报实际浏览器产品名（`chrome` 或 `edge`），不再将 Edge 记录为 `chrome`；`download`、`bookmark`、`page` 的对象键前缀改为 `<browser>/<profile_id>/…`。
@@ -21,9 +21,9 @@
 - Android 按屏幕密度生成启动图标，APK 缩小约 1.4 MB。
 - Codex 采集器从 ChatGPT 桌面端本地缓存读取云会话，单独保存已见的消息和分支。`orisumi said --source chatgpt --replies` 可查看当前分支的提问和回复。缓存可能只覆盖部分会话或页面。
 - `orisumi said` 按消息中的原始顺序显示 Claude、Codex 和 ChatGPT 的文字、图片和文档占位符；Claude 混合块中的多个工具调用与工具结果分别记录。
-- 分段契约升至 5，同步协议升至 v4。热段只更新观测确认时间也会同步。同一修订的热段拒收事实序号倒退的副本，传输记录增加进度对应的写入版本号。查询拒绝未迁移的分段。`capture coverage` 运行证据的 `scope` 统一为来源名；浏览器扩展握手字段统一为 `extensionIdentity` / `receiverIdentity`。
-- 公开查询与采集状态 JSON 命名收口：`day` 的 `databases` / `database`、`capture coverage` 的 `database` / `no_database`、`capture status` 与 `capture drift` 的 `database` 统一改为 `streams` / `stream` / `no_stream`；`show` 的 `device` 改为稳定设备键并新增 `device_name`；`orisumi x` 与 `events` 的 X 统计去掉 `_json` 后缀。
-- 修复 `orisumi sync now` 在对端拒收分段时仍返回退出码 0 的问题。
+- 分段契约升至 5，同步协议升至 v4。热段只更新观测确认时间也会同步。同一修订的热段拒收事实序号倒退的副本，传输记录增加进度对应的写入版本号；同步会话和传输记录改用结构化拒收与错误码（`error_code`、`error_source`、`reason_code`），统一 CLI、同步库和 Android 的拒收结果，无本地标识的副本握手允许设备键为空。跨段结转要求字段 SQL 类型与单位一致。查询拒绝未迁移的分段，浏览器访问过滤只读 `browser.site_sync`。`capture coverage` 运行证据的 `scope` 统一为来源名；浏览器扩展握手新增协议号 `protocol`（不匹配时停发并保留待发队列），字段统一为 `extensionIdentity` / `receiverIdentity`，B站页面协议升至 v4。
+- 公开查询与管理命令 JSON 命名收口：`day`、`capture coverage`、`capture status`、`capture drift`、`check segment`、`export`、`rules`、`sync now` 统一使用蛇形命名与 `streams` / `stream` / `no_stream`；`show`、`capture coverage` 和 `capture drift` 的设备标识统一为稳定设备键 `device`；`orisumi x` 与 `events` 的 X 统计去掉 `_json` 后缀；`orisumi sync now` 遇到配置或契约错误时改为写 stderr 并返回非零退出码。
+- `rule/titles`、`rule/devices`、`instance.json` 和 Windows 任务文件严格拒绝未知字段与重复键，`rules edit` 禁止同时传入 `--file` 和 `--from-stdin`。
 - `orisumi update` 连续更新同一版本的本地生产构建时按 `<版本>-local-<短提交>` 分别保留分段备份，不再覆盖上一份备份；更新完成后自动输出当前采集状态。
 - `orisumi sync now` 新增 `--wait`，遇到正在进行的同步会话时自动等待其释放后再同步。
 - Windows 托盘和窗口共用 `orisumi-app.exe`，各自在独立进程中运行。宿主更新后，托盘监听到 `app/manifest.json` 变更会自动重启，已打开的窗口可以继续使用，关窗后再打开就会使用新版本。

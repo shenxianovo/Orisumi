@@ -5,7 +5,13 @@ using Orisumi.Core;
 
 namespace Orisumi.Collectors.Sync;
 
-internal sealed class Refusal(string reason) : IOException(reason);
+internal sealed class Refusal(string code, string message, string? source = null) : IOException(message)
+{
+    internal Refusal(string message) : this("segment_refused", message) { }
+
+    internal string Code { get; } = code;
+    internal new string? Source { get; } = source;
+}
 
 internal static class Catalog
 {
@@ -73,11 +79,11 @@ internal static class Catalog
         using var r = cmd.ExecuteReader();
         if (!r.Read() || r.GetString(0) != category || r.GetString(1) != source || r.GetString(2) != stream ||
             r.GetInt64(3) != file.SegmentNo || r.GetInt64(4) != file.Revision)
-            throw new Refusal("Segment identity disagrees with path");
+            throw new Refusal("segment_refused", "Segment identity disagrees with path", source);
         var entry = new Entry(category, source, stream, file.SegmentNo, file.Revision, file.ToString()[7..14],
             r.GetString(5), r[6] as string, r[7] as string, new(r.GetInt64(11), r.GetInt64(9), r[12] as long?, r.GetInt64(10)),
             0, !r.IsDBNull(8), null, r[13] as long?);
-        if (r.Read()) throw new Refusal("Expected one segment identity");
+        if (r.Read()) throw new Refusal("segment_refused", "Expected one segment identity", source);
         return entry;
     }
 
@@ -107,15 +113,16 @@ internal static class Catalog
             entry.Category == "statements" && entry.Source != "statements" || !Store.IsStreamId(entry.StreamId) ||
             SegmentFileName.Parse(entry.Segment) is not { } file || !HostIdentity.IsKnownPlatform(entry.Platform) ||
             entry.Progress.WriteVersion < 0 || entry.Sealed && (entry.Sha256?.Length != 64 || !entry.Sha256.All(char.IsAsciiHexDigitLower)))
-            throw new Refusal("Invalid catalog entry");
+            throw new Refusal("segment_refused", "Invalid catalog entry", entry.Source);
         if (entry.Identity.IsThisHost(host) || config.Sources is []) return false;
         if (entry.Category != "statements")
         {
+            if (entry.Sealed && config.SinceDays is int days && entry.MaxTimeMs < nowUtcMs - days * 86_400_000L) return false;
             if (config.Sources is { } sources && !sources.Contains(entry.Source) &&
                 !(entry.Category == "readings" && sources.Contains("readings"))) return false;
-            if (entry.Sealed && config.SinceDays is int days && entry.MaxTimeMs < nowUtcMs - days * 86_400_000L) return false;
         }
-        if (store.IsSegmentStreamPointedTo(entry.Category, entry.Source, entry.StreamId)) throw new Refusal("Stream has a current pointer");
+        if (store.IsSegmentStreamPointedTo(entry.Category, entry.Source, entry.StreamId))
+            throw new Refusal("current_stream", "Stream has a current pointer", entry.Source);
         var target = store.SegmentFile(entry.Category, entry.Source, entry.StreamId, file);
         CheckDestination(store, target);
         Entry? same = null;
@@ -125,23 +132,25 @@ internal static class Catalog
             using var db = DatabaseSnapshot.OpenStandalone(path);
             using var cmd = db.CreateCommand();
             var local = ReadHeader(cmd, entry.Category, entry.Source, entry.StreamId, localFile, includeMaxTime: false);
-            if (local.Identity.IsThisHost(host) || local.Identity != entry.Identity) throw new Refusal("Different segment host identity");
+            if (local.Identity.IsThisHost(host) || local.Identity != entry.Identity)
+                throw new Refusal("segment_refused", "Different segment host identity", entry.Source);
             if (local.SegmentNo != entry.SegmentNo) continue;
-            if (local.Month != entry.Month) throw new Refusal("Inconsistent segment month");
+            if (local.Month != entry.Month) throw new Refusal("segment_refused", "Inconsistent segment month", entry.Source);
             same = local;
         }
         if (same == null || entry.Revision > same.Revision) return true;
-        if (entry.Revision < same.Revision) throw new Refusal("Older revision");
+        if (entry.Revision < same.Revision) throw new Refusal("older_revision", "Older revision", entry.Source);
         if (same.Sealed)
         {
-            if (!entry.Sealed) throw new Refusal("Local segment is already sealed");
-            if (entry.Sha256 != Digest(target)) throw new Refusal("Sealed segment digest mismatch");
+            if (!entry.Sealed) throw new Refusal("segment_refused", "Local segment is already sealed", entry.Source);
+            if (entry.Sha256 != Digest(target))
+                throw new Refusal("sealed_digest_mismatch", "Sealed segment digest mismatch", entry.Source);
             if (!new FileInfo(target).IsReadOnly) Store.SetReadOnly(target, true);
             return false;
         }
-        if (entry.Progress.Seq < same.Progress.Seq) throw new Refusal("Older revision");
+        if (entry.Progress.Seq < same.Progress.Seq) throw new Refusal("older_revision", "Older revision", entry.Source);
         // Confirmation-only writes can leave all three of max(run), seq_max and max(run time) unchanged.
-        if (entry.Progress.WriteVersion < same.Progress.WriteVersion) throw new Refusal("Older revision");
+        if (entry.Progress.WriteVersion < same.Progress.WriteVersion) throw new Refusal("older_revision", "Older revision", entry.Source);
         return entry.Sealed || entry.Progress.WriteVersion > same.Progress.WriteVersion;
     }
 

@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Orisumi.Capture.Segments;
 using Orisumi.Core;
 
@@ -5,7 +7,8 @@ namespace Orisumi.Query;
 
 public static class Rules
 {
-    public sealed record Statement(string Key, string? Kind, string? BodyJson, string? Note, long At, string StreamId, long Seq);
+    public sealed record Statement(string Key, string? Kind, string? BodyJson, string? Note, long At,
+        [property: JsonPropertyName("stream")] string StreamId, long Seq);
 
     // Rules the queries read. Each is checked before it is saved, since a broken one stops every query.
     private static readonly Dictionary<string, (string Kind, string Empty, Action<string> Check)> Known = new(StringComparer.Ordinal)
@@ -16,6 +19,18 @@ public static class Rules
 
     public static bool TryGetDefinition(string key, out (string Kind, string Empty, Action<string> Check) rule) =>
         Known.TryGetValue(key, out rule);
+
+    internal static void CheckProperties(JsonElement obj, params ReadOnlySpan<string> allowed)
+    {
+        if (obj.ValueKind != JsonValueKind.Object) throw new JsonException("必须是对象。");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in obj.EnumerateObject())
+        {
+            var name = property.Name;
+            if (!allowed.Contains(name)) throw new JsonException($"未知字段：{name}");
+            if (!seen.Add(name)) throw new JsonException($"重复字段：{name}");
+        }
+    }
 
     internal static string? Body(Store store, string key)
     {

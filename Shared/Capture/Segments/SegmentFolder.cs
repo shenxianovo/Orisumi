@@ -327,6 +327,22 @@ public static class SegmentFolder
             var schema = SegmentSchema.Read(db, r.GetString(0), r.GetString(1));
             channels.Append(db);
             if (schema.Kinds.FirstOrDefault(k => k.Name == kind) is not { Shape: KindShape.State } spec) continue;
+            var dropped = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var field in spec.Fields)
+            {
+                if (fields.TryGetValue(field.Name, out var previous) &&
+                    (!string.Equals(previous.SqlType, field.SqlType, StringComparison.OrdinalIgnoreCase) ||
+                     !string.Equals(previous.Unit, field.Unit, StringComparison.Ordinal)))
+                {
+                    dropped.Add(field.Name);
+                    if (field.Together != "")
+                        foreach (var sibling in spec.Fields.Where(f => f.Together == field.Together))
+                            dropped.Add(sibling.Name);
+                }
+            }
+            if (dropped.Count > 0)
+                foreach (var key in states.Keys.ToArray())
+                    states[key] = StatePatch.RemoveFields(states[key], dropped);
             StatePatch.Replay(db, spec, states);
             foreach (var field in spec.Fields) fields[field.Name] = field;
             channels.Apply(states, fields.Values);

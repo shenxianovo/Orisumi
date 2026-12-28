@@ -138,6 +138,7 @@ internal static class SegmentChecks
             Check(schema.SchemaHash != (schema with { Kinds = [focus with { Observation = ObservationKind.Sampled }, eventKind] }).SchemaHash &&
                 schema.SchemaHash != (schema with { Kinds = [focus with { IdentityScope = IdentityScope.Account }, eventKind] }).SchemaHash,
                 "observation and identity scope are part of the schema hash");
+            CarryFields(temp.FullName, start);
             Confirmations(Path.Combine(temp.FullName, "confirm"), 1000, december);
             var store = new Store(Path.Combine(temp.FullName, "store"));
             var pointer = store.SegmentPointerFile(schema.Category, schema.Source);
@@ -241,6 +242,7 @@ internal static class SegmentChecks
             Check(!File.Exists(hot + "-wal") && !File.Exists(hot + "-shm"), "checking checkpointed unsealed WAL creates no sidecars");
             Check(store.FactSources().SequenceEqual(["browser"]) && store.FactStreams("browser").Count() == 1, "read-only discovery");
             await Cli(hot, false, 0);
+            await Cli(hot, true, 0);
             Check(!File.Exists(hot + "-wal") && !File.Exists(hot + "-shm"), "CLI check creates no sidecars on checkpointed unsealed WAL");
             var missing = Path.Combine(temp.FullName, "missing.sqlite");
             await Cli(missing, true, 1);
@@ -961,6 +963,61 @@ internal static class SegmentChecks
         }
         finally { DeleteFixture(temp); }
 
+        static void CarryFields(string root, long start)
+        {
+            var size = new FieldSpec("size", "INTEGER", "file size", Unit: "B");
+            var used = new FieldSpec("used", "INTEGER", "used bytes", Unit: "B", Together: "space");
+            var free = new FieldSpec("free", "INTEGER", "free bytes", Unit: "B", Together: "space");
+            var kind = new KindSpec("item", ObservationKind.Sampled, IdentityScope.Device, true, "poll", "id", "", "",
+                [size, used, free], HasCleared: true);
+
+            foreach (var (change, field) in new[] { ("type", size with { SqlType = "REAL" }), ("unit", size with { Unit = "KiB" }) })
+            {
+                var (first, path) = Roll(change, [field, used, free]);
+                Check(Sql(path, "SELECT count(*) FROM item WHERE op='carry' AND size IS NULL AND unknown IS NULL AND cleared IS NULL") is 3L &&
+                    Sql(path, "SELECT count(*) FROM _confirmed WHERE field='size'") is 0L &&
+                    Sql(path, "SELECT used FROM item WHERE key='known'") is 2L, $"{change} change drops values and markers but keeps objects and compatible fields");
+                var folded = SegmentFolder.FoldLatest([first, path], "item");
+                Check(!folded["known"].Values.ContainsKey("size") && folded["known"].LastObservation("size") is null &&
+                    folded["known"].Values["used"] is 2L && !folded["unknown"].Unknown.Contains("size") &&
+                    !folded["cleared"].Values.ContainsKey("size"), $"{change} change also drops stale values across FoldLatest");
+            }
+            var (descFirst, described) = Roll("description", [size with { Description = "bytes on disk" }, used, free]);
+            Check(Sql(described, "SELECT size FROM item WHERE key='known'") is 5L &&
+                Sql(described, "SELECT count(*) FROM _confirmed WHERE field='size' AND inherited=1") is 1L &&
+                SegmentFolder.FoldLatest([descFirst, described], "item")["known"].Values["size"] is 5L,
+                "description change keeps values and confirmations");
+            var (groupFirst, grouped) = Roll("together", [size, used with { Unit = "KiB" }, free]);
+            var groupedFolded = SegmentFolder.FoldLatest([groupFirst, grouped], "item")["known"];
+            Check(Sql(grouped, "SELECT size FROM item WHERE key='known' AND used IS NULL AND free IS NULL") is 5L &&
+                Sql(grouped, "SELECT count(*) FROM _confirmed WHERE field='free'") is 0L &&
+                groupedFolded.Values["size"] is 5L && !groupedFolded.Values.ContainsKey("used") && !groupedFolded.Values.ContainsKey("free"),
+                "one incompatible member drops its entire together group");
+
+            (string First, string Next) Roll(string change, FieldSpec[] fields)
+            {
+                var store = Path.Combine(root, "carry-" + change);
+                var schema = new StreamSchema("facts", "fixture", [kind]);
+                string firstPath;
+                using (var writer = new SegmentStreamWriter(store, schema, "fixture", clockUtcMs: () => start))
+                {
+                    firstPath = writer.CurrentPath;
+                    writer.Run(r =>
+                    {
+                        r.WriteState("item", "known", "set", start, null, V(("size", 5L), ("used", 2L), ("free", 3L)));
+                        r.ConfirmField("item", "known", "size", null, start + 1);
+                        r.ConfirmField("item", "known", "free", null, start + 1);
+                        r.WriteState("item", "unknown", "set", start, null, unknownFields: ["size"]);
+                        return r.WriteState("item", "cleared", "set", start, null, clearedFields: ["size"]);
+                    });
+                }
+                var updated = schema with { Kinds = [kind with { Fields = fields }] };
+                using var next = new SegmentStreamWriter(store, updated, "fixture", clockUtcMs: () => start + 2);
+                Valid(next.CurrentPath);
+                return (firstPath, next.CurrentPath);
+            }
+        }
+
         static void Confirmations(string root, long start, long nextMonth)
         {
             var clock = start;
@@ -1103,7 +1160,15 @@ internal static class SegmentChecks
             else
             {
                 using var result = JsonDocument.Parse(output.ToString());
-                Check(result.RootElement.GetProperty("errors").GetArrayLength() > 0, "JSON errors");
+                var root = result.RootElement;
+                Check(root.EnumerateObject().Select(p => p.Name).SequenceEqual(["valid", "path", "segment", "errors"]) &&
+                    root.GetProperty("valid").GetBoolean() == (expected == 0) && root.GetProperty("path").GetString() == path &&
+                    (root.GetProperty("errors").GetArrayLength() == 0) == (expected == 0), "check segment JSON result");
+                if (expected != 0) return;
+                var segment = root.GetProperty("segment");
+                Check(segment.EnumerateObject().Select(p => p.Name).SequenceEqual([
+                    "category", "stream", "source", "segment_no", "revision", "schema_hash", "sealed_at", "seq_min", "seq_max"]) &&
+                    segment.GetProperty("stream").GetString() == Path.GetFileName(Path.GetDirectoryName(path)), "segment JSON metadata");
             }
         }
         static void Throws<T>(Action call) where T : Exception

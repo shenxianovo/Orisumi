@@ -112,8 +112,16 @@ export function xCapture(send: Send, queue: SyncQueue, missingArticles: (account
     const key = "xAnchors:" + account.id;
     const depthKey = "xDepth:" + account.id;
     const { key: checkKey, checks } = await targetsFor(account.id);
-    type Anchors = Record<string, string[] | string>;
-    const anchors: Anchors = (await chrome.storage.local.get<Record<string, Anchors>>(key))[key] ?? {};
+    const saved = (await chrome.storage.local.get<Record<string, Record<string, string[] | string>>>(key))[key] ?? {};
+    const anchors: Record<string, string[]> = {};
+    let migrated = false;
+    for (const [name, value] of Object.entries(saved)) {
+      if (typeof value === "string") {
+        anchors[name] = [value];
+        migrated = true;
+      } else anchors[name] = value;
+    }
+    if (migrated) await chrome.storage.local.set({ [key]: anchors });
     const depths = (await chrome.storage.local.get<Record<string, Record<string, number>>>(depthKey))[depthKey] ?? {};
     const profile = "https://x.com/" + account.handle;
     const targets: Target[] = [
@@ -128,8 +136,7 @@ export function xCapture(send: Send, queue: SyncQueue, missingArticles: (account
     async function read(target: Target, check?: Check) {
       const { list, url, folderId } = target;
       const name = folderId ? "folder/" + folderId : list;
-      const previous = anchors[name];
-      const head = typeof previous === "string" ? [previous] : previous ?? [];
+      const head = anchors[name] ?? [];
       let lastMatch = -1;
       const limit = run.deep ? Infinity : Math.min(maxAutoPages, check?.depth ?? depths[name] ?? 5);
       const summary = run.summary(list, target.name);

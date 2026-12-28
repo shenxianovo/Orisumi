@@ -11,7 +11,8 @@ internal data class SyncProgress(val peer: String, val stage: Stage, val fractio
 }
 
 /** [reached] tells a computer that never answered from one that broke off. [sending] is the part of the time in which records went out. */
-internal data class PeerResult(val peer: String, val outcome: String, val reached: Boolean, val error: String?,
+internal data class PeerResult(val peer: String, val outcome: String, val reached: Boolean,
+                               val errorCode: String?, val errorSource: String?, val error: String?,
                                val records: Long, val bytes: Long, val milliseconds: Long, val sending: Long) {
     val sent get() = outcome == "completed"
 
@@ -29,11 +30,11 @@ internal data class PeerResult(val peer: String, val outcome: String, val reache
         null -> null
         "out_busy" -> "busy_note"
         "out_unreachable" -> "unreachable_note"
-        "out_refused" -> when (error) {
-            "Protocol mismatch" -> "refused_protocol"
-            "Segment contract mismatch" -> "refused_contract"
-            "Instance mismatch" -> "refused_instance"
-            "Not subscribed to android" -> "refused_source"
+        "out_refused" -> when (errorCode) {
+            "protocol_mismatch" -> "refused_protocol"
+            "contract_mismatch" -> "refused_contract"
+            "instance_mismatch" -> "refused_instance"
+            "source_not_subscribed" -> "refused_source"
             else -> "refused_other"
         }
         else -> "broken_note"
@@ -53,7 +54,8 @@ internal data class SyncRound(val at: Long, val peers: List<PeerResult>, val pro
     val speed get() = peers.sumOf { it.sending }.let { if (it > 0) bytes * 1000 / it else 0 }
 
     fun write(): String = JSONObject().put("at", at).put("problem", problem).put("peers", JSONArray(peers.map {
-        JSONObject().put("peer", it.peer).put("outcome", it.outcome).put("reached", it.reached).put("error", it.error)
+        JSONObject().put("peer", it.peer).put("outcome", it.outcome).put("reached", it.reached)
+            .put("errorCode", it.errorCode).put("errorSource", it.errorSource).put("error", it.error)
             .put("records", it.records).put("bytes", it.bytes).put("milliseconds", it.milliseconds).put("sending", it.sending)
     })).toString()
 
@@ -69,7 +71,8 @@ internal data class SyncRound(val at: Long, val peers: List<PeerResult>, val pro
             val peers = round.getJSONArray("peers")
             return SyncRound(round.getLong("at"), List(peers.length()) { i ->
                 val peer = peers.getJSONObject(i)
-                PeerResult(peer.getString("peer"), peer.getString("outcome"), peer.getBoolean("reached"), peer.text("error"),
+                PeerResult(peer.getString("peer"), peer.getString("outcome"), peer.getBoolean("reached"),
+                    peer.text("errorCode"), peer.text("errorSource"), peer.text("error"),
                     peer.getLong("records"), peer.getLong("bytes"), peer.getLong("milliseconds"), peer.getLong("sending"))
             }, round.text("problem"))
         }

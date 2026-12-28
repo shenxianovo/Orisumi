@@ -5366,7 +5366,7 @@
           {
             "name": "outcome",
             "sqlType": "TEXT",
-            "description": "会话结果，完成、失败、拒绝或繁忙",
+            "description": "会话结果，完成、失败、拒绝、繁忙或停止",
             "unit": "",
             "channel": "",
             "together": "",
@@ -5374,9 +5374,29 @@
             "notNull": true
           },
           {
+            "name": "error_code",
+            "sqlType": "TEXT",
+            "description": "会话失败或拒收的稳定错误码",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "error_source",
+            "sqlType": "TEXT",
+            "description": "触发失败或拒收的来源名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
             "name": "error",
             "sqlType": "TEXT",
-            "description": "错误信息",
+            "description": "失败或拒收的说明信息",
             "unit": "",
             "channel": "",
             "together": "",
@@ -5491,6 +5511,16 @@
             "together": "",
             "emptyMeaning": "",
             "notNull": true
+          },
+          {
+            "name": "reason_code",
+            "sqlType": "TEXT",
+            "description": "拒收或失败的稳定错误码",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
           },
           {
             "name": "reason",

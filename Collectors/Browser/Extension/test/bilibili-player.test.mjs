@@ -261,13 +261,13 @@ test("Bilibili validates duration in seconds including fractional parts", () => 
 
 test("Bilibili continues in a new segment when an updated extension attaches during playback", () => {
   const { hook, main, tick, document, records } = setup();
-  document.dispatchEvent(new Event("orisumi:bilibili:v3:attached"));
+  document.dispatchEvent(new Event("orisumi:bilibili:v4:attached"));
   assert.deepEqual(records, []);
   hook.request(click, part1);
   main.play();
   tick(5000);
   main.currentTime = 5;
-  document.dispatchEvent(new Event("orisumi:bilibili:v3:attached"));
+  document.dispatchEvent(new Event("orisumi:bilibili:v4:attached"));
   assert.deepEqual(records.map(r => [r.segment, r.phase, r.from_ms, r.to_ms]),
     [[1, "start", 0, 0], [1, "end", 0, 5000], [2, "start", 5000, 5000]]);
   assert.equal(records[2].play_id, records[0].play_id);

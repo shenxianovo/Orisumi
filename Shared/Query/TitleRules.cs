@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Orisumi.Core;
@@ -14,45 +13,32 @@ internal sealed class TitleRules(List<TitleRules.Rule> rules)
 
     internal static TitleRules Parse(string json)
     {
-        var bytes = Encoding.UTF8.GetBytes(json);
-        var reader = new Utf8JsonReader(bytes.AsSpan().StartsWith("\uFEFF"u8) ? bytes.AsSpan(3) : bytes);
         var index = 0;
         try
         {
-            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) throw new JsonException();
+            using var document = JsonDocument.Parse(json.TrimStart('\uFEFF'));
+            Rules.CheckProperties(document.RootElement, "rules");
+            if (!document.RootElement.TryGetProperty("rules", out var entries) || entries.ValueKind != JsonValueKind.Array)
+                throw new JsonException("rules 必须是数组。");
             var rules = new List<Rule>();
-            var found = false;
-            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            foreach (var entry in entries.EnumerateArray())
             {
-                var isRules = reader.ValueTextEquals("rules"u8);
-                if (!reader.Read()) throw new JsonException();
-                if (!isRules)
+                Rules.CheckProperties(entry, "field", "app_id", "pattern", "replacement", "why");
+                if (entry.TryGetProperty("why", out var why) && why.ValueKind != JsonValueKind.String)
+                    throw new JsonException("why 必须是字符串。");
+                var field = Required(entry, "field");
+                if (field is not ("window_title" or "tab_title"))
+                    throw new JsonException($"未知的 field：{field}");
+                string? appId = null;
+                if (entry.TryGetProperty("app_id", out var identifier))
                 {
-                    reader.Skip();
-                    continue;
+                    if (field != "window_title" || identifier.ValueKind != JsonValueKind.String)
+                        throw new JsonException("app_id 只能用于 window_title，且必须是字符串。");
+                    appId = identifier.GetString();
                 }
-                if (found || reader.TokenType != JsonTokenType.StartArray) throw new JsonException();
-                found = true;
-                while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
-                {
-                    using var entry = JsonDocument.ParseValue(ref reader);
-                    var field = Required(entry.RootElement, "field");
-                    if (field is not ("window_title" or "tab_title"))
-                        throw new JsonException($"未知的 field：{field}");
-                    string? appId = null;
-                    if (entry.RootElement.TryGetProperty("app_id", out var identifier))
-                    {
-                        if (field != "window_title" || identifier.ValueKind != JsonValueKind.String)
-                            throw new JsonException("app_id 只能用于 window_title，且必须是字符串。");
-                        appId = identifier.GetString();
-                    }
-                    var pattern = new Regex(Required(entry.RootElement, "pattern"), RegexOptions.CultureInvariant,
-                        TimeSpan.FromMilliseconds(100));
-                    rules.Add(new(field, appId, pattern, Required(entry.RootElement, "replacement"), index++));
-                }
-                if (reader.TokenType != JsonTokenType.EndArray) throw new JsonException();
+                var pattern = new Regex(Required(entry, "pattern"), RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+                rules.Add(new(field, appId, pattern, Required(entry, "replacement"), index++));
             }
-            if (!found || reader.TokenType != JsonTokenType.EndObject || reader.Read()) throw new JsonException();
             return new(rules);
         }
         catch (Exception error) when (error is JsonException or ArgumentException)
@@ -61,7 +47,7 @@ internal sealed class TitleRules(List<TitleRules.Rule> rules)
         }
 
         static string Required(JsonElement rule, string key) =>
-            rule.ValueKind == JsonValueKind.Object && rule.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
+            rule.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
                 ? value.GetString()! : throw new JsonException($"{key} 必须是字符串。");
     }
 

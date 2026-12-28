@@ -79,10 +79,15 @@ internal static class CaptureDriftChecks
             Check(early.Count(i => State(i) == "declared") == 3 && early.Count(i => State(i) == "earlier_build") == 1, "new declarations and old breakage");
             var open = await Items();
             var next = open.Single();
+            var origin = next.GetProperty("streams").EnumerateArray().Single();
+            var host = FactStream.Read(store, "claude").Single().Host;
+            Check(origin.EnumerateObject().Select(p => p.Name).SequenceEqual(["stream", "device", "platform", "collector_identities"]) &&
+                origin.GetProperty("device").GetString() == host.DeviceKey(current.StreamId) &&
+                origin.GetProperty("platform").GetString() == host.Platform, "drift stream identity");
             Check(next.GetProperty("fp").GetString() == "claude:variant:type=next" && next.GetProperty("count").GetInt32() == 2 &&
                 next.GetProperty("first_seen_utc_ms").GetInt64() == now - 32 * day && next.GetProperty("last_seen_utc_ms").GetInt64() == clock &&
-                next.GetProperty("streams")[0].GetProperty("stream").GetString() == current.StreamId &&
-                next.GetProperty("streams")[0].GetProperty("collector_identities").GetArrayLength() == 2 &&
+                origin.GetProperty("stream").GetString() == current.StreamId &&
+                origin.GetProperty("collector_identities").GetArrayLength() == 2 &&
                 next.GetProperty("shape").GetProperty("e").GetString() == "obj" && !next.ToString().Contains("SECRET") && !next.ToString().Contains("/secret"),
                 "latest shape, dedup by identity, filtering and no silent alert while stopped");
 

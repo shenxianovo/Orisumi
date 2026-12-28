@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace Orisumi.Desktop;
 
-internal sealed record JobSpec(string[] Command, string WorkingDirectory, string StandardOutput, string StandardError, string? Identity = null)
+internal sealed record JobSpec(string[] Command, string WorkingDirectory, string StandardOutput, string StandardError, string Identity)
 {
     internal static JobSpec For(Store store, string source, string identity, string? managedHost = null)
     {
