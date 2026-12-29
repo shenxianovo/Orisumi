@@ -50,6 +50,7 @@ internal static class DayJson
                 App(app.App);
                 json.WriteNumber("foreground_ms", app.Foreground);
                 json.WriteNumber("active_ms", app.Active);
+                json.WriteNumber("remote_ms", app.Remote);
             });
             Array("titles", DayDevice.TitleTotals(attention, 60_000), title =>
             {
@@ -57,6 +58,7 @@ internal static class DayJson
                 json.WriteString("title", title.Title);
                 json.WriteNumber("foreground_ms", title.Foreground);
                 json.WriteNumber("active_ms", title.Active);
+                json.WriteNumber("remote_ms", title.Remote);
             });
             json.WriteEndObject();
             Array("presence", summary.Presence, span =>
@@ -74,6 +76,7 @@ internal static class DayJson
                 Time("start", span.Start);
                 Time("end", span.End);
                 json.WriteNumber("active_ms", span.Active);
+                json.WriteNumber("remote_ms", span.Deducted);
                 json.WriteString("ref", span.Stamp?.Ref.ToString());
                 if (span.RemoteData() is { } remote)
                 {
@@ -151,7 +154,7 @@ internal static class DayJson
                 json.WriteEndObject();
                 json.WriteEndObject();
             }
-            WriteRows(json, device);
+            WriteCounts(json, device);
             json.WriteEndObject();
         }
         json.WriteEndArray();
@@ -203,8 +206,8 @@ internal static class DayJson
             json.WriteStartObject();
             json.WriteString("source", account.Source);
             json.WriteString("account", account.Account);
-            json.WriteStartObject("rows");
-            foreach (var (kind, count) in account.Rows.OrderBy(p => p.Key, StringComparer.Ordinal)) json.WriteNumber(kind, count);
+            json.WriteStartObject("activities");
+            foreach (var (kind, count) in account.Activities.OrderBy(p => p.Key, StringComparer.Ordinal)) json.WriteNumber(kind, count);
             json.WriteEndObject();
             if (account.Sessions.Count > 0)
             {
@@ -239,11 +242,17 @@ internal static class DayJson
         json.WriteEndArray();
     }
 
-    internal static void WriteRows(Utf8JsonWriter json, DayDevice device)
+    internal static void WriteCounts(Utf8JsonWriter json, DayDevice device)
     {
-        if (device.Rows.Count == 0) return;
-        json.WriteStartObject("rows");
-        foreach (var (source, counts) in device.Rows)
+        WriteCounts(json, "activities", device.Activities);
+        WriteCounts(json, "rows", device.Rows);
+    }
+
+    private static void WriteCounts(Utf8JsonWriter json, string name, Dictionary<string, Dictionary<string, long>> totals)
+    {
+        if (totals.Count == 0) return;
+        json.WriteStartObject(name);
+        foreach (var (source, counts) in totals)
         {
             json.WriteStartObject(source);
             foreach (var (field, count) in counts) json.WriteNumber(field, count);

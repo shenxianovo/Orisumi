@@ -16,9 +16,17 @@ public sealed class KindInventory(string kind)
 
 internal static class GenericReader
 {
-    private sealed record Table(string Kind, string[] Fields, string From);
+    private sealed record Table(string Kind, string[] Fields, string From)
+    {
+        internal string Select(string source, IEnumerable<string>? extra = null)
+        {
+            var time = SourceTables.EventTime(source, Kind);
+            var columns = extra == null ? "" : string.Concat(extra.Select(c => "," + SegmentDb.Identifier(c)));
+            return $"SELECT seq,{time}{columns} {From} AND {time} >= $from AND {time} < $to";
+        }
+    }
 
-    // A snapshot can mention dates well outside the segment's event and observation bounds.
+    // Inventory retains every declared time column, including dates outside the segment's bounds.
     private static IEnumerable<Table> Tables(SqliteConnection db)
     {
         using var cmd = db.CreateCommand();
@@ -42,7 +50,7 @@ internal static class GenericReader
         }
     }
 
-    internal static IEnumerable<(string Axis, long At, FactRef Ref)> Entries(string source,
+    internal static IEnumerable<(string Kind, long At, FactRef Ref)> Entries(string source,
         IReadOnlyList<FactStream> streams, QueryRange range, Func<string, bool>? include = null)
     {
         foreach (var stream in streams)
@@ -55,17 +63,10 @@ internal static class GenericReader
             foreach (var table in Tables(db))
             {
                 if (include?.Invoke(table.Kind) == false) continue;
-                var columns = table.Fields.Select(SegmentDb.Identifier).ToArray();
-                var axes = table.Fields.Select(f => $"{table.Kind}.{f}").ToArray();
-                var filter = string.Join(" OR ", columns.Select(c => $"({c} >= $from AND {c} < $to)"));
-                cmd.CommandText = $"SELECT seq,{string.Join(',', columns)} {table.From} AND ({filter})";
+                cmd.CommandText = table.Select(source);
                 using var rows = cmd.ExecuteReader();
                 while (rows.Read())
-                {
-                    var address = new FactRef(source, stream.Id, rows.GetInt64(0));
-                    for (var i = 0; i < axes.Length; i++)
-                        if (rows.Number(i + 1) is long at && range.Contains(at)) yield return (axes[i], at, address);
-                }
+                    yield return (table.Kind, rows.GetInt64(1), new(source, stream.Id, rows.GetInt64(0)));
             }
         }
     }
@@ -89,36 +90,29 @@ internal static class GenericReader
                     .Where(p => p.Key is not ("seq" or "at" or "op" or "unknown") &&
                         !p.Value.Type.Equals("BLOB", StringComparison.OrdinalIgnoreCase))
                     .Select(p => p.Key).ToArray();
-                // _fields is indexed by name. Resolve business time in physical column order instead.
-                // A site action is confirmed at the response. Its optional request time orders observations only.
-                var times = table.Fields.Length == 1 || source is "x" or "bilibili" && table.Kind == "action"
-                    ? ["at"] : names.Where(table.Fields.Contains).ToArray();
-                var columns = times.Select(SegmentDb.Identifier).ToArray();
-                var filter = string.Join(" OR ", columns.Select(c => $"({c} >= $from AND {c} < $to)"));
-                cmd.CommandText = $"SELECT seq,at,{string.Join(',', names.Select(SegmentDb.Identifier))} {table.From} AND ({filter})";
+                cmd.CommandText = table.Select(source, ["at", .. names]);
                 using var rows = cmd.ExecuteReader();
-                var indices = times.Select(rows.GetOrdinal).ToArray();
                 while (rows.Read())
                 {
-                    var at = indices.Where(i => !rows.IsDBNull(i)).Select(rows.GetInt64).First(range.Contains);
                     var data = new JsonObject();
                     var summary = new List<string>();
                     for (var i = 0; i < names.Length; i++)
                     {
-                        var value = rows.GetValue(i + 2);
+                        var value = rows.GetValue(i + 3);
                         if (value is string { Length: > 0 } text) summary.Add(text);
                         if (value is byte[]) continue;
                         data[names[i]] = value switch
                         {
                             string str => str,
+                            long n when table.Fields.Contains(names[i]) => range.Format(n),
                             long n => n,
                             double n => n,
                             DBNull => null,
                             _ => throw new InvalidDataException($"未知的 SQLite 列类型：{names[i]}")
                         };
                     }
-                    yield return new(at, new(table.Kind, string.Join(" · ", summary), data),
-                        new(rows.GetInt64(1), new(source, stream.Id, rows.GetInt64(0))));
+                    yield return new(rows.GetInt64(1), new(table.Kind, string.Join(" · ", summary), data),
+                        new(rows.GetInt64(2), new(source, stream.Id, rows.GetInt64(0))));
                 }
             }
         }

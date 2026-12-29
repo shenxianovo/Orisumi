@@ -38,9 +38,9 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 | [VALORANT](../capture/sources/valorant.mdx) | `queue_entered`、`pregame`、`game_entered`、`round_ended`、`match_ended` 等 | 按日志时间列出事件，`data.edition` 区分客户端，`data.match_id` 关联同一局 |
 | VRChat | `launch`、`room`、`player` | 启动、房间、同场玩家的时段，口径同 [`day.vrchat`](./day.mdx#vrchat)，但跨零点不切开；`data.end_ref` 指向结束的那一行 |
 | VRChat | 事件种类，如 `screenshot`、`video`、`notification`、`avatar_changed` | 每条一个时刻；`data.content` 是采集到的明细，`data.world_name` 是当时所在的世界。进出房间和玩家进出已并进上面的时段，不单独列 |
-| 没有专用读取器的来源；保留通用读取的表（`--kind` 点名才列） | 表名 | 每行一条，`at` 取第一个落在范围内的业务时间字段，见[来源读取器](./index.mdx#来源读取器) |
+| 没有专用读取器的来源；保留通用读取的表（`--kind` 点名才列） | 表名 | 每行一条，先按 `SourceTables` 确定唯一主时间再按区间筛选，业务时间按查询时区输出 ISO 字符串，见[来源读取器](./index.mdx#来源读取器) |
 
-[`presence`](./day.mdx#presence) 的 `idle` 段按本机伴随事实切开，`data.while` 和 `data.while_refs` 一一对应，有音频输出时附 `data.while_apps`。[`attention`](./day.mdx#attention) 的 `data.remote` 标出推定的被控设备，`data.agent` 是窗口对应的会话。`data.estimated` 标出估算的 `active` 和 VRChat 启动。`--kind audio_session` 按业务时间 `launched_at` 筛选。只写了输出变化的行用 `while_refs` 交给 `orisumi show` 回查。
+[`presence`](./day.mdx#presence) 的 `idle` 段按本机伴随事实切开，`data.while` 和 `data.while_refs` 一一对应，有音频输出时附 `data.while_apps`。[`attention`](./day.mdx#attention) 的 `data.remote` 标出推定的被控设备，`data.agent` 是窗口对应的会话。`data.estimated` 标出估算的 `active` 和 VRChat 启动。`--kind audio_session` 按观测时间 `at` 筛选。只写了输出变化的行用 `while_refs` 交给 `orisumi show` 回查。
 
 按键和点击（`key_press`、`mouse_press`）默认不列，用 `--kind` 点名才列，每次一条。
 
@@ -58,7 +58,7 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 
 用 `--kind action` 查本机操作的确认响应，`at` 取确认时间。用 `--kind playback` 查 B站本机播放片段，`watch` 则来自账号历史。
 
-首次补读或没翻到旧条目时，仅凭列表无法确定赞和书签的操作时间，事件里不列。`after` 可取上次确认取消的时间，或上次列表刷新的请求开始时间。列表缺 `started_at` 时不能用响应时间推算下界。同一流的不同连接按运行分开拼页。取消后又观测到关注也能推断一次 `follow`。
+首次补读或没翻到旧条目时，仅凭列表无法确定赞和书签的操作时间，事件里不列。`after` 可取上次确认取消的时间，或上次列表刷新的请求开始时间。列表缺 `requested_at` 时不能用响应时间推算下界。同一流的不同连接按运行分开拼页。取消后又观测到关注也能推断一次 `follow`。
 
 ### X 的关系和统计
 
@@ -72,7 +72,7 @@ orisumi events [--from T] [--to T] [--time-zone <IANA 时区>] [--source S]… [
 | `orisumi x metrics` | 本人每条帖子的最新统计 | `metrics` | `author` | — |
 | `orisumi x account` | 本人账号的最新统计 | `account` | `user` | — |
 
-`--user` 和 `--author` 都接受用户 ID 或 @用户名。各命令可用 `--account <本人账号 ID>` 筛选，涉及帖子的命令还可用 `--post <帖子 ID>`。
+`--user` 和 `--author` 都接受用户 ID 或 @用户名。各命令可用 `--account <本人账号 ID>` 筛选、用 `--time-zone <IANA 时区>` 指定输出时区，涉及帖子的命令还可用 `--post <帖子 ID>`。
 
 关注、点赞、书签和统计按[抽样观测时间顺序](./index.mdx#时间段)合并，晚导入的旧统计仍按导出记录的 `read_at` 参与排序。列表缺项不推断取消。不同时刻的明确操作各自开始新一期。同一期关注、点赞或收藏，`read_at` 和 `ref` 取最早读到它的那条记录。有后续确认时，`confirmed_at` 给出最后确认时间。只有新段的副本也能从结转值恢复快照，结转本身不产生新事件。多个设备识别出同一条互动时，查询优先保留回复，其次是引用、提及。
 

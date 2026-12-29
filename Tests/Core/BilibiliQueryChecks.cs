@@ -14,23 +14,23 @@ internal sealed partial class SiteQueryChecks
         {
             void Act(int request, int response, string action, string? target = null, string? media = null,
                 string? folder = null, int? coins = null) => r.WriteEvent("action", start + response,
-                    Fields(("account", "1"), ("action", action), ("started_at", start + request), ("target", target),
+                    Fields(("account", "1"), ("action", action), ("requested_at", start + request), ("target", target),
                         ("media_key", media), ("folder_id", folder), ("coins", coins)));
             Act(9, 10, "follow", target: "mid:7");
             Act(9, 10, "favorite", media: "av:8", folder: "2");
             Act(9, 10, "coin", media: "av:9", coins: 1);
             Set(r, 11, "engagement", "1/av:9", ("coins", 2), ("coined_at", start + 10));
             Act(20, 21, "like", media: "av:10");
-            Set(r, 21, "engagement", "1/av:10", ("started_at", start + 20), ("liked", 1));
+            Set(r, 21, "engagement", "1/av:10", ("requested_at", start + 20), ("liked", 1));
             Act(10, 40, "unlike", media: "av:10");
             r.ConfirmField("engagement", "1/av:10", "liked", start + 49, start + 50);
             Act(59, 60, "unfollow", target: "mid:7");
             Set(r, 60, "folder_item", "1/2/av:8", ("present", 0));
-            Set(r, 60, "follow", "1/mid:11", ("following", 0));
+            Set(r, 60, "follow", "1/mid:11", ("present", 0));
         });
         Write(BilibiliSchema.Schema, (r, _) =>
         {
-            Set(r, 130, "follow", "1/mid:7", ("following", 1), ("followed_at", start + 120));
+            Set(r, 130, "follow", "1/mid:7", ("present", 1), ("followed_at", start + 120));
             Set(r, 130, "folder_item", "1/2/av:8", ("present", 1), ("favorited_at", start + 120));
         }, peer: true);
         string[] biliArgs = ["events", "--source", "bilibili", "--from", "2026-07-02", "--to", "2026-07-02", "--time-zone", "Asia/Tokyo"];
@@ -43,7 +43,8 @@ internal sealed partial class SiteQueryChecks
         var interactions = BilibiliQuery.Read(store, range).OrderBy(e => e.At).ToArray();
         Check(interactions.Where(e => e.Value.Kind == "like").Select(e => e.At).SequenceEqual([start + 21]),
             "a late unlike response does not split a newer like from its confirmation");
-        Check(EventQuery.Read(store, range, ["bilibili"], ["action"], null).Any(e => e.At == start + 40 && e.Data["action"]!.ToString() == "unlike"),
+        Check(EventQuery.Read(store, range, ["bilibili"], ["action"], null).Any(e => e.At == start + 40 && e.Data["action"]!.ToString() == "unlike" &&
+            (string?)e.Data["requested_at"] == range.Format(start + 10)),
             "raw action time is the response, not the start");
         foreach (var kind in new[] { "follow", "favorite" })
         {
@@ -68,7 +69,7 @@ internal sealed partial class SiteQueryChecks
         {
             const string key = "1/archive:7";
             void Likes(int t, int first, string ids) => r.WriteEvent("list_read", start + t,
-                Fields(("account", "1"), ("list", "likes"), ("first_page", first), ("started_at", start + t - 2), ("keys_json", ids)));
+                Fields(("account", "1"), ("list", "likes"), ("first_page", first), ("requested_at", start + t - 2), ("keys_json", ids)));
             Likes(-1, 1, """["av:1"]""");
             Likes(1, 1, """["av:3"]""");
             Likes(2, 0, """["av:2","av:1","av:4"]""");
@@ -158,7 +159,7 @@ internal sealed partial class SiteQueryChecks
         {
             void Page(SegmentStreamWriter writer, string account, int? request, int response, int first, string ids) =>
                 writer.Run(r => r.WriteEvent("list_read", start + response, Fields(("account", account), ("list", "likes"),
-                    ("first_page", first), ("started_at", start + request), ("keys_json", ids))));
+                    ("first_page", first), ("requested_at", start + request), ("keys_json", ids))));
             Page(chrome, "1", 1, 5, 1, """["av:1"]""");
             Page(chrome, "1", 6, 7, 1, """["av:2"]""");
             Page(edge, "1", 8, 9, 1, """["av:3"]""");
@@ -169,15 +170,15 @@ internal sealed partial class SiteQueryChecks
             {
                 r.WriteEvent("action", start + 13, Fields(("account", "1"), ("action", "favorite"), ("media_key", "av:91")));
                 r.WriteEvent("action", start + 15, Fields(("account", "1"), ("action", "follow"), ("target", "mid:10")));
-                Set(r, 16, "follow", "1/mid:10", ("following", 1), ("followed_at", start + 14));
-                Set(r, 20, "follow", "1/mid:9", ("following", 1));
+                Set(r, 16, "follow", "1/mid:10", ("present", 1), ("followed_at", start + 14));
+                Set(r, 20, "follow", "1/mid:9", ("present", 1));
                 Set(r, 20, "folder_item", "1/10/av:11", ("present", 1));
                 Set(r, 20, "engagement", "1/av:12", ("liked", 1));
                 return 0;
             });
             edge.Run(r =>
             {
-                r.ConfirmField("follow", "1/mid:9", "following", start + 40, start + 41);
+                r.ConfirmField("follow", "1/mid:9", "present", start + 40, start + 41);
                 r.ConfirmField("folder_item", "1/10/av:11", "present", start + 40, start + 41);
                 r.ConfirmField("engagement", "1/av:12", "liked", start + 40, start + 41);
                 return 0;
@@ -185,9 +186,9 @@ internal sealed partial class SiteQueryChecks
         }
         Write(BilibiliSchema.Schema, (r, _) =>
         {
-            Set(r, 31, "follow", "1/mid:9", ("following", 0), ("started_at", start + 30));
-            Set(r, 31, "folder_item", "1/10/av:11", ("present", 0), ("started_at", start + 30));
-            Set(r, 31, "engagement", "1/av:12", ("liked", 0), ("started_at", start + 30));
+            Set(r, 31, "follow", "1/mid:9", ("present", 0), ("requested_at", start + 30));
+            Set(r, 31, "folder_item", "1/10/av:11", ("present", 0), ("requested_at", start + 30));
+            Set(r, 31, "engagement", "1/av:12", ("liked", 0), ("requested_at", start + 30));
         }, peer: true);
         var changes = BilibiliQuery.Read(store, range).OrderBy(e => e.At).ToArray();
         Check(changes.Where(e => e.At < start + 12).Single().Value is { Kind: "like", MediaKey: "av:2" } prefix &&

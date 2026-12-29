@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Observation = Orisumi.Collectors.Browser.BrowserDatabase.Observation;
 using Fields = System.Collections.Generic.Dictionary<string, object?>;
@@ -82,8 +83,8 @@ internal static class SiteData
         internal void Save()
         {
             if (!changed) return;
-            if (request.RequestedAt == null && Previous?.Values.GetValueOrDefault("started_at") != null)
-                unknown.Add("started_at");
+            if (request.RequestedAt == null && Previous?.Values.GetValueOrDefault(FieldObservation.RequestedAtColumn) != null)
+                unknown.Add(FieldObservation.RequestedAtColumn);
             o.Patch(kind, key, new(values, unknown, cleared), request.RequestedAt, request.ObservedAt);
         }
     }
@@ -96,9 +97,7 @@ internal static class SiteData
         var trigger = data.Text("trigger");
         var result = data.Text("result");
         if (trigger is not ("alarm" or "manual")) throw Invalid("trigger");
-        if (result is not ("skipped_no_account" or "skipped_no_window" or "failed" or "anchor_missing" or "anchor_reached" or "empty")
-            && !(site == "bilibili" && result == "risk_blocked"))
-            throw Invalid("result");
+        if (result == null || !SiteSchema.SyncResults(site == "bilibili").Contains(result)) throw Invalid("result");
         var start = Number(data, "startedAt");
         var end = Number(data, "endedAt");
         if (end < start) throw Invalid("endedAt");

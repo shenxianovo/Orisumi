@@ -8,7 +8,7 @@ internal static class RemoteDesktop
     internal static bool IsClient(string? id) => id?.ToLowerInvariant() is
         "orchardscreen.exe" or "rfbdesk.exe" or "com.apple.screensharing" or "mstsc.exe";
 
-    internal static void Resolve(IEnumerable<ActivitySummary> summaries, bool deduct)
+    internal static void Resolve(IEnumerable<ActivitySummary> summaries)
     {
         var devices = summaries.OrderBy(s => s.Device.Key, StringComparer.Ordinal).ToArray();
         if (devices.Length < 2) return;
@@ -30,7 +30,7 @@ internal static class RemoteDesktop
                 {
                     if (client == null || active == null) continue;
                     durations[client.Value] = durations.GetValueOrDefault(client.Value) + end - start;
-                    if (deduct && active.Value) overlaps.Add(new(start, end, true));
+                    if (active.Value) overlaps.Add(new(start, end, true));
                 }
                 foreach (var (client, duration) in durations)
                     if (duration > longest.GetValueOrDefault(client))
@@ -40,19 +40,21 @@ internal static class RemoteDesktop
                     }
             }
 
-            if (!deduct) continue;
             // Process in key order so mutually controlling devices keep one copy of the overlap.
             eligible[local].Clear();
             foreach (var (start, end, active, remote) in Intervals.Align(local.ActiveSpans,
                          Intervals.Overlay(overlaps, mergeEqualValues: true)))
             {
                 if (active == null) continue;
-                if (remote != null)
-                {
-                    local.Remote += end - start;
-                    if (active.Value.Estimated) local.RemoteEstimated += end - start;
-                }
+                if (remote != null) local.DeductedSpans.Add(new(start, end, active.Value));
                 eligible[local].Add(new(start, end, remote == null));
+            }
+            foreach (var (start, end, client, deducted) in Intervals.Align(clients, local.DeductedSpans))
+            {
+                if (client == null || deducted == null) continue;
+                var span = local.Attention[client.Value];
+                var duration = end - start;
+                local.Attention[client.Value] = span with { Active = span.Active - duration, Deducted = span.Deducted + duration };
             }
         }
     }

@@ -8,7 +8,8 @@ namespace Orisumi.Collectors.Sync;
 internal sealed record Progress(long Run, long Seq, long? AtUtcMs, long WriteVersion);
 
 internal sealed record Entry(string Category, string Source, string StreamId, int SegmentNo, int Revision, string Month,
-    string Platform, string? HardwareUuid, string? MachineGuid, Progress Progress, long Size, bool Sealed, string? Sha256, long? MaxTimeMs)
+    string Platform, string? HardwareUuid, string? MachineGuid, Progress Progress, long Size, bool Sealed, string? Sha256, long? MaxTimeMs,
+    bool RequireSubscription = false)
 {
     internal string Segment => FormattableString.Invariant($"{SegmentNo:D6}-{Month}.r{Revision}.sqlite");
     internal DatabaseHost Identity => new(Platform, HardwareUuid, MachineGuid);
@@ -19,7 +20,7 @@ internal sealed record Signal;
 internal sealed record CatalogEnd([property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Fault? Refused = null);
 internal sealed record Hello(int Protocol, string Instance, string? DeviceKey, string Identity, int Contract)
 {
-    internal const int CurrentProtocol = 4;
+    internal const int CurrentProtocol = 5;
 }
 internal sealed record Clock(long T1, long T2 = 0, long T3 = 0);
 internal sealed record Sample(long T1, long T2, long T3, long T4);

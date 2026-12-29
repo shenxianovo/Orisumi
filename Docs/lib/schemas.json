@@ -576,7 +576,7 @@
           {
             "name": "input_tokens",
             "sqlType": "INTEGER",
-            "description": "来源报告的输入 token 数",
+            "description": "来源报告的输入 token 数，包含缓存读取部分",
             "unit": "",
             "channel": "",
             "together": "",
@@ -665,10 +665,20 @@
             "notNull": true
           },
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "operation",
+            "sqlType": "TEXT",
+            "description": "来源原始操作标识，如一键三连。单独操作或历史行可为空",
+            "unit": "",
             "channel": "",
             "together": "",
             "emptyMeaning": "",
@@ -843,7 +853,7 @@
         "limitations": "各字段独立更新，列表里找不到某项时保留已有值",
         "fields": [
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -922,7 +932,7 @@
         "limitations": "列表中缺失不能证明已删除",
         "fields": [
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -981,7 +991,7 @@
         "limitations": "只在明确移除时确认不再属于该收藏夹",
         "fields": [
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -1050,7 +1060,7 @@
         "limitations": "列表只能确认已关注的对象",
         "fields": [
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -1080,7 +1090,7 @@
             "notNull": false
           },
           {
-            "name": "following",
+            "name": "present",
             "sqlType": "INTEGER",
             "description": "是否关注（0/1）",
             "unit": "",
@@ -1357,7 +1367,7 @@
         "limitations": "保留响应顺序，缺失不能证明已移除",
         "fields": [
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -1696,7 +1706,7 @@
           {
             "name": "browser_session",
             "sqlType": "TEXT",
-            "description": "原 Chrome 会话 ID",
+            "description": "原浏览器会话 ID",
             "unit": "",
             "channel": "",
             "together": "",
@@ -1706,7 +1716,7 @@
           {
             "name": "tab_id",
             "sqlType": "INTEGER",
-            "description": "Chrome 标签页 ID",
+            "description": "浏览器标签页 ID",
             "unit": "",
             "channel": "",
             "together": "",
@@ -1825,7 +1835,7 @@
           {
             "name": "browser_session",
             "sqlType": "TEXT",
-            "description": "Chrome 会话 ID",
+            "description": "浏览器会话 ID",
             "unit": "",
             "channel": "",
             "together": "",
@@ -1835,7 +1845,7 @@
           {
             "name": "tab_id",
             "sqlType": "INTEGER",
-            "description": "后台 Chrome 标签页 ID",
+            "description": "后台浏览器标签页 ID",
             "unit": "",
             "channel": "",
             "together": "",
@@ -1875,7 +1885,7 @@
           {
             "name": "result",
             "sqlType": "TEXT",
-            "description": "刷新结果，取值为 anchor_reached、anchor_missing、empty、failed、risk_blocked、skipped_no_account 或 skipped_no_window",
+            "description": "刷新结果，取值为 anchor_reached、anchor_missing、empty、failed、skipped_no_account、skipped_no_window 或 risk_blocked",
             "unit": "",
             "channel": "",
             "together": "",
@@ -2290,7 +2300,7 @@
           {
             "name": "browser_session",
             "sqlType": "TEXT",
-            "description": "Chrome 会话 ID",
+            "description": "浏览器会话 ID",
             "unit": "",
             "channel": "",
             "together": "",
@@ -2300,7 +2310,7 @@
           {
             "name": "tab_id",
             "sqlType": "INTEGER",
-            "description": "后台 Chrome 标签页 ID",
+            "description": "后台浏览器标签页 ID",
             "unit": "",
             "channel": "",
             "together": "",
@@ -2340,7 +2350,7 @@
           {
             "name": "result",
             "sqlType": "TEXT",
-            "description": "刷新结果，取值为 anchor_reached、anchor_missing、empty、failed、risk_blocked、skipped_no_account 或 skipped_no_window",
+            "description": "刷新结果，取值为 anchor_reached、anchor_missing、empty、failed、skipped_no_account、skipped_no_window 或 risk_blocked",
             "unit": "",
             "channel": "",
             "together": "",
@@ -3179,7 +3189,7 @@
         "shape": "event",
         "keyMeaning": "",
         "description": "流式响应片段报告的 token 总量",
-        "limitations": "",
+        "limitations": "同一响应报告多行时，汇总只取最后一行",
         "fields": [
           {
             "name": "session",
@@ -3701,7 +3711,7 @@
           {
             "name": "input_tokens",
             "sqlType": "INTEGER",
-            "description": "来源报告的输入 token 数",
+            "description": "来源报告的输入 token 数，包含缓存读取部分",
             "unit": "",
             "channel": "",
             "together": "",
@@ -5170,9 +5180,19 @@
         "name": "statement",
         "shape": "state",
         "keyMeaning": "statement_key",
-        "description": "用户或 Agent 写下的声明，按用途标识，例如 rule/titles",
-        "limitations": "",
+        "description": "用户或 Agent 写下的声明，按用途标识，例如 rule/titles。at 为真实写入时间",
+        "limitations": "同一键跨设备取 (version, seq, stream_id) 最大的记录，持续有效至被更新或删除",
         "fields": [
+          {
+            "name": "version",
+            "sqlType": "INTEGER",
+            "description": "跨设备排序所用的逻辑版本",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
           {
             "name": "kind",
             "sqlType": "TEXT",
@@ -6023,7 +6043,7 @@
         "limitations": "各列表与统计读取时间可能不同",
         "fields": [
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -6142,7 +6162,7 @@
             "notNull": true
           },
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -6221,7 +6241,7 @@
             "notNull": false
           },
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -6270,7 +6290,7 @@
         "limitations": "删除操作得到确认时写入 gone",
         "fields": [
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -6319,7 +6339,7 @@
         "limitations": "只在明确移除时确认不再属于该收藏夹",
         "fields": [
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -6418,7 +6438,7 @@
             "notNull": false
           },
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -6506,7 +6526,7 @@
             "notNull": true
           },
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -6595,7 +6615,7 @@
             "notNull": true
           },
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -6664,7 +6684,7 @@
         "limitations": "计数可能包含不可见的用户，缺失的字段不能作零处理",
         "fields": [
           {
-            "name": "started_at",
+            "name": "requested_at",
             "sqlType": "INTEGER",
             "description": "请求开始时间，用于排除晚到的旧响应",
             "unit": "utc_ms",
@@ -6874,7 +6894,7 @@
           {
             "name": "browser_session",
             "sqlType": "TEXT",
-            "description": "Chrome 会话 ID",
+            "description": "浏览器会话 ID",
             "unit": "",
             "channel": "",
             "together": "",
@@ -6884,7 +6904,7 @@
           {
             "name": "tab_id",
             "sqlType": "INTEGER",
-            "description": "后台 Chrome 标签页 ID",
+            "description": "后台浏览器标签页 ID",
             "unit": "",
             "channel": "",
             "together": "",
@@ -7149,6 +7169,16 @@
         "description": "当前账号、作者或关注的用户",
         "limitations": "名称和用户名均可能更改",
         "fields": [
+          {
+            "name": "requested_at",
+            "sqlType": "INTEGER",
+            "description": "请求开始时间，用于排除晚到的旧响应",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
           {
             "name": "user_id",
             "sqlType": "TEXT",

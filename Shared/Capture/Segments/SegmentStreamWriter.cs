@@ -196,7 +196,7 @@ public sealed class SegmentStreamWriter : IDisposable
     private SqliteConnection OpenCurrent(long now, bool starting = false, bool stopping = false)
     {
         var pointer = Store.ReadSegmentPointer(pointerPath);
-        if (starting && (pointer == null || !host.MatchesDatabase(pointer.Platform, pointer.HardwareUuid, pointer.MachineGuid) ||
+        if (starting && (pointer == null || !DatabaseHost.FromPointer(pointer).IsThisHost(host) ||
             !store.Segments(schema.Category, schema.Source, pointer.StreamId)
                 .Any(s => s.File.SegmentNo >= SegmentFileName.Parse(pointer.FileName)!.Value.SegmentNo)))
         {
@@ -208,7 +208,7 @@ public sealed class SegmentStreamWriter : IDisposable
         else
         {
             if (pointer == null || (!starting && StreamId != pointer.StreamId)) throw new InvalidDataException($"Stream pointer changed: {pointerPath}");
-            binding = new(pointer.Platform, pointer.HardwareUuid, pointer.MachineGuid);
+            binding = DatabaseHost.FromPointer(pointer);
             StreamId = pointer.StreamId;
             var file = SegmentFileName.Parse(pointer.FileName)!.Value;
             var pointerBaseBytes = pointer.BaseBytes;
@@ -309,12 +309,14 @@ public sealed class SegmentStreamWriter : IDisposable
     {
         using var db = staged ? SegmentDb.Open(path, immutable: true) : SegmentDb.Inspect(path);
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT sealed_at,schema_hash,segment_no,stream_id,category,source,revision,contract_version FROM _segment";
+        cmd.CommandText = "SELECT sealed_at,schema_hash,segment_no,stream_id,category,source,revision,contract_version,platform,hardware_uuid,machine_guid FROM _segment";
         using var row = cmd.ExecuteReader();
         if (!row.Read() || row.GetString(3) != StreamId || row.GetString(4) != schema.Category || row.GetString(5) != schema.Source ||
-            row.GetInt64(2) != file.SegmentNo || row.GetInt64(6) != file.Revision)
+            row.GetInt64(2) != file.SegmentNo || row.GetInt64(6) != file.Revision ||
+            row.GetString(8) != binding.Platform || row.Text(9) != binding.HardwareUuid || row.Text(10) != binding.MachineGuid)
             throw new InvalidDataException($"Segment identity mismatch: {path}");
         SegmentContract.CheckVersion(row.GetInt64(7), path);
+        SegmentContract.CheckDeclarations(db, path, schema.Category, schema.Source);
         return (row.Number(0), row.GetString(1));
     }
 
@@ -419,17 +421,13 @@ public sealed class SegmentStreamWriter : IDisposable
 
     private static void FinishSealing(string path)
     {
-        if (!File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly))
-        {
-            using (var old = SegmentDb.Open(path, writable: true))
-            using (var cmd = old.CreateCommand())
-            {
-                cmd.Execute("PRAGMA wal_checkpoint(TRUNCATE)");
-                if (cmd.Scalar("PRAGMA journal_mode=DELETE") as string != "delete") throw new IOException($"Cannot seal {path}");
-                cmd.Execute("VACUUM");
-            }
-            Store.SetReadOnly(path, true);
-        }
+        if (File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly)) return;
+        // TrySeal commits sealed_at after compaction. Peers may already hold these exact bytes.
+        using (var db = SegmentDb.Open(path))
+        using (var cmd = db.CreateCommand())
+            if (cmd.Scalar("PRAGMA journal_mode") is not "delete" || Size(path + "-wal") > 0)
+                throw new IOException($"Cannot seal {path}");
+        Store.SetReadOnly(path, true);
     }
 
     // Empty segments, or segments containing only carries from earlier runs, cannot by themselves
@@ -594,8 +592,8 @@ public sealed class SegmentStreamWriter : IDisposable
         var oldKinds = SegmentSchema.Read(db, schema.Category, schema.Source).Kinds;
         foreach (var old in oldKinds.Where(k => k.Carry))
         {
-            if (!kinds.TryGetValue(old.Name, out var kind) || !kind.Carry || kind.Shape != old.Shape ||
-                kind.Observation != old.Observation || kind.IdentityScope != old.IdentityScope) continue;
+            if (!kinds.TryGetValue(old.Name, out var kind) || !kind.Carry ||
+                kind.CompatibleFieldsFrom(old) is not { } compatible) continue;
             Dictionary<string, SegmentState> states;
             if (cachedPath == predecessor && cachedSeq == predecessorMax && live.TryGetValue(old.Name, out var cached))
             {
@@ -616,8 +614,9 @@ public sealed class SegmentStreamWriter : IDisposable
                 var surviving = new List<(string Name, FieldProvenance Prov)>();
                 foreach (var (name, prov) in state.Provenance)
                 {
-                    if (!fieldsByName.TryGetValue(name, out var spec) || !oldFieldsByName.TryGetValue(name, out var oldSpec) ||
-                        oldSpec.SqlType != spec.SqlType || oldSpec.Unit != spec.Unit) continue;
+                    if (!compatible.Contains(name)) continue;
+                    var oldSpec = oldFieldsByName[name];
+                    var spec = fieldsByName[name];
                     // Check invalidation under both the old schema's channel and the new schema's channel.
                     if (channels.Invalidates(prov, oldSpec.Channel) || channels.Invalidates(prov, spec.Channel)) continue;
                     if (state.Values.TryGetValue(name, out var val) && val == null && (!kind.HasCleared || spec.IsText)) continue;
@@ -651,8 +650,8 @@ public sealed class SegmentStreamWriter : IDisposable
                     var confirmations = new Dictionary<string, FieldObservation>();
                     if (kind.Observation == ObservationKind.Sampled)
                     {
-                        if (origin.RequestedAt is { } request && fieldsByName.ContainsKey(SegmentSchema.StartedAtColumn))
-                            values[SegmentSchema.StartedAtColumn] = request;
+                        if (origin.RequestedAt is { } request && fieldsByName.ContainsKey(FieldObservation.RequestedAtColumn))
+                            values[FieldObservation.RequestedAtColumn] = request;
                         foreach (var (name, prov) in group)
                         {
                             if (!presentNames.Contains(name) || prov.Confirmation is not { } confirmation) continue;

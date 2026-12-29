@@ -42,21 +42,7 @@ internal sealed record PhoneDay(bool Paused, long? LastRead, AppUse[] Uses, long
         var attention = ActivityQuery.AttentionFor("android", presence, windows, []);
         return new(status.Paused, status.LastRead, [.. uses.Select(span => new AppUse(span.Start, span.End, span.Value))],
             used.Sum(span => span.End - span.Start), attention.Zip(attention.Skip(1)).Count(pair => pair.First.Value.App.Id != pair.Second.Value.App.Id),
-            CountTaps(stream, range), [.. FindGaps(stream, range, presence, status.Active, status.Through, now)]);
-    }
-
-    private static long? CountTaps(FactStream stream, QueryRange range)
-    {
-        var count = SegmentRows.Read(stream.Paths, "SELECT count(*) FROM touch_press WHERE at >= $from AND at < $to", range.From, range.To).Sum(row => row.GetInt64(0));
-        if (count > 0) return count;
-        var context = SegmentFolder.LoadStreamContext(stream.Paths, range.From, range.To);
-        var turns = context.Channels.Where(channel => channel is { Name: "touch", Available: not null }).ToArray();
-        for (var i = 0; i < turns.Length; i++)
-        {
-            var until = i + 1 < turns.Length && turns[i + 1].Run == turns[i].Run ? turns[i + 1].At : context.Runs[turns[i].Run].End ?? long.MaxValue;
-            if (turns[i].Available == 1 && turns[i].At < range.To && until > range.From) return 0;
-        }
-        return null;
+            AndroidStream.CountTaps(stream, range), [.. FindGaps(stream, range, presence, status.Active, status.Through, now)]);
     }
 
     private static IEnumerable<PhoneGap> FindGaps(FactStream stream, QueryRange range, List<Interval<PresenceState>> presence, bool active, long? through, long now)

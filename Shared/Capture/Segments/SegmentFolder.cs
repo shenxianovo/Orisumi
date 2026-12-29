@@ -11,6 +11,28 @@ public sealed record StreamContext(IReadOnlyDictionary<long, RunInterval> Runs,
 // At is where the value takes effect. A baseline read after a missing segment takes effect later than its row was observed.
 public sealed record FoldedSpan<T>(long Run, string Key, long Start, long End, T Value, bool IsCleared, long Seq, long At, long ObservedAt);
 
+// One stream, latest revision of each consecutive segment. GapEnd is null only for a group starting at #1.
+internal sealed record SegmentGroup(string[] Paths, long? GapEnd)
+{
+    internal bool StartsAfterGap(string path) => GapEnd.HasValue && path == Paths[0];
+
+    // Keep the row's observed time for provenance. Only a baseline needs this lower bound.
+    internal long EffectiveAt(long observedAt) => GapEnd is long end ? Math.Max(end, observedAt) : observedAt;
+
+    // A complete replay can bridge the start of a run or a missing prefix. Disjoint reads cannot fill a hole.
+    internal long ReplayStart(long openedAt, long run, string scope, IEnumerable<StreamCoverage> coverage)
+    {
+        var start = EffectiveAt(openedAt);
+        foreach (var read in coverage.Where(c => c.Run == run && c.Scope == scope &&
+                     c is { Mode: "replay", Evidence: "complete", End: not null }).OrderByDescending(c => c.End))
+        {
+            // Android takes the channel opening timestamp as the replay cutoff before opening its writer.
+            if (read.End >= start || read.End == openedAt) start = Math.Min(start, read.Start);
+        }
+        return start;
+    }
+}
+
 public static class SegmentFolder
 {
     public static IReadOnlyList<string> SelectSegments(IReadOnlyList<string> latestPaths, long fromUtcMs, long toUtcMs)
@@ -20,6 +42,7 @@ public static class SegmentFolder
         foreach (var path in latestPaths)
         {
             using var db = SegmentDb.Open(path);
+            SegmentContract.Check(db, path);
             using var cmd = db.CreateCommand();
             if (cmd.Scalar("""
                 SELECT 1 FROM _segment WHERE
@@ -28,6 +51,27 @@ public static class SegmentFolder
                 """, fromUtcMs, toUtcMs) != null) paths.Add(path);
         }
         return paths;
+    }
+
+    internal static IEnumerable<SegmentGroup> ContiguousGroups(IReadOnlyList<string> paths)
+    {
+        var group = new List<string>();
+        long previous = 0;
+        long? gapEnd = null;
+        foreach (var (path, number) in Ordered(paths))
+        {
+            if (number != previous + 1)
+            {
+                if (group.Count > 0) yield return new([.. group], gapEnd);
+                group.Clear();
+                using var db = SegmentDb.Open(path);
+                using var cmd = db.CreateCommand();
+                gapEnd = (long)cmd.Scalar("SELECT created_at FROM _segment")!;
+            }
+            group.Add(path);
+            previous = number;
+        }
+        if (group.Count > 0) yield return new([.. group], gapEnd);
     }
 
     private static IEnumerable<(string Path, long SegmentNo)> Ordered(IReadOnlyList<string> paths)
@@ -43,6 +87,7 @@ public static class SegmentFolder
         {
             if (SegmentFileName.Parse(Path.GetFileName(path)) is { } file) return (file.SegmentNo, file.Revision);
             using var db = SegmentDb.Open(path);
+            SegmentContract.Check(db, path);
             using var cmd = db.CreateCommand();
             cmd.CommandText = "SELECT segment_no, revision FROM _segment";
             using var row = cmd.ExecuteReader();
@@ -60,16 +105,16 @@ public static class SegmentFolder
         // sharing a timestamp, including two opposing availability changes within the same millisecond.
         var latestAvail = new Dictionary<(long, string), StreamChannel>();
         var latestMode = new Dictionary<(long, string), StreamChannel>();
-        long? prevSegNo = null;
-        foreach (var (path, segNo) in Ordered(segmentPaths))
+        foreach (var group in ContiguousGroups(segmentPaths))
+        foreach (var path in group.Paths)
         {
-            if (prevSegNo != null && segNo != prevSegNo.Value + 1)
+            if (group.StartsAfterGap(path))
             {
                 latestAvail.Clear();
                 latestMode.Clear();
             }
-            prevSegNo = segNo;
             using var db = SegmentDb.Open(path);
+            SegmentContract.Check(db, path);
             using var cmd = db.CreateCommand();
             cmd.Execute("BEGIN");
             cmd.CommandText = "SELECT run,started_at,coalesce(stopped_at,confirmed_until_at) FROM _runs";
@@ -123,21 +168,19 @@ public static class SegmentFolder
         var series = new Dictionary<(long Run, string Key), List<FieldChange<T>>>();
         var open = new Dictionary<(long Run, string Key), string>();
         var previousEnds = new Dictionary<long, long?>();
-        long? prevSegNo = null;
-        foreach (var (path, segNo) in Ordered(segmentPaths))
+        foreach (var group in ContiguousGroups(segmentPaths))
+        foreach (var path in group.Paths)
         {
-            var contiguous = segNo == (prevSegNo ?? 0) + 1;
-            prevSegNo = segNo;
             using var db = SegmentDb.Open(path);
+            SegmentContract.Check(db, path);
             using var cmd = db.CreateCommand();
             cmd.Execute("BEGIN");
             var pending = open.Keys.ToHashSet();
-            if (!contiguous)
+            if (group.StartsAfterGap(path))
             {
                 foreach (var key in pending) CapOpen(key);
                 pending.Clear();
             }
-            var segCreatedAt = cmd.Scalar("SELECT created_at FROM _segment") as long? ?? long.MinValue;
             var dependency = cmd.Scalar("SELECT channel FROM _fields JOIN _kinds ON kind=_kinds.name WHERE kind=$p0 AND _fields.name=$p1 AND shape='state'", kind, field);
             if (dependency is not string segChannel)
             {
@@ -163,7 +206,7 @@ public static class SegmentFolder
                     var empty = op != "gone" && SegmentDb.Names(r.Text(7)).Contains(field);
                     var unknown = op != "gone" && SegmentDb.Names(r.Text(6)).Contains(field);
                     if (op != "gone" && !unknown && !empty && r.IsDBNull(5)) continue;
-                    var carryStart = !contiguous && op == "carry" && segCreatedAt != long.MinValue ? Math.Max(at, segCreatedAt) : at;
+                    var carryStart = op == "carry" ? group.EffectiveAt(at) : at;
                     if (pending.Remove(key))
                     {
                         if (op == "carry")
@@ -316,36 +359,37 @@ public static class SegmentFolder
     {
         var states = new Dictionary<string, SegmentState>();
         var channels = new ChannelHistory();
-        var fields = new Dictionary<string, FieldSpec>(StringComparer.Ordinal);
+        KindSpec? previous = null;
         foreach (var (path, _) in Ordered(segmentPaths))
         {
             using var db = SegmentDb.Open(path);
+            SegmentContract.Check(db, path);
             using var cmd = db.CreateCommand();
             cmd.CommandText = "SELECT category,source FROM _segment";
             using var r = cmd.ExecuteReader();
             if (!r.Read()) throw new InvalidDataException($"Missing _segment: {path}");
             var schema = SegmentSchema.Read(db, r.GetString(0), r.GetString(1));
             channels.Append(db);
-            if (schema.Kinds.FirstOrDefault(k => k.Name == kind) is not { Shape: KindShape.State } spec) continue;
-            var dropped = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var field in spec.Fields)
+            if (schema.Kinds.FirstOrDefault(k => k.Name == kind) is not { Shape: KindShape.State } spec)
             {
-                if (fields.TryGetValue(field.Name, out var previous) &&
-                    (!string.Equals(previous.SqlType, field.SqlType, StringComparison.OrdinalIgnoreCase) ||
-                     !string.Equals(previous.Unit, field.Unit, StringComparison.Ordinal)))
+                states.Clear();
+                previous = null;
+                continue;
+            }
+            if (previous != null)
+            {
+                if (spec.CompatibleFieldsFrom(previous) is not { } compatible) states.Clear();
+                else
                 {
-                    dropped.Add(field.Name);
-                    if (field.Together != "")
-                        foreach (var sibling in spec.Fields.Where(f => f.Together == field.Together))
-                            dropped.Add(sibling.Name);
+                    var dropped = previous.Fields.Select(f => f.Name).Where(name => !compatible.Contains(name)).ToArray();
+                    if (dropped.Length > 0)
+                        foreach (var key in states.Keys.ToArray())
+                            states[key] = StatePatch.RemoveFields(states[key], dropped);
                 }
             }
-            if (dropped.Count > 0)
-                foreach (var key in states.Keys.ToArray())
-                    states[key] = StatePatch.RemoveFields(states[key], dropped);
             StatePatch.Replay(db, spec, states);
-            foreach (var field in spec.Fields) fields[field.Name] = field;
-            channels.Apply(states, fields.Values);
+            previous = spec;
+            channels.Apply(states, spec.Fields);
         }
         return states;
     }

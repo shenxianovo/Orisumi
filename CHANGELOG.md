@@ -2,13 +2,13 @@
 
 ## [Unreleased]
 
-**升级宿主前，先让浏览器扩展把待发队列发完，再停采并备份。** 新接收端会拒收旧扩展排队的 B站 `triple` 动作。旧库需要手动迁到分段契约 5，安装包不自动迁移。升级到 8.0 时，每个实例先清理旧登录项和采集任务，移走旧 `app/`（含旧清单和独立采集器），保留数据与配置，再用[新包里的宿主](https://github.com/shenxianovo/Orisumi/blob/main/Docs/content/docs/development/release.mdx#首次安装)指定版本号更新。所有同步设备升级完成后再恢复同步。浏览器扩展握手字段已变，升级后需在 Chrome / Edge 扩展页手动重载一次原扩展（保留原路径），并刷新已打开的 B站页面；若曾在 Edge 上使用旧版扩展，历史段中的 `chrome/` 键和配置需同步重写，否则书签和下载会重复统计。
+**升级宿主前，先让浏览器扩展把待发队列发完，再停采并备份。** 新接收端会拒收旧格式的 X 列表和 B站关注、三连记录。旧库需要手动迁到分段契约 5，安装包不自动迁移。契约 5 下仍使用旧声明的 statements、X、B站和 Antigravity 分段需在停采、停同步后运行 `orisumi-dev migrate-v8`，否则查询、写入和同步会拒绝这些分段。升级到 8.0 时，每个实例先清理旧登录项和采集任务，移走旧 `app/`（含旧清单和独立采集器），保留数据与配置，再用[新包里的宿主](https://github.com/shenxianovo/Orisumi/blob/main/Docs/content/docs/development/release.mdx#首次安装)指定版本号更新。所有同步设备升级完成后再恢复同步。浏览器扩展握手字段已变，升级后需在 Chrome / Edge 扩展页手动重载一次原扩展（保留原路径），并刷新已打开的 X 和 B站页面；若曾在 Edge 上使用旧版扩展，历史段中的 `chrome/` 键和配置需同步重写，否则书签和下载会重复统计。
 
 - 桌面采集器合入 `orisumi`，每个来源仍独立运行，统一用 `orisumi <来源> capture`。macOS 和 Windows 默认开启全部观测通道。部署、安装和 NativeAOT 验证改为整包操作，`describe` 只报告宿主名和整包构建标识。
 - 浏览器扩展在连接时上报实际浏览器产品名（`chrome` 或 `edge`），不再将 Edge 记录为 `chrome`；`download`、`bookmark`、`page` 的对象键前缀改为 `<browser>/<profile_id>/…`。
-- X 补读会自动打开只有文章标题、缺少正文的帖子，每轮最多 4 篇。已有正文的文章会跳过。
-- X 从已加载的帖子识别回复、引用和提及，记录本人帖子的点赞者、转帖者、互动统计和双向关注关系。关注、点赞和书签按请求开始时间 `started_at` 合并，避免跨设备晚到的旧响应覆盖较新状态；采集只看本流，陌生对象的普通否定标记不入库。本人帖子统计随段结转作者 ID，只同步新段也能查到对应账号。快照区分首次读取和最后确认，跨设备可识别重新点赞、重新关注和统计回落。补读没接上时保留旧位置，扩展详情页可从头翻到底。`orisumi x` 可查最近已知关系和最新统计：`likes`、`bookmarks`、`metrics` 用 `author` 标出帖子作者（前两项用 `--author` 筛选），`reactions`、`followers`、`following`、`account` 用 `user`，`kind` 统一为单数（如 `like`、`bookmark`、`follower`）。
-- B站一键三连按实际成功项记录，列表保留请求开始时间。只同步浏览器流也能过滤 X 和 B站的后台补读访问。
+- X 列表与帖子按同一次响应入库，用户档案逐字段按请求顺序更新。X 补读会自动打开只有文章标题、缺少正文的帖子，每轮最多 4 篇。已有正文的文章会跳过。
+- X 从已加载的帖子识别回复、引用和提及，记录本人帖子的点赞者、转帖者、互动统计和双向关注关系。关注、点赞和书签按请求开始时间 `requested_at` 合并，避免跨设备晚到的旧响应覆盖较新状态；采集只看本流，陌生对象的普通否定标记不入库。本人帖子统计随段结转作者 ID，只同步新段也能查到对应账号。快照区分首次读取和最后确认，跨设备可识别重新点赞、重新关注和统计回落。补读没接上时保留旧位置，扩展详情页可从头翻到底。`orisumi x` 可查最近已知关系和最新统计：`likes`、`bookmarks`、`metrics` 用 `author` 标出帖子作者（前两项用 `--author` 筛选），`reactions`、`followers`、`following`、`account` 用 `user`，`kind` 统一为单数（如 `like`、`bookmark`、`follower`）。
+- B站一键三连按实际成功项记录，`action.operation` 保留原始操作标识。关注改用 `follow.present`，列表的请求开始时间改用 `requested_at`。只同步浏览器流也能过滤 X 和 B站的后台补读访问。
 - ChatGPT 消息、运动健康和站点活动跨设备合并。云端活动用 `observed_by` 列出来源，无法确定行为设备时 `device` 为空。`day` 和按天的 `overview` 用 `accounts` 单列这些活动。
 - `raw state` 把抽样状态显示为观测点和最后已知值，`show` 可查逐字段确认时间。缺段后连续区间不再向前延伸到缺失的历史。
 - Mac 和 Windows 窗口重画，两边同一个样子：一天里每个来源是一行色块，断开处留空或打斜线，点开看各个通道。左侧是在采集的来源数、今天记录的时长、中断和读取失败。
@@ -21,9 +21,11 @@
 - Android 按屏幕密度生成启动图标，APK 缩小约 1.4 MB。
 - Codex 采集器从 ChatGPT 桌面端本地缓存读取云会话，单独保存已见的消息和分支。`orisumi said --source chatgpt --replies` 可查看当前分支的提问和回复。缓存可能只覆盖部分会话或页面。
 - `orisumi said` 按消息中的原始顺序显示 Claude、Codex 和 ChatGPT 的文字、图片和文档占位符；Claude 混合块中的多个工具调用与工具结果分别记录。
-- 分段契约升至 5，同步协议升至 v4。热段只更新观测确认时间也会同步。同一修订的热段拒收事实序号倒退的副本，传输记录增加进度对应的写入版本号；同步会话和传输记录改用结构化拒收与错误码（`error_code`、`error_source`、`reason_code`），统一 CLI、同步库和 Android 的拒收结果，无本地标识的副本握手允许设备键为空。跨段结转要求字段 SQL 类型与单位一致。查询拒绝未迁移的分段，浏览器访问过滤只读 `browser.site_sync`。`capture coverage` 运行证据的 `scope` 统一为来源名；浏览器扩展握手新增协议号 `protocol`（不匹配时停发并保留待发队列），字段统一为 `extensionIdentity` / `receiverIdentity`，B站页面协议升至 v4。
-- 公开查询与管理命令 JSON 命名收口：`day`、`capture coverage`、`capture status`、`capture drift`、`check segment`、`export`、`rules`、`sync now` 统一使用蛇形命名与 `streams` / `stream` / `no_stream`；`show`、`capture coverage` 和 `capture drift` 的设备标识统一为稳定设备键 `device`；`orisumi x` 与 `events` 的 X 统计去掉 `_json` 后缀；`orisumi sync now` 遇到配置或契约错误时改为写 stderr 并返回非零退出码。
-- `rule/titles`、`rule/devices`、`instance.json` 和 Windows 任务文件严格拒绝未知字段与重复键，`rules edit` 禁止同时传入 `--file` 和 `--from-stdin`。
+- 分段契约升至 5，同步协议升至 v5。热段只更新观测确认时间也会同步。同一修订的热段拒收事实序号倒退的副本，传输记录增加进度对应的写入版本号；同步会话和传输记录改用结构化拒收与错误码（`error_code`、`error_source`、`reason_code`），统一 CLI、同步库和 Android 的拒收结果，无本地标识的副本握手允许设备键为空。未订阅的普通来源在拉取和推送两个方向均静默跳过，仅明确标记 `require_subscription` 的必需来源（如 Android 本机采集）未订阅时才拒收 `source_not_subscribed`。缺少设备标识时，仅凭本机当前指针识别无标识流。跨段结转与最新状态折叠要求观测方式、身份范围、字段 SQL 类型、单位和联动字段组一致。查询拒绝未迁移的分段，浏览器访问过滤只读 `browser.site_sync`。`capture coverage` 运行证据的 `scope` 统一为来源名并支持日期范围；浏览器扩展握手协议 `protocol` 升至 v2，不匹配时停发并保留待发队列。字段统一为 `extensionIdentity` / `receiverIdentity`，X 页面协议升至 v4，B站页面协议升至 v5。
+- 公开查询与管理命令 JSON 命名与语义收口：`day`、`overview`、`capture coverage`、`capture status`、`capture today`、`capture drift`、`check segment`、`export`、`rules`、`sync now` 统一使用蛇形命名与 `streams` / `stream` / `no_stream`；`capture status` 和 `capture today` 统一健康判定（通道持续断开同报 `attention` / `channel_down`），构建标识统一命名为 `build_identity`；`day` 与按日 `overview` 将行为活动计数拆为 `activities`、`rows` 仅记唯一主时间行数，远控时长从 `apps`、`titles`、`attention` 的 `active_ms` 同步扣除并附 `remote_ms`，手机 `touches` 无观测时输出 `null`；`events` 与通用读取按 `SourceTables` 固定唯一主时间，小米 `updated_at` 与 `rules list --json` 的 `at` 统一输出带偏移 ISO；`orisumi x` 支持 `--time-zone`、`rules edit [<key>]` 改为位置参数；`show`、`capture coverage` 和 `capture drift` 的设备标识统一为稳定设备键 `device`；`orisumi x` 与 `events` 的 X 统计去掉 `_json` 后缀；`export` 覆盖已有分段时复用同步的单调性与封存防回退规则；`orisumi sync now` 遇到配置或契约错误时改为写 stderr 并返回非零退出码。
+- `rules` 改为 `Sampled + Global` 并新增逻辑版本 `version`。跨设备编辑和删除以 `(version, seq, stream_id)` 最大的记录为准，`at` 保留实际写入时间。
+- Antigravity 的 `input_tokens` 统一包含缓存读取量。浏览器焦点按 Chrome / Edge 产品隔离并遵守缺段连续边界，Android 缺段不再把结转旧运行误推为活跃，`raw state` 在重连完整快照后恢复书签与下载的已确认基线。桌面停止采集文案明确说明恢复后仍可能补采扩展和本地日志留下的记录。
+- `rule/titles`、`rule/devices`、`instance.json`、`xiaomi.json` 和 Windows 任务文件严格拒绝未知字段与重复键，`rules edit` 禁止同时传入 `--file` 和 `--from-stdin`。
 - `orisumi update` 连续更新同一版本的本地生产构建时按 `<版本>-local-<短提交>` 分别保留分段备份，不再覆盖上一份备份；更新完成后自动输出当前采集状态。
 - `orisumi sync now` 新增 `--wait`，遇到正在进行的同步会话时自动等待其释放后再同步。
 - Windows 托盘和窗口共用 `orisumi-app.exe`，各自在独立进程中运行。宿主更新后，托盘监听到 `app/manifest.json` 变更会自动重启，已打开的窗口可以继续使用，关窗后再打开就会使用新版本。

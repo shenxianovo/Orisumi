@@ -9,6 +9,8 @@ internal sealed record FactStream(string Id, string[] Paths, DatabaseHost Host, 
 {
     internal sealed record Run(long Id, long Start, string? Identity, long? Confirmed, long? Stop, string? Reason, string? Error, string? Config);
 
+    internal IEnumerable<SegmentGroup> ContiguousGroups() => SegmentFolder.ContiguousGroups(Paths);
+
     internal string? SegmentFor(long seq)
     {
         foreach (var path in Paths)
@@ -81,7 +83,7 @@ internal sealed record FactStream(string Id, string[] Paths, DatabaseHost Host, 
                     throw new InvalidDataException($"流 {source}/{stream} 的分段主机身份不一致：{path}");
                 paths[i] = path;
             }
-            yield return new(stream, paths, host!, missing.ToArray());
+            yield return new(stream, paths, host!.WithLocalPointer(store, "facts", source, stream), missing.ToArray());
         }
     }
 
@@ -102,6 +104,7 @@ internal sealed record FactStream(string Id, string[] Paths, DatabaseHost Host, 
             if (row.GetValue(8) is not long version)
                 throw new InvalidDataException($"缺少分段契约：{path}");
             SegmentContract.CheckVersion(version, path);
+            SegmentContract.CheckDeclarations(db, path, "facts", source);
             return new(row.GetString(5), row.Text(6), row.Text(7));
         }
         catch (SqliteException e)
@@ -129,6 +132,7 @@ internal static class SegmentRows
                 if (!row.Read() || row.GetValue(2) is not long version)
                     throw new InvalidDataException($"缺少分段契约：{path}");
                 SegmentContract.CheckVersion(version, path);
+                SegmentContract.CheckDeclarations(db, path, row.GetString(0), row.GetString(1));
                 schema = DeclaredSchemas.For(row.GetString(0), row.GetString(1));
             }
             if (schema == null) return db;

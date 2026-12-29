@@ -4,6 +4,7 @@ namespace Orisumi.Capture.Segments;
 
 public sealed record FieldObservation(long? RequestedAt, long ObservedAt, long Run)
 {
+    public const string RequestedAtColumn = "requested_at";
     public (long Request, long Observed) Order => OrderOf(RequestedAt, ObservedAt);
     internal static (long Request, long Observed) OrderOf(long? requested, long observed) => (requested ?? observed, observed);
 }
@@ -50,7 +51,7 @@ internal static class StatePatch
         var missing = previous == null ? [] : new HashSet<string>(previous.Unknown);
         var provenance = previous == null ? [] : new Dictionary<string, FieldProvenance>(previous.Provenance);
         // The request timestamp belongs to this sparse row, never to the last update of the object.
-        long? requestedAt = sampled && values.GetValueOrDefault(SegmentSchema.StartedAtColumn) is { } start ? Convert.ToInt64(start) : null;
+        long? requestedAt = sampled && values.GetValueOrDefault(FieldObservation.RequestedAtColumn) is { } request ? Convert.ToInt64(request) : null;
         var mark = new FieldProvenance(run, at, seq, requestedAt);
         foreach (var (name, value) in values)
         {

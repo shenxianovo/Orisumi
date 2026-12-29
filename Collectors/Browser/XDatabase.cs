@@ -145,13 +145,6 @@ internal static class XDatabase
     {
         if (counts.Count == 0 && author == null) return;
         var request = Request(o, started);
-        if (kind == "user")
-        {
-            // Other users' counters are not carried into the next month.
-            var values = counts.Where(p => request.AcceptCursor(o, $"request:user:{key}:{p.Key}", advance: true)).ToDictionary();
-            if (values.Count > 0) o.Patch(kind, key, new(values));
-            return;
-        }
         var sample = new Sample(o, kind, key, request, new() { [id] = key });
         if (counts.Count == 0 && sample.Previous == null) return;
         if (author != null) sample.Set("account", author);
@@ -167,18 +160,24 @@ internal static class XDatabase
             if (user.Has("handle") && !IsHandle(handle)) throw Invalid("handle");
             var id = SiteData.Id(user, "id");
             if (user.Has("avatarUrl") && !Https(user.Text("avatarUrl"))) throw Invalid("avatarUrl");
-            return new(id, new Fields { ["user_id"] = id, ["handle"] = handle, ["name"] = user.Text("name"),
+            return new(id, new Fields { ["handle"] = handle, ["name"] = user.Text("name"),
                 ["avatar_url"] = user.Text("avatarUrl"), ["bio"] = user.Text("bio") }, Counts(user, ProfileCounts),
                 Flag(user, "viewerFollows"), Flag(user, "followsViewer"));
         }
 
         internal void Write(Observation o, string account, long started, Context? context)
         {
-            o.Patch("user", Id, new(Profile));
+            var request = Request(o, started);
+            var sample = new Sample(o, "user", Id, request, new());
+            if (sample.Previous == null) sample.Set("user_id", Id);
+            // Profiles do not carry. Preserve each supplied field's request order across segment rollover.
+            foreach (var (field, value) in Id == account ? Profile : Profile.Concat(Metrics))
+                if (value != null && request.AcceptCursor(o, $"request:user:{Id}:{field}", advance: true))
+                    sample.Set(field, value);
+            sample.Save();
             if (Id == account) PatchCounts(o, "account_metrics", Id, "account", Metrics, started);
             else
             {
-                PatchCounts(o, "user", Id, "user_id", Metrics, started);
                 if (ViewerFollows is bool outgoing) Follow(o, context, account, account, Id, outgoing, started);
                 if (FollowsViewer is bool incoming) Follow(o, context, account, Id, account, incoming, started);
             }
@@ -227,7 +226,7 @@ internal static class XDatabase
             // A user can open the reposts of someone else's post. The list itself does not identify its author.
             if (post != null && !OwnPost(o, account, post, context)) return;
             o.Round.WriteEvent("people_read", o.Time, new Fields { ["account"] = account, ["list"] = list,
-                ["started_at"] = started,
+                [FieldObservation.RequestedAtColumn] = started,
                 ["post_id"] = post, ["first_page"] = first ? 1L : 0L, ["last_page"] = last == true ? 1L : null,
                 ["user_ids"] = "[" + string.Join(",", users.Select(u => $"\"{u.Id}\"")) + "]", ["sync_id"] = sync }, "web");
             foreach (var user in users)
@@ -344,8 +343,10 @@ internal static class XDatabase
         }
     }
 
-    private static Action<Observation> Page(JsonElement data, string account, long started, Context? context)
+    private static Action<Observation> Page(JsonElement data, string account, long started, Context? context,
+        string? list = null, string[]? members = null)
     {
+        var membership = list is "likes" or "bookmarks" ? members!.ToHashSet() : null;
         var quoteId = OptionalId(data, "quoteId");
         // A standalone detail response may have no current engagement. Recheck
         // eligibility against this stream even after an outbox replay or reconnect.
@@ -376,7 +377,11 @@ internal static class XDatabase
                 : OwnPost(o, account, quoteId, context));
             foreach (var p in posts)
             {
-                var known = Engagement(o, context, account, p.id, started, p.liked, p.bookmarked, p.reposted);
+                // A positive list entry supersedes a stale flag in the same response.
+                var listed = membership?.Contains(p.id) == true;
+                var known = Engagement(o, context, account, p.id, started,
+                    listed && list == "likes" ? true : p.liked, listed && list == "bookmarks" ? true : p.bookmarked,
+                    p.reposted, recordedEvent: listed);
                 var inbox = p.inbox;
                 if (quotingOwnPost && inbox != "reply" && p.tweet?.Author != null &&
                     p.tweet.Content["quoted_id"] as string == quoteId) inbox = "quote";
@@ -385,6 +390,10 @@ internal static class XDatabase
                         ["account"] = account, ["kind"] = inbox, ["post_id"] = p.id }));
                 if (known || p.inFolder || inbox != null || p.tweet?.Author?.Id == account) related.Add(p.id);
             }
+            if (membership != null)
+                foreach (var id in membership.Except(posts.Select(p => p.id)))
+                    Engagement(o, context, account, id, started, list == "likes" ? true : null,
+                        list == "bookmarks" ? true : null, null, recordedEvent: true);
             WriteTweets(o, account, started, posts.Select(p => p.tweet).OfType<Tweet>(), related, context);
             if (article is { } item)
                 o.Patch("tweet", item.Id, new(new Fields { ["post_id"] = item.Id, ["article_text"] = item.Body }));
@@ -511,7 +520,7 @@ internal static class XDatabase
         return o =>
         {
             o.Round.WriteEvent("action", o.Time, new Fields { ["account"] = account, ["action"] = action,
-                ["started_at"] = started,
+                [FieldObservation.RequestedAtColumn] = started,
                 ["post_id"] = post, ["repost_id"] = repost, ["user_id"] = user?.Id, ["folder_id"] = folder }, via: "web");
             user?.Write(o, account, started, context);
             switch (action)
@@ -548,17 +557,15 @@ internal static class XDatabase
         var ids = Array(data, "postIds").Select(p => p.ValueKind == JsonValueKind.String && IsId(p.GetString())
             ? p.GetString()! : throw Invalid("postIds")).ToArray();
         var json = Json(data, "postIds");
+        var page = Page(data, account, started, context, list, ids);
         var sync = data.Has("syncId") ? Uuid(data, "syncId") : null;
         return o =>
         {
+            page(o);
             o.Round.WriteEvent("list_read", o.Time, new Fields { ["account"] = account, ["list"] = list,
-                ["started_at"] = started,
+                [FieldObservation.RequestedAtColumn] = started,
                 ["folder_id"] = folder, ["first_page"] = first ? 1L : 0L, ["last_page"] = last == true ? 1L : null,
                 ["post_ids"] = json, ["sync_id"] = sync }, via: "web");
-            if (list is "likes" or "bookmarks")
-                foreach (var id in ids)
-                    Engagement(o, context, account, id, started, list == "likes" ? true : null,
-                        list == "bookmarks" ? true : null, null, recordedEvent: true);
             if (folder != null) foreach (var id in ids) Item(o, account, folder, id, true, started);
         };
     }

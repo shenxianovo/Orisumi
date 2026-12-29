@@ -11,9 +11,9 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 ## 账号活动
 
-手机看 B站被两台电脑补读，顶层 `accounts` 对应账号的 `rows.watch` 只加一次，两台电脑都不计。能确定行为设备的站点动作和本机播放归该设备的 `rows`。设备的 `streams` 仍列出它观测过的流，便于检查缺段。
+手机看 B站被两台电脑补读，顶层 `accounts` 对应账号的 `activities.watch` 只加一次，两台电脑都不计。能确定行为设备的站点动作、本机播放和游戏事件归该设备的 `activities`。设备的 `streams` 仍列出它观测过的流，便于检查缺段。
 
-`accounts` 每项含 `source`、`account` 和按活动种类计数的 `rows`。X、B站按账号汇总，运动健康按账号和指标统计。ChatGPT 缓存没有可用账号标识，`account` 为 `null`，跨设备合并后列消息数、会话数、`prompts` 和 [`agent_sessions`](#agent_sessions)。
+`accounts` 每项含 `source`、`account` 和按活动种类计数的 `activities`。X、B站按账号汇总，运动健康按账号和指标统计。ChatGPT 缓存没有可用账号标识，`account` 为 `null`，跨设备合并后列消息数、会话数、`prompts` 和 [`agent_sessions`](#agent_sessions)。
 
 ## 每台设备
 
@@ -28,7 +28,8 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 | `agent_sessions` | 这天有事件的 Claude、Codex、Antigravity 会话 |
 | `visits` / `downloads` | 本机产生的[网页访问](#visits)／这天开始的下载 |
 | `vrchat` | 这天的 VRChat 启动、房间和同场玩家，见下；没有就省略 |
-| `rows` | 没有专用读取器的来源（如 `sync`）和保留原始计数的表（如 `audio_session`）这天各时间字段的行数，见[来源读取器](./index.mdx#来源读取器) |
+| `activities` | 本机确定的站点、VALORANT 等活动次数，按来源和种类分组；与顶层 `accounts[].activities` 互斥 |
+| `rows` | 没有专用读取器的来源（如 `sync`）和保留原始计数的表（如 `audio_session`）这天按唯一主时间统计的行数，见[来源读取器](./index.mdx#来源读取器) |
 
 先读 `summary` 和 `agent_sessions`，要细节再看 `presence` 和 `attention`。`attention`、`visits`、`downloads` 的 `ref` 和 `agent_sessions` 的 `first_ref`/`last_ref` 都能交给 `orisumi show` 回查原始行。`attention` 一天能有上千段，大多是切换时几十毫秒的过渡。
 
@@ -63,7 +64,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 
 前台是远控客户端（名单见 `Shared/Query/RemoteDesktop.cs` 的 `RemoteDesktop.IsClient`）且有其他设备同时 `active` 时，`remote` 给出与这段重叠最久的设备的 `device` 和 `device_name`。这是按时间推定的目标。WSL 使用的 `msrdc.exe` 不算远控。
 
-双方同时活跃的部分在客户端计入 `summary.remote_ms`，从 `summary.active_ms` 扣除，多台重叠只扣一次。两台互相远控时，重叠部分只扣设备键按字典序排在前面的那台。前台段、应用和标题的统计不变。
+双方同时活跃的部分在客户端计入 `summary.remote_ms`，并从设备 `summary.active_ms` 以及对应的 `attention`、`apps`、`titles` 的 `active_ms` 中同步扣除（各自附带 `remote_ms`，`foreground_ms` 保持原始前台时长），多台重叠只扣一次。两台互相远控时，重叠部分只扣设备键按字典序排在前面的那台。
 
 #### 窗口对应的会话
 
@@ -97,7 +98,7 @@ orisumi day [--date YYYY-MM-DD] [--time-zone <IANA 时区>]
 - 第一条亮息屏、锁屏事件之前的状态由它反推：第一条是亮屏，之前就是息屏。整段没有亮息屏事件、但有界面事件时算亮屏。重启后重新判断。
 - `attention` 是最后进入前台的应用，到另一个应用进入前台为止；应用内换界面不分段。分屏和小窗只算最后进入前台的那个，它停止后回到仍在前台的另一个。`title` 总是 `null`。
 - 系统桌面也是一个应用，停在桌面的时间算在它名下。
-- 电脑 5 分钟没有键鼠输入算 `idle`，手机还没有采集触摸，所以只在系统桌面上用同样的 5 分钟；在别的应用里没有事件可能是在看，仍算 `active`，靠手机自动息屏结束。
+- 电脑 5 分钟没有键鼠输入算 `idle`；手机使用情况日志本身不含触摸事件（触摸另由独立通道采集，暂不参与空闲判定），所以只在系统桌面上用同样的 5 分钟；在别的应用里没有事件可能是在看，仍算 `active`，靠手机自动息屏结束。
 - 手机不参与远控推定，`idle` 也没有 `while`。
 
 ### visits

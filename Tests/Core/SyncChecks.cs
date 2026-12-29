@@ -34,7 +34,7 @@ internal static class SyncChecks
         {
             Tag[] tags = [Tag.Hello, Tag.Clock, Tag.Catalog, Tag.Request, Tag.Metadata, Tag.Block, Tag.HashesEnd,
                 Tag.Pages, Tag.Data, Tag.Stored, Tag.CatalogEnd, Tag.End, Tag.Error, Tag.Rejected, Tag.DataEnd];
-            Check(tags.Select(tag => (int)tag).SequenceEqual(Enumerable.Range(0, 15)), "v4 frame numbers");
+            Check(tags.Select(tag => (int)tag).SequenceEqual(Enumerable.Range(0, 15)), "v5 frame numbers");
             var anonymous = new SyncEngine(b, host with { HardwareUuid = null, MachineGuid = null });
             var greeting = await Pair(anonymous, fast with { Sources = [], Share = false });
             Completed(greeting.Pull);
@@ -150,12 +150,28 @@ internal static class SyncChecks
                 catch (Refusal e) when (e.Code == code && e.Source == offer.Source) { }
             }
             RefusalFor(entry, "older_revision");
+            RefusalFor(entry with { Revision = 3 }, "segment_refused");
             RefusalFor(entry with { HardwareUuid = Guid.NewGuid().ToString() }, "segment_refused");
             foreach (var invalid in new[] { entry with { Source = "../x" }, entry with { StreamId = "../escape" },
                 entry with { Month = "2000-13" }, entry with { Category = "archive" }, entry with { Revision = 0 },
                 entry with { SegmentNo = 1000000 } }) RefusalFor(invalid, "segment_refused");
-            Check(!Catalog.Want(b.Store, host, fast, entry with { Platform = host.Platform, HardwareUuid = host.HardwareUuid,
-                MachineGuid = host.MachineGuid }, 0), "own stream silently skipped");
+            var identified = host with { Platform = "windows", HardwareUuid = foreign, MachineGuid = null };
+            Check(!Catalog.Want(b.Store, identified, fast, entry, 0), "own stream silently skipped");
+            var unkeyed = identified with { HardwareUuid = null };
+            var unclaimed = entry with { StreamId = Guid.NewGuid().ToString("N") };
+            Check(Catalog.Want(b.Store, unkeyed, fast, unclaimed, 0) &&
+                Catalog.Want(b.Store, unkeyed, fast, unclaimed with { HardwareUuid = null, MachineGuid = foreign }, 0) &&
+                Catalog.Want(b.Store, unkeyed, fast, unclaimed with { HardwareUuid = null }, 0),
+                "without host identifiers a same-platform offer is not automatically local");
+            var anonymousStore = new Store(Path.Combine(temp.FullName, "anonymous"));
+            var pointed = unclaimed with { HardwareUuid = null };
+            var pointer = anonymousStore.SegmentPointerFile(pointed.Category, pointed.Source);
+            Directory.CreateDirectory(Path.GetDirectoryName(pointer)!);
+            File.WriteAllText(pointer, JsonSerializer.Serialize(new SegmentPointer(pointed.StreamId, pointed.Segment, pointed.Platform, null, null),
+                StoreJson.Default.SegmentPointer));
+            Check(!Catalog.Want(anonymousStore, unkeyed, fast, pointed, 0) &&
+                Catalog.Want(anonymousStore, unkeyed, fast, pointed with { StreamId = Guid.NewGuid().ToString("N") }, 0),
+                "only the current unidentified stream is skipped when a peer echoes it");
             RefusalFor(entry with { StreamId = b.Store.ReadSegmentStreamId("facts", "sync")! }, "current_stream");
 
             var linked = new Store(Path.Combine(temp.FullName, "linked") + Path.DirectorySeparatorChar);
@@ -172,7 +188,7 @@ internal static class SyncChecks
             var (newerHotId, newerHotPath) = Fixture(b, ClaudeSchema.Schema, false);
             Update(newerHotPath, "UPDATE _segment SET seq_max=500,write_version=50; UPDATE _runs SET confirmed_until_at=5000");
             var localHot = Catalog.Read(b.Store).Single(e => e.StreamId == newerHotId);
-            var sealedOffer = localHot with { Sealed = true, Sha256 = Catalog.Digest(newerHotPath) };
+            var sealedOffer = localHot with { Sealed = true, Sha256 = SegmentReplacement.Digest(newerHotPath) };
             RefusalFor(sealedOffer with { Progress = new(2, 501, 5001, 49) }, "older_revision");
             foreach (var offer in new[] { localHot, sealedOffer })
             {
@@ -198,6 +214,33 @@ internal static class SyncChecks
                 Check(output.ToString() == "", "old contract does not emit a session");
             }
 
+            var legacy = Instance.Create(Path.Combine(temp.FullName, "legacy"), "dev");
+            var (legacyStream, legacyPath) = Fixture(legacy, AntigravitySchema.Schema, true);
+            var offerBeforeChange = Catalog.Read(legacy.Store).Single();
+            Store.SetReadOnly(legacyPath, false);
+            Update(legacyPath, "UPDATE _fields SET description='旧输入' WHERE kind='step' AND name='input_tokens'");
+            Store.SetReadOnly(legacyPath, true);
+            try { Catalog.Read(legacy.Store); throw new Exception("catalog accepted or silently skipped an old declaration"); }
+            catch (MigrationRequiredException error) when (error.Message.Contains("migrate-v8")) { }
+            // Simulate an older peer that still offers this contract-5 segment.
+            var legacyOffer = offerBeforeChange with
+            {
+                Sha256 = SegmentReplacement.Digest(legacyPath), Size = new FileInfo(legacyPath).Length
+            };
+            var refusedLegacy = await Scripted(wire =>
+            {
+                wire.Send(Tag.Catalog, new[] { legacyOffer }, SyncJson.Default.EntryArray);
+                _ = wire.Receive(Tag.Request, SyncJson.Default.Request);
+                wire.Send(Tag.Metadata, new Metadata(legacyOffer.Size, 0, legacyOffer.Sha256!, true, legacyOffer.Progress), SyncJson.Default.Metadata);
+                using var compressor = new ZstdSharp.Compressor();
+                wire.Write(Tag.Data, compressor.Wrap(File.ReadAllBytes(legacyPath)));
+                wire.Signal(Tag.DataEnd);
+                try { wire.Expect(Tag.Stored); throw new Exception("legacy snapshot was installed"); }
+                catch (PeerError error) when (error.Fault.Message.Contains("migrate-v8")) { }
+            });
+            Check(refusedLegacy.Error?.Contains("migrate-v8") == true && b.Store.LatestSegments("facts", "antigravity", legacyStream).Count == 0,
+                "the receiver rejects an old declaration before installation");
+
             var (statement, _) = Fixture(a, StatementsSchema.Schema, true);
             var (reading, _) = Fixture(a, new StreamSchema("readings", "test", []), true);
             var (ignored, _) = Fixture(a, BrowserSchema.Schema, true);
@@ -216,19 +259,74 @@ internal static class SyncChecks
             var sendOnly = Instance.Create(Path.Combine(temp.FullName, "send-only"), "dev");
             var (own, ownPath) = Fixture(sendOnly, AndroidSchema.Schema, false);
             Update(ownPath, "UPDATE _segment SET platform='android', hardware_uuid='fedcba9876543210'");
-            var sent = await Pair(new SyncEngine(sendOnly), fast with { Sources = [] });
+            var phoneHost = host with { Platform = "android", HardwareUuid = "fedcba9876543210", MachineGuid = null };
+            var native = new SyncEngine(sendOnly, phoneHost);
+            var phoneCatalog = Catalog.Read(sendOnly.Store, phoneHost);
+            var catalogJson = JsonSerializer.SerializeToElement(phoneCatalog, SyncJson.Default.EntryArray);
+            Check(catalogJson[0].GetProperty("require_subscription").GetBoolean() &&
+                !Catalog.Read(sendOnly.Store, host).Single().RequireSubscription, "only the originating phone requires subscription");
+            var noId = Instance.Create(Path.Combine(temp.FullName, "phone-no-id"), "dev");
+            var (streamNoId, pathNoId) = Fixture(noId, AndroidSchema.Schema, false);
+            Update(pathNoId, "UPDATE _segment SET platform='android', hardware_uuid=NULL");
+            Seal(pathNoId);
+            var hostNoId = phoneHost with { HardwareUuid = null };
+            Check(!Catalog.Read(noId.Store, hostNoId).Single().RequireSubscription, "an unidentified forwarded stream is optional");
+            File.WriteAllText(noId.Store.SegmentPointerFile("facts", "android"), JsonSerializer.Serialize(
+                new SegmentPointer(streamNoId, Path.GetFileName(pathNoId), "android", null, null), StoreJson.Default.SegmentPointer));
+            var phoneNoId = new SyncEngine(noId, hostNoId);
+            var desktopNoId = new SyncEngine(Instance.Create(Path.Combine(temp.FullName, "desktop-no-id"), "dev"));
+            var sendConfig = fast with { Sources = [] };
+            var unsubscribed = fast with { Sources = ["browser"], Share = false };
+            var pushNoId = phoneNoId.Connect(endpoint, sendConfig, token);
+            var pushReceiver = await desktopNoId.Respond(await listener.AcceptTcpClientAsync(token), unsubscribed, token);
+            Check(pushReceiver.ErrorCode == "source_not_subscribed" && (await pushNoId).ErrorCode == "source_not_subscribed",
+                "pushing the current unidentified Android stream requires subscription");
+            var pullNoId = desktopNoId.Connect(endpoint, unsubscribed, token);
+            var pullSender = await phoneNoId.Respond(await listener.AcceptTcpClientAsync(token), sendConfig, token);
+            Check(pullSender.ErrorCode == "source_not_subscribed" && (await pullNoId).ErrorCode == "source_not_subscribed",
+                "pulling the current unidentified Android stream requires subscription");
+            var subscribed = desktopNoId.Connect(endpoint, fast with { Sources = ["android"], Share = false }, token);
+            Completed(await phoneNoId.Respond(await listener.AcceptTcpClientAsync(token), sendConfig, token));
+            Check((await subscribed).Transfers is [{ Outcome: "created" }], "sealed offer recheck recognizes the same local pointer");
+            var sent = await Pair(native, fast with { Sources = [] });
             Completed(sent.Pull);
             Completed(sent.Offer);
             Check(sent.Pull.ErrorCode is null && sent.Offer.ErrorCode is null &&
                 sent.Pull.Transfers.Count == 0 && sent.Offer.Transfers.Any(t => t.StreamId == own && t.Outcome == "created") && a.Store.FactStreams("android").Contains(own)
                 && !Directory.Exists(Path.Combine(sendOnly.Store.Root, "statements")) && !sendOnly.Store.FactStreams("codex").Any(), "an empty source list sends without receiving anything, statements included");
 
-            var pushConnect = new SyncEngine(sendOnly).Connect(endpoint, fast with { Sources = [] }, token);
+            var pushConnect = native.Connect(endpoint, fast with { Sources = [] }, token);
             var pushReceive = await server.Respond(await listener.AcceptTcpClientAsync(token), fast with { Sources = [] }, token);
             var pushSend = await pushConnect;
-            Check(pushSend is { Outcome: "refused", ErrorCode: "source_not_subscribed", ErrorSource: "android" } &&
-                pushReceive is { Outcome: "refused", ErrorCode: "source_not_subscribed", ErrorSource: "android" },
-                "pushing facts to a send-only receiver with empty sources refuses with source_not_subscribed");
+            Completed(pushSend);
+            Completed(pushReceive);
+            Check(pushReceive.Transfers.Count == 0, "an empty subscription also skips pushed facts silently");
+
+            var mixed = Instance.Create(Path.Combine(temp.FullName, "mixed"), "dev");
+            async Task<Session> PushMixed()
+            {
+                var dialing = new SyncEngine(mixed).Connect(endpoint, fast with { Sources = [] }, token);
+                var received = await server.Respond(await listener.AcceptTcpClientAsync(token), fast with { Sources = ["browser"] }, token);
+                Completed(await dialing);
+                Completed(received);
+                return received;
+            }
+            var (declaration, _) = Fixture(mixed, StatementsSchema.Schema, false);
+            Check((await PushMixed()).Transfers is [{ StreamId: var accepted }] && accepted == declaration,
+                "a push with no facts can still transfer statements");
+            var (browser, _) = Fixture(mixed, BrowserSchema.Schema, false);
+            var (codex, _) = Fixture(mixed, CodexSchema.Schema, false);
+            Check((await PushMixed()).Transfers is [{ Source: "browser", Outcome: "created" }] &&
+                a.Store.FactStreams("browser").Contains(browser) && !a.Store.FactStreams("codex").Contains(codex),
+                "a push with overlapping subscriptions silently skips other sources");
+            Check((await PushMixed()).Transfers.Count == 0, "subscription overlap includes already current segments");
+
+            var pullOnly = Instance.Create(Path.Combine(temp.FullName, "browser-only"), "dev");
+            var pulling = new SyncEngine(pullOnly).Connect(endpoint, fast with { Sources = ["browser"], Share = false }, token);
+            Completed(await new SyncEngine(mixed).Respond(await listener.AcceptTcpClientAsync(token), fast, token));
+            Completed(await pulling);
+            Check(pullOnly.Store.FactStreams("browser").Contains(browser) && !pullOnly.Store.FactStreams("codex").Contains(codex),
+                "the same subscription also skips codex on pull");
 
             var (phoneId, phonePath) = Fixture(a, AndroidSchema.Schema, false);
             Update(phonePath, "UPDATE _segment SET platform='android', hardware_uuid='123456789abcdef0'");
@@ -248,7 +346,7 @@ internal static class SyncChecks
             async Task<(PeerResult Result, List<SyncProgress> Seen)> Send(long rate = 100_000_000)
             {
                 var seen = new List<SyncProgress>();
-                var round = PeerSync.Run(sendOnly, fast with { BytesPerSecond = rate, Peers = [endpoint], Sources = [] }, token, seen.Add);
+                var round = PeerSync.Run(sendOnly, fast with { BytesPerSecond = rate, Peers = [endpoint], Sources = [] }, token, seen.Add, phoneHost);
                 Completed(await server.Respond(await listener.AcceptTcpClientAsync(token), fast, token));
                 return ((await round).Single(), seen);
             }
@@ -269,8 +367,8 @@ internal static class SyncChecks
             Add(20);
             Seal(ownPath);
             Check((await Send()).Result is { Outcome: "completed", Records: 20 }, "a sealed segment is sent whole and counts only what is new");
-            var unwanted = PeerSync.Run(sendOnly, fast with { Peers = [endpoint], Sources = [] }, token);
-            var declined = await server.Respond(await listener.AcceptTcpClientAsync(token), fast with { Sources = ["codex"] }, token);
+            var unwanted = PeerSync.Run(sendOnly, fast with { Peers = [endpoint], Sources = [] }, token, null, phoneHost);
+            var declined = await server.Respond(await listener.AcceptTcpClientAsync(token), fast with { Sources = ["browser"] }, token);
             Check(declined is { Outcome: "refused", ErrorCode: "source_not_subscribed", ErrorSource: "android",
                 Transfers: [{ Outcome: "refused", ReasonCode: "source_not_subscribed", Source: "android" }] } &&
                 (await unwanted).Single() is { Outcome: "refused", ErrorCode: "source_not_subscribed", ErrorSource: "android",
@@ -295,7 +393,7 @@ internal static class SyncChecks
             }
             using (var output = new StringWriter())
             {
-                var now = SyncService.Now(sendOnly, endpoint, output, token);
+                var now = SyncService.Now(sendOnly, endpoint, output, token, host: phoneHost);
                 var receiver = await server.Respond(await listener.AcceptTcpClientAsync(token), fast with { Sources = ["codex"], Share = false }, token);
                 Check(receiver.Outcome == "refused" && await now == 1, "sync now exits 1 on a catalog refusal");
                 using var report = JsonDocument.Parse(output.ToString());
@@ -312,14 +410,20 @@ internal static class SyncChecks
                 (fast with { Sources = ["codex"], Share = false }).Save(fresh);
                 var now = SyncService.Now(fresh, endpoint, output, token);
                 var phone = await new SyncEngine(sendOnly).Respond(await listener.AcceptTcpClientAsync(token), fast with { Sources = [] }, token);
-                Check(phone.Outcome == "completed" && await now == 0, "pulling with a partial source filter skips unsubscribed facts cleanly");
+                Check(phone.Outcome == "completed" && await now == 0, "a forwarded Android stream is optional");
+                // The peer offers its sync log too. A matching source cannot mask a missing required one.
+                (fast with { Sources = ["sync"], Share = false }).Save(fresh);
+                var required = SyncService.Now(fresh, endpoint, output, token);
+                var refused = await native.Respond(await listener.AcceptTcpClientAsync(token), fast with { Sources = [] }, token);
+                Check(refused is { Outcome: "refused", ErrorCode: "source_not_subscribed", ErrorSource: "android" }
+                    && await required == 1, "a required subscription also applies on pull");
             }
             using (var output = new StringWriter())
             {
                 (fast with { Share = false }).Save(fresh);
-                var freshTransfer = SyncService.Now(sendOnly, endpoint, output, token);
-                var receiver = await server.Respond(await listener.AcceptTcpClientAsync(token), fast with { Sources = [], Share = false }, token);
-                Check(receiver.Outcome == "refused" && await freshTransfer == 1, "sync now exits 1 when send-only peer has empty sources");
+                var freshTransfer = SyncService.Now(sendOnly, endpoint, output, token, host: phoneHost);
+                var receiver = await server.Respond(await listener.AcceptTcpClientAsync(token), fast with { Sources = ["browser"], Share = false }, token);
+                Check(receiver.Outcome == "refused" && await freshTransfer == 1, "sync now exits 1 when the receiver subscribes to none of the pushed sources");
                 Check(receiver.Transfers is [{ StreamId: var refusedStream, ReasonCode: "source_not_subscribed" }] && refusedStream == own,
                     "receiver records refused push transfer with stream and reason_code");
                 using var serialized = JsonDocument.Parse(JsonSerializer.Serialize(new List<Session> { receiver }, SyncJson.Default.ListSession));
@@ -409,11 +513,11 @@ internal static class SyncChecks
             using (var wrong = await listener.AcceptTcpClientAsync(token))
             {
                 var wire = new Wire(wrong, new Session("responder", endpoint));
-                wire.Send(Tag.Hello, new Hello(3, "dev", "other", "test", SegmentContract.Version), SyncJson.Default.Hello);
-                Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Protocol == 4, "new handshake advertises protocol 4");
+                wire.Send(Tag.Hello, new Hello(4, "dev", "other", "test", SegmentContract.Version), SyncJson.Default.Hello);
+                Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Protocol == 5, "new handshake advertises protocol 5");
             }
             Check(await wrongProtocol is { Outcome: "refused", ErrorCode: "protocol_mismatch", Samples.Count: 0, Transfers.Count: 0 },
-                "protocol 3 refused before clock and catalog");
+                "protocol 4 refused before clock and catalog");
             {
                 var incomplete = client.Connect(endpoint, fast, token);
                 using var socket = await listener.AcceptTcpClientAsync(token);
@@ -421,7 +525,7 @@ internal static class SyncChecks
                 wire.Send(Tag.Hello, new Hello(Hello.CurrentProtocol, "dev", "other", "", SegmentContract.Version), SyncJson.Default.Hello);
                 Check(wire.Receive(Tag.Hello, SyncJson.Default.Hello).Identity is { Length: > 0 }, "identity advertised");
                 Check(await incomplete is { Outcome: "refused", ErrorCode: "missing_peer_identity", Samples.Count: 0, Transfers.Count: 0 },
-                    "protocol 4 requires a peer identity");
+                    "protocol 5 requires a peer identity");
             }
             {
                 var incompatible = client.Connect(endpoint, fast, token);
@@ -500,7 +604,8 @@ internal static class SyncChecks
             var source = Instance.Create(Path.Combine(temp.FullName, "confirm-source"), "dev");
             var sink = Instance.Create(Path.Combine(temp.FullName, "confirm-sink"), "dev");
             var sender = new SyncEngine(source);
-            var receiver = new SyncEngine(sink);
+            var sinkHost = host with { Platform = "windows", HardwareUuid = foreign, MachineGuid = null };
+            var receiver = new SyncEngine(sink, sinkHost);
             async Task<(Session Pull, Session Offer)> Pull()
             {
                 var dialing = receiver.Connect(endpoint, fast with { Share = false }, token);
@@ -516,7 +621,6 @@ internal static class SyncChecks
             using (var edge = new SegmentStreamWriter(source.Store.Root, XSchema.Schema, "test", "edge", clockUtcMs: () => 5000))
             {
                 path = chrome.CurrentPath;
-                Update(path, $"UPDATE _segment SET platform='windows',hardware_uuid='{foreign}',machine_guid=NULL");
                 chrome.Run(r => r.WriteState("engagement", "1/2", "set", 1000, null,
                     new Dictionary<string, object?> { ["account"] = "1", ["post_id"] = "2", ["liked"] = 1L }));
                 void Confirm(long at) => chrome.Run(r =>
@@ -548,8 +652,8 @@ internal static class SyncChecks
             Seal(path);
             var sealedEntry = Catalog.Read(source.Store).Single();
             var recent = fast with { SinceDays = 1 };
-            Check(sealedEntry.MaxTimeMs == 3000 && Catalog.Want(sink.Store, host, recent, sealedEntry, 86_400_000L + 3000) &&
-                !Catalog.Want(sink.Store, host, recent, sealedEntry, 86_400_000L + 3001),
+            Check(sealedEntry.MaxTimeMs == 3000 && Catalog.Want(sink.Store, sinkHost, recent, sealedEntry, 86_400_000L + 3000) &&
+                !Catalog.Want(sink.Store, sinkHost, recent, sealedEntry, 86_400_000L + 3001),
                 "since_days includes the last confirmation at the cutoff");
             Console.WriteLine("PASS: confirmation-only delta across overlapping runs and sealed confirmation cutoff");
         }
@@ -636,11 +740,11 @@ internal static class SyncChecks
                 using var pending = await firstPeer.AcceptTcpClientAsync(token);
                 Config($$"""{"listen":"{{address}}","peers":["{{firstPeer.LocalEndpoint}}","{{endpoint}}"],"share":false}""");
                 await Reloaded();
-                var held = await server.Respond(pending, fast with { Sources = [] }, token);
-                Check(held is { Outcome: "refused", ErrorCode: "source_not_subscribed" }, "pushing to empty sources is refused");
+                var held = await server.Respond(pending, fast with { Sources = ["android"], Share = false }, token);
+                Completed(held);
+                Check(held.Transfers.Count == 0, "pushing only optional unsubscribed sources succeeds");
                 Completed(await server.Respond(await listener.AcceptTcpClientAsync(token), fast, token));
-                await Until(() => Read("SELECT count(*) FROM session WHERE role='initiator' AND outcome='refused'") == 1 &&
-                    Read("SELECT count(*) FROM session WHERE role='initiator' AND outcome='completed'") == 1);
+                await Until(() => Read("SELECT count(*) FROM session WHERE role='initiator' AND outcome='completed'") == 2);
                 Check(!a.Store.FactStreams("browser").Contains(privateId), "a scheduled dial respects share");
                 Config("""{"share":null}""");
                 await Until(() => Read("SELECT count(*) FROM _coverage WHERE scope='config'") > 0);

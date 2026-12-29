@@ -36,7 +36,7 @@
     engagements: optional(array(object({ media_key, liked: flag, coins: count, coined_at: count, favorited: flag, attention: flag, coin_delta: count }))),
     folders: optional(array(object({ folder_id: id, name: bounded(string, false), private: flag, media_count: count, default: flag }))),
     items: optional(array(object({ folder_id: id, media_key, present: bool, favorited_at: count }))),
-    follows: optional(array(object({ target, following: bool, followed_at: count }))),
+    follows: optional(array(object({ target, present: bool, followed_at: count }))),
     comments: optional(array(object({ rpid: id, oid: id, oid_type: number, media_key: key, root_id: parent, parent_id: parent,
       author_id: id, text: bounded(string, false), created_at: count }))),
     messages: optional(array(object({ kind: oneOf("reply", "at"), message_id: id, sender_id: ref, happened_at: count,

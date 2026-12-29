@@ -8,6 +8,17 @@ namespace Orisumi.Cli.Capture;
 
 internal static class CaptureCoverage
 {
+    internal static void Write(string store, string first, string last, string? zone, IEnumerable<string> installed,
+        TextWriter output, bool thisHost)
+    {
+        var range = QueryRange.Parse(first, last, zone);
+        Write(store, Bound(first, range.From), Bound(last, range.To), installed, output, thisHost);
+
+        // Keep the exact offset and sub-millisecond precision of explicit instants, including future bounds.
+        DateTimeOffset Bound(string value, long milliseconds) => Timestamp.TryParse(value, out var instant)
+            ? instant : TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(milliseconds), range.Zone);
+    }
+
     internal static void Write(string store, DateTimeOffset from, DateTimeOffset to, IEnumerable<string> installed, TextWriter output, bool thisHost = false)
     {
         if (from >= to) throw new ArgumentException("--from 必须早于 --to。");

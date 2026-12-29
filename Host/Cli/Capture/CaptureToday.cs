@@ -4,11 +4,11 @@ using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Core;
 using Orisumi.Desktop;
+using static Orisumi.Cli.Capture.CaptureHealth;
 
 namespace Orisumi.Cli.Capture;
 
-/// Today on this host as the desktop shells show it: every rule about what counts as a break, a normal gap or a
-/// problem is here, so the shells only place and word it. Times are UTC milliseconds, spans are [start, end].
+/// The desktop timeline uses the health snapshot from capture status. Times are UTC milliseconds, spans are [start, end].
 internal static partial class CaptureToday
 {
     private const string NoSources = "no_sources";
@@ -21,23 +21,15 @@ internal static partial class CaptureToday
     private const string Capturing = "capturing";
     private const string Waiting = "waiting";
     private const string Idle = "idle";
-    private const string ChannelDown = "channel_down";
     internal static readonly string[] StateCodes = [Capturing, Waiting, Idle, ChannelDown];
 
-    /// A run confirmed this recently is drawn up to now.
-    private const long StaleMs = 5 * 60_000;
     /// Runs and states that touch within a minute are one span, so restarts don't break the bar.
     private const long JoinMs = 60_000;
-    /// Something unreadable for less than this is a hiccup: its failed read is listed, and the channel isn't called down.
-    private const long BriefMs = 60_000;
     /// Reads are drawn as ticks; more than one in three minutes falls on the same place.
     private const long ReadMs = 3 * 60_000;
     private const int IssueLimit = 6;
     private const int LatestLimit = 3;
 
-    // Nothing to read while the session is locked or the machine sleeps, and no title without a focused window.
-    // macOS says session_paused; Windows says which of these it is.
-    private static readonly HashSet<string> ExpectedGaps = ["session_paused", "session_inactive", "system_sleep", "no_focused_window"];
     internal static readonly string[] Issues =
         ["read_failed", "delivery_rejected", "snapshot_timeout", "reconciliation_changed", "source_records_removed"];
     /// The browser's own housekeeping: worth a line under the browser, not among the day's latest.
@@ -86,15 +78,15 @@ internal static partial class CaptureToday
         var (headline, count) = Headline(healths);
         // Also a job whose supervisor is gone: it would come back, so it must stay possible to stop it.
         var loaded = status.Collectors.Any(collector => collector.Job.Supervised || collector.Job.Registered);
-        return new(status.Instance, status.Store, status.HostIdentity, status.DisplayVersion, now, CaptureStatus.Overall(healths), headline, count, loaded, day,
+        return new(status.Instance, status.Store, status.BuildIdentity, status.DisplayVersion, now, status.Health, headline, count, loaded, day,
             main.Sum(run => run[1] - run[0]), breaks.Count, breaks.Sum(), sources.Sum(source => source.ReadFailures), latest, sources);
     }
 
     /// What the shells say first, as a code they translate, and how many sources it is about.
     internal static (string Code, int Count) Headline(IReadOnlyCollection<string> healths)
     {
-        var wrong = healths.Count(health => health != "ok");
-        var stopped = healths.Count(health => health == "stopped");
+        var wrong = healths.Count(health => health != Ok);
+        var stopped = healths.Count(health => health == Stopped);
         return healths.Count == 0 ? (NoSources, 0) : wrong == 0 ? (AllOn, healths.Count) : stopped == healths.Count ? (AllOff, stopped)
             : stopped == wrong ? (SomeOff, stopped) : (Wrong, wrong);
     }
@@ -119,11 +111,7 @@ internal static partial class CaptureToday
         IReadOnlyList<(string Stream, IReadOnlyDictionary<long, FactStream.Run> Runs, List<CaptureCoverage.Evidence> Rows)> streams,
         IReadOnlyList<CaptureCoverage.Evidence>? attached = null)
     {
-        // Without a stop a run lasts only while the process that began it does; one before that was killed.
-        var alive = collector.Agent.State == "running" ? collector.Job.StartedAtUtcMs ?? long.MinValue : long.MaxValue;
-        // recent_runs[0] is the latest run with its stream; it may not have confirmed yet.
-        var running = !collector.Problems.Contains("restarting") &&
-            collector.RecentRuns.FirstOrDefault() is { StoppedAtUtcMs: null } open && open.StartedAtUtcMs >= alive ? open : null;
+        var latest = collector.Problems.Contains(Restarting) ? null : collector.RecentRuns.FirstOrDefault();
         var ends = new Dictionary<(string Stream, long Run), long>();
         var runs = new List<long[]>();
         var issues = new List<Issue>();
@@ -134,12 +122,12 @@ internal static partial class CaptureToday
             {
                 long end;
                 if (row.Stop is { } stopped) end = Math.Min(stopped, now);
-                else if (all[row.Run].Confirmed is { } confirmed) end = row.Start >= alive && now - confirmed < StaleMs ? now : confirmed;
-                else if (running?.Stream == stream && running.RunId == row.Run && running.StartedAtUtcMs == row.Start) end = now;
+                else if (IsActive(collector.Job, latest, stream, all[row.Run], now)) end = now;
+                else if (all[row.Run].Confirmed is { } confirmed) end = confirmed;
                 else continue;
+                ends[(stream, row.Run)] = end;
                 var start = Math.Max(day.Start, row.Start);
                 if (start >= end) continue;
-                ends[(stream, row.Run)] = end;
                 runs.Add([start, end]);
                 if (row.Kind == "failed") issues.Add(new(end, null, "run_failed", FirstLine(row.Detail)));
             }
@@ -174,19 +162,19 @@ internal static partial class CaptureToday
                     var state = row.Kind is "available" or "unavailable" or "snapshot_timeout";
                     // Superseded states are closed by the order they were written in, also within one millisecond, so
                     // the last open one is the present. It only says something about now while its run lasts.
-                    if (state && runEnd == now && row.Stop is null && row.Start < now && (down is null || down.Start < row.Start)) down = row;
+                    if (state && runEnd == now && row.Stop is null && row.Start <= now && (down is null || down.Start < row.Start)) down = row;
                     if (row.Kind == "available" && end > start) on.Add([start, end]);
-                    var expected = row.Kind == "unavailable" && row.Detail is { } detail && ExpectedGaps.Contains(detail);
+                    var expected = row.Kind == "unavailable" && IsExpectedGap(row.Detail);
                     if (row.Kind is "unavailable" or "snapshot_timeout" && !expected && end > start) off.Add(new(start, end, row.Detail ?? row.Kind));
                     if (row.Start < day.Start) continue;
                     if (row.Kind is "complete" or "range_read") reads.Add(row.Start);
                     if (Issues.Contains(row.Kind) || row.Kind == "unavailable" && !expected && end - start >= BriefMs)
                         issues.Add(new(row.Start, row.Scope, row.Kind, FirstLine(row.Detail)));
                 }
-                var broken = down is { Kind: not "available" } && now - down.Start >= BriefMs && !(down.Detail is { } reason && ExpectedGaps.Contains(reason)) ? down.Detail ?? down.Kind : null;
+                var broken = down is null ? null : DownReason(down.Kind, down.Detail, down.Start, now);
                 return (group.Key.Profile, Channel: new Channel(group.Key.Scope, null, Joined(on), off,
                     [.. reads.Select(at => day.Start + (at - day.Start) / ReadMs * ReadMs).Distinct().Order()], reads.Count, broken));
-            }).Where(item => item.Channel is { On.Count: > 0 } or { Off.Count: > 0 } or { ReadCount: > 0 }).ToList();
+            }).Where(item => item.Channel is { On.Count: > 0 } or { Off.Count: > 0 } or { ReadCount: > 0 } or { Down: not null }).ToList();
         var profiles = channels.Select(item => item.Profile).Distinct().ToArray();
         var named = channels.Select(item => profiles.Length < 2 ? item.Channel : item.Channel with { Profile = ProfileName(item.Profile, profiles) })
             .OrderBy(channel => Array.IndexOf(ChannelOrder, channel.Scope) is var order and >= 0 ? order : ChannelOrder.Length)
@@ -196,12 +184,11 @@ internal static partial class CaptureToday
             if (row.Start >= day.Start && Issues.Contains(row.Kind)) issues.Add(new(row.Start, row.Scope, row.Kind, FirstLine(row.Detail)));
 
         var live = runs.Count > 0 && runs[^1][1] == now;
-        // One code for what the source is doing: its first problem, or a channel that is down while its process runs, or
-        // that it captures. The browser has no open run while it is closed; that is not a problem.
+        // The browser waits in good health while no browser is connected.
         var state = collector.Problems.Count > 0 ? collector.Problems[0]
             : live ? Capturing : collector.Name == "browser" ? Waiting : Idle;
-        var lost = collector.Health == "ok" ? named.FirstOrDefault(channel => channel.Down is not null) : null;
-        return new(collector.Name, lost is null ? collector.Health : "attention", lost is null ? state : ChannelDown, lost?.Scope,
+        var lost = state == ChannelDown ? named.FirstOrDefault(channel => channel.Down is not null) : null;
+        return new(collector.Name, collector.Health, state, lost?.Scope,
             live ? runs[^1][0] : null, live ? null : runs.Count > 0 ? runs[^1][1] : day.Start,
             streams.SelectMany(entry => entry.Rows).Concat(attached ?? []).Count(row => row.Kind == "read_failed" && row.Start >= day.Start), runs, named, Repeated(issues));
     }
@@ -231,7 +218,7 @@ internal static partial class CaptureToday
 
     private static string? FirstLine(string? text) => text?.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
 
-    internal sealed record Today(string Instance, string Store, string HostIdentity, string DisplayVersion, long GeneratedAtUtcMs, string Health, string Headline, int HeadlineCount,
+    internal sealed record Today(string Instance, string Store, string BuildIdentity, string DisplayVersion, long GeneratedAtUtcMs, string Health, string Headline, int HeadlineCount,
         bool Loaded, Day Day, long RecordedMs, int Breaks, long BrokenMs, int ReadFailures, List<Issue> Issues, List<Source> Collectors);
     internal sealed record Day(long Start, long End, long[] Hours);
     /// `since` while it captures, otherwise `stopped`; `channel` names the one that is down.

@@ -73,10 +73,10 @@ export function xCapture(send: Send, queue: SyncQueue, missingArticles: (account
     return saving ??= chrome.storage.local.get<{ xViewer?: Viewer }>("xViewer").then(data => { viewer = data.xViewer; });
   }
 
-  function observe(tabId: number, kind: string, data: Data) {
+  function observe(tabId: number, kind: string, data: Data, observedAt: number) {
     const { account } = data;
     // Only the receiver's chosen article may bypass the normal relationship filter.
-    if (kind === "page") for (const post of data.posts ?? [])
+    if (kind === "page" || kind === "list_read") for (const post of data.posts ?? [])
       if (post.articleText !== undefined && (post.id !== article?.id || article.account !== account || !queue.owns(tabId)))
         delete post.articleText;
     if (account) {
@@ -92,13 +92,13 @@ export function xCapture(send: Send, queue: SyncQueue, missingArticles: (account
         await chrome.storage.local.set({ xViewer: viewer });
       }).catch(report);
     }
-    site.observe(tabId, kind, data);
+    site.observe(tabId, kind, data, observedAt);
   }
 
   // Name the operations the page did request, so a renamed or missing one shows in coverage.
   async function seen(tabId: number) {
     const [frame] = await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN",
-      func: () => (Reflect.get(window, Symbol.for("orisumi.x.seen.v3")) as string[] | undefined)?.join("_") ?? "" })
+      func: () => (Reflect.get(window, Symbol.for("orisumi.x.seen.v4")) as string[] | undefined)?.join("_") ?? "" })
       .catch(() => [undefined]) ?? [];
     // Coverage fields stop at 80 characters. Keep the latest names.
     const names = String(frame?.result || "none");
@@ -145,7 +145,7 @@ export function xCapture(send: Send, queue: SyncQueue, missingArticles: (account
       let ended = false, connected = false, stalled = false, incomplete = false;
       await run.open(url, (kind, data) => {
         if (kind === "folders" && list === "bookmarks") folders = data.folders;
-        if (kind === "page" && !check) schedule(checks, account!.id, data);
+        if ((kind === "page" || kind === "list_read") && !check) schedule(checks, account!.id, data);
         const page = pageIds(target, kind, data);
         if (!page || data.firstPage !== (summary.pages === 0) || ended || stalled) return;
         const before = ids.size;

@@ -29,7 +29,8 @@ internal static class SourceEvents
             var value = JsonNode.Parse(record.Content);
             var data = new JsonObject
             {
-                ["account"] = id.Account, ["sid"] = id.Sid, ["sport_key"] = id.SportKey, ["updated_at"] = record.Updated,
+                ["account"] = id.Account, ["sid"] = id.Sid, ["sport_key"] = id.SportKey,
+                ["updated_at"] = record.Updated is long updated ? sink.Range.Format(updated) : null,
                 ["zone_name"] = record.Zone, ["zone_offset"] = record.Offset, ["value"] = value
             };
             var (at, end) = (record.Time, (long?)null);

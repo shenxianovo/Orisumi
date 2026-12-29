@@ -7,8 +7,21 @@ internal static class SourceTables
     // The scope of an object's key does not determine which device performed an action.
     internal static bool IsShared(string source) => source is X or Bilibili or ChatGpt or Xiaomi;
 
+    internal static bool IsSiteAction(string source, string table) => (source, table) is (X or Bilibili, "action");
+    internal static bool IsPlayback(string source, string table) => (source, table) is (Bilibili, "playback");
+
     internal static bool HasBehaviorDevice(string source, string table) =>
-        !IsShared(source) || (source, table) is (X or Bilibili, "action") or (Bilibili, "playback");
+        !IsShared(source) || IsSiteAction(source, table) || IsPlayback(source, table);
+
+    // SQL over one stored row. Request times order observations, never the events themselves.
+    internal static string EventTime(string source, string table) => (source, table) switch
+    {
+        (X or Bilibili, "action") => "at",
+        (Bilibili, "playback") or ("sync", "session") or (X or Bilibili, "sync") or ("browser", "site_sync") => "started_at",
+        ("android", "usage") => "occurred_at",
+        ("claude" or "codex", "usage") => "coalesce(recorded_at,at)",
+        _ => "at"
+    };
 
     // Tables covered by derived facts. Supplemental inputs (e.g. audio_session and turn)
     // retain their own counts and can still be requested explicitly.
@@ -19,7 +32,7 @@ internal static class SourceTables
         ["macos"] = Desktop,
         ["windows"] = Desktop,
         ["android"] = ["app", "system"],
-        ["browser"] = ["visit", "page", "site_sync", "download", "bookmark", "tab", "window", "browser"],
+        ["browser"] = ["visit", "page", "download", "bookmark", "tab", "window", "browser"],
         ["claude"] = ["event", "session"],
         [ChatGpt] = ["message", "conversation"],
         ["codex"] = ["item", "thread"],

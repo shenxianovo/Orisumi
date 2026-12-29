@@ -1,5 +1,7 @@
 namespace Orisumi.Core;
 
+public enum HostMatch { Unknown, Local, Foreign }
+
 // Host identifiers as the platform reports them; unreadable values are null. Which device they belong to is
 // read out later (overview/devices.mdx). Native helpers receive these values instead of reading them again.
 public sealed partial record HostIdentity(string Platform, string? HardwareUuid, string? HostName, string? Model,
@@ -9,16 +11,24 @@ public sealed partial record HostIdentity(string Platform, string? HardwareUuid,
 
     public static bool IsKnownPlatform(string? platform) => platform is "macos" or "windows" or "android";
 
-    // Compare the raw host keys available on this platform when selecting a writable database.
-    public bool MatchesDatabase(string platform, string? hardwareUuid, string? machineGuid)
+    public bool MatchesDatabase(string platform, string? hardwareUuid, string? machineGuid) =>
+        CompareDatabase(platform, hardwareUuid, machineGuid) == HostMatch.Local;
+
+    public HostMatch CompareDatabase(string platform, string? hardwareUuid, string? machineGuid)
     {
-        if (Platform != platform) return false;
-        var hardware = DeviceUuid(Platform, HardwareUuid);
-        if (hardware is not null) return string.Equals(hardware, DeviceUuid(platform, hardwareUuid), StringComparison.OrdinalIgnoreCase);
-        return Platform != "windows" || MachineGuid is null || string.Equals(MachineGuid, machineGuid, StringComparison.OrdinalIgnoreCase);
+        if (Platform != platform) return HostMatch.Foreign;
+        if (DeviceUuid(Platform, HardwareUuid) is { } hardware)
+            return Compare(hardware, DeviceUuid(platform, hardwareUuid));
+        if (Platform == "windows" && !string.IsNullOrWhiteSpace(MachineGuid))
+            return Compare(MachineGuid, machineGuid);
+        return HostMatch.Unknown;
+
+        static HostMatch Compare(string local, string? other) =>
+            string.IsNullOrWhiteSpace(other) ? HostMatch.Unknown :
+            string.Equals(local, other, StringComparison.OrdinalIgnoreCase) ? HostMatch.Local : HostMatch.Foreign;
     }
 
     public static string? DeviceUuid(string platform, string? uuid) =>
-        platform == "windows" && (uuid == "00000000-0000-0000-0000-000000000000" ||
+        string.IsNullOrWhiteSpace(uuid) || platform == "windows" && (uuid == "00000000-0000-0000-0000-000000000000" ||
             string.Equals(uuid, "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF", StringComparison.OrdinalIgnoreCase)) ? null : uuid;
 }

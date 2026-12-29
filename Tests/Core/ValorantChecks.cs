@@ -176,7 +176,7 @@ internal static class ValorantChecks
             Check(results.Length == 4 && results.Single(e => e.Data["result"]?.ToString() == "win").Ref == original.Ref,
                 "a new stream replaying surviving files preserves the earliest ref");
             var day = DayQuery.Read(store, DayRange.Create("2026-12-21", "Asia/Shanghai")).Devices.Single();
-            Check(day.Rows["valorant"]["match_ended"] == 4, "day counts the two editions by log time, once across streams");
+            Check(day.Activities["valorant"]["match_ended"] == 4, "day counts the two editions by log time, once across streams");
             Console.WriteLine("PASS: VALORANT editions, actions, match context, rollover, recovery and queries");
         }
         finally { temp.Delete(true); }

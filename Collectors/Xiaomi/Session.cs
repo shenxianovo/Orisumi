@@ -8,7 +8,20 @@ using Orisumi.Core;
 namespace Orisumi.Collectors.Xiaomi;
 
 internal sealed record Session(string Account, string Cookies, string Security);
-internal sealed record Settings(DateOnly From);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record Settings(DateOnly From)
+{
+    private static readonly XiaomiJson ConfigJson = new(new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        { AllowDuplicateProperties = false });
+
+    internal static Settings Parse(ReadOnlySpan<byte> json)
+    {
+        var settings = JsonSerializer.Deserialize(json, ConfigJson.Settings);
+        if (settings == null || settings.From == default) throw new InvalidDataException("xiaomi.json 缺少 from。");
+        return settings;
+    }
+}
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
 [JsonSerializable(typeof(Session))]

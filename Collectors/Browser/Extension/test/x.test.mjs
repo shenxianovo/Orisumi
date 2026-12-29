@@ -221,10 +221,27 @@ test("X keeps list order, cursor and folder identity and accepts empty timelines
   for (const userId of ["20", "15"]) for (const op of ["Likes", "UserTweetsAndReplies"])
     await load(op, { user: { result: { __typename: "User", timeline_v2: { timeline: timeline() } } } }, { userId });
   assert.deepEqual(messages[0].data.folders, [{ id: "99", name: "Folder" }]);
+  assert.ok(messages.slice(1).every(m => m.kind === "list_read" && Number.isSafeInteger(m.observedAt) && m.observedAt >= m.data.startedAt));
+  assert.ok(messages.slice(2).every(m => m.data.posts.length === 0));
   assert.deepEqual(messages[1].data.posts.map(p => p.content.text), ["body 8", "body 10", "body 1"]);
-  assert.deepEqual(messages.slice(2).map(m => [m.data.list, m.data.folderId, m.data.firstPage, m.data.postIds]),
+  assert.deepEqual(messages.slice(1).map(m => [m.data.list, m.data.folderId, m.data.firstPage, m.data.postIds]),
     [["folder", "99", false, ["8", "1"]], ["bookmarks", undefined, true, []],
      ["likes", undefined, true, []], ["posts", undefined, true, []]]);
+});
+
+test("X keeps the viewer's likes and bookmarks even when the corresponding flag is missing", async () => {
+  const { messages, load } = setup();
+  const post = tweet("7", { favorited: undefined, bookmarked: undefined });
+  post.quoted_status_result = { result: tweet("8") };
+  await load("Likes", ownList(timeline(post)), { userId: "15" });
+  await load("Bookmarks", { timeline: timeline(post) });
+  await load("Likes", ownList(timeline(post)), { userId: "99" });
+  assert.deepEqual(messages.map(m => m.kind), ["list_read", "list_read", "page"]);
+  for (const { data } of messages.slice(0, 2)) {
+    assert.deepEqual(data.postIds, ["7"]);
+    assert.deepEqual(data.posts.map(p => p.content?.text), ["body 7", "body 8"]);
+  }
+  assert.ok(messages[2].data.posts.every(p => !p.content));
 });
 
 test("X reads the viewer's profile tabs as posts and reposts, without the pinned post's position", async () => {
@@ -240,7 +257,7 @@ test("X reads the viewer's profile tabs as posts and reposts, without the pinned
   await profile("UserOriginalsTimeline", timeline(tweet("40")), "98");
   const lists = messages.filter(m => m.kind === "list_read").map(m => m.data);
   assert.deepEqual(lists.map(l => [l.list, l.postIds]), [["posts", ["30", "29"]], ["reposts", ["28"]]]);
-  const pages = messages.filter(m => m.kind === "page").map(m => m.data.posts);
+  const pages = lists.map(l => l.posts);
   assert.deepEqual(pages[0].map(p => [p.id, p.content.text]), [["3", "body 3"], ["30", "body 30"], ["29", "body 29"]]);
   assert.deepEqual(pages[1].map(p => [p.id, p.reposted, p.content.text]), [["28", undefined, "body 28"], ["7", true, "body 7"]]);
 });
@@ -324,13 +341,21 @@ test("X diagnostics report changed or unknown operations and visible silent page
   assert.deepEqual(login.messages, []);
 });
 
+test("X bridge ignores the old channel and requires the original observation time", () => {
+  const { document, messages } = setup();
+  const data = { account: "15", viewer: { id: "15" }, startedAt: 80, list: "likes", firstPage: true, postIds: [], posts: [] };
+  for (const [channel, observedAt] of [["v3", 81], ["v4", undefined], ["v4", -1], ["v4", 90]])
+    document.dispatchEvent(new CustomEvent("orisumi:x:" + channel, { detail: { kind: "list_read", data, observedAt } }));
+  assert.deepEqual(messages, [{ type: "x", kind: "list_read", data, observedAt: 90 }]);
+});
+
 test("X bridge rejects oversized text and non-HTTPS links, and drops only an oversized attachment", async () => {
   const { load, messages, document } = setup();
   await load("HomeTimeline", { timeline: timeline(tweet("1"), tweet("2", { favorited: true, full_text: "界".repeat(35000) })) });
-  const detail = { kind: "page", data: { account: "15", viewer: { id: "15" }, startedAt: 100, posts: [
+  const detail = { observedAt: 110, kind: "page", data: { account: "15", viewer: { id: "15" }, startedAt: 100, posts: [
     { id: "1", liked: true, content: { text: "body", textComplete: true, card: { title: "z".repeat(65536) } } },
   ] } };
-  const emit = () => document.dispatchEvent(new CustomEvent("orisumi:x:v3", { detail }));
+  const emit = () => document.dispatchEvent(new CustomEvent("orisumi:x:v4", { detail }));
   emit();
   detail.data.posts[0].content.card = { url: "http://example.test/" };
   emit();
@@ -452,11 +477,11 @@ test("X oversized schema and malformed issues leave actions and pages intact", a
   post("FavoriteTweet", { tweet_id: "1" }, { favorite_tweet: "Done", wide });
   await load("UserReplies" + "v".repeat(70), timeline(tweet("2")), { userId: "15" });
   for (const extra of [{ issues: [null] }, { schema: { operation: "HomeTimeline", variants: false } }])
-    document.dispatchEvent(new CustomEvent("orisumi:x:v3", { detail: { kind: "page", data: {
+    document.dispatchEvent(new CustomEvent("orisumi:x:v4", { detail: { observedAt: 110, kind: "page", data: {
       account: "15", viewer: { id: "15" }, startedAt: 10, posts: [], ...extra,
     } } }));
   assert.deepEqual(messages.filter(m => m.kind !== "diagnostic").map(m => m.data.action ?? m.kind),
-    ["like", "page", "list_read", "page", "page"]);
+    ["like", "list_read", "page", "page"]);
   assert.ok(schemas.every(schema => JSON.stringify(schema).length <= 65536));
   assert.ok(messages.every(m => m.data.evidence !== "delivery_rejected"));
 });
@@ -468,10 +493,10 @@ test("X filters dynamic keys and reports invalid operations and types without id
   await load("HomeTimeline", timeline({ __typename: "Result.Item-v2", "a-b.c": 1, "81234": 0, "/private": 0 },
     { __typename: "81234" }, { __typename: null }));
   for (const [operation, value] of [["81234", "Tweet"], ["Feed", "81234"]])
-    document.dispatchEvent(new CustomEvent("orisumi:x:v3", { detail: { kind: "schema", data: {
+    document.dispatchEvent(new CustomEvent("orisumi:x:v4", { detail: { observedAt: 110, kind: "schema", data: {
       schema: { operation, variants: [{ path: "__typename", value, shape: {} }] },
     } } }));
-  assert.doesNotMatch(JSON.stringify([schemas, messages, window[Symbol.for("orisumi.x.seen.v3")]]), /81234|private/);
+  assert.doesNotMatch(JSON.stringify([schemas, messages, window[Symbol.for("orisumi.x.seen.v4")]]), /81234|private/);
   assert.deepEqual(schemas.at(-1).variants.at(-1), { path: "__typename", value: "Result.Item-v2", shape: { __typename: "", "a-b.c": 0 } });
   assert.deepEqual(messages.filter(m => m.data.evidence === "schema_broken").map(m => m.data.field), ["operation", "__typename"]);
 });
@@ -749,7 +774,7 @@ test("X keeps a page whose article is too large or whose links and handles are u
 test("X bridge projects forged people, profiles and content to the declared fields", () => {
   const { messages, document } = setup();
   const emit = (kind, data) => {
-    document.dispatchEvent(new CustomEvent("orisumi:x:v3", { detail: { kind, data: {
+    document.dispatchEvent(new CustomEvent("orisumi:x:v4", { detail: { observedAt: 110, kind, data: {
       account: "15", viewer: { id: "15" }, startedAt: 100, ...data } } }));
     return messages.splice(0).map(m => m.kind === "diagnostic" ? m.data.field : m.data);
   };

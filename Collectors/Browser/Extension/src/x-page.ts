@@ -6,7 +6,7 @@ declare const xActions: [string, [string, string]][];
 
 // Share the hook only between installations speaking the same bridge protocol.
 (() => {
-  const installed = Symbol.for("orisumi.x.observer.v3");
+  const installed = Symbol.for("orisumi.x.observer.v4");
   if (Reflect.has(window, installed)) return;
   Reflect.set(window, installed, true);
 
@@ -40,8 +40,8 @@ declare const xActions: [string, [string, string]][];
   const count = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
   const handleOf = (v: unknown) => typeof v === "string" && /^\w{1,15}$/.test(v) ? v : undefined;
   const unwrap = (v?: Raw) => v?.__typename === "TweetWithVisibilityResults" ? v.tweet : v;
-  const dispatch = (kind: string, data: Raw) =>
-    document.dispatchEvent(new CustomEvent("orisumi:x:v3", { detail: { kind, data } }));
+  const dispatch = (kind: string, data: Raw, observedAt = Date.now()) =>
+    document.dispatchEvent(new CustomEvent("orisumi:x:v4", { detail: { kind, data, observedAt } }));
   type Emit = (kind: string, data: Raw) => void;
   // Replace each value with a constant of the same JSON type in the page world.
   function shape(row?: Raw) {
@@ -418,7 +418,8 @@ declare const xActions: [string, [string, string]][];
     if (list === "folder" && !id(folderId)) { mismatch("bookmark_collection_id"); return; }
     if (list === "folder") for (const tid of postIds) posts.get(tid)!.inFolder = true;
     const quoteId = operation === "SearchTimeline" ? path.match(/^\/\w+\/status\/(\d+)\/quotes\/?$/)?.[1] : undefined;
-    const roots = new Set<string>();
+    // List membership can be the only evidence that the viewer saved this post.
+    const roots = new Set<string>(list === "likes" || list === "bookmarks" ? postIds : []);
     for (const p of entries) {
       p.inbox = inbox(p.content, posts, account);
       // A fresh quotes page may return only the quoted ID. The receiver verifies ownership.
@@ -438,11 +439,11 @@ declare const xActions: [string, [string, string]][];
     // A sync waits for these pages, so report them even without a post to record.
     const focal = operation === "TweetDetail" ? { detailId: variables.focalTweetId } : { quoteId };
     const paging = { firstPage, partial: partial || broken || undefined, end: ended(instructions, partial || broken) };
+    if (list && timeline) return emit("list_read", {
+      ...base, list, folderId: list === "folder" ? folderId : undefined, ...paging, postIds, posts: batch,
+    });
     if (timeline && Object.values(focal).some(id)) emit("page", { ...base, posts: batch, ...focal, ...paging });
     else if (batch.length) emit("page", { ...base, posts: batch });
-    if (list && timeline) emit("list_read", {
-      ...base, list, folderId: list === "folder" ? folderId : undefined, ...paging, postIds,
-    });
   }
 
   function action(operation: string, variables: Raw, response: Raw, base: Raw, emit: Emit) {
@@ -496,7 +497,7 @@ declare const xActions: [string, [string, string]][];
   const ok = (status: number) => status >= 200 && status < 300;
   // Operation names this document requested. A sync that waits in vain reads them for its diagnostic.
   const seen: string[] = [];
-  Reflect.set(window, Symbol.for("orisumi.x.seen.v3"), seen);
+  Reflect.set(window, Symbol.for("orisumi.x.seen.v4"), seen);
   let requestNumber = 0;
   function observe(target: string, body: () => unknown) {
     const url = new URL(target, location.origin);
@@ -548,7 +549,7 @@ declare const xActions: [string, [string, string]][];
       if (actions.has(operation)) action(operation, variables, response, base, emit);
       else read(operation, variables, response ?? {}, base, new TextEncoder().encode(raw).length, path, emit);
     };
-    const receive = (raw: string, status: number, requestBody: unknown) => {
+    const receive = (raw: string, status: number, requestBody: unknown, observedAt: number) => {
       let response: Raw = {};
       let invalid = false;
       if (ok(status)) {
@@ -568,7 +569,7 @@ declare const xActions: [string, [string, string]][];
           data.issues = [...issues.values()];
           issues.clear();
         }
-        dispatch(kind, { ...data, schema });
+        dispatch(kind, { ...data, schema }, observedAt);
         schema = undefined;
       };
       if (!named || inspection?.invalidType) emit("diagnostic", { evidence: "schema_broken", reason: "invalid_variant",
@@ -577,14 +578,14 @@ declare const xActions: [string, [string, string]][];
       else if (watched && ok(status)) projectResponse(response, raw, requestBody, emit);
       else if (watched && status) emit("diagnostic", { evidence: "http_error", operation, field: "status_" + status });
       for (const issue of issues.values()) {
-        dispatch("diagnostic", { ...issue, schema });
+        dispatch("diagnostic", { ...issue, schema }, observedAt);
         schema = undefined;
       }
       if (schema) emit("schema", {});
     };
-    return { operation, receive: (raw: string, status: number) =>
+    return { operation, receive: (raw: string, status: number, observedAt = Date.now()) =>
       sent && typeof sent === "object" && "then" in sent
-        ? Promise.resolve(sent).then(value => receive(raw, status, value)) : receive(raw, status, sent) };
+        ? Promise.resolve(sent).then(value => receive(raw, status, value, observedAt)) : receive(raw, status, sent, observedAt) };
   }
 
   const fetch = window.fetch;

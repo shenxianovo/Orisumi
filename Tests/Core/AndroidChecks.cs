@@ -5,6 +5,7 @@ using Orisumi.Capture.Storage;
 using Orisumi.Collectors.Android;
 using Orisumi.Core;
 using Orisumi.Phone;
+using Orisumi.Query;
 
 internal static class AndroidChecks
 {
@@ -13,6 +14,8 @@ internal static class AndroidChecks
         var temp = Directory.CreateTempSubdirectory("orisumi-android-");
         try
         {
+            MissingPrefix(new Store(Path.Combine(temp.FullName, "missing")), uncertain: false);
+            MissingPrefix(new Store(Path.Combine(temp.FullName, "retention")), uncertain: true);
             var store = Instance.Create(temp.FullName, "dev").Store;
             const long midnight = 1_800_000_000_000;
             var a = new UsageSample(midnight, "RESUMED", "a", "a.Main");
@@ -195,7 +198,13 @@ internal static class AndroidChecks
                 while (rows.Read()) result.Add(string.Join('|', Enumerable.Range(0, rows.FieldCount).Select(i => rows.IsDBNull(i) ? "" : rows.GetValue(i).ToString())));
                 return [.. result];
             }
-            long? Taps(double from, double to) => PhoneDay.Read(pressed, midnight + (long)(from * minuteMs), midnight + (long)(to * minuteMs), midnight + (long)(to * minuteMs)).Taps;
+            long? Taps(double from, double to)
+            {
+                var range = new QueryRange(TimeZoneInfo.Utc, midnight + (long)(from * minuteMs), midnight + (long)(to * minuteMs));
+                var taps = AndroidStream.CountTaps(FactStream.Read(pressed, "android").Single(), range);
+                Check(taps == PhoneDay.Read(pressed, range.From, range.To, range.To).Taps, "phone and shared touch counts agree");
+                return taps;
+            }
             string[] Channel() => Stored($"SELECT available,(at-{midnight})/{minuteMs},coalesce(reason,'') FROM channel WHERE name='touch' ORDER BY seq");
             string[] Presses() => Stored($"SELECT (at-{midnight})/{minuteMs},finger,x FROM touch_press ORDER BY seq");
 
@@ -300,5 +309,50 @@ internal static class AndroidChecks
             }
         }
         finally { DeleteFixture(temp); }
+    }
+
+    private static void MissingPrefix(Store store, bool uncertain)
+    {
+        var boundary = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        var last = boundary - (uncertain ? 2 * 86_400_000 : 20);
+        var clock = last - 80;
+        using var writer = new SegmentStreamWriter(store.Root, AndroidSchema.Schema, "test", clockUtcMs: () => clock);
+        writer.Run(round =>
+        {
+            round.WriteChannel(clock, "usage", 1, "replay");
+            round.WriteChannel(clock, "touch", 1, "notify");
+            return Usage(round, clock + 10, "SCREEN_OFF");
+        }, observedThrough: last);
+        clock = boundary;
+        writer.Run(round => Usage(round, boundary + 10, "RESUMED"), observedThrough: boundary + 30);
+        var stream = FactStream.Read(store, "android").Single();
+        var tail = stream with { Paths = [stream.Paths[1]] };
+        Check(States().SequenceEqual([(0L, 30L, "active")]), "carried usage channel cannot infer activity inside a missing segment");
+        Check(AndroidStream.CountTaps(tail, new(TimeZoneInfo.Utc, boundary - 100, boundary)) == null &&
+            AndroidStream.CountTaps(tail, new(TimeZoneInfo.Utc, boundary, boundary + 30)) == 0,
+            "carried touch channel establishes coverage from the new segment only");
+        writer.Run(round =>
+        {
+            round.WriteCoverage("usage", "replay", last, boundary, uncertain ? "retention_uncertain" : "complete");
+            return Usage(round, boundary - 10, "SCREEN_ON");
+        }, observedThrough: boundary + 30);
+        if (uncertain)
+            Check(States().SequenceEqual([(-10L, 30L, "active")]),
+                "a long replay after a missing segment proves coverage from the first retained event");
+        else
+            Check(States().SequenceEqual([(-20L, -10L, "screen_off"), (-10L, 30L, "active")]),
+                "complete replay restores only the covered prefix");
+
+        long Usage(SegmentRound round, long at, string type) => round.WriteEvent("usage", clock, new Dictionary<string, object?>
+        {
+            ["occurred_at"] = at, ["type"] = type, ["package_name"] = "a", ["activity"] = "a.Main", ["occurrence"] = 1
+        }, eventAtUtcMs: at);
+
+        (long, long, string)[] States()
+        {
+            var states = new List<Interval<PresenceState>>();
+            new AndroidStream(new(TimeZoneInfo.Utc, boundary - 100, boundary + 30), states.Add, _ => { }).Read(tail);
+            return [.. states.Select(s => (s.Start - boundary, s.End - boundary, s.Value.Name))];
+        }
     }
 }

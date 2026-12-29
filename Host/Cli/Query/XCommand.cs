@@ -22,13 +22,14 @@ internal static class XCommand
             var user = author
                 ? new Option<string?>("--author") { Description = "帖子作者的用户 ID 或 @用户名。" }
                 : new Option<string?>("--user") { Description = "对方的用户 ID 或 @用户名。" };
-            var sub = new Command(list, description) { account };
+            var zone = RangeOptions.ZoneOption();
+            var sub = new Command(list, description) { account, zone };
             if (list is "reactions" or "likes" or "bookmarks" or "metrics") sub.Add(post);
             if (list is not ("metrics" or "account")) sub.Add(user);
             sub.SetAction(result =>
             {
                 var location = new Store(result.GetValue(store) ?? Instance.DefaultRoot());
-                var range = new QueryRange(TimeZoneInfo.Local, long.MinValue, long.MaxValue);
+                var range = new QueryRange(QueryRange.ResolveZone(result.GetValue(zone)), long.MinValue, long.MaxValue);
                 var owner = result.GetValue(account);
                 var pid = sub.Options.Contains(post) ? result.GetValue(post) : null;
                 var actor = sub.Options.Contains(user) ? result.GetValue(user) : null;

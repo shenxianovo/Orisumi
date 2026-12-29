@@ -17,10 +17,14 @@ public sealed record PeerResult(string Peer, string Outcome, bool Reached, strin
 // A scheduled mobile job owns one bounded outbound round instead of a resident listener.
 public static class PeerSync
 {
-    public static async Task<PeerResult[]> Run(Instance instance, SyncConfig config, CancellationToken stop, Action<SyncProgress>? report = null)
+    public static Task<PeerResult[]> Run(Instance instance, SyncConfig config, CancellationToken stop, Action<SyncProgress>? report = null) =>
+        Run(instance, config, stop, report, null);
+
+    internal static async Task<PeerResult[]> Run(Instance instance, SyncConfig config, CancellationToken stop,
+        Action<SyncProgress>? report, HostIdentity? host)
     {
         if (config.Peers is not { Length: > 0 }) return [];
-        var engine = new SyncEngine(instance);
+        var engine = new SyncEngine(instance, host);
         using var writer = new SegmentStreamWriter(instance.Store.Root, SyncSchema.Schema, SyncEngine.Collector.Identity);
         var results = new List<PeerResult>();
         foreach (var peer in config.Peers)

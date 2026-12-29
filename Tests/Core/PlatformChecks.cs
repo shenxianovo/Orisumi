@@ -24,6 +24,12 @@ internal static class PlatformChecks
         var withPlaceholder = host with { Platform = "windows", HardwareUuid = Guid.Empty.ToString(), MachineGuid = "machine-A" };
         Check(withPlaceholder.MatchesDatabase("windows", null, "machine-A") && !withPlaceholder.MatchesDatabase("windows", Guid.Empty.ToString(), "machine-B"),
             "a placeholder SMBIOS UUID falls back to MachineGuid");
+        var unknown = withPlaceholder with { MachineGuid = null };
+        Check(!unknown.MatchesDatabase("windows", "foreign", null) &&
+              !unknown.MatchesDatabase("windows", null, "machine-A") &&
+              !unknown.MatchesDatabase("windows", null, null) &&
+              !(unknown with { Platform = "macos", HardwareUuid = null }).MatchesDatabase("macos", "foreign", null),
+            "an unidentified host cannot claim same-platform streams");
         Console.WriteLine($"PASS: {host.Platform} host identity (hardware UUID {host.HardwareUuid ?? "unknown"})");
 
         var temp = Directory.CreateTempSubdirectory("orisumi-platform-");
@@ -68,6 +74,29 @@ internal static class PlatformChecks
                 return writer.StreamId;
             })));
             Check(ids.Distinct().Count() == 1, "concurrent first opens share stream");
+
+            var anonymous = host with { HardwareUuid = null, MachineGuid = null };
+            Check(anonymous.CompareDatabase(host.Platform, host.HardwareUuid, host.MachineGuid) == HostMatch.Unknown &&
+                anonymous.CompareDatabase("android", null, null) == HostMatch.Foreign &&
+                host.CompareDatabase(host.Platform, host.HardwareUuid, host.MachineGuid) == HostMatch.Local,
+                "unknown host identity differs from a platform mismatch");
+            var current = store.ReadSegmentStreamId("facts", "codex");
+            foreach (var stream in FactStream.Read(store, "codex"))
+            {
+                using var db = DatabaseSnapshot.Open(stream.Paths.Single(), Microsoft.Data.Sqlite.SqliteOpenMode.ReadWrite);
+                using var cmd = db.CreateCommand();
+                cmd.Execute("UPDATE _segment SET hardware_uuid=NULL, machine_guid=NULL");
+            }
+            var unkeyed = JsonNode.Parse(File.ReadAllText(pointer))!;
+            unkeyed["hardwareUuid"] = unkeyed["machineGuid"] = null;
+            File.WriteAllText(pointer, unkeyed.ToJsonString());
+            var streams = FactStream.Read(store, "codex").ToArray();
+            Check(streams.Length == 2 && streams.Single(s => s.Host.IsThisHost(anonymous)).Id == current &&
+                streams.All(s => !s.Host.IsThisHost(host)), "two unkeyed streams are distinct even on the same platform");
+
+            var bound = streams.Single(s => s.Id == current).Host;
+            Check(!bound.WithLocalPointer(store, "facts", "codex", original.Id).IsThisHost(anonymous),
+                "current-pointer evidence cannot be reused for another stream");
 
             var log = Path.Combine(temp.FullName, "log.jsonl");
             var renamed = log + ".old";

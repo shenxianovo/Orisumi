@@ -69,7 +69,7 @@ async function harness(t, { worker = "worker-dev+test.js" } = {}) {
     history: { onVisitRemoved: event(), search: async () => [], getVisits: async () => [] },
   };
   const harness = { ...base, ports: [], retries,
-    controls: { hold: () => false, history: undefined, acceptOpen: true, manifest: {}, openReply: { ok: true, protocol: 1, receiverIdentity: "dev+test" } } };
+    controls: { hold: () => false, history: undefined, acceptOpen: true, manifest: {}, openReply: { ok: true, protocol: 2, receiverIdentity: "dev+test" } } };
   t.mock.method(globalThis, "fetch", async url => {
     if (url.startsWith("chrome-extension://fixture/icons/")) return new Response("png");
     assert.equal(url, "chrome-extension://fixture/config.json");
@@ -154,7 +154,7 @@ for (const [signal, navigator] of Object.entries({
 test("a cached worker reports its own build even when Chrome has read the new manifest", async t => {
   const h = await harness(t);
   h.controls.manifest = { version_name: "dev+new" };
-  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+new", reload: false };
+  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+new", reload: false };
   const port = await h.ready();
   assert.equal(port.messages[0].extensionIdentity, "dev+test");
   assert.equal(h.reload.mock.callCount(), 0);
@@ -166,15 +166,15 @@ test("incompatible handshakes reload once and keep the queue until a compatible 
   await outbox.add({ scope: "tabs", kind: "tab_removed", data: { tabId: 7 }, observedAtUtcMs: 1000,
     browserSession: crypto.randomUUID() });
   const pending = await outbox.first();
-  h.controls.openReply = { ok: false, protocol: 2, error: "browser protocol mismatch", reload: true };
+  h.controls.openReply = { ok: false, protocol: 1, error: "browser protocol mismatch", reload: true };
   await h.worker();
   await eventually(() => h.reload.mock.callCount() === 1);
   assert.equal(h.retries.length, 0);
   await h.worker();
   await eventually(() => h.retries.length === 1);
   for (const reply of [
-    { ok: false, protocol: 1, receiverIdentity: "dev+test" },
-    { ok: true, protocol: 2, receiverIdentity: "dev+test" },
+    { ok: false, protocol: 2, receiverIdentity: "dev+test" },
+    { ok: true, protocol: 1, receiverIdentity: "dev+test" },
     { ok: true, receiverIdentity: "dev+test" },
   ]) {
     h.controls.openReply = reply;
@@ -184,11 +184,11 @@ test("incompatible handshakes reload once and keep the queue until a compatible 
   }
   for (const port of h.ports) {
     assert.equal(port.readyState, 3);
-    assert.deepEqual(port.messages.map(m => [m.type, m.protocol]), [["open", 1]]);
+    assert.deepEqual(port.messages.map(m => [m.type, m.protocol]), [["open", 2]]);
   }
   assert.equal(h.reload.mock.callCount(), 1);
   assert.deepEqual(await outbox.first(), pending);
-  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+test" };
+  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+test" };
   h.retries.at(-1).callback();
   const replay = await eventually(() => deliveries(h.ports.at(-1))[0]);
   assert.deepEqual(replay, { type: "delivery", ...pending });
@@ -197,7 +197,7 @@ test("incompatible handshakes reload once and keep the queue until a compatible 
 test("a requested reload closes the socket and preserves the pending outbox for the next worker", async t => {
   const h = await harness(t);
   h.controls.manifest = { version_name: "dev+new" };
-  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+new", reload: true };
+  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+new", reload: true };
   const outbox = await openOutbox();
   await outbox.add({ scope: "tabs", kind: "tab_updated", data: { tabId: 7, change: { title: "Still pending" } },
     observedAtUtcMs: 1000, browserSession: crypto.randomUUID() });
@@ -218,13 +218,13 @@ test("a requested reload closes the socket and preserves the pending outbox for 
 
 test("returning to a previous dev build can reload again after a matching connection", async t => {
   const h = await harness(t);
-  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+new", reload: true };
+  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+new", reload: true };
   await h.worker();
   await eventually(() => h.reload.mock.callCount() === 1);
-  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+test", reload: false };
+  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+test", reload: false };
   await h.worker();
   await eventually(() => h.ports[1]?.messages.some(m => m.type === "history_poll"));
-  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+new", reload: true };
+  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+new", reload: true };
   await h.worker();
   await eventually(() => h.reload.mock.callCount() === 2 || h.ports[2]?.messages.some(m => m.type === "history_poll"));
   assert.equal(h.reload.mock.callCount(), 2);
@@ -421,7 +421,7 @@ test("X messages require this extension and a normal top-level X tab", async t =
   const port = await h.ready();
   chrome.runtime.id = "fixture";
   const sender = { id: "fixture", frameId: 0, origin: "https://x.com", tab: { id: 7, incognito: false } };
-  const message = { type: "x", kind: "action", data: { account: "1", action: "like", postId: "9" } };
+  const message = { type: "x", observedAt: 1234, kind: "action", data: { account: "1", action: "like", postId: "9" } };
   for (const other of [{ id: "other" }, { frameId: 1 }, { origin: "https://example.test" }, { tab: { id: 8, incognito: true } }, {}])
     chrome.runtime.onMessage.emit(message, { ...sender, ...other });
   chrome.tabs.onRemoved.emit(7, {});
@@ -429,6 +429,7 @@ test("X messages require this extension and a normal top-level X tab", async t =
   const seen = deliveries(port).filter(m => m.scope === "x");
   assert.equal(seen.length, 1);
   assert.equal(seen[0].kind, "action");
+  assert.equal(seen[0].observedAtUtcMs, message.observedAt);
   assert.deepEqual(seen[0].data, message.data);
 });
 
@@ -437,11 +438,11 @@ test("Bilibili messages require a matching site, extension and normal top-level 
   const port = await h.ready();
   chrome.runtime.id = "fixture";
   const sender = { id: "fixture", frameId: 0, origin: "https://www.bilibili.com", tab: { id: 7, incognito: false } };
-  const message = { type: "bilibili", version: 4, kind: "schema", data: { schema: { variants: [] } } };
+  const message = { type: "bilibili", version: 5, kind: "schema", data: { schema: { variants: [] } } };
   for (const origin of ["https://x.com", "https://bilibili.com", "http://www.bilibili.com", "https://evilbilibili.com",
     "https://www.bilibili.com.example.test", "https://live.bilibili.com", "https://passport.bilibili.com", "https://pay.bilibili.com"])
     chrome.runtime.onMessage.emit(message, { ...sender, origin });
-  chrome.runtime.onMessage.emit({ type: "x", kind: "action", data: {} }, sender);
+  chrome.runtime.onMessage.emit({ type: "x", observedAt: 1234, kind: "action", data: {} }, sender);
   chrome.runtime.onMessage.emit({ ...message, kind: "action" }, sender);
   for (const other of [{ id: "other" }, { frameId: 1 }, { tab: { id: 7, incognito: true } }, { tab: { id: -1 } }, {}])
     chrome.runtime.onMessage.emit(message, { ...sender, ...other });
@@ -476,7 +477,7 @@ test("X forwards explicit negatives without keeping an engagement index", async 
   const h = await harness(t);
   const port = await h.ready();
   const sender = { frameId: 0, origin: "https://x.com", tab: { id: 1, incognito: false } };
-  const page = (account, posts) => chrome.runtime.onMessage.emit({ type: "x", kind: "page",
+  const page = (account, posts) => chrome.runtime.onMessage.emit({ type: "x", observedAt: 1234, kind: "page",
     data: { account, viewer: { id: account }, posts, startedAt: Date.now() } }, sender);
   const inactive = { id: "9", liked: false, bookmarked: false };
   page("1", [{ id: "9", liked: true }]);
@@ -501,7 +502,7 @@ async function syncHarness(t) {
     scrolled.push(target.tabId);
   } };
   const port = await h.ready();
-  const emit = (kind, data, tabId = 23) => chrome.runtime.onMessage.emit({ type: "x", kind,
+  const emit = (kind, data, tabId = 23) => chrome.runtime.onMessage.emit({ type: "x", observedAt: 1234, kind,
     data: { account: "15", viewer: { id: "15", handle: "Alice", name: "A" }, startedAt: Date.now(), ...data } }, { frameId: 0, origin: "https://x.com", tab: { id: tabId, incognito: false } });
   const list = (list, postIds, firstPage = true, extra) => emit("list_read", { list, postIds, firstPage, end: !postIds.length, ...extra });
   const relationships = async () => {
@@ -762,7 +763,7 @@ test("X sends repeated schema to the receiver across tabs and worker restarts", 
   const h = await harness(t);
   const port = await h.ready();
   const emit = (tabId, operation, shape = { legacy: {} }) => chrome.runtime.onMessage.emit({
-    type: "x", kind: "schema", data: { schema: { operation, variants: [
+    type: "x", observedAt: 1234, kind: "schema", data: { schema: { operation, variants: [
       { path: "operation", value: operation, shape: { data: {} } },
       { path: "__typename", value: "Tweet", shape },
     ] } },
@@ -832,7 +833,7 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
 test("status reports per-channel deliveries, rejections, read failures and open counts to both extension pages", async t => {
   const h = await harness(t);
   h.controls.manifest = { version_name: "dev+receiver" };
-  h.controls.openReply = { ok: true, protocol: 1, receiverIdentity: "dev+receiver" };
+  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+receiver" };
   const port = await h.ready();
   const ask = (url, sender = {}) => new Promise(resolve =>
     chrome.runtime.onMessage.emit({ type: "status" }, { url, ...sender }, resolve));
@@ -865,7 +866,7 @@ test("status reports per-channel deliveries, rejections, read failures and open 
   assert.equal(answered, false);
 });
 
-const bili = (tabId, documentId, kind, data, version = 4) => chrome.runtime.onMessage.emit({
+const bili = (tabId, documentId, kind, data, version = 5) => chrome.runtime.onMessage.emit({
   type: "bilibili", version, kind, data, observedAt: 12345,
 }, { id: chrome.runtime.id, frameId: 0, origin: "https://www.bilibili.com", documentId, tab: { id: tabId, incognito: false } });
 
@@ -875,6 +876,8 @@ test("Bilibili preserves observation time, rejects the old protocol, separates t
   bili(7, "d", "observation", observation, 2);
   bili(7, "d", "observation", { ...observation, operation: "x.web-interface.archive.like.triple",
     actions: [{ action: "triple", media_key: "av:8" }] }, 3);
+  bili(7, "d", "observation", { ...observation, operation: "x.relation.modify",
+    follows: [{ target: "mid:2", following: true }] }, 4);
   bili(7, "d", "observation", observation);
   const messages = () => deliveries(h.ports[0]).filter(m => m.scope === "bilibili");
   await eventually(() => messages().length);

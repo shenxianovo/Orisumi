@@ -84,6 +84,7 @@ public static class SegmentChecker
                 if ((observedMin == null) != (observedMax == null) || observedMin > observedMax)
                     errors.Add("Invalid observed_time bounds");
                 Store.ValidateSegmentSource(info.Category, info.Source);
+                SegmentContract.CheckDeclarations(db, path, info.Category, info.Source);
                 if (!Store.IsStreamId(info.StreamId) || info.SegmentNo is < 1 or > 999999 || info.Revision < 1)
                     errors.Add("Invalid _segment identity");
                 if (SegmentFileName.Parse(Path.GetFileName(path)) is { } file && (file.SegmentNo != info.SegmentNo || file.Revision != info.Revision))
@@ -209,14 +210,14 @@ public static class SegmentChecker
                 if (kind.Observation == ObservationKind.Sampled && confirmations.Remove((long)seq, out var fields))
                 {
                     var at = (long)row["at"];
-                    var started = fieldsByName.ContainsKey(SegmentSchema.StartedAtColumn) ? row[SegmentSchema.StartedAtColumn] as long? : null;
+                    var requested = fieldsByName.ContainsKey(FieldObservation.RequestedAtColumn) ? row[FieldObservation.RequestedAtColumn] as long? : null;
                     foreach (var (field, observation, inherited) in fields)
                     {
                         if (!fieldsByName.ContainsKey(field) || (!mentioned.Contains(field) && row[field] == DBNull.Value))
                             errors.Add($"Invalid _confirmed field {kind.Name}.{field} at seq {seq}");
                         if (inherited && op != "carry")
                             errors.Add($"Invalid _confirmed.inherited for {kind.Name}.{field} at seq {seq}");
-                        if (observation.Order.CompareTo(FieldObservation.OrderOf(started, at)) < 0)
+                        if (observation.Order.CompareTo(FieldObservation.OrderOf(requested, at)) < 0)
                             errors.Add($"Invalid _confirmed order for {kind.Name}.{field} at seq {seq}");
                     }
                 }

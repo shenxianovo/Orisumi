@@ -47,6 +47,21 @@ public sealed record KindSpec(string Name, ObservationKind Observation, Identity
     internal string ShapeText => Shape.ToString().ToLowerInvariant();
     internal IEnumerable<IGrouping<string, FieldSpec>> Groups => Fields.Where(f => f.Together != "").GroupBy(f => f.Together);
 
+    // A null result ends the object's identity. An empty set still preserves the object itself.
+    internal HashSet<string>? CompatibleFieldsFrom(KindSpec previous)
+    {
+        if (Observation != previous.Observation || IdentityScope != previous.IdentityScope) return null;
+        var before = previous.Fields.ToDictionary(f => f.Name);
+        var compatible = Fields.Where(f => before.TryGetValue(f.Name, out var old) &&
+            string.Equals(f.SqlType, old.SqlType, StringComparison.OrdinalIgnoreCase) &&
+            f.Unit == old.Unit && f.Together == old.Together).Select(f => f.Name).ToHashSet();
+        // A removed, added or redefined member invalidates the whole observation group.
+        foreach (var group in previous.Groups.Concat(Groups))
+            if (group.Any(f => !compatible.Contains(f.Name)))
+                compatible.ExceptWith(group.Select(f => f.Name));
+        return compatible;
+    }
+
     internal void ValidateTogether(Func<string, bool> mentioned)
     {
         foreach (var group in Groups)
@@ -113,7 +128,7 @@ public sealed record StreamSchema(string Category, string Source, IReadOnlyList<
             {
                 SegmentDb.Identifier(f.Name);
                 if (!names.Add(f.Name) || string.IsNullOrWhiteSpace(f.SqlType) || f.SqlType.Contains('\0') ||
-                    (k.Observation == ObservationKind.Sampled && f.Name == SegmentSchema.StartedAtColumn &&
+                    (k.Observation == ObservationKind.Sampled && f.Name == FieldObservation.RequestedAtColumn &&
                         (f.SqlType != "INTEGER" || f.Unit != "utc_ms")) ||
                     (k.Shape != KindShape.Event && f.NotNull))
                     throw new ArgumentException($"Invalid field declaration: {k.Name}.{f.Name}");
@@ -159,7 +174,6 @@ public sealed record StreamSchema(string Category, string Source, IReadOnlyList<
 
 internal static class SegmentSchema
 {
-    internal const string StartedAtColumn = "started_at";
     internal static IEnumerable<string> Tables => SegmentDescriptions.Tables.Keys;
 
     internal const string SharedDdl = """

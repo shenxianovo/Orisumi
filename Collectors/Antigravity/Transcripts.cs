@@ -40,6 +40,8 @@ public static partial class AntigravityCollector
                     SourceFileState.Write(round, id, path, reason, reader.Identity, previous?.File.Offset, reader.Length);
                 var stepTypes = previous?.StepTypes != null ? new Dictionary<long, string>(previous.StepTypes) : [];
                 var stepHashes = previous?.StepHashes != null ? new Dictionary<long, string>(previous.StepHashes) : [];
+                // step is not carried. Keep both source components with the cursor, including incomplete pairs.
+                var inputs = previous?.Inputs != null ? new Dictionary<long, StepInput>(previous.Inputs) : [];
                 var file = previous?.File;
                 if (plan.Change != JsonlChange.Unchanged)
                 {
@@ -75,14 +77,17 @@ public static partial class AntigravityCollector
                                     drift.Broken("step.step_index", row);
                                 return;
                             }
+                            if (!rewriteMode && duplicate) return;
+                            var input = ReadInput(row, inputs.GetValueOrDefault(idx));
+                            if (input is { } tokens) inputs[idx] = tokens;
                             if (rewriteMode)
                             {
                                 if (!finalSteps!.ContainsKey(idx)) finalOrder!.Add(idx);
                                 finalSteps[idx] = (utf8, hash, number);
                             }
-                            else if (!duplicate)
+                            else
                             {
-                                var written = WriteStep(round, id, idx, row, compressor, stepTypes, drift);
+                                var written = WriteStep(round, id, idx, row, input, compressor, stepTypes, drift);
                                 if (written) changes++;
                                 if (!truncated || written) stepHashes[idx] = hash;
                             }
@@ -94,16 +99,18 @@ public static partial class AntigravityCollector
                         foreach (var idx in finalOrder!)
                         {
                             var (utf8, hash, number) = finalSteps![idx];
-                            if (stepHashes.GetValueOrDefault(idx) == hash) continue;
+                            // Earlier patches in a rewritten file can change tokens even if the last line is unchanged.
+                            var input = inputs.GetValueOrDefault(idx);
+                            if (stepHashes.GetValueOrDefault(idx) == hash && input == previous?.Inputs?.GetValueOrDefault(idx)) continue;
                             var drift = new DriftProbe(round, $"{id}:{number}", scope: "transcripts");
                             using var doc = drift.ParseRecord(utf8);
-                            if (WriteStep(round, id, idx, doc.RootElement, compressor, stepTypes, drift)) changes++;
+                            if (WriteStep(round, id, idx, doc.RootElement, input, compressor, stepTypes, drift)) changes++;
                             stepHashes[idx] = hash;
                         }
                     }
                     dedup.Save(round);
                 }
-                Save(id, new(file! with { Path = path }, true, stepTypes, stepHashes));
+                Save(id, new(file! with { Path = path }, true, stepTypes, stepHashes, inputs));
             }
         }
         if (paths == null)
@@ -122,8 +129,11 @@ public static partial class AntigravityCollector
             round.SetProgress("cursor:" + id, JsonSerializer.Serialize(cursor, AntigravityJson.Default.TranscriptCursor));
     }
 
+    private static long? Integer(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var n) ? n : null;
+
     private static long? StepIndex(JsonElement row) =>
-        row.TryGetProperty("step_index", out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) ? n : null;
+        row.TryGetProperty("step_index", out var v) ? Integer(v) : null;
 
     private static bool CapturedStep(string? type) =>
         type != null && DriftSchemas.Antigravity.Match("step.type", type) is { IsIgnored: false };
@@ -135,12 +145,19 @@ public static partial class AntigravityCollector
         return Convert.ToHexString(digest[..8]);
     }
 
-    private static bool WriteStep(SegmentRound round, string id, long index, JsonElement row, Compressor compressor,
+    private static StepInput? ReadInput(JsonElement row, StepInput? previous)
+    {
+        var raw = row.TryGetProperty("input_tokens", out var input);
+        var cached = row.TryGetProperty("cache_read_tokens", out var cache);
+        if (!raw && !cached) return null;
+        return new(raw ? Integer(input) : previous?.Raw, cached ? Integer(cache) : previous?.Cache);
+    }
+
+    private static bool WriteStep(SegmentRound round, string id, long index, JsonElement row, StepInput? input, Compressor compressor,
         Dictionary<long, string> stepTypes, DriftProbe drift)
     {
         JsonElement Field(string name) => row.TryGetProperty(name, out var value) ? value : default;
         string? Text(string name) => Field(name) is { ValueKind: JsonValueKind.String } field ? field.GetString() : null;
-        long? Integer(string name) => Field(name) is { ValueKind: JsonValueKind.Number } field && field.TryGetInt64(out var n) ? n : null;
         var key = id + "/" + index.ToString(CultureInfo.InvariantCulture);
         var previous = round.GetState("step", key);
         var explicitType = Field("type").ValueKind != JsonValueKind.Undefined;
@@ -154,11 +171,16 @@ public static partial class AntigravityCollector
         var hasContent = dialogue || type is "ERROR_MESSAGE" or "CHECKPOINT";
         var created = Timestamp(Text("created_at"));
         var fields = new Dictionary<string, object?> { ["conversation"] = id, ["step_index"] = index };
+        if (input != null)
+        {
+            fields["input_tokens"] = checked(input.Raw + input.Cache);
+            fields["cache_read_tokens"] = input.Cache;
+        }
         foreach (var property in row.EnumerateObject())
         {
             switch (property.Name)
             {
-                case "step_index":
+                case "step_index" or "input_tokens" or "cache_read_tokens":
                     break;
                 case "type":
                     fields["step_type"] = type;
@@ -167,8 +189,8 @@ public static partial class AntigravityCollector
                 case "source" or "status" or "model":
                     fields[property.Name] = Text(property.Name);
                     break;
-                case "input_tokens" or "cache_read_tokens" or "output_tokens":
-                    fields[property.Name] = Integer(property.Name);
+                case "output_tokens":
+                    fields[property.Name] = Integer(property.Value);
                     break;
                 case "created_at":
                     fields["created_at"] = created;
@@ -232,8 +254,10 @@ public static partial class AntigravityCollector
     }
 }
 
+internal sealed record StepInput(long? Raw, long? Cache);
 internal sealed record TranscriptCursor(JsonlCursor File, bool Present,
-    Dictionary<long, string>? StepTypes = null, Dictionary<long, string>? StepHashes = null);
+    Dictionary<long, string>? StepTypes = null, Dictionary<long, string>? StepHashes = null,
+    Dictionary<long, StepInput>? Inputs = null);
 
 [JsonSerializable(typeof(TranscriptCursor))]
 internal partial class AntigravityJson : JsonSerializerContext;

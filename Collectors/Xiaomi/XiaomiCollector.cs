@@ -15,14 +15,15 @@ internal static class XiaomiCollector
     internal static readonly Collector Collector = new("xiaomi", typeof(XiaomiCollector).Assembly);
     private const long Day = 86400;
     private const long FitnessBlock = 2 * 3600;
-    internal static DateTimeOffset Midnight(DateTimeOffset now) =>
-        new(now.ToOffset(TimeSpan.FromHours(8)).Date, TimeSpan.FromHours(8));
+    private static readonly TimeSpan BeijingOffset = TimeSpan.FromHours(8);
+
+    internal static DateOnly BeijingDate(DateTimeOffset now) => DateOnly.FromDateTime(now.ToOffset(BeijingOffset).Date);
+    internal static DateTimeOffset Midnight(DateOnly date) => new(date.ToDateTime(TimeOnly.MinValue), BeijingOffset);
 
     internal static async Task Watch(Store store, CancellationToken stop)
     {
-        var settings = JsonSerializer.Deserialize(File.ReadAllBytes(store.XiaomiConfig), XiaomiJson.Default.Settings);
-        if (settings == null || settings.From == default) throw new InvalidDataException("xiaomi.json 缺少 from。");
-        var from = new DateTimeOffset(settings.From.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(8)).ToUnixTimeSeconds();
+        var settings = Settings.Parse(File.ReadAllBytes(store.XiaomiConfig));
+        var from = Midnight(settings.From).ToUnixTimeSeconds();
         using var client = Cloud.Client();
         using var writer = new SegmentStreamWriter(store.Root, XiaomiSchema.Schema, Collector.Identity);
         bool? available = null;

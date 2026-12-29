@@ -50,6 +50,7 @@ final class AppTests: XCTestCase {
         let today = try fixture()
         XCTAssertEqual(today.health, .ok)
         XCTAssertTrue(today.loaded)
+        XCTAssertEqual(today.buildIdentity, "fixture")
         XCTAssertEqual(today.version, "8.0.0")
         XCTAssertEqual(today.day.hours.count, 9)
         XCTAssertEqual(today.sources.map(\.name), ["macos", "browser", "claude", "codex", "antigravity", "xiaomi", "sync"], "the computer first")

@@ -27,7 +27,7 @@ internal static class EventQuery
             var facts = events.Facts;
             Scan(events, shared);
             if (ActivityQuery.HasPresence(facts) && (events.Wants("presence") || events.Wants("attention")))
-                timelines.Add(ActivityQuery.ReadDevice(facts, range, events.NeedsAttention ? titles.Value : null,
+                timelines.Add(ActivityQuery.ReadDevice(facts, range, events.Wants("attention") ? titles.Value : null,
                     includeTabs: true, playing: events.NeedsIdleFacts ? span =>
                     {
                         if (!span.Value.RemoteClient) events.Accompanying.Add(AccompanyingFact.Audio(span));
@@ -38,7 +38,7 @@ internal static class EventQuery
             if (shared.Emits(source)) AgentEvents.Read(source, streams, shared);
         if (shared.Emits(SourceTables.Xiaomi) && FactDevice.Streams(inputs, SourceTables.Xiaomi) is { Length: > 0 } health)
             SourceEvents.Xiaomi(health, shared);
-        RemoteDesktop.Resolve(timelines.Where(s => !s.Device.IsPhone), deduct: false);
+        RemoteDesktop.Resolve(timelines.Where(s => !s.Device.IsPhone));
         foreach (var summary in timelines)
         {
             var events = devices[summary.Device.Key];

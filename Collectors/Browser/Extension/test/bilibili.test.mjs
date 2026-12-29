@@ -7,7 +7,7 @@ const script = name => readFile(new URL("../bin/test-extension/bilibili-" + name
 const [page, bridge] = await Promise.all([script("page"), script("bridge")]);
 const api = "https://api.bilibili.com/";
 const secret = "sensitiveValue";
-const event = "orisumi:bilibili:v4";
+const event = "orisumi:bilibili:v5";
 const like = "x/web-interface/archive/like";
 const nav = "x/web-interface/nav";
 const ok = data => ({ code: 0, data });
@@ -72,28 +72,33 @@ function setup(status = 200, url = "https://www.bilibili.com/ja/video/BV1xx411c7
   return { messages, events, variants, load, xhr, location: context.location, document, window, navigator, beacons, video, tick };
 }
 
-test("v4 installs beside v3 and reports only the successful parts of a triple", () => {
-  const old = "orisumi:bilibili:v3";
-  const operation = "x.web-interface.archive.like.triple";
-  function triple(document) {
+test("v5 installs beside v4 and delivers follows with present", () => {
+  const old = "orisumi:bilibili:v4";
+  function follow(document) {
     document.dispatchEvent(new CustomEvent(old, { detail: { kind: "observation", observedAt: 1000,
-      data: { operation, account: "15", startedAt: 1000, actions: [{ action: "triple", media_key: "av:8" }] } } }));
+      data: { operation: "x.relation.modify", account: "15", startedAt: 1000, follows: [{ target: "mid:8", following: true }] } } }));
   }
   const { document, xhr, messages } = setup(200, undefined, (main, isolated) => {
     main.window[Symbol.for(old + ":page")] = true;
     isolated.window[Symbol.for(old + ":bridge")] = true;
-    main.document.addEventListener(old, e => isolated.chrome.runtime.sendMessage({ type: "bilibili", version: 3, ...e.detail }));
-    triple(main.document);
+    main.document.addEventListener(old, e => isolated.chrome.runtime.sendMessage({ type: "bilibili", version: 4, ...e.detail }));
+    follow(main.document);
   });
   xhr(nav).finish(logged());
-  triple(document);
+  follow(document);
+  xhr("x/relation/modify", "act=1&fid=8").finish(ok(null));
+  assert.equal(messages.filter(m => m.version === 4).length, 2);
+  assert.deepEqual(messages.filter(m => m.version === 5).flatMap(m => m.data.follows ?? []), [{ target: "mid:8", present: true }]);
+});
+
+test("Bilibili reports only the successful parts of a triple", () => {
+  const { xhr, messages } = setup();
+  xhr(nav).finish(logged());
   for (const coin of [true, false])
     xhr(like + "/triple", "aid=8").finish(ok({ like: true, coin, fav: true, multiply: 2 }));
-  assert.deepEqual(messages.filter(m => m.version === 3).map(m => m.data.actions[0].action), ["triple", "triple"]);
-  const current = messages.filter(m => m.version === 4);
-  assert.deepEqual(current.flatMap(m => m.data.actions ?? []).map(a => a.action),
+  assert.deepEqual(messages.flatMap(m => m.data.actions ?? []).map(a => a.action),
     ["like", "coin", "favorite", "like", "favorite"]);
-  assert.ok(current.every(m => m.kind === "observation"));
+  assert.ok(messages.every(m => m.kind === "observation"));
 });
 
 test("Unknown endpoints keep parameter names first, normalize IDs and expose no values", async () => {
@@ -114,7 +119,7 @@ test("Unknown endpoints keep parameter names first, normalize IDs and expose no 
     "https://api.bilibili.com.example.test/a", ...["live", "api.live", "pay", "cm", "data", "passport"]
       .map(host => "https://" + host + ".bilibili.com/view")]) await load(url, Response.json(body));
   assert.equal(events.length, 2);
-  assert.ok(messages.every(m => m.type === "bilibili" && m.version === 4 && m.kind === "schema"));
+  assert.ok(messages.every(m => m.type === "bilibili" && m.version === 5 && m.kind === "schema"));
   assert.doesNotMatch(JSON.stringify([events, messages]), /sensitiveValue|987654321|https:|BV1xx411c7mD|0123456789abcdef/);
 });
 

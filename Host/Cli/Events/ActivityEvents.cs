@@ -20,7 +20,8 @@ internal static class ActivityEvents
             var (app, title, tab) = span.Value;
             var data = new JsonObject
             {
-                ["active_ms"] = span.Active, ["app"] = app.Name, ["app_id"] = app.Id, ["title"] = title
+                ["active_ms"] = span.Active, ["remote_ms"] = span.Deducted,
+                ["app"] = app.Name, ["app_id"] = app.Id, ["title"] = title
             };
             if (span.RemoteData() is { } remote) data["remote"] = remote;
             if (ActivityQuery.IsBrowser(facts.Platform, app))

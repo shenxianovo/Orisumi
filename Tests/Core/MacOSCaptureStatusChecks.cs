@@ -1,3 +1,4 @@
+using Orisumi.Cli.Capture;
 using Orisumi.Desktop;
 using Orisumi.Core;
 
@@ -22,6 +23,7 @@ internal static class MacOSCaptureStatusChecks
                 esac
                 case "$2" in
                   *.collecting) printf '\tstate = running\n\tpid = {Environment.ProcessId}\n\tlast exit code = 4\n' ;;
+                  *.browser) printf '\tstate = running\n\tpid = {Environment.ProcessId}\n\tlast exit code = 0\n' ;;
                   *.idle) printf '\tstate = waiting\n\tlast exit code = 17\n' ;;
                   *.queued) printf '\tstate = spawn scheduled\n\tlast exit code = (never exited)\n' ;;
                   *.signaled) printf '\tstate = waiting\n\tlast terminating signal = Killed: 9\n' ;;
@@ -46,6 +48,12 @@ internal static class MacOSCaptureStatusChecks
                 found["queued"] is { State: "spawn scheduled", LastExitCode: null } &&
                 found["signaled"].LastExitCode!.GetValue<string>() == "Killed: 9" &&
                 found["unloaded"] is { Registered: false, Supervised: false, State: "not_loaded" }, "launchctl states, exit codes kept while running, and the running process's start time");
+            var status = await CaptureStatus.Read(instance, jobs, default);
+            var today = CaptureToday.Read(instance.Store, status, TimeZoneInfo.Utc);
+            Check(status.Collectors.Single(c => c.Name == "browser") is { Health: "ok", Run: null } receiver &&
+                receiver.BuildIdentity == status.BuildIdentity && today.BuildIdentity == status.BuildIdentity &&
+                today.Collectors.Single(c => c.Name == "browser") is { Health: "ok", State: "waiting" },
+                "a running browser receiver without a connection waits on the installed build");
             Check(before.SequenceEqual(Entries(locations.Agents)), "inspect leaves the agents directory intact");
             File.WriteAllText(Path.Combine(locations.Agents, instance.CaptureAgentLabel("broken") + ".plist"), "");
             try { await jobs.Inspect([], default); }

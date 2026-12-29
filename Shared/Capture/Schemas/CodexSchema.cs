@@ -46,18 +46,12 @@ public static class CodexSchema
                 new("response_id", "TEXT", "模型响应 ID", NotNull: true),
                 new("recorded_at", "INTEGER", "记录时间", Unit: "utc_ms"),
                 new("model", "TEXT", "模型"),
-                new("input_tokens", "INTEGER", "来源报告的输入 token 数"),
+                new("input_tokens", "INTEGER", "来源报告的输入 token 数，包含缓存读取部分"),
                 new("cache_read_tokens", "INTEGER", "从缓存读取的 token 数"),
                 new("cache_write_tokens", "INTEGER", "写入缓存的 token 数"),
                 new("output_tokens", "INTEGER", "输出 token 数"),
                 new("reasoning_tokens", "INTEGER", "推理 token 数"),
                 new("total_tokens", "INTEGER", "token 总数")], MinimalEnvelope: true),
-        new("source_file", ObservationKind.Continuous, IdentityScope.Device, true, "replay", "rollout_name",
-            "rollout 文件的生命周期", "", [
-                new("path", "TEXT", "观测到的源文件路径"),
-                new("kind", "TEXT", "文件状态变化类型"),
-                new("file_identity", "TEXT", "物理文件标识"),
-                new("previous_offset", "INTEGER", "变化前最后提交的字节偏移量"),
-                new("observed_length", "INTEGER", "观测到的文件长度（字节）")]),
+        LogSchema.SourceFile("rollout_name", "rollout 文件的生命周期"),
     ]);
 }

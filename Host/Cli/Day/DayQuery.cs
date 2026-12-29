@@ -11,9 +11,9 @@ internal sealed class DayAccount(DayRange day, string source, string? account)
     internal DayRange Day => day;
     internal string Source => source;
     internal string? Account => account;
-    internal Dictionary<string, long> Rows { get; } = [];
+    internal Dictionary<string, long> Activities { get; } = [];
     internal List<DaySession> Sessions { get; } = [];
-    internal void Count(string kind) => Rows[kind] = Rows.GetValueOrDefault(kind) + 1;
+    internal void Count(string kind) => Activities[kind] = Activities.GetValueOrDefault(kind) + 1;
 }
 
 internal static class DayQuery
@@ -37,7 +37,7 @@ internal static class DayQuery
 
         void Site(long at, string source, string? device, string? account, string kind)
         {
-            if (device != null) devices[device].At(at).Count(source, kind);
+            if (device != null) devices[device].At(at).CountActivity(source, kind);
             else AccountAt(at, source, account).Count(kind);
         }
         foreach (var (at, item, _) in SiteActivities.X(facts, range))
@@ -63,7 +63,7 @@ internal static class DayQuery
 
         var results = devices.Values.SelectMany(d => d.Results).ToList();
         foreach (var day in results.Where(d => d.HasDesktop).GroupBy(d => d.Day.Date))
-            RemoteDesktop.Resolve(day.Select(d => d.Summary), deduct: true);
+            RemoteDesktop.Resolve(day.Select(d => d.Summary));
         var missing = (from hostFacts in facts
                        from source in hostFacts.Sources
                        from stream in source.Value
@@ -117,18 +117,11 @@ internal sealed class DeviceDays(FactDevice facts, bool thisHost, QueryRange ran
     {
         foreach (var (source, streams) in facts.Sources)
         {
-            if (SourceTables.IsShared(source))
-            {
-                if (!overview && source == SourceTables.ChatGpt) agents.AddChatGpt(streams);
-                if (SourceTables.HasBehaviorDevice(source, "playback"))
-                    foreach (var stream in streams)
-                    foreach (var row in SegmentRows.Read(stream.Paths,
-                        "SELECT started_at FROM playback WHERE started_at >= $from AND started_at < $to", range.From, range.To))
-                        At(row.GetInt64(0)).Count(source, "playback");
-                continue;
-            }
             switch (source)
             {
+                case SourceTables.ChatGpt when !overview:
+                    agents.AddChatGpt(streams);
+                    break;
                 case "macos" or "windows":
                     foreach (var stream in streams) Desktop(source, stream, titles);
                     break;
@@ -141,11 +134,16 @@ internal sealed class DeviceDays(FactDevice facts, bool thisHost, QueryRange ran
                 case "vrchat": DayVRChat.Read(streams, this); break;
                 case "valorant":
                     foreach (var (_, _, at, kind) in ValorantQuery.Entries(streams, range, null).Keys)
-                        At(at).Count(source, kind);
+                        At(at).CountActivity(source, kind);
                     break;
             }
-            foreach (var (axis, at, _) in GenericReader.Entries(source, streams, range, kind => !SourceTables.Interprets(source, kind)))
-                At(at).Count(source, axis);
+            // Site actions are counted by the merged reader. Playback is a direct device event.
+            foreach (var (table, at, _) in GenericReader.Entries(source, streams, range,
+                         kind => !SourceTables.Interprets(source, kind) && !SourceTables.IsSiteAction(source, kind)))
+            {
+                if (SourceTables.IsPlayback(source, table)) At(at).CountActivity(source, table);
+                else At(at).CountRow(source, table);
+            }
         }
     }
 

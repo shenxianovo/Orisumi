@@ -68,7 +68,8 @@ internal static class DayChecks
                     ("rate", 1.0), ("muted", 0), ("visible", 1), ("end", "pause"))));
             var siteDay = DayQuery.Read(siteStore, day);
             var siteHost = siteDay.Devices.Single();
-            Check(siteDay.Accounts.Count == 0 && siteHost.Rows["bilibili"]["playback"] == 1 && siteHost.Rows["x"]["like"] == 1,
+            Check(siteDay.Accounts.Count == 0 && siteHost.Rows.Count == 0 &&
+                siteHost.Activities["bilibili"]["playback"] == 1 && siteHost.Activities["x"]["like"] == 1,
                 "direct site evidence belongs only to the recording device");
             var localSiteEvents = EventQuery.Read(siteStore, day, [], ["action", "playback"], null).ToArray();
             Check(localSiteEvents.Length == 2 && localSiteEvents.All(e => e.Device == siteHost.Key && e.ObservedBy.Single().Ref == e.Ref),
@@ -76,6 +77,18 @@ internal static class DayChecks
             var phoneStore = PhoneChecks(temp.FullName, day);
             var phoneDay = (await Lines(phoneStore, "overview", "--from", "2026-11-01", "--to", "2026-11-01", "--time-zone", "America/New_York")).Single();
             Equal(1, phoneDay.GetProperty("phone").GetProperty("touches").GetInt32(), "overview counts phone touches");
+            foreach (var name in new[] { "on", "quiet" })
+            {
+                var result = (await Lines(new Store(Path.Combine(temp.FullName, name)), "overview", "--from", "2026-11-01",
+                    "--to", "2026-11-01", "--time-zone", "America/New_York")).Single().GetProperty("phone");
+                var touches = result.GetProperty("touches");
+                Check(name == "on" ? touches.ValueKind == JsonValueKind.Null : touches.GetInt64() == 0,
+                    "touches distinguish absent coverage from an observed zero");
+            }
+            var siteOverview = (await Lines(siteStore, "overview", "--from", "2026-11-01", "--to", "2026-11-01",
+                "--time-zone", "America/New_York")).Single();
+            Check(siteOverview.GetProperty("activities").GetProperty("bilibili").GetProperty("playback").GetInt32() == 1 &&
+                !siteOverview.TryGetProperty("rows", out _), "a device with only activities still has a dated overview");
             SegmentStreamWriter Writer(StreamSchema schema) => new(store.Root, schema, "fixture", clockUtcMs: () => now);
 
             using (var statements = Writer(StatementsSchema.Schema))
@@ -115,7 +128,7 @@ internal static class DayChecks
             {
                 void Tab() => browser.Run(r =>
                 {
-                    var obs = Set(r, "browser", "b", ("focused_window", "w"));
+                    var obs = Set(r, "browser", "b", ("browser", "chrome"), ("focused_window", "w"));
                     r.WriteState("window", "w", "set", now, null, Fields(("active_tab", "t")), obsSeq: obs);
                     return r.WriteState("tab", "t", "set", now, null, Fields(("url", "https://example.test"), ("title", "Page 1")), obsSeq: obs);
                 });
@@ -228,14 +241,14 @@ internal static class DayChecks
                 cmd.ExecuteNonQuery();
             }
 
-            // Snapshot business dates predate every segment. The second month copies launch as carry.
+            // The observation time of this unregistered source determines its day, even when other times differ.
             now = DateTimeOffset.Parse("2026-11-29T12:00:00Z").ToUnixTimeMilliseconds();
             using (var vr = Writer(VRChatSchema.Schema with { Source = "snapshot" }))
             {
                 vr.Run(r =>
                 {
-                    Set(r, "launch", "v", ("started_at", from));
-                    return r.WriteEvent("event", now, Fields(("launch", "v"), ("line", 1), ("kind", "join"), ("logged_at", from + 1)));
+                    r.WriteState("launch", "v", "set", from, null, Fields(("started_at", from - 100)));
+                    return r.WriteEvent("event", from + 1, Fields(("launch", "v"), ("line", 1), ("kind", "join"), ("logged_at", now)));
                 });
                 now += 3 * 86_400_000L;
                 vr.Run(r => Set(r, "source_file", "v", ("kind", "closed")));
@@ -293,8 +306,8 @@ internal static class DayChecks
             Check(deviceKey!.StartsWith(platform + ":") && Text(localDevice, "device_name") == HostIdentity.Read().HostName &&
                 !localDevice.TryGetProperty("name", out _), "day device key and observed name");
             var generic = localDevice.GetProperty("rows").GetProperty("snapshot");
-            Check(generic.GetProperty("launch.started_at").GetInt32() == 1 && generic.GetProperty("event.logged_at").GetInt32() == 1 &&
-                !generic.TryGetProperty("launch.at", out _), "day counts business times outside segment bounds and excludes carry");
+            Check(generic.GetProperty("launch").GetInt32() == 1 && generic.GetProperty("event").GetInt32() == 1 &&
+                generic.EnumerateObject().Count() == 2, "day counts each non-carry row once by table");
 
             Check(Text(visit, "browser") == "chrome" && Text(visit, "profile_id") == "a", "visit browser identity");
             var refs = new[] { Text(visit, "ref"), Text(download, "ref"), Text(attention[0], "ref"), Text(attention[1], "ref"),
@@ -366,9 +379,9 @@ internal static class DayChecks
             var launches = localEvents.Where(e => Text(e, "source") == "snapshot").ToArray();
             Check(launches.Select(e => Text(e, "kind")).SequenceEqual(["launch", "event"]) &&
                 At(launches[0], "at") == from && At(launches[1], "at") == from + 1 &&
-                Text(launches[1], "summary") == "v · join", "generic event time outside segment, no carry, text in column order");
+                Text(launches[1], "summary") == "v · join", "generic observation time, no carry, text in column order");
             var fields = launches[0].GetProperty("data");
-            Check(fields.GetProperty("started_at").GetInt64() == from && Text(fields, "key") == "v" &&
+            Check(Text(fields, "started_at") == day.Format(from - 100) && Text(fields, "key") == "v" &&
                 !fields.EnumerateObject().Any(p => p.Name is "seq" or "at" or "op" or "unknown"), "generic data columns");
 
             var midnight = (await Lines(store, "events", "--source", platform, "--from", day.Format(from - 10),
@@ -396,14 +409,14 @@ internal static class DayChecks
             var launch = Rows(snapshotSource, "kinds").Single(k => Text(k, "kind") == "launch");
             var times = Rows(launch, "times").ToDictionary(t => Text(t, "field")!);
             Check(snapshotSource.GetProperty("streams").GetInt32() == 1 && snapshotSource.GetProperty("segments").GetInt32() == 2 &&
-                launch.GetProperty("rows").GetInt32() == 1 && times.Count == 2 && At(times["started_at"], "min") == from &&
-                At(times["at"], "max") == now - 3 * 86_400_000L, "inventory skips carry and null axes");
+                launch.GetProperty("rows").GetInt32() == 1 && times.Count == 2 && At(times["started_at"], "min") == from - 100 &&
+                At(times["at"], "max") == from, "inventory skips carry and null axes");
             var clipped = await Lines(store, "overview", "--time-zone", "America/New_York",
                 "--from", "2026-11-01T00:00:00.001-04:00", "--to", "2026-11-01T04:00:00.045Z");
             var partial = clipped.Single(d => Text(d, "device") == deviceKey);
             Check(At(partial, "from") == from + 1 && At(partial, "to") == from + 45 &&
                 partial.GetProperty("desktop").GetProperty("active_ms").GetInt64() == 44 &&
-                partial.GetProperty("rows").GetProperty("snapshot").GetProperty("event.logged_at").GetInt32() == 1 &&
+                partial.GetProperty("rows").GetProperty("snapshot").GetProperty("event").GetInt32() == 1 &&
                 !partial.TryGetProperty("agents", out _) && !partial.TryGetProperty("browser", out _), "exact interval and empty blocks");
 
             // Regression checks for Slice 3A review findings (P1-1, P1-2, P1-3, P1-4, P1-5, P1-11, P2).
@@ -469,7 +482,7 @@ internal static class DayChecks
             {
                 b.Run(r =>
                 {
-                    var obs = RSet(r, "browser", "b", ("focused_window", "w"));
+                    var obs = RSet(r, "browser", "b", ("browser", "chrome"), ("focused_window", "w"));
                     r.WriteState("window", "w", "set", rNow, null, Fields(("active_tab", "t")), obsSeq: obs);
                     r.WriteState("tab", "t", "set", rNow, null, Fields(("url", "https://r.test"), ("title", "Title A")), obsSeq: obs);
                     TiedCopies(r);
@@ -590,8 +603,7 @@ internal static class DayChecks
                 var dev = Rows(rDoc.RootElement, "devices").Single();
                 Equal(150L, dev.GetProperty("summary").GetProperty("active_ms").GetInt64(), "screen_lock outage terminates stale lock");
                 var desktopRows = dev.GetProperty("rows").GetProperty(platform);
-                Check(desktopRows.GetProperty("audio_session.at").GetInt32() == 1 && desktopRows.GetProperty("audio_session.launched_at").GetInt32() == 1 &&
-                    !desktopRows.TryGetProperty("process.at", out _), "day counts only tables the desktop reader does not read");
+                Check(desktopRows.GetProperty("audio_session").GetInt32() == 1 && desktopRows.EnumerateObject().Count() == 1, "day counts only tables the desktop reader does not read");
                 var attn = Rows(dev, "attention");
                 Equal("Title B", attn.Single(a => At(a, "start") <= rFrom + 35 && At(a, "end") > rFrom + 35)
                     .GetProperty("tab").GetProperty("title").GetString(), "reconciliation_changed retains unchanged browser/window after diff-only title update");
@@ -656,7 +668,7 @@ internal static class DayChecks
             Check(!regEvents.Any(e => Text(e, "kind") == "audio_session"), "unread desktop tables are opt-in");
             var audio = await Lines(regStore, ["events", .. regDates, "--kind", "audio_session", "--kind", "attention"]);
             Check(audio.Count(e => Text(e, "kind") == "audio_session") == 1 && audio.Any(e => Text(e, "kind") == "attention") &&
-                At(audio.Single(e => Text(e, "kind") == "audio_session"), "at") == rFrom + 100,
+                At(audio.Single(e => Text(e, "kind") == "audio_session"), "at") == rFrom + 150,
                 "a named table the reader does not read is listed beside the reader's entries");
             var bookmarks = regEvents.Where(e => Text(e, "kind") is "bookmark_added" or "bookmark_used").ToArray();
             Check(bookmarks.Select(e => Text(e, "kind")).SequenceEqual(["bookmark_added", "bookmark_used", "bookmark_used"]) &&
@@ -851,9 +863,9 @@ internal static class DayChecks
                     return r.WriteEvent("sample", from, Fields(("note", "no business time")));
                 });
             var samplesInRange = await Lines(gapStore, ["events", .. dates, "--source", "fixture"]);
-            Check(samplesInRange.Select(e => At(e, "at")).SequenceEqual([from + 2, from + 4]) &&
+            Check(samplesInRange.Select(e => At(e, "at")).SequenceEqual([from, from, from]) &&
                 samplesInRange.All(e => !e.GetProperty("data").TryGetProperty("payload", out _)),
-                "first in-range business time per row, no at substitution, no blobs, excluded source stays closed");
+                "unregistered tables use observation time, no blobs, excluded source stays closed");
 
             await CheckSiteSyncVisits();
             await CheckPresence();
@@ -947,11 +959,12 @@ internal static class DayChecks
                 var a = Desktop("A", (0, 70, "com.apple.ScreenSharing"));
                 Check(RemoteDesktop.IsClient("com.apple.screensharing"), "bundle IDs ignore case");
                 var b = Desktop("B", (30, 100, "rfbdesk.exe"));
-                RemoteDesktop.Resolve([b, a], deduct: true);
+                RemoteDesktop.Resolve([b, a]);
                 Check(a.Remote == 70 && b.Remote == 30 && a.Active + b.Active == 100, "MutualRemoteCountsOnce");
+                Check(b.Attention.Single() is { Active: 40, Deducted: 30 } && b.DeductedSpans is [{ Start: 70, End: 100 }], "keep reciprocal time already deducted on the other device");
                 Check(a.Estimated == a.Active && b.Estimated == 0, "estimated activity leaves out the remote part too");
                 var wsl = Desktop("W", (0, 50, "msrdc.exe"), (50, 100, "mstsc.exe"));
-                RemoteDesktop.Resolve([wsl, Desktop("M")], deduct: true);
+                RemoteDesktop.Resolve([wsl, Desktop("M")]);
                 Check(wsl.Remote == 50 && wsl.Attention[0].Remote == null && wsl.Attention[1].Remote != null, "WslIsLocal");
 
                 var target = new Store(Path.Combine(temp.FullName, "presence-boundaries"));
@@ -1183,9 +1196,9 @@ internal static class DayChecks
                     system.Run(r => Set(r, "focus", "", ("process", "client")));
                     now = t + 100;
                     system.Run(r => Set(r, "system", "", ("afk_state", "active")));
-                    now = t + 200;
+                    now = t + 60_200;
                     system.Run(r => Set(r, "focus", "", ("process", "second")));
-                    now = t + 240;
+                    now = t + 60_240;
                 }
                 using (var codex = Write(CodexSchema.Schema))
                     codex.Run(r =>
@@ -1277,15 +1290,23 @@ internal static class DayChecks
                 foreach (var entries in new[] { Rows(local, "attention"), attention.Select(e => e.GetProperty("data")).ToArray() })
                 {
                     var first = entries.Single(e => Text(e, "app_id") == "orchardscreen.exe");
-                    Check(Text(first.GetProperty("remote"), "device_name") == "long" && first.GetProperty("active_ms").GetInt64() == 100,
-                        "longest overlapping peer, attention keeps local activity");
+                    Check(Text(first.GetProperty("remote"), "device_name") == "long" && first.GetProperty("active_ms").GetInt64() == 60_025 &&
+                        first.GetProperty("remote_ms").GetInt64() == 75, "longest peer label, union of actual deductions");
                     Check(!entries.Single(e => Text(e, "app_id") == "rfbdesk.exe").TryGetProperty("remote", out _), "no active peer");
                 }
                 var daily = await Lines(target, ["overview", .. bounds]);
                 var desktop = daily.Single(d => Text(d, "device") == Text(local, "device")).GetProperty("desktop");
-                foreach (var totals in new[] { desktop, local.GetProperty("summary") })
-                    Check(totals.GetProperty("active_ms").GetInt64() == 65 && totals.GetProperty("remote_ms").GetInt64() == 75,
+                var summary = local.GetProperty("summary");
+                foreach (var totals in new[] { desktop, summary })
+                    Check(totals.GetProperty("active_ms").GetInt64() == 60_065 && totals.GetProperty("remote_ms").GetInt64() == 75,
                         "deduct only simultaneous activity, union across peers");
+                foreach (var entries in new[] { Rows(summary, "apps"), Rows(summary, "titles"), Rows(desktop, "apps") })
+                {
+                    var client = entries.Single(e => Text(e, "app_id") == "orchardscreen.exe");
+                    Check(client.GetProperty("active_ms").GetInt64() == 60_025 && client.GetProperty("remote_ms").GetInt64() == 75 &&
+                        (!client.TryGetProperty("foreground_ms", out var foreground) || foreground.GetInt64() == 60_110),
+                        "apps and titles deduct exactly the attention overlap and retain foreground time");
+                }
                 var counts = desktop.GetProperty("idle_while");
                 Check(desktop.GetProperty("idle_ms").GetInt64() == 100 && counts.GetProperty("audio_playing").GetInt64() == 40 &&
                     counts.GetProperty("agent_running").GetInt64() == 60 && counts.GetProperty("in_vr").GetInt64() == 10, "overlapping idle totals");
@@ -1317,6 +1338,7 @@ internal static class DayChecks
                     {
                         if (gap != null) r.WriteCoverage("usage", "replay", Math.Min(from + reads[i - 1].End * minute, clock), clock, gap);
                         r.WriteChannel(clock, "usage", 1, "replay");
+                        if (name == "quiet") r.WriteChannel(clock, "touch", 1, "notify");
                         r.WriteState("app", "video", "set", clock, "snapshot", Fields(("name", "视频")));
                         return r.WriteState("system", "", "set", clock, "snapshot", Fields(("time_zone", "Asia/Tokyo")));
                     }, observedThrough: clock);
@@ -1360,13 +1382,15 @@ internal static class DayChecks
                 Presence(usual), "a phone that is off, locked, in use and not observed are four things");
             Equal("?:20-21/0 home:21-25.01/4.01 视频:25.01-40/14.99 视频:60-61/0", Attention(usual), "an app stays in front while its own screens change");
             var phone = Read(usual);
-            Check(phone is { HasPhone: true, HasDesktop: false } && phone.TimeZones.SequenceEqual(["Asia/Tokyo"]) && phone.Rows["android"]["usage.occurred_at"] == 15,
+            Check(phone is { HasPhone: true, HasDesktop: false } && phone.TimeZones.SequenceEqual(["Asia/Tokyo"]) && phone.Rows["android"]["usage"] == 15,
                 "a phone is no desktop, and its raw rows are still counted");
             var entries = EventQuery.Read(usual, day, ["android"], [], null).ToArray();
             Check(entries.All(e => e.Kind is "presence" or "attention" && e.Device == "android:123456789abcdef0") &&
                 entries.First(e => e is { Kind: "attention", Data: var d } && (string?)d["app_id"] == "video") is { Ref: not null, Data: var video } &&
                 (string?)video["app"] == "视频" && (long)video["active_ms"]! == (long)(14.99 * minute), "events give the same spans with a reference");
-            Equal(15, EventQuery.Read(usual, day, ["android"], ["usage"], null).Count(), "raw rows are listed when asked for");
+            var uses = EventQuery.Read(usual, day, ["android"], ["usage"], null).ToArray();
+            Check(uses.Length == 15 && uses[0].At == from + 20 * minute &&
+                (string?)uses[0].Data["occurred_at"] == day.Format(uses[0].At), "usage follows the system event time");
             Equal(1, EventQuery.Read(usual, day, ["android"], ["touch_press"], null).Count(), "one phone touch");
             using (var output = new StringWriter())
             {

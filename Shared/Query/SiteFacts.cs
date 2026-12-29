@@ -9,7 +9,7 @@ internal sealed record SiteRow(string? Device, FactStamp Stamp, string Key, Dict
     long Run, bool Baseline = false, bool Confirmation = false)
 {
     internal long At => Stamp.At;
-    internal (long Request, long Observed) Order => FieldObservation.OrderOf(Number(SegmentSchema.StartedAtColumn) ?? Number("read_at"), At);
+    internal (long Request, long Observed) Order => FieldObservation.OrderOf(Number(FieldObservation.RequestedAtColumn) ?? Number("read_at"), At);
     internal long Started => Order.Request;
     internal long ReadAt => Number("read_at") ?? At;
     internal string? Text(string name) => Fields.GetValueOrDefault(name) as string;
@@ -62,7 +62,7 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
     internal IEnumerable<SiteRow> Points(string table, params string[] fields)
     {
         var kind = schema.Kinds.Single(k => k.Name == table);
-        fields = [.. fields, .. kind.Fields.Where(f => f.Name is SegmentSchema.StartedAtColumn or "read_at").Select(f => f.Name)];
+        fields = [.. fields, .. kind.Fields.Where(f => f.Name is FieldObservation.RequestedAtColumn or "read_at").Select(f => f.Name)];
         foreach (var (_, stream) in Streams())
         foreach (var row in SampleRow.Read(stream.Paths, table, fields))
         {
@@ -72,7 +72,7 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
                 yield return new(null, new(row.At, reference), row.Key, row.Fields, row.Run, Baseline: row.Op == "carry");
             foreach (var (field, (time, inherited)) in row.Confirmations)
                 yield return new(null, new(time.ObservedAt, reference), row.Key,
-                    new() { [field] = row.Fields[field], [SegmentSchema.StartedAtColumn] = time.RequestedAt }, time.Run,
+                    new() { [field] = row.Fields[field], [FieldObservation.RequestedAtColumn] = time.RequestedAt }, time.Run,
                     Baseline: inherited, Confirmation: true);
         }
     }
@@ -81,7 +81,9 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
     internal Dictionary<string, SiteRow> Details(string table, params string[] fields)
     {
         var items = new Dictionary<string, SiteRow>();
-        var rows = schema.Kinds.Single(k => k.Name == table).Carry ? Points(table, fields) : Rows(table, fields);
+        var kind = schema.Kinds.Single(k => k.Name == table);
+        var rows = kind.Carry || kind.Fields.Any(f => f.Name == FieldObservation.RequestedAtColumn)
+            ? Points(table, fields) : Rows(table, fields);
         foreach (var row in rows.OrderBy(r => r.Order))
         {
             if (items.TryAdd(row.Key, row)) continue;
@@ -215,7 +217,7 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
     {
         var column = source == "x" ? "post_ids" : "keys_json";
         string[] fields = ["account", "list", "first_page", "sync_id", column];
-        var pages = Rows("list_read", [.. fields, SegmentSchema.StartedAtColumn])
+        var pages = Rows("list_read", [.. fields, FieldObservation.RequestedAtColumn])
             .Where(r => r.Text("list") is "likes" or "bookmarks")
             .OrderBy(r => r.Started);
         foreach (var group in pages.GroupBy(r => (Account: r.Text("account")!, List: r.Text("list")!)))
@@ -250,7 +252,7 @@ internal sealed class SiteFacts(string source, IEnumerable<FactDevice> devices, 
                     foreach (var signal in refresh.Prefix)
                     {
                         emittedPrefix.Add(signal.Id);
-                        yield return signal with { After = earlier.Number(SegmentSchema.StartedAtColumn) };
+                        yield return signal with { After = earlier.Number(FieldObservation.RequestedAtColumn) };
                     }
                 }
             }

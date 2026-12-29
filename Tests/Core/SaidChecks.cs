@@ -601,7 +601,7 @@ internal static class SaidChecks
             {
                 var report = DayQuery.Read(store, combinedRange, summary);
                 var chat = report.Accounts.Single(a => a.Source == "chatgpt");
-                Check(chat.Account == null && chat.Rows["message"] == 2 && chat.Rows["session"] == 1 &&
+                Check(chat.Account == null && chat.Activities["message"] == 2 && chat.Activities["session"] == 1 &&
                     chat.Sessions.Single().Prompts == 1 && report.Devices.All(d => !d.Rows.ContainsKey("chatgpt")),
                     "merged ChatGPT messages and sessions count once outside device totals");
             }

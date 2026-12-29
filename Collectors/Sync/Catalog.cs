@@ -1,5 +1,5 @@
-using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
+using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 using Orisumi.Core;
 
@@ -15,8 +15,9 @@ internal sealed class Refusal(string code, string message, string? source = null
 
 internal static class Catalog
 {
-    internal static Entry[] Read(Store store)
+    internal static Entry[] Read(Store store, HostIdentity? host = null)
     {
+        host ??= HostIdentity.Read();
         var entries = new List<Entry>();
         foreach (var (category, source, stream) in store.AllSegmentStreams())
         {
@@ -26,9 +27,10 @@ internal static class Catalog
                 try
                 {
                     CheckPath(store, path);
-                    entries.Add(ReadFile(path, category, source, stream, file));
+                    entries.Add(ReadFile(store, path, category, source, stream, file, host));
                 }
-                catch (Exception e) when (e is Refusal or SqliteException or IOException or UnauthorizedAccessException or InvalidDataException) { }
+                catch (MigrationRequiredException) { throw; }
+                catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException or InvalidDataException) { }
             }
         }
         return [.. entries];
@@ -41,13 +43,7 @@ internal static class Catalog
                 throw new Refusal($"Linked segment path: {path}");
     }
 
-    internal static string Digest(string path)
-    {
-        using var file = File.OpenRead(path);
-        return Convert.ToHexStringLower(SHA256.HashData(file));
-    }
-
-    internal static Entry ReadFile(string path, string category, string source, string stream, SegmentFileName file)
+    internal static Entry ReadFile(Store store, string path, string category, string source, string stream, SegmentFileName file, HostIdentity host)
     {
         using var db = DatabaseSnapshot.Open(path, SqliteOpenMode.ReadOnly);
         using var tx = db.BeginTransaction(deferred: true);
@@ -56,12 +52,19 @@ internal static class Catalog
         var entry = ReadHeader(cmd, category, source, stream, file);
         var sealedFile = entry.Sealed && File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly) &&
             cmd.Scalar("PRAGMA journal_mode") is "delete";
-        return entry with { Size = new FileInfo(path).Length, Sealed = sealedFile, Sha256 = sealedFile ? Digest(path) : null };
+        return entry with
+        {
+            Size = new FileInfo(path).Length, Sealed = sealedFile,
+            Sha256 = sealedFile ? SegmentReplacement.Digest(path) : null,
+            RequireSubscription = category == "facts" && source == "android" &&
+                entry.Identity.Platform == "android" && entry.Identity.WithLocalPointer(store, category, source, stream).IsThisHost(host)
+        };
     }
 
     internal static Entry ReadHeader(SqliteCommand cmd, string category, string source, string stream, SegmentFileName file,
         bool includeMaxTime = true)
     {
+        SegmentContract.Check(cmd.Connection!, cmd.Connection!.DataSource, transaction: cmd.Transaction);
         cmd.CommandText = """
             SELECT category,source,stream_id,segment_no,revision,platform,hardware_uuid,machine_guid,sealed_at,
                 coalesce(seq_max,0),write_version,
@@ -114,7 +117,8 @@ internal static class Catalog
             SegmentFileName.Parse(entry.Segment) is not { } file || !HostIdentity.IsKnownPlatform(entry.Platform) ||
             entry.Progress.WriteVersion < 0 || entry.Sealed && (entry.Sha256?.Length != 64 || !entry.Sha256.All(char.IsAsciiHexDigitLower)))
             throw new Refusal("segment_refused", "Invalid catalog entry", entry.Source);
-        if (entry.Identity.IsThisHost(host) || config.Sources is []) return false;
+        if (config.Sources is [] || entry.Identity.WithLocalPointer(store, entry.Category, entry.Source, entry.StreamId).IsThisHost(host))
+            return false;
         if (entry.Category != "statements")
         {
             if (entry.Sealed && config.SinceDays is int days && entry.MaxTimeMs < nowUtcMs - days * 86_400_000L) return false;
@@ -125,7 +129,7 @@ internal static class Catalog
             throw new Refusal("current_stream", "Stream has a current pointer", entry.Source);
         var target = store.SegmentFile(entry.Category, entry.Source, entry.StreamId, file);
         CheckDestination(store, target);
-        Entry? same = null;
+        SegmentVersion? same = null;
         foreach (var (path, localFile) in store.LatestSegments(entry.Category, entry.Source, entry.StreamId))
         {
             CheckDestination(store, path);
@@ -136,22 +140,21 @@ internal static class Catalog
                 throw new Refusal("segment_refused", "Different segment host identity", entry.Source);
             if (local.SegmentNo != entry.SegmentNo) continue;
             if (local.Month != entry.Month) throw new Refusal("segment_refused", "Inconsistent segment month", entry.Source);
-            same = local;
+            same = Version(local);
         }
-        if (same == null || entry.Revision > same.Revision) return true;
-        if (entry.Revision < same.Revision) throw new Refusal("older_revision", "Older revision", entry.Source);
-        if (same.Sealed)
-        {
-            if (!entry.Sealed) throw new Refusal("segment_refused", "Local segment is already sealed", entry.Source);
-            if (entry.Sha256 != Digest(target))
-                throw new Refusal("sealed_digest_mismatch", "Sealed segment digest mismatch", entry.Source);
-            if (!new FileInfo(target).IsReadOnly) Store.SetReadOnly(target, true);
-            return false;
-        }
-        if (entry.Progress.Seq < same.Progress.Seq) throw new Refusal("older_revision", "Older revision", entry.Source);
-        // Confirmation-only writes can leave all three of max(run), seq_max and max(run time) unchanged.
-        if (entry.Progress.WriteVersion < same.Progress.WriteVersion) throw new Refusal("older_revision", "Older revision", entry.Source);
-        return entry.Sealed || entry.Progress.WriteVersion > same.Progress.WriteVersion;
+        var result = SegmentReplacement.Compare(same, Version(entry), () => SegmentReplacement.Digest(target), () => entry.Sha256!);
+        if (result.Action == ReplacementAction.Refuse)
+            throw result.Reason switch
+            {
+                ReplacementRefusal.AlreadySealed => new Refusal("segment_refused", "Local segment is already sealed", entry.Source),
+                ReplacementRefusal.SealedDigestMismatch => new Refusal("sealed_digest_mismatch", "Sealed segment digest mismatch", entry.Source),
+                _ => new Refusal("older_revision", "Older revision", entry.Source)
+            };
+        if (result.Action == ReplacementAction.Skip && entry.Sealed && !new FileInfo(target).IsReadOnly)
+            Store.SetReadOnly(target, true);
+        return result.Action == ReplacementAction.Install;
+
+        static SegmentVersion Version(Entry e) => new(e.Revision, e.Sealed, e.Progress.Seq, e.Progress.WriteVersion);
     }
 
     internal static void CheckDestination(Store store, string path)

@@ -115,7 +115,7 @@
     "quit": ["退出 Orisumi", "Orisumi を終了", "Quit Orisumi"],
     "quit_note": ["采集会继续", "記録は続きます", "Capture keeps running"],
     "stop_title": ["停止采集？", "記録を停止しますか？", "Stop capture?"],
-    "stop_note": ["所有来源都会停下，直到你再次开始。", "もう一度開始するまで、すべてのソースが止まります。", "Every source stops until you start capture again."],
+    "stop_note": ["本机的采集进程会停下，直到你再次开始。恢复后，仍可能补采这段时间里浏览器扩展和本地日志留下的记录。", "再開するまで、この端末の記録プロセスは停止します。その間にブラウザの拡張機能やローカルログに残ったデータは、再開後に取り込まれることがあります。", "Capture processes on this device stop until you resume. Orisumi may then collect records saved during that time by the browser extension or in local logs."],
     "failed": ["没有成功", "実行できませんでした", "That didn't work"]
   },
   "phone": {

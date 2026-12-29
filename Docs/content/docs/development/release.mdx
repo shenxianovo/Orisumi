@@ -57,7 +57,7 @@ flowchart TD
 
 桌面的短哈希来自检出提交。新建的 Android 包用打包输入的短哈希，`versionCode` 按主版本 × 10000 + 次版本 × 100 + 修订号算。桌面包的 `identity` 是目标平台构建输入的 Git tree 哈希，包含未提交的文件。各平台的源码、资源和 MSBuild 输入见 `Tools/Dev/BuildInputs.cs`。同样的内容提交后标识不变。
 
-`capture status --json` 用 `display_version` 显示版本，排查问题可看 `source`、`host_identity` 和 `collectors[].identity`。`orisumi describe` 只返回 `name`（`host`）和 `identity`。清单中的 `source` 不含构建机路径。`_runs.collector_identity` 和 `sync.session.peer_identity` 存构建标识。
+`capture status --json` 用 `display_version` 显示版本，排查问题可看 `source`、`build_identity` 和 `collectors[].build_identity`。`orisumi describe` 只返回 `name`（`host`）和 `identity`。清单中的 `source` 不含构建机路径。`_runs.collector_identity` 和 `sync.session.peer_identity` 存构建标识。
 
 `Viz/` 下的页面和后端独立发布。`Shared/Query` 同时供 CLI 和站点使用，改动它会改变桌面宿主标识。Mac 的 `check Viz` 检查前端类型并正式构建服务和页面，开发时用 `orisumi-dev dev viz`。
 
@@ -222,7 +222,7 @@ keytool -genkeypair -keystore ~/.android/orisumi.keystore -storetype PKCS12 -ali
 
 ## GUI
 
-GUI 不含采集逻辑、不读库。Mac 应用和 Windows 托盘的状态、时段和通道来自 `capture today`，启停调用 `capture start` / `capture stop`。它从自己所在的 app 找到旁边的 `orisumi` 和所属实例。退出 GUI 不影响采集。macOS 上 GUI 崩溃后由 launchd 重启，从菜单退出则不再启动。什么算中断、正常空档或问题，都由 `capture today` 判断，界面只管画和措辞：来源在运行而某个通道断开时，它报 `attention` 和 `channel_down`；`capture status` 只看进程，不含这一条。
+GUI 不含采集逻辑、不读库。Mac 应用和 Windows 托盘的状态、时段和通道来自 `capture today`，启停调用 `capture start` / `capture stop`。它从自己所在的 app 找到旁边的 `orisumi` 和所属实例。退出 GUI 不影响采集。macOS 上 GUI 崩溃后由 launchd 重启，从菜单退出则不再启动。什么算中断、正常空档或问题，由共享的健康判定统一决定，界面只管画和措辞：来源在运行而某个通道持续断开时，`capture status` 和 `capture today` 都会报 `attention` 和 `channel_down`。
 
 各端共用 `Host/Shell`：
 

@@ -48,7 +48,7 @@ internal static class WindowsAppChecks
 
         // The tray's words, from the file every shell reads, and the day `capture today` reports.
         var today = Today.Parse("""
-            {"instance":"dev","store":"C:\\s","host_identity":"1234abcd5678","display_version":"dev · 1234abcd","generated_at_utc_ms":1000000,
+            {"instance":"dev","store":"C:\\s","build_identity":"1234abcd5678","display_version":"dev · 1234abcd","generated_at_utc_ms":1000000,
              "health":"attention","headline":"wrong","headline_count":1,"loaded":true,"day":{"start":0,"end":1,"hours":[0,1]},"collectors":[
               {"name":"windows","health":"attention","state":"channel_down","channel":"input","channels":[
                 {"scope":"window_title","down":null},{"scope":"input","down":"permission_denied"}]},
@@ -57,7 +57,7 @@ internal static class WindowsAppChecks
             """);
         Shell Speaking(params string[] preferred) => Shell.Open("Host/Shell", preferred);
         var english = Speaking("en-US");
-        Check(today is { HostIdentity: "1234abcd5678", Health: Health.Attention, Loaded: true } && today.Collectors[2].Health == Health.Stopped, "parses the day");
+        Check(today is { BuildIdentity: "1234abcd5678", Health: Health.Attention, Loaded: true } && today.Collectors[2].Health == Health.Stopped, "parses the day");
         Check(Speaking("fr-FR", "ja-JP", "en-US").LanguageName == "ja" && Speaking("zh-Hans-CN").LanguageName == "zh" &&
             Speaking("ko-KR").LanguageName == "en" && Speaking().LanguageName == "en", "the first of the person's languages, else English");
         Check(english.Sentence(today) == "1 needs attention" && english.Count("wrong", 2) == "2 need attention" &&
@@ -74,6 +74,7 @@ internal static class WindowsAppChecks
         var look = Look.Open("Host/Shell");
         var json = File.ReadAllText("Host/Platforms/MacOS/App/Tests/OrisumiAppTests/Fixtures/today.json");
         var day = Today.Parse(json);
+        Check(day.BuildIdentity == "fixture", "the shared day identifies the installed build");
         Check(look.Of("claude") == Paint.Parse("#ff5a2b") && look.Of("codex").Bright && !look.Of("macos").Bright && look.Of("some_source") == look.Other &&
             look.Dark.Speck.Alpha is > 0.12f and < 0.14f, "paints");
         foreach (var size in new SizeF[] { new(476, 488), new(696, 538), new(1500, 900) })

@@ -31,7 +31,7 @@ description: 怎么从观测库读出时间段、按设备合并，以及读时�
 
 再截到查询范围。不在任何运行里的时间是未观测，不沿用上一个值。`Shared/Capture/Segments/SegmentFolder.cs` 负责跨段还原，`Shared/Query/Intervals.cs` 负责区间的叠加、对齐与求交。
 
-抽样值只表示曾在某个时刻读到。快照读取原行和段首 `carry` 基线，按字段补入 `_confirmed` 的最后确认点。跨流先按 `started_at` 排序，缺失时依次取导出记录的 `read_at`、本地观测时间 `at`，平局再比较 `at`。时间线不把结转或继承的同一次确认算作新事件。两次相同观测之间若有别处的明确取消，后一观测能证明又出现过。
+抽样值只表示曾在某个时刻读到。快照读取原行和段首 `carry` 基线，按字段补入 `_confirmed` 的最后确认点。跨流先按 `requested_at` 排序，缺失时依次取导出记录的 `read_at`、本地观测时间 `at`，平局再比较 `at`。时间线不把结转或继承的同一次确认算作新事件。两次相同观测之间若有别处的明确取消，后一观测能证明又出现过。
 
 ## 来源读取器
 
@@ -41,7 +41,7 @@ description: 怎么从观测库读出时间段、按设备合并，以及读时�
 
 `Host/Cli/Day` 负责 `day` 和指定区间的 `overview`，`Host/Cli/Events` 负责连续时间线。无参 `overview` 直接读取全库目录。
 
-`Shared/Query/SourceTables.cs` 登记派生结果覆盖的表，供 `raw` 的 `has_reader` 和命令行共用。其他本机表走 `GenericReader.cs`，按段内 `_fields` 中每个 `unit = utc_ms` 的字段和 `at` 统计落在区间的行数，跳过 `carry`。这些统计列在 `rows` 里。
+`Shared/Query/SourceTables.cs` 登记派生结果覆盖的表与通用表的唯一主时间，供 `raw` 的 `has_reader` 和命令行共用。其他本机表走 `GenericReader.cs`，按唯一主时间筛选落在区间的非 `carry` 行，每行计一次。这些统计列在 `rows` 里。
 
 - **行数不是次数**：通用读取不认对象，采集器重建流后重放的行会再计一次。
 - **有读取器的来源，剩下的表默认不进 `events`**：作为[伴随事实](./day.mdx#presence)输入的 `audio_session`、`turn` 保留通用读取。Codex、Claude 的 `usage`、`turn` 每天上千行，会把时间线撑大一倍；用 `--kind <表名>` 点名才列。
@@ -65,11 +65,11 @@ description: 怎么从观测库读出时间段、按设备合并，以及读时�
 
 ## 规则
 
-规则作为声明保存在 `statements/` 分段流中，随三类权威数据一起导出和同步，按最新 `(at, seq, stream_id)` 跨设备收敛。使用 `orisumi rules` 列出、编辑或删除：
+规则作为声明保存在 `statements/` 分段流中，随三类权威数据一起导出和同步，按最新 `(version, seq, stream_id)` 跨设备收敛，`at` 保留真实写入时间。使用 `orisumi rules` 列出、编辑或删除：
 
 ```sh
-orisumi rules list [--kind title_rules] [--json]
-orisumi rules edit [--key rule/titles] [--kind …] [--file … | --from-stdin] [--note …]
+orisumi rules list [--kind title_rules] [--json] [--time-zone <IANA 时区>]
+orisumi rules edit [<key>] [--kind …] [--file … | --from-stdin] [--note …]
 orisumi rules delete <key> [--note …]
 ```
 

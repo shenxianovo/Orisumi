@@ -4,6 +4,7 @@ import Foundation
 /// words here. Times are UTC milliseconds, spans are [start, end].
 struct Today: Decodable, Equatable {
     let store: String
+    let buildIdentity: String
     let displayVersion: String
     let generatedAtUtcMs: Int64
     let health: Health

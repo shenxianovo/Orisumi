@@ -3,8 +3,8 @@ using Orisumi.Query;
 
 namespace Orisumi.Cli;
 
-internal sealed record DayAppTotal(AppInfo App, long Foreground, long Active);
-internal sealed record DayTitleTotal(AppInfo App, string? Title, long Foreground, long Active);
+internal sealed record DayAppTotal(AppInfo App, long Foreground, long Active, long Remote);
+internal sealed record DayTitleTotal(AppInfo App, string? Title, long Foreground, long Active, long Remote);
 
 internal sealed class DaySummary(FactDevice device, List<Interval<PresenceState>> states, List<AttentionSpan> attention,
     List<Interval<AccompanyingFact>> facts) : ActivitySummary(device, states, attention)
@@ -36,6 +36,7 @@ internal sealed class DayDevice(DayRange day, FactDevice facts, bool thisHost, A
         facts.Sources.SelectMany(pair => pair.Value.Select(stream => (pair.Key, stream)));
     internal long KeyPresses, MousePresses;
     internal int BookmarksAdded, BookmarksUsed, VisitCount, DownloadCount;
+    internal Dictionary<string, Dictionary<string, long>> Activities { get; } = [];
     internal Dictionary<string, Dictionary<string, long>> Rows { get; } = [];
     internal List<DaySession> Sessions { get; } = [];
     internal List<Event<BrowserQuery.Visit>> Visits { get; } = [];
@@ -54,15 +55,30 @@ internal sealed class DayDevice(DayRange day, FactDevice facts, bool thisHost, A
         return new(facts, presence, ActivityQuery.AttentionFor(Platform, presence, Windows, Tabs), Accompanying);
     }
 
-    internal void Count(string source, string kind)
+    internal long? Touches
     {
-        if (!Rows.TryGetValue(source, out var counts)) Rows.Add(source, counts = []);
+        get
+        {
+            long? total = null;
+            foreach (var stream in facts.Sources["android"])
+                if (AndroidStream.CountTaps(stream, Day) is long taps) total = (total ?? 0) + taps;
+            return total;
+        }
+    }
+
+    internal void CountActivity(string source, string kind) => Count(Activities, source, kind);
+    internal void CountRow(string source, string table) => Count(Rows, source, table);
+
+    private static void Count(Dictionary<string, Dictionary<string, long>> totals, string source, string kind)
+    {
+        if (!totals.TryGetValue(source, out var counts)) totals.Add(source, counts = []);
         counts[kind] = counts.GetValueOrDefault(kind) + 1;
     }
 
     internal static IEnumerable<DayAppTotal> AppTotals(IEnumerable<AttentionSpan> attention) =>
         attention.Where(span => span.Value.App is not { Name: null, Id: null }).GroupBy(span => span.Value.App)
-            .Select(group => new DayAppTotal(group.Key, group.Sum(span => span.End - span.Start), group.Sum(span => span.Active)))
+            .Select(group => new DayAppTotal(group.Key,
+                group.Sum(span => span.End - span.Start), group.Sum(span => span.Active), group.Sum(span => span.Deducted)))
             .OrderByDescending(app => app.Active).ThenByDescending(app => app.Foreground);
 
     // The detailed attention list runs to hundreds of segments a day; this is the readable digest.
@@ -70,7 +86,7 @@ internal sealed class DayDevice(DayRange day, FactDevice facts, bool thisHost, A
         attention.Where(span => span.Value.App is not { Name: null, Id: null })
             .GroupBy(span => (span.Value.App, span.Value.Title))
             .Select(group => new DayTitleTotal(group.Key.App, group.Key.Title,
-                group.Sum(span => span.End - span.Start), group.Sum(span => span.Active)))
+                group.Sum(span => span.End - span.Start), group.Sum(span => span.Active), group.Sum(span => span.Deducted)))
             .Where(title => title.Foreground >= minimum)
             .OrderByDescending(title => title.Active).ThenByDescending(title => title.Foreground);
 }

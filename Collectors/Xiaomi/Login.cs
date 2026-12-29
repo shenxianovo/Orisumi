@@ -12,14 +12,15 @@ internal static class Login
         try
         {
             var session = await Scan(client, stop);
-            var day = XiaomiCollector.Midnight(DateTimeOffset.UtcNow);
+            var today = XiaomiCollector.BeijingDate(DateTimeOffset.UtcNow);
+            var day = XiaomiCollector.Midnight(today);
             await new Cloud(client, session).Fetch("heart_rate", day.ToUnixTimeSeconds(), day.AddDays(1).ToUnixTimeSeconds() - 1, stop);
             await Keychain.Save(instance, session, stop);
             var config = instance.Store.XiaomiConfig;
             if (!File.Exists(config))
             {
                 using var file = new FileStream(config, FileMode.CreateNew, FileAccess.Write);
-                JsonSerializer.Serialize(file, new Settings(DateOnly.FromDateTime(day.Date)), XiaomiJson.Default.Settings);
+                JsonSerializer.Serialize(file, new Settings(today), XiaomiJson.Default.Settings);
             }
             Console.WriteLine("已验证小米运动健康会话并存入本机钥匙串。首次启用请运行 capture start。");
         }

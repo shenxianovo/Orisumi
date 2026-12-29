@@ -42,7 +42,7 @@ function harness(t, saved = {}, articles = async () => []) {
   const blocked = [];
   function send(site) {
     return async (kind, data, at, session) => {
-      if (kind === "observation" && blocked.length) await blocked.shift();
+      if ((kind === "observation" || kind === "list_read") && blocked.length) await blocked.shift();
       messages.push({ site, kind, data, at, session });
     };
   }
@@ -55,6 +55,28 @@ function harness(t, saved = {}, articles = async () => []) {
   return { tick, b, x, queue, list, history, block, calls, messages, saved, blocked, activation,
     visit: (url, tab = 8) => navigate(tab, { url }), close: id => removed.forEach(f => f(id)) };
 }
+
+test("X advances an anchor only after the complete list response is durable", async t => {
+  const h = harness(t, { xViewer: { id: "4", handle: "A" }, "xAnchors:4": { bookmarks: ["9"] } });
+  const job = h.x.sync("alarm");
+  await turn();
+  h.x.observe(8, "folders", { account: "4", folders: [] });
+  let release;
+  h.blocked.push(new Promise(resolve => { release = resolve; }));
+  const data = { account: "4", list: "bookmarks", postIds: ["10", "9"], firstPage: true,
+    posts: [{ id: "10", bookmarked: true }, { id: "9", bookmarked: true }], startedAt: 100 };
+  h.x.observe(8, "list_read", data, 105);
+  await turn();
+  assert.deepEqual(h.saved["xAnchors:4"].bookmarks, ["9"]);
+  release();
+  await turn();
+  const [list] = h.messages.filter(m => m.kind === "list_read");
+  assert.equal(list.at, 105);
+  assert.deepEqual(list.data, { ...data, syncId: h.saved.activeSync.syncId });
+  assert.deepEqual(h.saved["xAnchors:4"].bookmarks, ["10", "9"]);
+  h.x.observe(8, "diagnostic", { evidence: "account_mismatch" });
+  await job;
+});
 
 test("X preserves the last confirmed anchor when scrolling stalls", async t => {
   const h = harness(t, { xViewer: { id: "4", handle: "A" }, "xAnchors:4": { bookmarks: "9" } });
@@ -261,9 +283,8 @@ test("X continues beyond a page budget and rotates only the owner's interaction 
   for (let i = 0; i < 6; i++) await list("likes", [String(14 - i)], i === 0);
   assert.equal(h.calls.at(-1), "https://x.com/A/all");
   assert.equal(saved["xDepth:4"].likes, undefined);
-  await emit("page", { posts: ["4", "5"].map(id => ({ id, content: { author: { id },
+  await emit("list_read", { list: "posts", firstPage: true, end: true, postIds: ["4"], posts: ["4", "5"].map(id => ({ id, content: { author: { id },
     metrics: { likes: 7, reposts: 1, quotes: 1, replies: 1 } } })) });
-  await list("posts");
   await list("reposts");
   for (const list of ["following", "followers"]) await emit("people", { list, users: [], firstPage: true, end: true });
   assert.equal(h.calls.at(-1), "https://x.com/A/status/4");

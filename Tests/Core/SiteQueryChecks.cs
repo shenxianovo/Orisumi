@@ -54,6 +54,10 @@ internal sealed partial class SiteQueryChecks(DirectoryInfo temp)
         Check(rawKinds.SequenceEqual(["action", "action", "action"]), "opt-in generic tables: " + string.Join(",", rawKinds));
         Check(EventQuery.Read(store, range, ["browser"], [], null).Single().At == start + 40, "browser-only excludes site syncs");
 
+        var syncs = EventQuery.Read(store, range with { To = start + 1 }, ["browser"], ["site_sync"], null).ToArray();
+        Check(syncs.Length == 2 && syncs.All(e => e.At == start && (string?)e.Data["ended_at"] == range.Format(start + 30)),
+            "an explicitly requested background read uses the start even when the end is out of range");
+
         using var output = new StringWriter();
         Check(await Commands.Create(null, output).Parse(["--store", store.Root, "overview", "--from", "2026-07-02", "--to", "2026-07-03",
             "--time-zone", "Asia/Tokyo"]).InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0, "overview");
@@ -64,15 +68,22 @@ internal sealed partial class SiteQueryChecks(DirectoryInfo temp)
         var report = JsonElement.Parse(detail.ToString());
         var devices = report.GetProperty("devices").EnumerateArray()
             .ToDictionary(d => d.GetProperty("device").GetString()!);
-        Check(devices.Values.All(d => !d.GetProperty("rows").TryGetProperty("bilibili", out var b) ||
+        Check(devices.Values.Single(d => d.GetProperty("this_host").GetBoolean())
+            .GetProperty("rows").GetProperty("browser").GetProperty("site_sync").GetInt32() == 2,
+            "count each background read once alongside the derived visits");
+        Check(devices.Values.All(d => !d.TryGetProperty("activities", out var activities) || !activities.TryGetProperty("bilibili", out var b) ||
             !b.TryGetProperty("watch", out _)), "shared watches are excluded from device counts");
+        Check(devices.Values.All(d => !d.TryGetProperty("rows", out var tables) || tables.EnumerateObject()
+            .All(source => source.Value.EnumerateObject().All(t => !t.Name.Contains('.') && t.Name is not ("playback" or "action"))))
+            && report.GetProperty("accounts").EnumerateArray().All(a => !a.TryGetProperty("rows", out _)),
+            "activities are excluded from generic table counts");
         foreach (var group in events.GroupBy(e => (e.Device, e.Source, e.Kind, Date: range.Format(e.At)[..10],
             Account: e.Device == null ? e.Data["account"]!.ToString() : null)))
         {
             var (device, source, kind, date, account) = group.Key;
-            JsonElement Counts(JsonElement row) => device != null ? row.GetProperty("rows").GetProperty(source) :
+            JsonElement Counts(JsonElement row) => device != null ? row.GetProperty("activities").GetProperty(source) :
                 row.GetProperty("accounts").EnumerateArray().Single(a => a.GetProperty("source").GetString() == source &&
-                    a.GetProperty("account").GetString() == account).GetProperty("rows");
+                    a.GetProperty("account").GetString() == account).GetProperty("activities");
             var counts = Counts(rows.Single(d => d.GetProperty("date").GetString() == date && d.GetProperty("device").GetString() == device));
             Check(counts.GetProperty(kind).GetInt32() == group.Count() && !counts.EnumerateObject().Any(p => p.Name.StartsWith("tweet.") ||
                 p.Name.StartsWith("history_item.")), "overview " + kind);

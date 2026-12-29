@@ -42,7 +42,7 @@ public static class ClaudeSchema
                 new("raw_zstd", "BLOB", "用 Zstandard 压缩的可见对话 JSON，去掉思考块，含工具结果或纯工具行不存"),
                 new("src", "TEXT", "源文件和行号")], MinimalEnvelope: true),
         new("usage", ObservationKind.Event, IdentityScope.Device, false, "replay", "",
-            "流式响应片段报告的 token 总量", "", [
+            "流式响应片段报告的 token 总量", "同一响应报告多行时，汇总只取最后一行", [
                 new("session", "TEXT", "会话 ID", NotNull: true),
                 new("response_id", "TEXT", "模型响应 ID", NotNull: true),
                 new("recorded_at", "INTEGER", "记录时间", Unit: "utc_ms"),
@@ -52,12 +52,6 @@ public static class ClaudeSchema
                 new("cache_write_tokens", "INTEGER", "写入缓存的 token 数"),
                 new("output_tokens", "INTEGER", "输出 token 数"),
                 new("reasoning_tokens", "INTEGER", "推理 token 数")], MinimalEnvelope: true),
-        new("source_file", ObservationKind.Continuous, IdentityScope.Device, true, "replay", "source_id",
-            "对话记录文件的生命周期", "", [
-                new("path", "TEXT", "观测到的源文件路径"),
-                new("kind", "TEXT", "文件状态变化类型"),
-                new("file_identity", "TEXT", "物理文件标识"),
-                new("previous_offset", "INTEGER", "变化前最后提交的字节偏移量"),
-                new("observed_length", "INTEGER", "观测到的文件长度（字节）")]),
+        LogSchema.SourceFile("source_id", "对话记录文件的生命周期"),
     ]);
 }

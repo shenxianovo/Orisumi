@@ -7,16 +7,17 @@ internal static class CaptureCommand
 {
     internal static Command Create(Option<string?> store, DesktopServices? desktop, TextWriter output, string? baseDirectory)
     {
-        var from = TimestampOption("--from", "查询起点（含），必须带 Z 或 UTC 偏移。");
-        var to = TimestampOption("--to", "查询终点（不含），必须带 Z 或 UTC 偏移。");
+        var from = new Option<string>("--from") { Required = true, Description = "起始日期或带时区偏移的 ISO 8601 时刻（含）。" };
+        var to = new Option<string>("--to") { Required = true, Description = "结束日期（含）或带时区偏移的 ISO 8601 时刻（不含）。" };
+        var zone = RangeOptions.ZoneOption();
         var thisHost = new Option<bool>("--this-host") { Description = "只读本机来源库。" };
-        var coverage = new Command("coverage", "查询各来源的观测、失败与中断证据。") { from, to, thisHost };
+        var coverage = new Command("coverage", "查询各来源的观测、失败与中断证据。") { from, to, zone, thisHost };
         coverage.SetAction(result =>
         {
             var location = result.GetValue(store) ?? Instance.DefaultRoot();
             var local = new Store(location);
             var names = Platforms.Collectors(Platforms.CurrentRid);
-            CaptureCoverage.Write(location, result.GetValue(from), result.GetValue(to),
+            CaptureCoverage.Write(location, result.GetRequiredValue(from), result.GetRequiredValue(to), result.GetValue(zone),
                 names.Where(local.CollectorEnabled), output, result.GetValue(thisHost));
         });
         var capture = new Command("capture", "管理本机采集器。");
@@ -30,20 +31,6 @@ internal static class CaptureCommand
         capture.Add(drift);
         return capture;
     }
-
-    private static Option<DateTimeOffset> TimestampOption(string name, string description) => new(name)
-    {
-        Description = description,
-        Required = true,
-        CustomParser = result =>
-        {
-            var value = result.Tokens.Single().Value;
-            if (Timestamp.TryParse(value, out var timestamp))
-                return timestamp;
-            result.AddError($"{name} 必须是带 Z 或 UTC 偏移的 ISO 8601 时间。");
-            return default;
-        },
-    };
 
     private static void AddManagement(Command capture, Option<string?> store, DesktopServices desktop, TextWriter output, string? baseDirectory)
     {

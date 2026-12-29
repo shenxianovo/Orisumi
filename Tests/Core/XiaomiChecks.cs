@@ -16,6 +16,28 @@ internal static class XiaomiChecks
     {
         static JsonElement Json(string text) => JsonElement.Parse(text);
 
+        foreach (var config in new[]
+        {
+            """{"from":"2026-12-18","form":"typo"}""",
+            """{"from":"2026-12-18","from":"2026-12-19"}"""
+        })
+        {
+            try
+            {
+                Settings.Parse(System.Text.Encoding.UTF8.GetBytes(config));
+                throw new Exception($"xiaomi.json accepted an invalid config: {config}");
+            }
+            catch (JsonException) { }
+        }
+        Check(Settings.Parse("""{"from":"2026-12-18"}"""u8).From == new DateOnly(2026, 12, 18), "valid Xiaomi settings");
+        Check(JsonSerializer.Deserialize("""{"from":1,"through":2,"reconciled":3,"future":4}""", XiaomiJson.Default.Cursor)
+            == new Cursor(1, 2, 3), "cursor tolerates additional fields");
+
+        var boundary = DateTimeOffset.Parse("2026-12-17T16:00:00Z");
+        var date = XiaomiCollector.BeijingDate(boundary);
+        Check(date == new DateOnly(2026, 12, 18) && XiaomiCollector.BeijingDate(boundary.AddTicks(-1)) == date.AddDays(-1) &&
+            XiaomiCollector.Midnight(date) == boundary, "login and polling agree on Beijing midnight");
+
         var key = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
         var form = Cloud.Sign(Cloud.Fitness, """{"key":"steps"}""", new byte[12], key);
         Check(form["data"] == "zUo7iUnRxtks1Z4OGXYe" && form["signature"] == "2V2duaPibFfOS2pBNbkO6PZFqEI=", "wire format");
@@ -209,7 +231,7 @@ internal static class XiaomiChecks
                 "the consumer can group corrected episodes without counting the two-hour gap");
             long Nights(long first) => DayQuery.Read(store,
                     new DayRange(DateOnly.FromDateTime(DateTime.UnixEpoch.AddSeconds(first)), TimeZoneInfo.Utc, first * 1000, (first + 86400) * 1000))
-                .Accounts.SingleOrDefault(a => a.Source == "xiaomi")?.Rows.GetValueOrDefault("sleep") ?? 0;
+                .Accounts.SingleOrDefault(a => a.Source == "xiaomi")?.Activities.GetValueOrDefault("sleep") ?? 0;
             Check((Nights(third - 86400), Nights(third)) == (0, 2), "day counts a night once, on the day of waking");
             // Two caches, both writing the same service revision at different observation times.
             var at = range.To + 100;
@@ -273,7 +295,7 @@ internal static class XiaomiChecks
             {
                 var report = DayQuery.Read(store, sensorRange, overview);
                 var health = report.Accounts.Single(a => a.Source == "xiaomi");
-                Check(health.Account == account && health.Rows["heart_rate"] == 2 && health.Rows["steps"] == 2 &&
+                Check(health.Account == account && health.Activities["heart_rate"] == 2 && health.Activities["steps"] == 2 &&
                     report.Devices.All(d => !d.Rows.ContainsKey("xiaomi")), "one daily count per health sample under its account");
             }
             Console.WriteLine("PASS: Xiaomi protocol, paging, recovery, drift, rollover, backfill, auth and query");

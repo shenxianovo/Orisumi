@@ -47,7 +47,6 @@ internal static class ExportChecks
             File.Copy(sealedPath, revision);
             Store.SetReadOnly(revision, false);
             using (var db = Open(revision)) Sql(db, "UPDATE _segment SET revision=2");
-            Store.SetReadOnly(revision, true);
             Store.SetReadOnly(sealedPath, false);
             File.WriteAllText(sealedPath, "superseded");
             sealedPath = revision;
@@ -72,14 +71,66 @@ internal static class ExportChecks
             }
             var coldCopy = Path.Combine(target.Root, Path.GetRelativePath(store.Root, sealedPath));
             var hotCopy = Path.Combine(target.Root, Path.GetRelativePath(store.Root, hotPath));
-            Check(Hash(coldCopy) == sealedHash && new FileInfo(coldCopy).IsReadOnly, "sealed bytes and read-only mode");
+            Check(!new FileInfo(sealedPath).IsReadOnly && Hash(coldCopy) == sealedHash && new FileInfo(coldCopy).IsReadOnly,
+                "a sealed source missing its read-only bit retains its exact bytes and exports as read-only");
             using (var db = Open(hotCopy)) Check(Sql(db, "SELECT value_json FROM _progress WHERE scope='in-wal'") is "123", "WAL snapshot");
+            var foreign = new Store(Path.Combine(temp.FullName, "foreign"));
+            var foreignCold = Path.Combine(foreign.Root, Path.GetRelativePath(store.Root, sealedPath));
+            Directory.CreateDirectory(Path.GetDirectoryName(foreignCold)!);
+            File.Copy(sealedPath, foreignCold);
+            using (var db = Open(foreignCold)) Sql(db, "UPDATE _segment SET hardware_uuid='other-device'");
+            using (var report = new StringWriter())
+            {
+                Check(StoreExport.Write(store.Root, foreign.Root, report) == 1, report.ToString());
+                using var json = JsonDocument.Parse(report.ToString());
+                Check(json.RootElement.GetProperty("segments").EnumerateArray().Single(r =>
+                    Text(r, "segment") == Path.GetFileName(hotPath)).GetProperty("status").GetString() == "failed" &&
+                    !File.Exists(Path.Combine(foreign.Root, Path.GetRelativePath(store.Root, hotPath))),
+                    "a different host in another segment prevents extending its stream");
+            }
+            Sql(live, "UPDATE _segment SET sealed_at=created_at");
+            var beforeSeal = Hash(hotCopy);
+            Check(Export(1).Single(r => Text(r, "status") == "failed").GetProperty("segment").GetString() == Path.GetFileName(hotPath)
+                && Hash(hotCopy) == beforeSeal, "sealing in WAL mode cannot publish a snapshot");
+            Sql(live, "UPDATE _segment SET sealed_at=NULL");
+            Store.SetReadOnly(sealedPath, true);
             var backup = new Store(Path.Combine(store.Root, "backups", "fixture"));
             StoreExport.Backup(store, backup, default);
             Check(backup.AllSegmentStreams().Count() == 3 && rows.All(r => File.Exists(FilePath(backup, r))), "backup includes every stream");
-            Sql(live, "UPDATE _progress SET value_json='456' WHERE scope='in-wal'");
+            Sql(live, "UPDATE _progress SET value_json='456' WHERE scope='in-wal'; UPDATE _segment SET write_version=write_version+1");
             Export(0);
             using (var db = Open(hotCopy)) Check(Sql(db, "SELECT value_json FROM _progress WHERE scope='in-wal'") is "456", "atomic refresh");
+
+            Check(Export(0).All(r => Text(r, "status") == "skipped"), "identical hot and sealed snapshots are skipped");
+            var fileName = SegmentFileName.Parse(Path.GetFileName(hotPath))!.Value;
+            var newer = Path.Combine(Path.GetDirectoryName(hotCopy)!,
+                new SegmentFileName(fileName.SegmentNo, fileName.Month, fileName.Revision + 1).ToString());
+            File.Move(hotCopy, newer);
+            using (var db = Open(newer)) Sql(db, "UPDATE _segment SET revision=revision+1");
+            var newerHash = Hash(newer);
+            Check(Export(1).Single(r => Text(r, "status") == "failed").GetProperty("segment").GetString() == Path.GetFileName(hotPath)
+                && !File.Exists(hotCopy) && Hash(newer) == newerHash, "a higher revision also blocks installation under an older filename");
+            File.Delete(newer);
+            Export(0);
+
+            foreach (var advance in new[] { "seq_max=seq_max+1", "write_version=write_version+1", "sealed_at=created_at" })
+            {
+                using (var db = Open(hotCopy)) Sql(db, $"UPDATE _segment SET {advance}");
+                var hash = Hash(hotCopy);
+                Check(Export(1).Single(r => Text(r, "status") == "failed").GetProperty("segment").GetString() == Path.GetFileName(hotPath)
+                    && Hash(hotCopy) == hash, $"hot snapshot cannot undo {advance}");
+                File.Copy(Path.Combine(backup.Root, Path.GetRelativePath(store.Root, hotPath)), hotCopy, true);
+                Export(0);
+            }
+            Store.SetReadOnly(coldCopy, false);
+            using (var db = Open(coldCopy)) Sql(db, "INSERT INTO _progress VALUES ('conflict','123')");
+            Store.SetReadOnly(coldCopy, true);
+            var conflictHash = Hash(coldCopy);
+            Check(Export(1).Single(r => Text(r, "status") == "failed").GetProperty("segment").GetString() == Path.GetFileName(sealedPath)
+                && Hash(coldCopy) == conflictHash, "sealed snapshot digest conflict preserves destination");
+            Store.SetReadOnly(coldCopy, false);
+            File.Copy(sealedPath, coldCopy, true);
+            Store.SetReadOnly(coldCopy, true);
 
             var link = Path.Combine(temp.FullName, "link");
             Directory.CreateSymbolicLink(link, store.Root);
@@ -94,7 +145,6 @@ internal static class ExportChecks
             Directory.CreateDirectory(empty.FactsRoot);
             Check(StoreExport.Write(empty.Root, empty.Root + "-copy", TextWriter.Null) == 0 && Instance.IsStore(empty.Root + "-copy"), "empty store export");
 
-            var fileName = SegmentFileName.Parse(Path.GetFileName(hotPath))!.Value;
             string Fixture(char c)
             {
                 var path = store.SegmentFile("facts", "browser", new string(c, 32), fileName);
@@ -150,7 +200,7 @@ internal static class ExportChecks
             }
             using (var db = Open(hotPath)) Check(Sql(db, "SELECT value_json FROM _progress WHERE scope='in-wal'") is "789", "live hot segment kept");
 
-            Console.WriteLine("PASS: hot WAL, sealed bytes, all categories, atomic refresh, backup, contract/symlink/live-store refusals");
+            Console.WriteLine("PASS: hot WAL, sealed bytes, all categories, atomic refresh, backup, revision/progress/seal checks, contract/symlink/live-store refusals");
 
             JsonElement[] Export(int expected)
             {

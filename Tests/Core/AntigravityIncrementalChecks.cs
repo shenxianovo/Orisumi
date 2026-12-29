@@ -62,7 +62,7 @@ internal static class AntigravityIncrementalChecks
             Check("SELECT count(*) FROM _coverage WHERE evidence='unknown_field' AND json_extract(detail,'$.value')='nested'", 1L);
             Check("SELECT count(*) FROM step WHERE step_type IN ('USER_INPUT','PLANNER_RESPONSE') AND content IS NOT NULL AND raw_zstd IS NOT NULL", 2L);
             Check("SELECT count(*) FROM step WHERE step_type IN ('FUTURE_STEP','SYSTEM_MESSAGE') AND content IS NULL AND created_at IS NULL AND raw_zstd IS NULL", 2L);
-            Check("SELECT count(*) FROM step WHERE key='conv/1' AND model='test' AND input_tokens=10 AND cache_read_tokens=2 AND output_tokens=3 AND tool_calls_json='[{\"name\":\"read\"}]'", 1L);
+            Check("SELECT count(*) FROM step WHERE key='conv/1' AND model='test' AND input_tokens=12 AND cache_read_tokens=2 AND output_tokens=3 AND tool_calls_json='[{\"name\":\"read\"}]'", 1L);
             Check("SELECT count(*) FROM step WHERE key='conv/3' AND content='failure' AND error='{\"code\":7}' AND raw_zstd IS NULL", 1L);
             Check("SELECT count(*) FROM step WHERE key='conv/4' AND content='saved' AND raw_zstd IS NULL", 1L);
             foreach (var (index, content) in new[] { (0, "问题"), (1, "回答") })
@@ -158,6 +158,27 @@ internal static class AntigravityIncrementalChecks
             finally { stop.Cancel(); await watch.WaitAsync(TimeSpan.FromSeconds(5)); }
             Check("SELECT stop_reason FROM _runs ORDER BY run DESC LIMIT 1", "completed");
 
+            // Sparse source counts must be combined once, even when they arrive in different captures.
+            File.AppendAllText(log, """
+                {"step_index":1,"cache_read_tokens":5}
+                {"step_index":1,"input_tokens":11}
+                {"step_index":11,"type":"PLANNER_RESPONSE","input_tokens":9}
+                {"step_index":12,"type":"PLANNER_RESPONSE","cache_read_tokens":4}
+                """ + "\n");
+            Capture();
+            Check("SELECT group_concat(input_tokens ORDER BY seq) FROM step WHERE key='conv/1'", "12,15,16");
+            Check("SELECT count(*) FROM step WHERE key IN ('conv/11','conv/12') AND input_tokens IS NULL", 2L);
+            File.AppendAllText(log, """
+                {"step_index":1,"cache_read_tokens":5}
+                {"step_index":1,"cache_read_tokens":5}
+                {"step_index":11,"cache_read_tokens":3}
+                {"step_index":12,"input_tokens":0}
+                """ + "\n");
+            Capture();
+            Check("SELECT group_concat(input_tokens ORDER BY seq) FROM step WHERE key='conv/1'", "12,15,16");
+            Check("SELECT input_tokens FROM step WHERE key='conv/11' ORDER BY seq DESC LIMIT 1", 12L);
+            Check("SELECT input_tokens FROM step WHERE key='conv/12' ORDER BY seq DESC LIMIT 1", 4L);
+
             // In-place rewrite OPEN -> DONE -> OPEN, tool_calls [] empty string, WAL read, summary row deletion & missing DB channel,
             // and cross-segment update omitting type (retaining content + updating raw_zstd).
             {
@@ -192,9 +213,20 @@ internal static class AntigravityIncrementalChecks
                     if (!Equals(Sql(seg1, "SELECT count(*) FROM step WHERE key='c1/0' AND tool_calls_json='' AND unknown IS NULL"), 1L))
                         throw new Exception("Empty tool_calls array should record empty string rather than unknown");
                 }
+                File.AppendAllText(rwLog, """
+                    {"step_index":1,"type":"PLANNER_RESPONSE","input_tokens":6}
+                    {"step_index":1,"cache_read_tokens":2}
+                    """ + "\n");
+                RunAt();
+                File.WriteAllText(rwLog, File.ReadAllText(rwLog).Replace("\"input_tokens\":6", "\"input_tokens\":7", StringComparison.Ordinal));
+                RunAt();
+                using (var seg1 = Open(writer.CurrentPath))
+                    if (!Equals(Sql(seg1, "SELECT group_concat(input_tokens ORDER BY seq) FROM step WHERE key='c1/1'"), "8,9"))
+                        throw new Exception("An unchanged final patch masked a rewritten input count");
                 // Roll over to next month, then append revision omitting "type".
                 clock = clock.AddDays(1);
                 File.AppendAllText(rwLog, """{"step_index":0,"content":"revised-next-month"}""" + "\n");
+                File.AppendAllText(rwLog, """{"step_index":1,"cache_read_tokens":5}""" + "\n");
                 // Delete conversation row in WAL DB and capture.
                 Sql(walSource, "DELETE FROM conversation_summaries WHERE conversation_id='c1'");
                 RunAt();
@@ -202,6 +234,8 @@ internal static class AntigravityIncrementalChecks
                 {
                     if (!Equals(Sql(seg2, "SELECT content FROM step WHERE key='c1/0' ORDER BY seq DESC LIMIT 1"), "revised-next-month"))
                         throw new Exception("Cross-segment update without type lost dialogue content");
+                    if (!Equals(Sql(seg2, "SELECT input_tokens FROM step WHERE key='c1/1'"), 12L))
+                        throw new Exception("Cross-segment update lost the uncached input count");
                     var rawNext = TranscriptSegments.Raw(seg2, "SELECT raw_zstd FROM step WHERE key='c1/0' ORDER BY seq DESC LIMIT 1");
                     if (!rawNext.Contains("revised-next-month", StringComparison.Ordinal))
                         throw new Exception("Cross-segment update without type failed to update raw_zstd");

@@ -16,7 +16,7 @@ internal static class OverviewJson
         }
         var report = DayQuery.Read(location, range, overview: true);
         var devices = report.Devices.Where(d => d.HasDesktop || d.HasPhone || d.HasBrowser ||
-            d.Sessions.Count > 0 || d.VRChat.HasData || d.Rows.Count > 0).ToLookup(d => d.Day);
+            d.Sessions.Count > 0 || d.VRChat.HasData || d.Activities.Count > 0 || d.Rows.Count > 0).ToLookup(d => d.Day);
         var accounts = report.Accounts.ToLookup(a => a.Day);
         foreach (var day in devices.Select(g => g.Key).Union(accounts.Select(g => g.Key)).OrderBy(d => d.Date))
         {
@@ -116,7 +116,8 @@ internal static class OverviewJson
             json.WriteNumber("active_ms", summary.Active);
             json.WriteNumber("unknown_ms", summary.Unknown);
             json.WriteNumber("idle_ms", summary.Presence.Where(s => s.State == "idle").Sum(s => s.End - s.Start));
-            json.WriteNumber("touches", device.Rows.GetValueOrDefault("android")?.GetValueOrDefault("touch_press.at") ?? 0);
+            if (device.Touches is long taps) json.WriteNumber("touches", taps);
+            else json.WriteNull("touches");
             Apps(json, summary.Attention);
             json.WriteEndObject();
         }
@@ -152,7 +153,7 @@ internal static class OverviewJson
             json.WriteNumber("players", vrchat.Rooms.SelectMany(r => r.Players).DistinctBy(p => p.Id ?? p.Name).Count());
             json.WriteEndObject();
         }
-        DayJson.WriteRows(json, device);
+        DayJson.WriteCounts(json, device);
     }
 
     private static void Apps(Utf8JsonWriter json, List<AttentionSpan> attention)
@@ -168,6 +169,7 @@ internal static class OverviewJson
             json.WriteString("app", app.App.Name);
             json.WriteString("app_id", app.App.Id);
             json.WriteNumber("active_ms", app.Active);
+            json.WriteNumber("remote_ms", app.Remote);
             json.WriteEndObject();
         }
         json.WriteEndArray();

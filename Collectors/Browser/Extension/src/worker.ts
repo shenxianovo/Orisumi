@@ -167,8 +167,8 @@ function bilibiliOrigin(origin?: string) {
 
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab || !tabId(sender.tab)) return;
-  if (message?.type === "x" && sender.origin === "https://x.com")
-    x.observe(sender.tab.id!, message.kind, message.data);
+  if (message?.type === "x" && sender.origin === "https://x.com" && Number.isSafeInteger(message.observedAt) && message.observedAt > 0)
+    x.observe(sender.tab.id!, message.kind, message.data, message.observedAt);
   if (message?.type !== "bilibili" || message.version !== BiliProtocol.Version || !bilibiliOrigin(sender.origin)) return;
   const id = sender.tab.id!, doc = sender.documentId;
   if (message.kind === "playback") {

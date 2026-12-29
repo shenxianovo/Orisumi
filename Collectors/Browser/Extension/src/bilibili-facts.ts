@@ -118,7 +118,7 @@ function bilibiliFacts(player: ReturnType<typeof bilibiliPlayer>) {
         if (liked || coins || favorited || related.has(media_key)) attach(out, media_key);
         const attention = bool(data.attention);
         const author = details.get(media_key)?.media[0].author_id;
-        if (attention !== undefined && author) add("follows", { target: "mid:" + author, following: attention });
+        if (attention !== undefined && author) add("follows", { target: "mid:" + author, present: attention });
         add("engagements", { media_key, liked, coins, favorited, attention: author ? undefined : attention });
         break;
       }
@@ -175,7 +175,7 @@ function bilibiliFacts(player: ReturnType<typeof bilibiliPlayer>) {
         const target = season ? "pgc:" + param("season_id") : "mid:" + param("fid");
         const following = season ? operation.endsWith(".add") : p.act === "1";
         action((following ? "follow" : "unfollow") + (season ? "_season" : ""), { target });
-        add("follows", { target, following });
+        add("follows", { target, present: following });
         break;
       }
       case "x.v2.reply.wbi.main":
@@ -293,7 +293,7 @@ function bilibiliFacts(player: ReturnType<typeof bilibiliPlayer>) {
           const n = seasons ? id(r.season_id, "season_id") : id(r.mid, "mid");
           const target = (seasons ? "pgc:" : "mid:") + n;
           keys.push(target);
-          add("follows", { target, following: true, followed_at: seasons ? undefined : time(r.mtime) });
+          add("follows", { target, present: true, followed_at: seasons ? undefined : time(r.mtime) });
           if (seasons) add("media", { media_key: target, season_id: n, title: text(r.title) || undefined, description: text(r.evaluate) });
           else add("users", user(n, r.uname));
         }

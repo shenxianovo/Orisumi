@@ -39,7 +39,7 @@ test("Bilibili projects View and tags only for related videos, including details
   assert.deepEqual(seen.parts, [{ media_key, cid: "200", page: 1, title: "One", duration_ms: 3000 }]);
   assert.deepEqual(seen.users, [{ mid: "99", name: "Up" }]);
   assert.deepEqual(seen.engagements, [{ media_key, liked: false, favorited: true, coins: 2 }]);
-  assert.deepEqual(seen.follows, [{ target: "mid:99", following: false }]);
+  assert.deepEqual(seen.follows, [{ target: "mid:99", present: false }]);
   facts.clear();
   assert.equal(relation().follows, undefined);
   assert.deepEqual(detail().media, seen.media);
@@ -98,10 +98,10 @@ test("Bilibili follows distinguish uploaders and series and discard unrelated re
     const name = following ? "follow" : "unfollow";
     const up = project("x.relation.modify", { act: following ? "1" : "2", fid: "88" }, undefined);
     assert.deepEqual(up.actions, [{ action: name, target: "mid:88" }]);
-    assert.deepEqual(up.follows, [{ target: "mid:88", following }]);
+    assert.deepEqual(up.follows, [{ target: "mid:88", present: following }]);
     const season = project(following ? "pgc.web.follow.add" : "pgc.web.follow.del", { season_id: "88" }, {});
     assert.deepEqual(season.actions, [{ action: name + "_season", target: "pgc:88" }]);
-    assert.deepEqual(season.follows, [{ target: "pgc:88", following }]);
+    assert.deepEqual(season.follows, [{ target: "pgc:88", present: following }]);
   }
   assert.equal(project("x.relation.modify", { act: "3", fid: "88" }, null), undefined);
   assert.throws(() => project("x.relation.modify", { act: "1" }, null), { field: "fid" });
@@ -175,11 +175,11 @@ test("Bilibili space lists require the viewer and separate invisible, empty and 
   assert.deepEqual([coin.keys, coin.engagements, coin.media[0].title],
     [[media_key], [{ media_key, coins: 2, coined_at: 30000 }], "Video"]);
   const users = project(follow, p, { list: [{ mid: 88, uname: "Up", mtime: 22, attribute: 6, sign: privateValue }] });
-  assert.deepEqual(users.follows, [{ target: "mid:88", following: true, followed_at: 22000 }]);
+  assert.deepEqual(users.follows, [{ target: "mid:88", present: true, followed_at: 22000 }]);
   assert.deepEqual(users.users, [{ mid: "88", name: "Up" }]);
   const series = project(seasons, { mid: viewer }, { list: [{ season_id: 33, title: "Show" }] });
   assert.deepEqual(series.media, [{ media_key: "pgc:33", season_id: "33", title: "Show" }]);
-  assert.deepEqual(series.follows, [{ target: "pgc:33", following: true }]);
+  assert.deepEqual(series.follows, [{ target: "pgc:33", present: true }]);
 });
 
 test("Bilibili caches discussion pages in memory and exports only the directly replied-to parent plus own comment", () => {

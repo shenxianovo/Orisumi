@@ -31,12 +31,14 @@ internal static class RulesChecks
             catch (ArgumentException e) when (e.Message.Contains("--file") && e.Message.Contains("--from-stdin")) { }
             await Invoke("rules", "edit", "--from-stdin", "--note", "initial");
             var id = store.StatementStreams().Single();
-            var listing = await Invoke("rules", "--json");
-            Check(listing == await Invoke("rules", "list", "--json"), "rules and rules list share the same JSON contract");
+            var listing = await Invoke("rules", "--json", "--time-zone", "Asia/Tokyo");
+            Check(listing == await Invoke("rules", "list", "--json", "--time-zone", "Asia/Tokyo"), "rules and rules list share the same JSON contract");
             using (var list = JsonDocument.Parse(listing))
             {
                 var row = list.RootElement.EnumerateArray().Single();
-                Check(row.EnumerateObject().Select(p => p.Name).SequenceEqual(["key", "kind", "body_json", "note", "at", "stream", "seq"]) &&
+                Check(row.EnumerateObject().Select(p => p.Name).SequenceEqual(["key", "kind", "body_json", "note", "at", "stream", "seq", "version"]) &&
+                    row.GetProperty("version").GetInt64() == 1 &&
+                    row.GetProperty("at").GetString() == QueryRange.Format(Rules.Active(store)["rule/titles"].At, QueryRange.ResolveZone("Asia/Tokyo")) &&
                     row.GetProperty("stream").GetString() == id &&
                     row.GetProperty("key").GetString() == "rule/titles" && row.GetProperty("body_json").GetString() == rules &&
                     row.GetProperty("note").GetString() == "initial", "rules JSON contract");
@@ -47,7 +49,7 @@ internal static class RulesChecks
             var counts = Counts();
             Check((await Invoke("rules", "edit", "--file", file)).Contains("未修改") && counts == Counts(), "no-op creates neither run nor statement");
             await Invoke("rules", "edit", "--file", file, "--note", "changed rationale");
-            Check(Scalar("SELECT kind IS NULL AND body_json IS NULL AND note='changed rationale' FROM statement ORDER BY seq DESC LIMIT 1") is 1L,
+            Check(Scalar("SELECT kind IS NULL AND body_json IS NULL AND version=2 AND note='changed rationale' FROM statement ORDER BY seq DESC LIMIT 1") is 1L,
                 "note-only edits append a sparse patch");
             counts = Counts();
             foreach (var body in new[]
@@ -67,7 +69,7 @@ internal static class RulesChecks
             await Reject<JsonException>();
             Check(counts == Counts(), "validation happens before writing");
             File.WriteAllText(file, """{"text":"test"}""");
-            await Invoke("rules", "edit", "--kind", "note", "--key", "memo", "--file", file);
+            await Invoke("rules", "edit", "--kind", "note", "memo", "--file", file);
             using (var list = JsonDocument.Parse(await Invoke("rules", "list", "--kind", "note", "--json")))
                 Check(list.RootElement.EnumerateArray().Single().GetProperty("key").GetString() == "memo", "file and kind filtering");
 
@@ -116,7 +118,7 @@ internal static class RulesChecks
             {
                 counts = Counts();
                 File.WriteAllText(file, body);
-                try { await Invoke("rules", "edit", "--key", "rule/devices", "--file", file); throw new Exception($"accepted {why}"); }
+                try { await Invoke("rules", "edit", "rule/devices", "--file", file); throw new Exception($"accepted {why}"); }
                 catch (InvalidDataException) { }
                 Check(counts == Counts(), $"{why} rejected before writing");
             }
@@ -140,13 +142,13 @@ internal static class RulesChecks
                 Check(shown.RootElement.GetProperty("device").GetString() == spare &&
                     shown.RootElement.GetProperty("device_name").ValueKind == JsonValueKind.Null, "show preserves an unknown device name");
             File.WriteAllText(file, $$"""{"devices":[{"name":"Desk","hosts":["{{here.Key}}","{{spare}}"]}]}""");
-            await Invoke("rules", "edit", "--key", "rule/devices", "--file", file);
+            await Invoke("rules", "edit", "rule/devices", "--file", file);
             Check(await Device() == (here.Key, "Desk", true), "merged under the first host with the given name");
             using (var shown = JsonDocument.Parse(await Invoke("show", sessionRef)))
                 Check(shown.RootElement.GetProperty("device").GetString() == here.Key &&
                     shown.RootElement.GetProperty("device_name").GetString() == "Desk", "show applies device rules");
             File.WriteAllText(file, $$"""{"devices":[{"id":"desk","hosts":["{{spare}}","{{here.Key}}"]}]}""");
-            await Invoke("rules", "edit", "--key", "rule/devices", "--file", file);
+            await Invoke("rules", "edit", "rule/devices", "--file", file);
             Check(await Device() == ("desk", here.Name, true), "own id, observed name");
             await Invoke("rules", "delete", "rule/devices");
 
@@ -158,35 +160,44 @@ internal static class RulesChecks
             var parsedQuoted = RulesCommand.ParseEditor("\"my code\" --wait 'arg two'");
             Check(parsedQuoted.FileName == "my code" && parsedQuoted.Arguments.SequenceEqual(["--wait", "arg two"]), "quoted args parsed cleanly");
 
-            // Cross-stream conflict with intra-stream clock rollback (A: set@100, gone@80; B: set@90 -> A set@100 wins)
-            // and local delete against a future-timestamped peer statement succeeds.
+            // Logical version outranks the wall clock, including deletes and edits after clock rollback.
             var conflictStore = new Store(Path.Combine(temp.FullName, "conflict"));
             Directory.CreateDirectory(conflictStore.FactsRoot);
-            long t = 100;
-            using (var streamA = new SegmentStreamWriter(conflictStore.Root, StatementsSchema.Schema, "test", clockUtcMs: () => t))
+            var future = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60_000;
+            using (var streamA = new SegmentStreamWriter(conflictStore.Root, StatementsSchema.Schema, "test"))
             {
-                streamA.Run(r => r.WriteState("statement", "k", "set", 100, "cli", new Dictionary<string, object?> { ["kind"] = "note", ["body_json"] = "\"A\"" }));
-                streamA.Run(r => r.WriteState("statement", "k", "gone", 80, "cli"));
+                Set(streamA, "k", 100, 1, "A");
+                streamA.Run(r => r.WriteState("statement", "k", "gone", 80, "cli",
+                    new Dictionary<string, object?> { ["version"] = 2L }));
+                Set(streamA, "tie", 100, 1, "A");
             }
             File.Delete(conflictStore.SegmentPointerFile("statements", "statements"));
-            using (var streamB = new SegmentStreamWriter(conflictStore.Root, StatementsSchema.Schema, "test", clockUtcMs: () => t))
+            using (var streamB = new SegmentStreamWriter(conflictStore.Root, StatementsSchema.Schema, "test"))
             {
-                streamB.Run(r => r.WriteState("statement", "k", "set", 90, "cli", new Dictionary<string, object?> { ["kind"] = "note", ["body_json"] = "\"B\"" }));
-                var future = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60_000;
-                streamB.Run(r => r.WriteState("statement", "future", "set", future, "cli", new Dictionary<string, object?> { ["kind"] = "note", ["body_json"] = "\"F\"" }));
+                Set(streamB, "k", future, 2, "B");
+                Set(streamB, "future", future, 8, "F");
+                Set(streamB, "tie", 90, 1, "B");
             }
-            var activeConflict = Rules.Active(conflictStore);
-            Check(activeConflict["k"].BodyJson == "\"A\"", "intra-stream rollback keeps highest (at, seq, stream_id) winner");
+            var conflicts = Rules.Latest(conflictStore);
+            Check(conflicts["k"].Gone && conflicts["k"].Row.Seq == 2, "seq breaks a version tie after rollback");
+            Check(conflicts["tie"].Row.StreamId == conflictStore.StatementStreams().Max(StringComparer.Ordinal),
+                "stream id breaks a version and seq tie");
             File.Delete(conflictStore.SegmentPointerFile("statements", "statements"));
             output.GetStringBuilder().Clear();
             Check(await cli.Parse(["--store", conflictStore.Root, "rules", "delete", "future"]).InvokeAsync(
                 new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0 &&
-                !Rules.Active(conflictStore).ContainsKey("future"), "local delete supersedes future-timestamped peer rule");
-            // Re-creating that key must outrank the future-timestamped delete, or it is saved but never listed.
+                !Rules.Active(conflictStore).ContainsKey("future") &&
+                Rules.Latest(conflictStore)["future"].Row is { Version: 9 } deleted && deleted.At < future,
+                "delete advances the peer version while keeping real time");
             File.WriteAllText(file, "\"G\"");
-            Check(await cli.Parse(["--store", conflictStore.Root, "rules", "edit", "--kind", "note", "--key", "future", "--file", file]).InvokeAsync(
+            Check(await cli.Parse(["--store", conflictStore.Root, "rules", "edit", "--kind", "note", "future", "--file", file]).InvokeAsync(
                 new InvocationConfiguration { EnableDefaultExceptionHandler = false }) == 0 &&
-                Rules.Active(conflictStore).GetValueOrDefault("future")?.BodyJson == "\"G\"", "re-created key outranks its future delete");
+                Rules.Active(conflictStore)["future"] is { Version: 10, BodyJson: "\"G\"" } recreated && recreated.At < future,
+                "re-created key advances past the tombstone");
+
+            static void Set(SegmentStreamWriter writer, string key, long at, long version, string value) =>
+                writer.Run(r => r.WriteState("statement", key, "set", at, "cli", new Dictionary<string, object?>
+                    { ["kind"] = "note", ["body_json"] = System.Text.Json.Nodes.JsonValue.Create(value)!.ToJsonString(), ["version"] = version }));
 
             Console.WriteLine("PASS: statements CLI, day integration, device merging and naming, validation, no-op edits, rollback conflict, editor parsing and cross-stream deletes");
 

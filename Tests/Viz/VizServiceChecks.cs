@@ -131,7 +131,7 @@ internal static class VizServiceChecks
                 {
                     long Likes(long time, string ids) => r.WriteEvent("list_read", time, new Dictionary<string, object?>
                     {
-                        ["account"] = "1", ["list"] = "likes", ["started_at"] = time, ["first_page"] = 1, ["post_ids"] = ids
+                        ["account"] = "1", ["list"] = "likes", ["requested_at"] = time, ["first_page"] = 1, ["post_ids"] = ids
                     });
                     Likes(at - 1000, """["2"]""");
                     return Likes(at, """["4","3","2"]""");
@@ -172,6 +172,7 @@ internal static class VizServiceChecks
                 });
                 clock += 60_000;
             }
+            CheckRemote(new Store(Path.Combine(temp.FullName, "remote")), at);
             var queries = new Queries(store, default);
             foreach (var dev in new[] { true, false })
             {
@@ -391,6 +392,41 @@ internal static class VizServiceChecks
             request.QueryString = new QueryString(query);
             return new(name, request.Query);
         }
+    }
+
+    private static void CheckRemote(Store store, long at)
+    {
+        // Both desktops control each other for 40 ms. Only one should lose that time.
+        void Desktop(string id, int start, int end)
+        {
+            var pointer = store.SegmentPointerFile("facts", "windows");
+            if (File.Exists(pointer)) File.Delete(pointer);
+            var clock = at + start;
+            string path;
+            using (var writer = new SegmentStreamWriter(store.Root, DesktopSchema.For("windows"), "fixture", clockUtcMs: () => clock))
+            {
+                writer.Run(r =>
+                {
+                    r.WriteState("process", "p", "set", clock, null, new Dictionary<string, object?> { ["app_id"] = "mstsc.exe" });
+                    r.WriteState("focus", "", "set", clock, null, new Dictionary<string, object?> { ["process"] = "p" });
+                    return r.WriteState("system", "", "set", clock, null, new Dictionary<string, object?> { ["afk_state"] = "active" });
+                });
+                clock = at + end;
+                path = writer.CurrentPath;
+            }
+            using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "UPDATE _segment SET platform='windows',hardware_uuid=$id,machine_guid=$id";
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.ExecuteNonQuery();
+        }
+        Desktop("A", 0, 70);
+        Desktop("B", 30, 100);
+        var view = new ViewRange("2026-07-31", "2026-07-31", TimeZoneInfo.Utc, at + 200);
+        var summary = JsonSerializer.SerializeToElement(Activity.Read(store, view, new Dictionary<string, string>(), false));
+        Check(summary.GetProperty("days")[0].GetProperty("Apps").GetProperty("mstsc").GetInt64() == 100,
+            "reciprocal remote overlap counts once in Viz");
     }
 
     sealed class HomeClock(DateTimeOffset now) : TimeProvider

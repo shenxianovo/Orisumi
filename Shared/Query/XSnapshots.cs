@@ -28,7 +28,7 @@ public static partial class XQuery
             foreach (var (name, value) in row.Fields)
             {
                 if (name == "account") { counts.Account = value as string; continue; }
-                if (name is "read_at" or SegmentSchema.StartedAtColumn) continue;
+                if (name is "read_at" or FieldObservation.RequestedAtColumn) continue;
                 if (value == null) counts.Values.Remove(name);
                 else if (counts.Values.TryGetValue(name, out var old) && Equals(old.Value, value))
                 {
@@ -48,7 +48,7 @@ public static partial class XQuery
         foreach (var signal in facts.Signals(PostActions(facts), facts.Points("engagement", flag)))
             if (signal.Kind == kind) yield return signal;
         // A single list page confirms membership even when it cannot date the action.
-        foreach (var row in facts.Rows("list_read", "account", "list", "post_ids", SegmentSchema.StartedAtColumn))
+        foreach (var row in facts.Rows("list_read", "account", "list", "post_ids", FieldObservation.RequestedAtColumn))
         {
             if (row.Text("list") != list) continue;
             using var ids = JsonDocument.Parse(row.Text("post_ids")!);
@@ -66,10 +66,10 @@ public static partial class XQuery
             var key = row.Key.Split('/');
             yield return new(row, key[0], "follow", key[1], row.Number("present") != 0);
         }
-        foreach (var row in facts.Rows("action", "account", "action", "user_id", SegmentSchema.StartedAtColumn))
+        foreach (var row in facts.Rows("action", "account", "action", "user_id", FieldObservation.RequestedAtColumn))
             if (row.Text("action") is "follow" or "unfollow" && row.Text("user_id") is string user)
                 yield return new(row, row.Text("account")!, "follow", user, row.Text("action") == "follow", Action: true);
-        foreach (var row in facts.Rows("people_read", "account", "list", "user_ids", SegmentSchema.StartedAtColumn))
+        foreach (var row in facts.Rows("people_read", "account", "list", "user_ids", FieldObservation.RequestedAtColumn))
         {
             if (row.Text("list") is not ("following" or "followers" or "verified_followers")) continue;
             var account = row.Text("account")!;

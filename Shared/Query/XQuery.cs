@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Orisumi.Capture.Segments;
 using Orisumi.Core;
 
 namespace Orisumi.Query;
@@ -102,7 +103,7 @@ public static partial class XQuery
     }
 
     private static IEnumerable<SiteRow> PostActions(SiteFacts facts) =>
-        facts.Rows("action", "account", "action", "post_id", "started_at");
+        facts.Rows("action", "account", "action", "post_id", FieldObservation.RequestedAtColumn);
 
     private static Dictionary<string, SiteRow> Users(SiteFacts facts) => facts.Details("user", "name", "handle", "avatar_url");
 

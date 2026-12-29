@@ -54,6 +54,7 @@ internal static class CheckCommand
             Test("VRChatIncremental"),
             .. OperatingSystem.IsMacOS() ? new[] { Test("Xiaomi") } : [],
             Test("Instance", Repository.DevTests),
+            Test("MigrateV8", Repository.DevTests),
             DevPlatform.PlatformCheck,
             Test("OnCommand", Repository.DevTests),
             .. DevPlatform.NativeChecks(),

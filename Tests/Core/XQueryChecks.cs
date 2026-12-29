@@ -14,7 +14,7 @@ internal sealed partial class SiteQueryChecks
         {
             Kinds = XSchema.Schema.Kinds.Select(k => k.Name switch
             {
-                "engagement" => k with { Fields = k.Fields.Where(f => f.Name != "started_at").ToArray() },
+                "engagement" => k with { Fields = k.Fields.Where(f => f.Name != "requested_at").ToArray() },
                 "post_metrics" => k with { Fields = k.Fields.Where(f => f.Name != "account").ToArray() },
                 _ => k
             }).ToArray()
@@ -26,11 +26,11 @@ internal sealed partial class SiteQueryChecks
             Set(r, -10, "engagement", "1/21", ("account", "1"), ("post_id", "21"), ("liked", 0));
             List(r, 1, """["10","11","12","13"]""");
             Set(r, 2, "engagement", "1/20", ("account", "1"), ("post_id", "20"), ("liked", 1));
-            // The collector can deliver the list a millisecond after its engagement flags.
+            // Historic lists may arrive separately from their engagement flags.
             List(r, 3, """["20","10","14"]""");
             Set(r, 4, "engagement", "1/21", ("liked", 1));
             Set(r, 4, "engagement", "1/22", ("account", "1"), ("post_id", "22"), ("liked", 1));
-            r.WriteEvent("action", start + 5, Fields(("account", "1"), ("action", "like"), ("post_id", "23"), ("started_at", start + 4)));
+            r.WriteEvent("action", start + 5, Fields(("account", "1"), ("action", "like"), ("post_id", "23"), ("requested_at", start + 4)));
             Set(r, 5, "engagement", "1/23", ("account", "1"), ("post_id", "23"), ("liked", 1), ("bookmarked", 0));
             Set(r, 6, "engagement", "1/23", ("liked", 0));
             Set(r, 7, "engagement", "1/23", ("liked", 1), ("bookmarked", 1));
@@ -45,16 +45,17 @@ internal sealed partial class SiteQueryChecks
             Set(r, 12, "inbox_message", "1/40", ("account", "1"), ("post_id", "40"), ("kind", "reply"));
             Set(r, 12, "post_reaction", "1/30/like/2", ("account", "1"), ("post_id", "30"), ("user_id", "2"), ("kind", "like"), ("read_at", start));
             Set(r, 12, "post_reaction", "1/30/like/1", ("account", "1"), ("post_id", "30"), ("user_id", "1"), ("kind", "like"));
+            Set(r, 40, "user", "2", ("handle", "stale"), ("name", "stale"), ("requested_at", start + 20));
             Set(r, 12, "follow", "2/1", ("follower_id", "2"), ("followed_id", "1"), ("read_at", start));
             Set(r, 12, "account_metrics", "1", ("account", "1"), ("followers", 2));
             // A list opened before the peer's unfollow arrives after the peer's confirmation.
             r.WriteEvent("people_read", start + 30, Fields(("account", "1"), ("list", "following"), ("first_page", 1),
-                ("user_ids", """["2","5"]"""), ("started_at", start + 10)));
+                ("user_ids", """["2","5"]"""), ("requested_at", start + 10)));
             foreach (var user in new[] { "2", "5" })
-                Set(r, 30, "follow", "1/" + user, ("follower_id", "1"), ("followed_id", user), ("present", 1), ("started_at", start + 10));
+                Set(r, 30, "follow", "1/" + user, ("follower_id", "1"), ("followed_id", user), ("present", 1), ("requested_at", start + 10));
             // Both sparse patches belong to the same request, even though the responses arrived at different times.
-            Set(r, 31, "follow", "1/6", ("follower_id", "1"), ("followed_id", "6"), ("present", 1), ("started_at", start + 10));
-            Set(r, 35, "follow", "1/6", ("present", 0), ("started_at", start + 10));
+            Set(r, 31, "follow", "1/6", ("follower_id", "1"), ("followed_id", "6"), ("present", 1), ("requested_at", start + 10));
+            Set(r, 35, "follow", "1/6", ("present", 0), ("requested_at", start + 10));
             Set(r, 12, "post_metrics", "30", ("post_id", "30"), ("like_count", 2), ("reply_count", 0), ("read_at", start),
                 ("non_public_json", """{"clicks":4}"""), ("organic_json", """{"views":9}"""));
             // Two devices page through the same list at once.
@@ -70,6 +71,8 @@ internal sealed partial class SiteQueryChecks
             Set(r, 14, "engagement", "1/21", ("account", "1"), ("post_id", "21"), ("liked", 1));
             Set(r, 15, "tweet", "30", ("post_id", "30"), ("author_id", "1"), ("created_at", start + 8));
             Set(r, 16, "user", "2", ("user_id", "2"), ("handle", "other"), ("name", "Other"));
+            r.ConfirmField("user", "2", "handle", start + 25, start + 26);
+            r.ConfirmField("user", "2", "name", start + 25, start + 26);
             Set(r, 17, "tweet", "20", ("post_id", "20"), ("author_id", "2"), ("text", "Long &lt;body&gt;"), ("text_complete", 1));
             Set(r, 18, "tweet", "40", ("post_id", "40"), ("created_at", start + 9), ("author_id", "2"), ("text", "@me hi"), ("in_reply_to_id", "30"));
             // A second device only saw the mention, without the reply context.
@@ -78,20 +81,20 @@ internal sealed partial class SiteQueryChecks
             Set(r, 10, "post_metrics", "30", ("post_id", "30"), ("reply_count", 1));
             Set(r, 20, "post_metrics", "30", ("post_id", "30"), ("like_count", 3));
             Set(r, 21, "post_reaction", "1/30/like/2", ("account", "1"), ("post_id", "30"), ("user_id", "2"), ("kind", "like"));
-            Set(r, 21, "follow", "1/2", ("present", 0), ("started_at", start + 20));
-            r.WriteEvent("action", start + 21, Fields(("account","1"), ("user_id","2"), ("action","unfollow"), ("started_at", start + 20)));
+            Set(r, 21, "follow", "1/2", ("present", 0), ("requested_at", start + 20));
+            r.WriteEvent("action", start + 21, Fields(("account","1"), ("user_id","2"), ("action","unfollow"), ("requested_at", start + 20)));
             Set(r, 22, "follow", "1/3", ("present", 0));
-            r.WriteEvent("action", start + 24, Fields(("account","1"), ("user_id","3"), ("action","follow"), ("started_at", start + 23)));
+            r.WriteEvent("action", start + 24, Fields(("account","1"), ("user_id","3"), ("action","follow"), ("requested_at", start + 23)));
             Set(r, 22, "follow", "1/4", ("present", 0));
-            r.WriteEvent("people_read", start + 25, Fields(("account","1"), ("list","following"), ("first_page",1), ("user_ids","[\"4\"]"), ("started_at", start + 23)));
-            r.WriteEvent("people_read", start + 26, Fields(("account","1"), ("list","following"), ("first_page",1), ("user_ids","[\"2\"]"), ("started_at", start + 19)));
-            Set(r, 27, "follow", "1/6", ("follower_id", "1"), ("followed_id", "6"), ("present", 1), ("started_at", start + 20));
+            r.WriteEvent("people_read", start + 25, Fields(("account","1"), ("list","following"), ("first_page",1), ("user_ids","[\"4\"]"), ("requested_at", start + 23)));
+            r.WriteEvent("people_read", start + 26, Fields(("account","1"), ("list","following"), ("first_page",1), ("user_ids","[\"2\"]"), ("requested_at", start + 19)));
+            Set(r, 27, "follow", "1/6", ("follower_id", "1"), ("followed_id", "6"), ("present", 1), ("requested_at", start + 20));
         }, peer: true);
         return postRef;
     }
 
     private void List(SegmentRound r, int t, string ids, int first = 1, string list = "likes") => r.WriteEvent("list_read", start + t,
-        Fields(("account", "1"), ("list", list), ("first_page", first), ("started_at", start + t), ("post_ids", ids)));
+        Fields(("account", "1"), ("list", list), ("first_page", first), ("requested_at", start + t), ("post_ids", ids)));
 
     private Task<JsonElement[]> ListX(params string[] args) => Cli(["x", .. args]);
 
@@ -135,7 +138,10 @@ internal sealed partial class SiteQueryChecks
             .SequenceEqual(["23", "90", "91", "92", "93"]), "bookmarks include list-only observations");
         foreach (var list in new[] { "likes", "bookmarks" })
             Check(Commands.Parse(Commands.Create(), ["x", list, "--user", "2"]).Errors.Count > 0, "removed --user on " + list);
-        var snapshot = (await ListX("metrics")).Single();
+        var snapshot = (await ListX("metrics", "--time-zone", "Asia/Tokyo")).Single();
+        Check(snapshot.GetProperty("read_at").GetString()!.EndsWith("+09:00", StringComparison.Ordinal) &&
+            snapshot.GetProperty("metrics_read_at").GetProperty("organic").GetString() ==
+                QueryRange.Format(start, QueryRange.ResolveZone("Asia/Tokyo")), "snapshot and metric times use the requested zone");
         Person(snapshot, "metrics", "author", "1");
         var metrics = snapshot.GetProperty("metrics");
         foreach (var entry in new[] { snapshot, JsonElement.Parse(posts["post"].Data.ToJsonString()) })
@@ -171,26 +177,26 @@ internal sealed partial class SiteQueryChecks
         Write(XSchema.Schema, (r, _) =>
         {
             void Page(string list, int requested, int observed, string ids) => r.WriteEvent("list_read", start + observed,
-                Fields(("account", "7"), ("list", list), ("first_page", 1), ("post_ids", ids), ("started_at", start + requested)));
+                Fields(("account", "7"), ("list", list), ("first_page", 1), ("post_ids", ids), ("requested_at", start + requested)));
             Set(r, 1, "tweet", "73", ("post_id", "73"), ("author_id", "2"));
-            Set(r, 2, "engagement", "7/72", ("liked", 1), ("started_at", start + 1));
-            Set(r, 2, "engagement", "7/73", ("bookmarked", 1), ("started_at", start + 1));
+            Set(r, 2, "engagement", "7/72", ("liked", 1), ("requested_at", start + 1));
+            Set(r, 2, "engagement", "7/73", ("bookmarked", 1), ("requested_at", start + 1));
             Page("likes", 5, 8, """["80"]""");
             Page("likes", 5, 9, """["81","80"]"""); // equal request times cannot establish an earlier refresh
             Page("likes", 10, 30, """["74","80","71"]""");
             Page("bookmarks", 10, 30, """["71","33"]""");
-            Set(r, 30, "engagement", "7/70", ("liked", 1), ("started_at", start + 10));
-            Set(r, 31, "engagement", "7/70", ("bookmarked", 1), ("started_at", start + 10));
-            r.WriteEvent("action", start + 32, Fields(("account", "7"), ("action", "like"), ("post_id", "72"), ("started_at", start + 30)));
+            Set(r, 30, "engagement", "7/70", ("liked", 1), ("requested_at", start + 10));
+            Set(r, 31, "engagement", "7/70", ("bookmarked", 1), ("requested_at", start + 10));
+            r.WriteEvent("action", start + 32, Fields(("account", "7"), ("action", "like"), ("post_id", "72"), ("requested_at", start + 30)));
             Page("bookmarks", 30, 33, """["73"]""");
         });
         Write(XSchema.Schema, (r, _) =>
         {
-            Set(r, 21, "engagement", "7/70", ("liked", 0), ("bookmarked", 0), ("started_at", start + 20));
+            Set(r, 21, "engagement", "7/70", ("liked", 0), ("bookmarked", 0), ("requested_at", start + 20));
             foreach (var (id, action) in new[] { ("71", "unlike"), ("71", "unbookmark"), ("73", "unbookmark") })
-                r.WriteEvent("action", start + 22, Fields(("account", "7"), ("action", action), ("post_id", id), ("started_at", start + 20)));
+                r.WriteEvent("action", start + 22, Fields(("account", "7"), ("action", action), ("post_id", id), ("requested_at", start + 20)));
             // B's cancellation response itself arrives after A's new action.
-            r.WriteEvent("action", start + 34, Fields(("account", "7"), ("action", "unlike"), ("post_id", "72"), ("started_at", start + 20)));
+            r.WriteEvent("action", start + 34, Fields(("account", "7"), ("action", "unlike"), ("post_id", "72"), ("requested_at", start + 20)));
         }, peer: true);
         var restored = EventQuery.Read(store, range, ["x"], ["like", "bookmark"], null)
             .Where(e => e.Data["account"]!.ToString() == "7").OrderBy(e => e.At).ToArray();
@@ -213,65 +219,65 @@ internal sealed partial class SiteQueryChecks
         Write(XSchema.Schema, (r, stream) =>
         {
             r.WriteEvent("list_read", start + 2, Fields(("account", "9"), ("list", "likes"), ("first_page", 1),
-                ("post_ids", """["201"]"""), ("started_at", start + 1)));
+                ("post_ids", """["201"]"""), ("requested_at", start + 1)));
             r.WriteEvent("list_read", start + 40, Fields(("account", "9"), ("list", "likes"), ("first_page", 1),
-                ("post_ids", """["202","201"]"""), ("started_at", start + 10)));
+                ("post_ids", """["202","201"]"""), ("requested_at", start + 10)));
             r.WriteEvent("list_read", start + 2, Fields(("account", "9"), ("list", "bookmarks"), ("first_page", 1),
-                ("post_ids", """["301"]"""), ("started_at", start + 1)));
+                ("post_ids", """["301"]"""), ("requested_at", start + 1)));
             r.WriteEvent("list_read", start + 40, Fields(("account", "9"), ("list", "bookmarks"), ("first_page", 1),
-                ("post_ids", """["302"]"""), ("started_at", start + 10)));
+                ("post_ids", """["302"]"""), ("requested_at", start + 10)));
             r.WriteEvent("list_read", start + 60, Fields(("account", "9"), ("list", "bookmarks"), ("first_page", 0),
-                ("post_ids", """["301"]"""), ("started_at", start + 50)));
+                ("post_ids", """["301"]"""), ("requested_at", start + 50)));
             var action = r.WriteEvent("action", start + 40, Fields(("account", "9"), ("action", "like"),
-                ("post_id", "203"), ("started_at", start + 10)));
+                ("post_id", "203"), ("requested_at", start + 10)));
             actionRef = $"x/{stream}/{action}";
-            Set(r, 5, "engagement", "8/101", ("liked", 0), ("started_at", start + 5));
-            Set(r, 40, "engagement", "8/101", ("liked", 1), ("started_at", start + 10));
-            Set(r, 40, "follow", "8/101", ("present", 1), ("started_at", start + 10));
-            Set(r, 40, "engagement", "8/102", ("bookmarked", 0), ("started_at", start + 10));
-            Set(r, 5, "engagement", "8/109", ("bookmarked", 0), ("started_at", start + 5));
-            Set(r, 40, "engagement", "8/109", ("bookmarked", 1), ("started_at", start + 10));
-            Set(r, 11, "follow", "8/111", ("present", 0), ("started_at", start + 10));
-            Set(r, 41, "follow", "8/111", ("present", 0), ("started_at", start + 40));
+            Set(r, 5, "engagement", "8/101", ("liked", 0), ("requested_at", start + 5));
+            Set(r, 40, "engagement", "8/101", ("liked", 1), ("requested_at", start + 10));
+            Set(r, 40, "follow", "8/101", ("present", 1), ("requested_at", start + 10));
+            Set(r, 40, "engagement", "8/102", ("bookmarked", 0), ("requested_at", start + 10));
+            Set(r, 5, "engagement", "8/109", ("bookmarked", 0), ("requested_at", start + 5));
+            Set(r, 40, "engagement", "8/109", ("bookmarked", 1), ("requested_at", start + 10));
+            Set(r, 11, "follow", "8/111", ("present", 0), ("requested_at", start + 10));
+            Set(r, 41, "follow", "8/111", ("present", 0), ("requested_at", start + 40));
             r.WriteEvent("list_read", start + 40, Fields(("account", "8"), ("list", "bookmarks"), ("first_page", 1),
-                ("post_ids", """["110"]"""), ("started_at", start + 10)));
+                ("post_ids", """["110"]"""), ("requested_at", start + 10)));
             // Unchanged negatives at 20 are persisted only when a stale list actually arrives.
-            Set(r, 5, "engagement", "8/103", ("liked", 0), ("started_at", start + 5));
-            Set(r, 5, "follow", "8/103", ("present", 0), ("started_at", start + 5));
+            Set(r, 5, "engagement", "8/103", ("liked", 0), ("requested_at", start + 5));
+            Set(r, 5, "follow", "8/103", ("present", 0), ("requested_at", start + 5));
             r.WriteEvent("list_read", start + 30, Fields(("account", "8"), ("list", "likes"), ("first_page", 1),
-                ("post_ids", """["103"]"""), ("started_at", start + 10)));
+                ("post_ids", """["103"]"""), ("requested_at", start + 10)));
             r.WriteEvent("people_read", start + 30, Fields(("account", "8"), ("list", "following"), ("first_page", 1),
-                ("user_ids", """["103"]"""), ("started_at", start + 10)));
-            Set(r, 30, "engagement", "8/103", ("liked", 0), ("started_at", start + 20));
-            Set(r, 30, "follow", "8/103", ("present", 0), ("started_at", start + 20));
+                ("user_ids", """["103"]"""), ("requested_at", start + 10)));
+            Set(r, 30, "engagement", "8/103", ("liked", 0), ("requested_at", start + 20));
+            Set(r, 30, "follow", "8/103", ("present", 0), ("requested_at", start + 20));
             foreach (var (table, field) in new[] { ("engagement", "liked"), ("follow", "present") })
             {
-                Set(r, 11, table, "8/104", (field, 1), ("started_at", start + 10));
-                r.WriteState(table, "8/104", "set", start + 30, null, Fields((field, 0)), ["started_at"]);
+                Set(r, 11, table, "8/104", (field, 1), ("requested_at", start + 10));
+                r.WriteState(table, "8/104", "set", start + 30, null, Fields((field, 0)), ["requested_at"]);
             }
-            Set(r, 40, "engagement", "8/105", ("liked", 0), ("started_at", start + 25));
+            Set(r, 40, "engagement", "8/105", ("liked", 0), ("requested_at", start + 25));
             foreach (var t in new[] { 12, 12, 15 })
                 r.WriteEvent("action", start + t, Fields(("account", "8"), ("action", "like"), ("post_id", "107")));
         });
         Write(XSchema.Schema, (r, stream) =>
         {
             var page = r.WriteEvent("list_read", start + 30, Fields(("account", "9"), ("list", "likes"), ("first_page", 1),
-                ("post_ids", """["202","201"]"""), ("started_at", start + 20)));
+                ("post_ids", """["202","201"]"""), ("requested_at", start + 20)));
             listRef = $"x/{stream}/{page}";
             var paged = r.WriteEvent("list_read", start + 30, Fields(("account", "9"), ("list", "bookmarks"), ("first_page", 1),
-                ("post_ids", """["302","301"]"""), ("started_at", start + 20)));
+                ("post_ids", """["302","301"]"""), ("requested_at", start + 20)));
             pagedRef = $"x/{stream}/{paged}";
-            Set(r, 30, "engagement", "9/203", ("liked", 1), ("started_at", start + 20));
-            var like = Set(r, 30, "engagement", "8/101", ("liked", 1), ("started_at", start + 20));
-            var follow = Set(r, 30, "follow", "8/101", ("present", 1), ("started_at", start + 20));
+            Set(r, 30, "engagement", "9/203", ("liked", 1), ("requested_at", start + 20));
+            var like = Set(r, 30, "engagement", "8/101", ("liked", 1), ("requested_at", start + 20));
+            var follow = Set(r, 30, "follow", "8/101", ("present", 1), ("requested_at", start + 20));
             firstLike = $"x/{stream}/{like}";
             firstFollow = $"x/{stream}/{follow}";
             r.WriteEvent("list_read", start + 30, Fields(("account", "8"), ("list", "bookmarks"), ("first_page", 1),
-                ("post_ids", """["102","106","110","109"]"""), ("started_at", start + 20)));
-            Set(r, 21, "engagement", "8/104", ("liked", 1), ("started_at", start + 20));
-            Set(r, 21, "follow", "8/104", ("present", 1), ("started_at", start + 20));
-            Set(r, 21, "follow", "8/111", ("present", 1), ("started_at", start + 20));
-            Set(r, 24, "engagement", "8/105", ("liked", 1), ("started_at", start + 26)); // clock skew
+                ("post_ids", """["102","106","110","109"]"""), ("requested_at", start + 20)));
+            Set(r, 21, "engagement", "8/104", ("liked", 1), ("requested_at", start + 20));
+            Set(r, 21, "follow", "8/104", ("present", 1), ("requested_at", start + 20));
+            Set(r, 21, "follow", "8/111", ("present", 1), ("requested_at", start + 20));
+            Set(r, 24, "engagement", "8/105", ("liked", 1), ("requested_at", start + 26)); // clock skew
         }, peer: true);
         var early = EventQuery.Read(store, range with { To = start + 35 }, ["x"], ["like"], null)
             .Where(e => e.Data["account"]!.ToString() == "9").ToArray();

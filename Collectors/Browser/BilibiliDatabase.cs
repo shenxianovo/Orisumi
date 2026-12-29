@@ -87,7 +87,7 @@ internal static class BilibiliDatabase
         foreach (var field in Kinds[kind].Fields)
         {
             var name = field.Name;
-            if (name is "account" or "browser_session" or "identity_candidates_json" || name == "started_at" && kind != "playback") continue;
+            if (name is "account" or "browser_session" or "identity_candidates_json" or "operation" or FieldObservation.RequestedAtColumn) continue;
             if (name == "tags_json")
             {
                 if (!data.Has("tags")) continue;
@@ -113,7 +113,7 @@ internal static class BilibiliDatabase
                 },
                 "rate" => data.Field(name) is { ValueKind: JsonValueKind.Number } n && n.TryGetDouble(out var rate)
                     && double.IsFinite(rate) && rate > 0 ? rate : throw Invalid(name),
-                "finished" or "liked" or "favorited" or "private" or "present" or "following" or "muted" or "visible"
+                "finished" or "liked" or "favorited" or "private" or "present" or "muted" or "visible"
                     => (Flag(data, name) ?? throw Invalid(name)) ? 1L : 0L,
                 "coins" => Number(data, name) is <= 2 and var coins ? coins : throw Invalid(name),
                 _ when field.SqlType == "INTEGER" => Number(data, name),
@@ -170,7 +170,7 @@ internal static class BilibiliDatabase
             sample.Save();
             if (attention.HasValue && o.Round.GetState("media", media)?.Values.GetValueOrDefault("author_id") is string author)
                 WriteMembership(o, new Fields { ["account"] = account, ["target"] = "mid:" + author,
-                    ["following"] = attention.Value ? 1L : 0L }, $"{account}/mid:{author}", started, folder: false);
+                    ["present"] = attention.Value ? 1L : 0L }, $"{account}/mid:{author}", started, folder: false);
         };
     }
 
@@ -191,14 +191,15 @@ internal static class BilibiliDatabase
     private static Action<Observation> Membership(JsonElement row, string account, long started, bool folder, bool action)
     {
         var values = Project(folder ? "folder_item" : "follow", row, account);
-        if (!values.ContainsKey(folder ? "present" : "following") || !folder && !values.ContainsKey("target")) throw Invalid("membership");
+        if (!values.ContainsKey("present") || !folder && !values.ContainsKey("target")) throw Invalid("membership");
         var key = folder ? $"{account}/{Id(row, "folder_id")}/{Media(row)}" : $"{account}/{values["target"]}";
         return o => WriteMembership(o, values, key, started, folder, action);
     }
 
     private static void WriteMembership(Observation o, Fields values, string key, long started, bool folder, bool action = false)
     {
-        var (kind, field, time) = folder ? ("folder_item", "present", "favorited_at") : ("follow", "following", "followed_at");
+        var (kind, time) = folder ? ("folder_item", "favorited_at") : ("follow", "followed_at");
+        const string field = "present";
         var identity = new Fields(values);
         identity.Remove(field);
         identity.Remove(time);
@@ -233,7 +234,8 @@ internal static class BilibiliDatabase
     private static Action<Observation> ActionEvent(JsonElement row, string account, string operation, long started)
     {
         var values = Project("action", row, account);
-        values["started_at"] = started;
+        values[FieldObservation.RequestedAtColumn] = started;
+        values["operation"] = operation;
         var action = row.Text("action");
         var valid = action switch
         {
@@ -279,7 +281,7 @@ internal static class BilibiliDatabase
         var sync = data.Has("syncId") ? Uuid(data, "syncId") : null;
         return o => o.Round.WriteEvent("list_read", o.Time, new Fields {
             ["account"] = account, ["list"] = list, ["folder_id"] = folder, ["first_page"] = first ? 1L : 0L,
-            ["keys_json"] = keys, ["sync_id"] = sync, ["started_at"] = started }, via: "web");
+            ["keys_json"] = keys, ["sync_id"] = sync, [FieldObservation.RequestedAtColumn] = started }, via: "web");
     }
 
     private static bool IsBvid(string? value) => value is { Length: 12 } && value.StartsWith("BV", StringComparison.Ordinal)

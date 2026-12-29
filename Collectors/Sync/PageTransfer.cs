@@ -57,7 +57,7 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
     internal void Offer(string direction)
     {
         // Both roles complete the catalog exchange. Only listed entries can be requested.
-        var entries = config.Share ? Catalog.Read(Store) : [];
+        var entries = config.Share ? Catalog.Read(Store, host) : [];
         wire.Send(Tag.Catalog, entries, Json.EntryArray);
         var offered = entries.Index().ToDictionary(item => item.Index, item => item.Item);
         // Requests follow the order of the catalog, so what lies before one is done or not wanted.
@@ -105,7 +105,7 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
         Catalog.CheckPath(Store, path);
         if (entry.Sealed)
         {
-            var current = Catalog.ReadFile(path, entry.Category, entry.Source, entry.StreamId, name);
+            var current = Catalog.ReadFile(Store, path, entry.Category, entry.Source, entry.StreamId, name, host);
             if (current != entry) throw new Refusal("Sealed segment changed");
             wire.Send(Tag.Metadata, new Metadata(entry.Size, 0, entry.Sha256!, true, entry.Progress), Json.Metadata);
             Begin(path, request, transfer);
@@ -204,8 +204,8 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
             {
                 if (!Want(entry))
                 {
-                    if (direction == "push" && entry.Category == "facts" && IsNews(entry.Source) &&
-                        config.Sources is { } sources && !sources.Contains(entry.Source))
+                    if (entry.RequireSubscription && entry.Category == "facts" &&
+                        config.Sources is { Length: > 0 } sources && !sources.Contains(entry.Source))
                     {
                         var fault = new Fault("refused", "source_not_subscribed", $"Not subscribed to {entry.Source}", entry.Source);
                         Reject(transfer, fault);

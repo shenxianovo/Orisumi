@@ -79,6 +79,24 @@ internal static class CaptureCoverageChecks
             Check(rows.Where(r => Text(r, "evidence") is "completed" or "unavailable").All(r =>
                 r.GetProperty("stopped_at_utc_ms").GetInt64() == now), "final channel ends at run stop");
 
+            output.GetStringBuilder().Clear();
+            Check(await cli.Parse(["capture", "coverage", "--store", store.Root, "--from", "2026-02-01",
+                "--to", "2026-02-01", "--time-zone", "Asia/Tokyo"]).InvokeAsync() == 0, "date CLI query");
+            using (var day = JsonDocument.Parse(output.ToString()))
+                Check(Text(day.RootElement, "from") == "2026-02-01T00:00:00+09:00" &&
+                    Text(day.RootElement, "to") == "2026-02-02T00:00:00+09:00", "inclusive local dates");
+            output.GetStringBuilder().Clear();
+            var exact = from.ToOffset(TimeSpan.FromHours(8)).AddTicks(1);
+            Check(await cli.Parse(["capture", "coverage", "--store", store.Root, "--from", exact.ToString("O"),
+                "--to", exact.AddMilliseconds(20).ToString("O")]).InvokeAsync() == 0, "exact offset CLI query");
+            using (var slice = JsonDocument.Parse(output.ToString()))
+                Check(slice.RootElement.GetProperty("from").GetDateTimeOffset().EqualsExact(exact) &&
+                    slice.RootElement.GetProperty("to").GetDateTimeOffset().EqualsExact(exact.AddMilliseconds(20)),
+                    "sub-millisecond offset bounds preserved");
+            rows = Sources().Single(s => Text(s, "source") == "browser").GetProperty("evidence").EnumerateArray().ToArray();
+            Check(!rows.Any(r => Text(r, "detail") == "point") && rows.Any(r => Text(r, "detail") == "after"),
+                "both sub-millisecond bounds round up when matching evidence");
+
             // Mode-only channel rows emit method_selected and propagate mode to later availability rows;
             // clock rollbacks never emit inverted [start > stop] intervals.
             var desktopNow = boundary;

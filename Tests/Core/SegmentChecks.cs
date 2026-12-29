@@ -38,7 +38,7 @@ internal static class SegmentChecks
             var eventKind = new KindSpec("visit", ObservationKind.Event, IdentityScope.Device, false, "log", "", "visits", "",
                 [new("url", "TEXT", "URL", NotNull: true)], MinimalEnvelope: true);
             var schema = new StreamSchema("facts", "browser", [focus, eventKind]);
-            foreach (var invalid in new FieldSpec[] { new("started_at", "TEXT", "", "utc_ms"), new("started_at", "INTEGER", "") })
+            foreach (var invalid in new FieldSpec[] { new("requested_at", "TEXT", "", "utc_ms"), new("requested_at", "INTEGER", "") })
             {
                 var sampled = focus with { Observation = ObservationKind.Sampled, Fields = [invalid] };
                 Throws<ArgumentException>(() => _ = new StreamSchema("facts", "browser", [sampled]).SchemaHash);
@@ -46,10 +46,17 @@ internal static class SegmentChecks
             foreach (var changed in new[] { focus with { Observation = ObservationKind.Sampled }, focus with { IdentityScope = IdentityScope.Profile } })
             {
                 var root = Path.Combine(temp.FullName, $"semantic-change-{changed.Observation}");
+                string first;
                 using (var writer = new SegmentStreamWriter(root, schema, "fixture"))
+                {
+                    first = writer.CurrentPath;
                     writer.Run(r => r.WriteState("focus", "a", "set", start, null, new Dictionary<string, object?> { ["process"] = "p" }));
+                }
                 using var next = new SegmentStreamWriter(root, schema with { Kinds = [changed] }, "fixture");
                 Check((long)Sql(next.CurrentPath, "SELECT count(*) FROM focus")! == 0, "incompatible state must not carry");
+                Check(SegmentFolder.FoldLatest([first], "focus")["a"].Values["process"] is "p" &&
+                    !SegmentFolder.FoldLatest([first, next.CurrentPath], "focus").ContainsKey("a"),
+                    "an identity or observation change ends old state without losing its history");
             }
             {
                 var recovery = new Store(Path.Combine(temp.FullName, "hot journal"));
@@ -96,6 +103,37 @@ internal static class SegmentChecks
                 using (var writer = new SegmentStreamWriter(statements.Root, StatementsSchema.Schema, "fixture")) segment = writer.CurrentPath;
                 Sql(segment, $"UPDATE _segment SET contract_version={SegmentContract.Version - 1}", write: true);
                 Throws<MigrationRequiredException>(() => Rules.Latest(statements));
+            }
+            foreach (var (current, change) in new[]
+            {
+                (StatementsSchema.Schema, "UPDATE _kinds SET observation='continuous'"),
+                (StatementsSchema.Schema, "UPDATE _kinds SET identity_scope='device'"),
+                (StatementsSchema.Schema, "DELETE FROM _fields WHERE name='version'"),
+                (XSchema.Schema, "UPDATE _fields SET name='started_at' WHERE kind='engagement' AND name='requested_at'"),
+                (BilibiliSchema.Schema, "UPDATE _fields SET name='following' WHERE kind='follow' AND name='present'"),
+                (AntigravitySchema.Schema, "UPDATE _fields SET description='旧输入' WHERE kind='step' AND name='input_tokens'")
+            })
+            {
+                var unmigrated = new Store(temp.CreateSubdirectory(Guid.NewGuid().ToString("N")).FullName);
+                string segment;
+                using (var writer = new SegmentStreamWriter(unmigrated.Root, current, "fixture")) segment = writer.CurrentPath;
+                Sql(segment, change, write: true);
+                Reject(() =>
+                {
+                    if (current.Category == "statements") Rules.Latest(unmigrated);
+                    else _ = FactStream.Read(unmigrated, current.Source).ToArray();
+                });
+                Reject(() => { using var writer = new SegmentStreamWriter(unmigrated.Root, current, "fixture"); });
+                var report = SegmentChecker.Check(segment);
+                Check(!report.Valid && report.Errors.Any(e => e.Contains("migrate-v8")),
+                    $"sync snapshot validation rejects {change}");
+
+                void Reject(Action run)
+                {
+                    try { run(); }
+                    catch (MigrationRequiredException e) when (e.Message.Contains("migrate-v8")) { return; }
+                    throw new Exception($"accepted old declaration: {change}");
+                }
             }
             {
                 var physical = new Store(Path.Combine(temp.FullName, "physical"));
@@ -227,6 +265,22 @@ internal static class SegmentChecks
                 var filtered = SegmentFolder.FoldField([old, hot], SegmentFolder.LoadStreamContext([old, hot], december, now),
                     "focus", "window", december, now, (r, i) => r.GetString(i), "?", "finished");
                 Check(filtered.Count == 0, "filtered state ends at the last confirmed predecessor interval");
+                var complete = FactStream.Read(store, "browser").Single().ContiguousGroups().Single();
+                Check(complete.Paths.SequenceEqual([old, hot]) && complete.EffectiveAt(start) == start,
+                    "an intact stream has no gap boundary");
+                var tail = SegmentFolder.ContiguousGroups([hot]).Single();
+                StreamCoverage[] reads = [
+                    new(1, 1, "usage", "replay", start, start + 1, "complete", null),
+                    new(2, 1, "usage", "replay", start + 4, december, "complete", null),
+                    new(3, 1, "usage", "replay", start + 2, start + 4, "complete", null),
+                    new(4, 1, "usage", "replay", start, december, "retention_uncertain", null),
+                    new(5, 2, "usage", "replay", start, december, "complete", null),
+                    new(6, 1, "other", "replay", start, december, "complete", null)];
+                Check(tail.GapEnd == december && tail.EffectiveAt(start) == december &&
+                    tail.EffectiveAt(now) == now && tail.ReplayStart(start, 1, "usage", reads) == start + 2,
+                    "only connected complete replay for this run and scope can restore an earlier boundary");
+                Check(tail.ReplayStart(start, 1, "usage", [new(7, 1, "usage", "replay", start - 10, start, "complete", null)]) == start - 10,
+                    "Android can timestamp a complete replay through channel opening before segment creation");
                 var cold = Spans([hot], "window", start, now);
                 Check(cold.Single().Start == december && cold.Single().ObservedAt == start + 5,
                     "a missing prefix bounds carry at segment creation and retains the original observation");
@@ -302,8 +356,12 @@ internal static class SegmentChecks
             // Model both durable crash points on disk, with the pointer still naming the sealed predecessor.
             var hotCarryCount = (long)Sql(hot, "SELECT count(*) FROM focus WHERE op='carry'")!;
             File.WriteAllText(pointer, oldPointer);
+            var sealedDigest = SegmentReplacement.Digest(old);
+            Store.SetReadOnly(old, false);
             using (var recovered = Writer())
             {
+                Check(new FileInfo(old).IsReadOnly && SegmentReplacement.Digest(old) == sealedDigest,
+                    "restoring the read-only bit must preserve the sealed revision's digest");
                 Check(recovered.CurrentPath == hot && recovered.Run(r => r.GetProgress("cursor")) == "17", "published successor recovery");
                 Check((long)Sql(hot, "SELECT count(*) FROM focus WHERE op='carry'")! == hotCarryCount, "recovery never repeats carry");
             }
@@ -994,6 +1052,14 @@ internal static class SegmentChecks
                 groupedFolded.Values["size"] is 5L && !groupedFolded.Values.ContainsKey("used") && !groupedFolded.Values.ContainsKey("free"),
                 "one incompatible member drops its entire together group");
 
+            foreach (var changed in new FieldSpec[][] { [size, used], [size, used with { Together = "" }, free] })
+            {
+                var (first, next) = Roll("membership-" + changed.Length, changed);
+                Check(Sql(next, "SELECT used IS NULL FROM item WHERE key='known'") is 1L &&
+                    SegmentFolder.FoldLatest([first, next], "item")["known"].Values.Keys.SequenceEqual(["size"]),
+                    "changing together membership invalidates surviving siblings");
+            }
+
             (string First, string Next) Roll(string change, FieldSpec[] fields)
             {
                 var store = Path.Combine(root, "carry-" + change);
@@ -1032,8 +1098,8 @@ internal static class SegmentChecks
                 "a suppressed, empty round leaves both versions and heartbeats alone");
             var liked = a.Run(r =>
             {
-                var seq = r.WriteState("engagement", "a/p", "set", start + 4, null, V(("started_at", (int)start), ("liked", 1L)));
-                r.WriteState("engagement", "a/p", "set", start + 4, null, V(("started_at", start + 2), ("bookmarked", 1L)));
+                var seq = r.WriteState("engagement", "a/p", "set", start + 4, null, V(("requested_at", (int)start), ("liked", 1L)));
+                r.WriteState("engagement", "a/p", "set", start + 4, null, V(("requested_at", start + 2), ("bookmarked", 1L)));
                 Check(r.GetState("engagement", "a/p")!.LastObservation("liked")?.RequestedAt == start,
                     "the initial request belongs to the value row even before SQLite normalizes integers");
                 return seq;
@@ -1109,14 +1175,14 @@ internal static class SegmentChecks
             Check(Read($"""
                 SELECT count(*) FROM engagement e JOIN _confirmed c ON e.seq=c.value_seq JOIN _runs r ON c.confirmed_run=r.run
                 WHERE e.op='carry' AND c.inherited=1 AND e.at={start + 4} AND e.run={a.RunId} AND r.stopped_at IS NOT NULL AND
-                    ((e.liked=1 AND c.field='liked' AND e.started_at={start}) OR
-                     (e.bookmarked=1 AND c.field='bookmarked' AND e.started_at={start + 2}))
-                """) == 2, "same-millisecond requests retain distinct started_at and original run");
+                    ((e.liked=1 AND c.field='liked' AND e.requested_at={start}) OR
+                     (e.bookmarked=1 AND c.field='bookmarked' AND e.requested_at={start + 2}))
+                """) == 2, "same-millisecond requests retain distinct requested_at and original run");
             a.Run(r =>
             {
                 // An extension can deliver a pre-rollover observation after the new segment opened.
                 r.ConfirmField("engagement", "a/p", "bookmarked", null, start + 12);
-                r.WriteState("engagement", "a/p", "set", clock, null, V(("liked", 0L), ("started_at", clock)));
+                r.WriteState("engagement", "a/p", "set", clock, null, V(("liked", 0L), ("requested_at", clock)));
                 r.ConfirmField("engagement", "a/p", "liked", clock + 1, clock + 2);
                 return 0;
             });

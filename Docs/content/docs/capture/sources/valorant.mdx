@@ -18,7 +18,7 @@ description: 无畏契约国服和 VALORANT 国际服的匹配、选人、对局
 orisumi events --source valorant --kind match_ended --from 2026-12-21 --to 2026-12-21 --time-zone Asia/Shanghai
 ```
 
-取结算里的 `match_id`，去掉 `--kind match_ended`，加 `--match <对局 ID>` 看同一局。排队时还没有对局 ID。要看排队或两局之间的活动，按时间查。`day` 和 `overview` 的 `rows.valorant` 按事件种类计数。
+取结算里的 `match_id`，去掉 `--kind match_ended`，加 `--match <对局 ID>` 看同一局。排队时还没有对局 ID。要看排队或两局之间的活动，按时间查。`day` 和 `overview` 的 `activities.valorant` 按事件种类计数。
 
 - 排队、选人、锁定和组队取自客户端记录的成功请求，保留本人的玩家 ID 和相关队伍 ID。语音房间连接成功不能说明说过话。
 - 从选人返回大厅记 `pregame_aborted`，看不出谁退出。重连可能直接进局。`game_entered` 和 `game_left` 标记客户端进出，异变轮战等模式可能有离局记录却没有结算。

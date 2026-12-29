@@ -9,7 +9,7 @@ namespace Orisumi.Collectors.Browser;
 
 internal sealed class BrowserDatabase : IDisposable
 {
-    internal const int Protocol = 1;
+    internal const int Protocol = 2;
     internal static readonly Collector Collector = new("browser", typeof(BrowserDatabase).Assembly);
     private readonly SegmentStreamWriter writer;
     private readonly SegmentStreamWriter xWriter;
@@ -239,13 +239,13 @@ internal sealed class BrowserDatabase : IDisposable
             obs ??= seq;
         }
 
-        internal void Patch(string kind, string key, SnapshotState item, long? startedAt = null, long? observedAt = null)
+        internal void Patch(string kind, string key, SnapshotState item, long? requestedAt = null, long? observedAt = null)
         {
             var old = round.GetState(kind, key);
             var diff = Difference(old, item);
             if (old != null && !Changed(diff)) return;
-            var values = startedAt.HasValue
-                ? new Dictionary<string, object?>(diff.Values) { ["started_at"] = startedAt }
+            var values = requestedAt.HasValue
+                ? new Dictionary<string, object?>(diff.Values) { [FieldObservation.RequestedAtColumn] = requestedAt }
                 : diff.Values;
             var seq = round.WriteState(kind, key, "set", observedAt ?? Time, Kind, values, diff.Unknown, diff.Cleared, obsSeq: obs);
             obs ??= seq;

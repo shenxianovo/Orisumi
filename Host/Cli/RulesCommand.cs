@@ -6,14 +6,18 @@ using System.Text.Json.Serialization;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Core;
+using Orisumi.Query;
 using static Orisumi.Query.Rules;
 
 namespace Orisumi.Cli;
 
 internal static partial class RulesCommand
 {
+    private sealed record ListedStatement(string Key, string? Kind, string? BodyJson, string? Note, string At,
+        string Stream, long Seq, long Version);
+
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower, WriteIndented = true)]
-    [JsonSerializable(typeof(Statement[]))]
+    [JsonSerializable(typeof(ListedStatement[]))]
     private sealed partial class RulesJson : JsonSerializerContext;
 
     internal static Command Create(Option<string?> store, TextWriter output)
@@ -25,7 +29,11 @@ internal static partial class RulesCommand
         rules.Add(list);
 
         var kind = new Option<string?>("--kind") { Description = "声明类型。rule/titles 和 rule/devices 可省略。" };
-        var key = new Option<string>("--key") { DefaultValueFactory = _ => "rule/titles" };
+        var key = new Argument<string>("key")
+        {
+            DefaultValueFactory = _ => "rule/titles",
+            Arity = ArgumentArity.ZeroOrOne
+        };
         var file = new Option<string?>("--file");
         var stdin = new Option<bool>("--from-stdin");
         var note = new Option<string?>("--note");
@@ -64,17 +72,17 @@ internal static partial class RulesCommand
                 return;
             }
 
-            // Outrank the latest row even when it is a deletion stamped by a device with a faster clock.
-            var writeAt = latest.Row != null ? Math.Max(Now(), latest.Row.At + 1) : Now();
             using var writer = new SegmentStreamWriter(location.Root, StatementsSchema.Schema, Commands.HostBuild);
+            // The editor may have been open while another writer advanced this key.
+            var version = NextVersion(location, id);
             writer.Run(round =>
             {
                 var old = round.GetState("statement", id);
-                var fields = new Dictionary<string, object?>();
+                var fields = new Dictionary<string, object?> { ["version"] = version };
                 Add("kind", category);
                 Add("body_json", sameBody ? current!.BodyJson! : input.Trim());
                 Add("note", rationale);
-                return round.WriteState("statement", id, "set", writeAt, "cli", fields);
+                return round.WriteState("statement", id, "set", Now(), "cli", fields);
 
                 void Add(string field, string value)
                 {
@@ -92,11 +100,11 @@ internal static partial class RulesCommand
         {
             var location = Location(result);
             var id = result.GetRequiredValue(deleteKey);
-            if (!Active(location).TryGetValue(id, out var current)) { output.WriteLine("未修改。"); return; }
-            var writeAt = Math.Max(Now(), current.At + 1);
+            if (!Active(location).ContainsKey(id)) { output.WriteLine("未修改。"); return; }
             using var writer = new SegmentStreamWriter(location.Root, StatementsSchema.Schema, Commands.HostBuild);
-            writer.Run(round => round.WriteState("statement", id, "gone", writeAt, "cli",
-                new Dictionary<string, object?> { ["note"] = result.GetValue(deleteNote) }));
+            var version = NextVersion(location, id);
+            writer.Run(round => round.WriteState("statement", id, "gone", Now(), "cli",
+                new Dictionary<string, object?> { ["version"] = version, ["note"] = result.GetValue(deleteNote) }));
             output.WriteLine($"已删除 {id}。");
         });
         rules.Add(delete);
@@ -108,18 +116,29 @@ internal static partial class RulesCommand
         {
             var filter = new Option<string?>("--kind");
             var json = new Option<bool>("--json");
+            var zone = RangeOptions.ZoneOption();
+            command.Add(zone);
             command.Add(filter);
             command.Add(json);
             command.SetAction(result =>
             {
                 var rows = Active(Location(result)).Values.Where(r => result.GetValue(filter) is not { } k || r.Kind == k)
                     .OrderBy(r => r.Key, StringComparer.Ordinal).ToArray();
-                if (result.GetValue(json)) output.WriteLine(JsonSerializer.Serialize(rows, RulesJson.Default.StatementArray));
+                if (result.GetValue(json))
+                {
+                    var timeZone = QueryRange.ResolveZone(result.GetValue(zone));
+                    var statements = rows.Select(r => new ListedStatement(r.Key, r.Kind, r.BodyJson, r.Note,
+                        QueryRange.Format(r.At, timeZone), r.StreamId, r.Seq, r.Version)).ToArray();
+                    output.WriteLine(JsonSerializer.Serialize(statements, RulesJson.Default.ListedStatementArray));
+                }
                 else if (rows.Length == 0) output.WriteLine("暂无声明。");
                 else foreach (var row in rows) output.WriteLine($"{row.Key} [{row.Kind}] {row.BodyJson} {row.Note}".TrimEnd());
             });
         }
     }
+
+    private static long NextVersion(Store store, string key) =>
+        checked((Latest(store).GetValueOrDefault(key).Row?.Version ?? 0) + 1);
 
     private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 

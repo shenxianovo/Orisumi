@@ -106,7 +106,7 @@ internal sealed class Today
     public string Instance { get; init; } = "";
     public string Store { get; init; } = "";
     /// The installed host build, for the tray to notice that an update replaced it; never shown.
-    public string? HostIdentity { get; init; }
+    public string? BuildIdentity { get; init; }
     public string DisplayVersion { get; init; } = "";
     public long GeneratedAtUtcMs { get; init; }
     public Health Health { get; init; } = Health.Unavailable;

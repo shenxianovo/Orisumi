@@ -20,9 +20,11 @@ try
     if (args is ["on", .. var rest])
         return await RunProcess.WithCancellation(token => OnCommand.Run(rest, Console.Out, token));
 
+    var dev = DevCommand.Create();
+    dev.Add(MigrateV8Command.Create());
     var root = new RootCommand("Orisumi · 开发与部署")
     {
-        DevCommand.Create(), CheckCommand.Create(),
+        dev, CheckCommand.Create(),
         new Command("on", OnCommand.Description),
     };
     DevPlatform.AddCommands(root);
@@ -44,7 +46,7 @@ catch (OperationCanceledException)
     return 130;
 }
 catch (Exception error) when (error is ArgumentException or IOException or COMException or UnauthorizedAccessException or
-    InvalidDataException or JsonException or Win32Exception)
+    InvalidDataException or JsonException or Win32Exception or Microsoft.Data.Sqlite.SqliteException or OverflowException)
 {
     Console.Error.WriteLine($"orisumi-dev: {error.Message}");
     return error is ArgumentException ? 2 : 1;

@@ -15,7 +15,7 @@ internal sealed record SampleRow(long Seq, long At, long Run, string Key, string
     internal Dictionary<string, (FieldObservation Time, bool Inherited)> Confirmations { get; } = [];
 
     internal static IEnumerable<SampleRow> Read(IEnumerable<string> paths, string table, string[]? projection = null,
-        long? before = null, IEnumerable<string>? keys = null)
+        long? before = null, IEnumerable<string>? keys = null, Func<string, string[]>? beginSegment = null)
     {
         var selected = keys == null ? null : new JsonArray(keys.Select(k => (JsonNode?)k).ToArray()).ToJsonString();
         int? previous = null;
@@ -27,7 +27,7 @@ internal sealed record SampleRow(long Seq, long At, long Run, string Key, string
             using var db = projection == null ? SegmentDb.Open(path) : SegmentRows.Open(path);
             using var cmd = db.CreateCommand();
             cmd.Execute("BEGIN");
-            var fields = projection ?? RawTable.Units(db, table).Keys.ToArray();
+            var fields = projection ?? beginSegment?.Invoke(path) ?? RawTable.Units(db, table).Keys.ToArray();
             var columns = string.Concat(fields.Select(f => ",v." + SegmentDb.Identifier(f)));
             var cleared = SegmentDb.Columns(db, table).ContainsKey("cleared") ? "v.cleared" : "NULL";
             // A delayed delivery can predate rollover. Only inherited distinguishes it from a copy.

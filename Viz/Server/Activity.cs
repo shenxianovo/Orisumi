@@ -207,8 +207,8 @@ internal static class Activity
 
         foreach (var device in devices)
         {
-            var here = active[device.Device];
-            foreach (var (app, a, b) in Both(device.Windows.Where(w => w.Value.RemoteDevice == null), here))
+            var here = Intervals.Except(active[device.Device], device.DeductedSpans).ToList();
+            foreach (var (app, a, b) in Both(device.Windows, here))
             {
                 var name = Called(Key(app));
                 Put(name, a, b);
@@ -219,10 +219,6 @@ internal static class Activity
                     screens[^1].List.Add(new(at, at + ms, name));
                 });
             }
-            // Time spent controlling an active peer belongs to the peer. Keep the rest on the client.
-            foreach (var group in device.Windows.Where(w => w.Value.RemoteDevice != null).GroupBy(w => w.Value.RemoteDevice!))
-                foreach (var (app, a, b) in Both(group, Intervals.Except(here, active[group.Key]).ToList()))
-                    Put(Called(Key(app)), a, b);
         }
 
         foreach (var (name, spans) in apps)

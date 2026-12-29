@@ -34,18 +34,50 @@ public static partial class BrowserQuery
     private static IEnumerable<FactStream> Ordered(IEnumerable<FactStream> streams) =>
         streams.OrderBy(s => s.Id, StringComparer.Ordinal);
 
-    private static long SegmentNumber(string path) => SegmentFileName.Parse(Path.GetFileName(path))!.Value.SegmentNo;
-
-    private static IEnumerable<string[]> ContiguousSegments(string[] paths)
+    // A reconnect writes only snapshot differences. An unchanged field becomes visible in the
+    // new run at its first complete snapshot, with the original observation as its address.
+    internal static IEnumerable<(string Field, FoldedSpan<object> Span)> SnapshotBaselines(
+        IReadOnlyList<string> paths, string table, QueryRange range, string? key, object unknown)
     {
-        var start = 0;
-        for (var i = 1; i < paths.Length; i++)
+        var scope = table switch { "bookmark" => "bookmarks", "download" => "downloads", _ => null };
+        if (scope == null) yield break;
+        foreach (var group in SegmentFolder.ContiguousGroups(paths))
         {
-            if (SegmentNumber(paths[i]) == SegmentNumber(paths[i - 1]) + 1) continue;
-            yield return paths[start..i];
-            start = i;
+            var runs = SegmentFolder.LoadStreamContext(group.Paths, long.MinValue, range.To).Runs;
+            var snapshots = SegmentRows.Read(group.Paths, $"""
+                SELECT c.seq, c.run, c.start_at, json_extract(config_json,'$.browser'), json_extract(config_json,'$.profileId')
+                FROM _coverage c JOIN _runs USING(run)
+                WHERE c.scope='{scope}' AND c.mode='snapshot' AND c.evidence='complete' AND json_valid(config_json)
+                ORDER BY c.seq
+                """).Where(r => r.Text(3) != null && r.Text(4) != null)
+                .Select(r => (Seq: r.GetInt64(0), Run: r.GetInt64(1), At: r.GetInt64(2), Prefix: (r.GetString(3), r.GetString(4))))
+                .DistinctBy(s => s.Run).Where(s => s.At < range.To && runs[s.Run].End > range.From)
+                .ToLookup(s => s.Prefix);
+            if (snapshots.Count == 0) continue;
+            foreach (var item in SampleRow.Read(group.Paths, table, keys: key == null ? null : [key]).GroupBy(row => row.Key))
+            {
+                if (item.Key.Split('/', 3) is not [var product, var profile, _] || !snapshots.Contains((product, profile))) continue;
+                foreach (var field in item.SelectMany(row => row.Fields.Keys).Distinct())
+                {
+                    var changes = item.Where(row => row.Op == "gone" || row.Fields.ContainsKey(field)).ToArray();
+                    var i = 0;
+                    foreach (var snapshot in snapshots[(product, profile)])
+                    {
+                        while (i < changes.Length && changes[i].Seq < snapshot.Seq) i++;
+                        if (i == 0 || changes[i - 1].Op == "gone" || changes[i - 1].Run == snapshot.Run) continue;
+                        var row = changes[i - 1];
+                        var run = runs[snapshot.Run];
+                        var at = Math.Max(group.EffectiveAt(snapshot.At), run.Start);
+                        var start = Math.Max(at, range.From);
+                        var end = Math.Min(run.End!.Value, range.To);
+                        if (i < changes.Length && changes[i].Run == snapshot.Run) end = Math.Min(end, changes[i].At);
+                        if (start >= end) continue;
+                        yield return (field, new(snapshot.Run, item.Key, start, end, row.Fields[field] ?? unknown,
+                            row.Cleared.Contains(field), row.Seq, at, row.At));
+                    }
+                }
+            }
         }
-        yield return start == 0 ? paths : paths[start..];
     }
 
     private readonly record struct Page(string? Browser, string? Profile, string? Url);
@@ -58,7 +90,7 @@ public static partial class BrowserQuery
     {
         var history = new Dictionary<Page, List<TitleChange>>();
         foreach (var stream in groups)
-        foreach (var paths in ContiguousSegments(stream.Paths))
+        foreach (var (paths, _) in stream.ContiguousGroups())
         {
             // A gap ends this stream's evidence, without clearing titles observed by another stream.
             var through = long.MaxValue;
@@ -183,7 +215,7 @@ public static partial class BrowserQuery
         foreach (var stream in Ordered(streams))
         {
             var seen = new HashSet<(string Item, string Kind, long Time)>();
-            foreach (var paths in ContiguousSegments(stream.Paths))
+            foreach (var (paths, _) in stream.ContiguousGroups())
             {
                 var nodes = new Dictionary<string, BookmarkNode>(StringComparer.Ordinal);
                 foreach (var r in SegmentRows.Read(paths, """
@@ -226,7 +258,7 @@ public static partial class BrowserQuery
     {
         var downloads = new Dictionary<(string Key, long Start), DownloadState>();
         foreach (var stream in Ordered(streams))
-        foreach (var paths in ContiguousSegments(stream.Paths))
+        foreach (var (paths, _) in stream.ContiguousGroups())
             ReadDownloads(stream.Id, paths, range, downloads);
         foreach (var ((_, start), d) in downloads)
             yield return new(start, new(device, d.Final ?? d.Url, d.Path, d.State), d.First);

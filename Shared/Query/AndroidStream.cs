@@ -6,8 +6,8 @@ namespace Orisumi.Query;
 internal sealed class AndroidStream(QueryRange range, Action<Interval<PresenceState>> addPresence,
     Action<Interval<ActivityWindow>> addWindow, Action<Interval<string>>? addTimeZone = null)
 {
-    // The log has no touches. Only a home screen is sure to be left alone when nothing happens for as long as the
-    // computers wait for input; in any other app someone may be reading.
+    // The usage log has no touches. An independent channel records them. In other apps the user may
+    // still be reading, so only the supported default launcher (com.miui.home) becomes idle after silence.
     private const long Away = 5 * 60_000;
     private static bool IsHome(AppInfo app) => app.Id == "com.miui.home";
 
@@ -15,10 +15,36 @@ internal sealed class AndroidStream(QueryRange range, Action<Interval<PresenceSt
     // Time the log was read for without a break. The state carries through all of it, across runs too.
     private sealed record Window(long Start, long End, HashSet<long> Runs);
 
+    internal static long? CountTaps(FactStream stream, QueryRange range)
+    {
+        var count = SegmentRows.Read(stream.Paths, "SELECT count(*) FROM touch_press WHERE at >= $from AND at < $to",
+            range.From, range.To).Sum(row => row.GetInt64(0));
+        if (count > 0) return count;
+        foreach (var group in stream.ContiguousGroups())
+        {
+            var context = SegmentFolder.LoadStreamContext(group.Paths, range.From, range.To);
+            var turns = context.Channels.Where(channel => channel is { Name: "touch", Available: not null }).ToArray();
+            for (var i = 0; i < turns.Length; i++)
+            {
+                if (turns[i].Available != 1) continue;
+                var until = i + 1 < turns.Length && turns[i + 1].Run == turns[i].Run
+                    ? turns[i + 1].At : context.Runs[turns[i].Run].End ?? long.MaxValue;
+                if (Math.Max(range.From, group.EffectiveAt(turns[i].At)) < Math.Min(range.To, until)) return 0;
+            }
+        }
+        return null;
+    }
+
     internal void Read(FactStream stream)
     {
+        // The same run and channel can be carried over a gap without the intervening usage events.
+        foreach (var group in stream.ContiguousGroups()) ReadGroup(stream with { Paths = group.Paths }, group);
+    }
+
+    private void ReadGroup(FactStream stream, SegmentGroup group)
+    {
         var context = SegmentFolder.LoadStreamContext(stream.Paths, long.MinValue, long.MaxValue);
-        var windows = Windows(stream, context).Where(w => w.Start < range.To && w.End > range.From).ToArray();
+        var windows = Windows(stream, context, group).Where(w => w.Start < range.To && w.End > range.From).ToArray();
         if (windows.Length == 0) return;
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var r in SegmentRows.Read(stream.Paths, "SELECT key,name FROM app WHERE name IS NOT NULL ORDER BY seq"))
@@ -37,7 +63,7 @@ internal sealed class AndroidStream(QueryRange range, Action<Interval<PresenceSt
             foreach (var span in ActivityQuery.TimeZones(stream.Paths, context, range)) addTimeZone(span);
     }
 
-    private static List<Window> Windows(FactStream stream, StreamContext context)
+    private static List<Window> Windows(FactStream stream, StreamContext context, SegmentGroup group)
     {
         var windows = new List<Window>();
         foreach (var (id, run) in stream.Runs().OrderBy(r => r.Key))
@@ -45,17 +71,15 @@ internal sealed class AndroidStream(QueryRange range, Action<Interval<PresenceSt
             // A run that never had access read nothing. One that lost it is only sure of what it read before.
             if (context.Channels.FirstOrDefault(c => c.Run == id && c is { Name: "usage", Available: 1 }) is not { } opened ||
                 run.Confirmed is not long end) continue;
-            var start = opened.At;
-            foreach (var gap in context.Coverage.Where(c => c.Run == id && c is { Scope: "usage", Mode: "replay", End: not null }))
+            var start = group.ReplayStart(opened.At, id, "usage", context.Coverage);
+            foreach (var gap in context.Coverage.Where(c => c.Run == id &&
+                         c is { Scope: "usage", Mode: "replay", End: not null, Evidence: "retention_uncertain" }))
             {
-                // An update of the app starts another run, and the log covers the time between the two.
-                if (gap.Evidence == "complete") start = Math.Min(start, gap.Start);
-                if (gap.Evidence != "retention_uncertain") continue;
                 // The system drops the oldest events first. From the first one that is left on, nothing is missing.
                 var kept = SegmentRows.Read(stream.Paths, $"SELECT min(occurred_at) FROM usage WHERE run={id} AND occurred_at >= $from AND occurred_at < $to",
-                    gap.Start, gap.End!.Value).Select(r => r.Number(0)).Min() ?? gap.End.Value;
+                    gap.Start, gap.End!.Value).Select(r => r.Number(0)).Min();
                 if (start < gap.Start) Add(start, gap.Start, id);
-                start = kept;
+                start = kept ?? group.EffectiveAt(gap.End.Value);
             }
             Add(start, end, id);
         }

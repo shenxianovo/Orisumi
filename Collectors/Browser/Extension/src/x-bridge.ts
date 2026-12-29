@@ -2,7 +2,7 @@
 
 // Each installation has a separate isolated world. Ignore duplicate injections.
 (() => {
-  const installed = Symbol.for("orisumi.x.bridge.v3");
+  const installed = Symbol.for("orisumi.x.bridge.v4");
   if (Reflect.has(window, installed)) return;
   Reflect.set(window, installed, true);
 
@@ -68,7 +68,7 @@
     ["page", object({ ...base, users: optional(array(user)), detailId: optional(id), quoteId: optional(id),
       firstPage: optional(bool), end: optional(bool), posts: array(pagePost) })],
     ["folders", object({ ...base, folders: array(object({ id, name: string })) })],
-    ["list_read", object({ ...base, firstPage: bool, end: optional(bool), postIds: bounded(array(id)), folderId: optional(id),
+    ["list_read", object({ ...base, firstPage: bool, end: optional(bool), posts: array(pagePost), postIds: bounded(array(id)), folderId: optional(id),
       list: check(v => ["bookmarks", "likes", "posts", "reposts", "folder"].includes(v)) })],
     ["people", (v, field) => {
       const read = people(v, field) as { list: string; postId?: string };
@@ -80,14 +80,14 @@
     ["schema", object({})],
     ["diagnostic", bounded(diagnostic)],
   ]);
-  function send(kind: string, data: unknown) {
-    void chrome.runtime.sendMessage({ type: "x", kind, data }).catch(() => {});
-  }
-  document.addEventListener("orisumi:x:v3", event => {
+  document.addEventListener("orisumi:x:v4", event => {
     if (!chrome.runtime?.id) return;
-    const { kind, data } = (event as CustomEvent).detail ?? {};
+    const { kind, data, observedAt } = (event as CustomEvent).detail ?? {};
     const read = schemas.get(kind);
-    if (!read) return;
+    if (!read || !Number.isSafeInteger(observedAt) || observedAt <= 0) return;
+    function send(kind: string, data: unknown) {
+      void chrome.runtime.sendMessage({ type: "x", kind, data, observedAt }).catch(() => {});
+    }
     oversized = [];
     try {
       const payload = read(data, "data") as Record<string, unknown>;

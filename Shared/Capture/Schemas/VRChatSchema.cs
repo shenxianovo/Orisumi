@@ -27,12 +27,6 @@ public static class VRChatSchema
                 new("player_name", "TEXT", "玩家显示名"),
                 new("location", "TEXT", "当前或目标实例"),
                 new("content", "TEXT", "各事件类型特有的字段，存为 JSON")], MinimalEnvelope: true),
-        new("source_file", ObservationKind.Continuous, IdentityScope.Device, true, "replay", "log_name",
-            "输出日志文件的生命周期", "", [
-                new("path", "TEXT", "观测到的源文件路径"),
-                new("kind", "TEXT", "文件状态变化类型"),
-                new("file_identity", "TEXT", "物理文件标识"),
-                new("previous_offset", "INTEGER", "变化前最后提交的字节偏移量"),
-                new("observed_length", "INTEGER", "观测到的文件长度（字节）")]),
+        LogSchema.SourceFile("log_name", "输出日志文件的生命周期"),
     ]);
 }

@@ -51,15 +51,17 @@ internal static class CaptureTodayChecks
         foreach (var order in new[] { false, true })
         {
             Row[] states = [At("input", "available", 20, 20), At("input", "unavailable", 20, detail: "permission_denied")];
-            var lost = Source("macos", [Stream("a", [Ran(1, 1, null, confirmed: 999)], order ? [.. states.Reverse()] : states)]);
+            var lost = Source("macos", [Stream("a", [Ran(1, 1, null, confirmed: 999)], order ? [.. states.Reverse()] : states)],
+                health: "attention", live: ("running", "a", ["channel_down"]));
             Check(lost is { State: "channel_down", Channel: "input", Health: "attention" } && lost.Channels.Single().Down == "permission_denied",
                 "a channel lost within the millisecond it came is down");
         }
         Check(Source("macos", [Stream("a", [Ran(1, 1, null, confirmed: 999)], At("window_title", "unavailable", 999.5, detail: "focus_unavailable"))])
             is { State: "capturing", Issues.Count: 0 }, "a channel lost for seconds is not down");
         Check(Source("browser", [], live: ("running", "", ["restarting", "stale"]), health: "attention").State == "restarting", "a source's state is its first problem");
-        var timeout = Source("browser", [Stream("a", [Ran(1, 1, null, confirmed: 999)], At("tabs", "snapshot_timeout", 20), At("tabs", "delivery_rejected", 30, 30))]);
-        Check(timeout.State == "channel_down" && timeout.Issues.Select(issue => issue.Code).SequenceEqual(["delivery_rejected", "snapshot_timeout"]),
+        var timeout = Source("browser", [Stream("a", [Ran(1, 1, null, confirmed: 999)], At("tabs", "snapshot_timeout", 20), At("tabs", "delivery_rejected", 30, 30))],
+            health: "attention", live: ("running", "a", ["channel_down"]));
+        Check(timeout is { State: "channel_down", Channel: "tabs" } && timeout.Issues.Select(issue => issue.Code).SequenceEqual(["delivery_rejected", "snapshot_timeout"]),
             "a later event doesn't close an open timeout");
         var over = Source("browser", [Stream("a", [Ran(1, 1, null, confirmed: 999)], At("tabs", "available", 1, 20), At("tabs", "unavailable", 20, 25, "snapshot_timeout"),
             At("tabs", "snapshot_timeout", 20, 25), At("tabs", "available", 25))]);
@@ -129,7 +131,7 @@ internal static class CaptureTodayChecks
             var collector = Collector("browser", "ok", ("running", "", []));
             var status = new CaptureStatus.Status("dev", store.Root, "host", [collector], clock, "ok", null, null, "dev", null);
             var today = CaptureToday.Read(store, status, TimeZoneInfo.Utc);
-            Check(today is { Loaded: true, HostIdentity: "host", ReadFailures: 2, Breaks: 0, RecordedMs: 0 } && today.Day.Start == start, "today from a store");
+            Check(today is { Loaded: true, BuildIdentity: "host", ReadFailures: 2, Breaks: 0, RecordedMs: 0 } && today.Day.Start == start, "today from a store");
             Check(today.Collectors.Single() is { ReadFailures: 2 } browser && browser.Channels.Select(channel => channel.Scope).SequenceEqual(["tabs", "history"]), "its channels");
             Check(today.Issues.Single() is { Source: "browser", Code: "read_failed", Scope: "x", Count: 2 }, "the day's latest issues name their source and count all its channels");
             var stopped = CaptureToday.Read(store, status with { Collectors = [collector with { Job = new("browser", false, false, "not_loaded", null, null) }] }, TimeZoneInfo.Utc);

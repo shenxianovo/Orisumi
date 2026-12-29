@@ -98,12 +98,12 @@ internal static class CaptureStatusChecks
             var before = Entries(store.Root);
             Check(await Invoke("describe") == 0, "describe succeeds");
             using var description = JsonDocument.Parse(output.ToString());
-            var hostIdentity = description.RootElement.GetProperty("identity").GetString()!;
+            var buildIdentity = description.RootElement.GetProperty("identity").GetString()!;
 
             Check(await Invoke("capture", "status", "--store", store.Root) == 0, "text status succeeds for mixed collector states");
             var lines = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
                 .Where((line, i) => i == 0 || cases.Any(name => line.StartsWith($"  {name}:"))).ToArray();
-            Check(lines.Length == 8 && lines[0] == $"test_status ({store.Root}) Orisumi dev · {hostIdentity[..8]}, health attention", "text header and one line per collector");
+            Check(lines.Length == 8 && lines[0] == $"test_status ({store.Root}) Orisumi dev · {buildIdentity[..8]}, health attention", "text header and one line per collector");
             Check(lines[1].StartsWith("  archived: not_loaded, started ") && Regex.IsMatch(lines[1], @"confirmed \d+[smhd] ago") &&
                 lines[1].EndsWith("stopped (failed), failures (1h) 2 [not_installed, run_failed]"),
                 "text reports stopped run, freshness, failures and problem codes");
@@ -121,11 +121,11 @@ internal static class CaptureStatusChecks
             using var report = JsonDocument.Parse(output.ToString());
             var status = report.RootElement;
             Check(status.GetProperty("instance").GetString() == instance.Name && status.GetProperty("store").GetString() == store.Root &&
-                status.GetProperty("host_identity").GetString() == hostIdentity, "JSON instance identity matches describe");
+                status.GetProperty("build_identity").GetString() == buildIdentity, "JSON instance identity matches describe");
             var generated = status.GetProperty("generated_at_utc_ms").GetInt64();
             Check(generated >= beforeJson && generated <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), "JSON reports its generation time in UTC milliseconds");
             Check(status.GetProperty("health").GetString() == "attention", "mixed collector health is attention");
-            CheckProperties(status, "instance", "store", "host_identity", "collectors", "generated_at_utc_ms", "health", "version", "channel", "display_version", "source");
+            CheckProperties(status, "instance", "store", "build_identity", "collectors", "generated_at_utc_ms", "health", "version", "channel", "display_version", "source");
             Check(status.GetProperty("version").ValueKind == JsonValueKind.Null && status.GetProperty("source").ValueKind == JsonValueKind.Null,
                 "status without an installed manifest has no release version or deployment source");
             var all = status.GetProperty("collectors").EnumerateArray().ToArray();
@@ -145,11 +145,11 @@ internal static class CaptureStatusChecks
             Check(Agent(2).GetProperty("state").GetString() == "waiting" && Agent(2).GetProperty("last_exit_code").GetInt32() == 17 &&
                 Agent(3).GetProperty("state").GetString() == "spawn scheduled" && Agent(3).GetProperty("last_exit_code").ValueKind == JsonValueKind.Null &&
                 Agent(4).GetProperty("last_exit_code").GetString() == "terminated by signal", "raw states and numeric, null and text exit codes");
-            Check(Agent(5).GetProperty("state").GetString() == "not_loaded" && collectors[5].GetProperty("identity").ValueKind == JsonValueKind.Null &&
+            Check(Agent(5).GetProperty("state").GetString() == "not_loaded" && collectors[5].GetProperty("build_identity").ValueKind == JsonValueKind.Null &&
                 collectors[5].GetProperty("run").ValueKind == JsonValueKind.Null && Agent(6).GetProperty("state").GetString() == "not_loaded" &&
-                collectors[6].GetProperty("identity").GetString() == hostIdentity, "stopped agents and absent versions and runs");
+                collectors[6].GetProperty("build_identity").GetString() == buildIdentity, "stopped agents and absent versions and runs");
 
-            CheckProperties(collectors[0], "name", "identity", "agent", "run", "read_failures_last_hour", "health", "problems",
+            CheckProperties(collectors[0], "name", "build_identity", "agent", "run", "read_failures_last_hour", "health", "problems",
                 "recent_runs", "recent_read_failures", "drift");
             CheckProperties(collectors[0].GetProperty("drift"), "broken", "additive", "silent");
             CheckProperties(Agent(0), "state", "pid", "last_exit_code");
@@ -193,8 +193,9 @@ internal static class CaptureStatusChecks
                 "status creates no files or directories in the store");
             Console.WriteLine("PASS: text and JSON status merge installed collectors, jobs and observations, including stopped and live WAL runs");
 
-            var overallStore = Instance.Create(Path.Combine(temp.FullName, "overall"), "test_status_overall").Store;
-            Check(CaptureStatus.Overall([]) == "ok", "no collectors");
+            var overall = Instance.Create(Path.Combine(temp.FullName, "overall"), "test_status_overall");
+            var overallStore = overall.Store;
+            Check(CaptureHealth.Overall([]) == "ok", "no collectors");
             StatusJobs.Running = [];
             await CheckOverall("stopped");
             StatusJobs.Running.Add("claude");
@@ -226,6 +227,60 @@ internal static class CaptureStatusChecks
             StatusJobs.Collecting = null;
             Console.WriteLine("PASS: a process restarted after a failed exit needs attention until it starts a run");
 
+            // Both views of one snapshot, with a real channel that changes state within one millisecond.
+            var clock = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 180_000;
+            using (var desktop = new SegmentStreamWriter(overallStore.Root, DesktopSchema.For(Platforms.Current), "fixture", clockUtcMs: () => clock))
+            {
+                clock += 179_000;
+                desktop.Run(run => run.WriteCoverage("input", "read", clock, clock, "read_failed", "fixture"));
+                await CheckChannels("ok");
+                foreach (var reason in new[] { "session_paused", "session_inactive", "system_sleep", "no_focused_window" })
+                {
+                    desktop.Run(run => run.WriteChannel(clock - 90_000, "input", 0, reason: reason));
+                    await CheckChannels("ok");
+                }
+                desktop.Run(run =>
+                {
+                    run.WriteChannel(clock - 60_000, "input", 1);
+                    run.WriteChannel(clock - 60_000, "input", 0, reason: "permission_denied");
+                    return run.WriteChannel(clock, "input", mode: "notify");
+                });
+                await CheckChannels("attention");
+                await CheckOverall("attention", ["channel_down"]);
+                Check(await Invoke("capture", "today", "--store", overallStore.Root) == 0, "today succeeds");
+                using var result = JsonDocument.Parse(output.ToString());
+                Check(result.RootElement.GetProperty("build_identity").GetString() == buildIdentity &&
+                    result.RootElement.GetProperty("health").GetString() == "attention" &&
+                    result.RootElement.GetProperty("collectors").EnumerateArray().Single(c => c.GetProperty("name").GetString() == Platforms.Current)
+                        .GetProperty("state").GetString() == "channel_down", "today reports the same build and channel problem");
+                desktop.Run(run => run.WriteChannel(clock - 60_000, "input", 1));
+                await CheckChannels("ok");
+                desktop.Run(run => run.WriteChannel(clock, "input", 0, reason: "permission_denied"));
+                await CheckChannels("ok");
+            }
+            Check(CaptureHealth.DownReason("unavailable", "lost", 0, 59_999) is null &&
+                CaptureHealth.DownReason("unavailable", "lost", 0, 60_000) == "lost", "a channel is down at exactly one minute");
+            Console.WriteLine("PASS: channel health agrees across status and today");
+
+            async Task CheckChannels(string expected)
+            {
+                var snapshot = await CaptureStatus.Read(overall, new StatusJobs(false), default);
+                var day = CaptureToday.Read(overallStore, snapshot, TimeZoneInfo.Utc);
+                Check(snapshot.Health == expected && day.Health == expected &&
+                    snapshot.Collectors.Select(c => (c.Name, c.Health)).SequenceEqual(day.Collectors.Select(c => (c.Name, c.Health))),
+                    $"status and today agree on every collector and overall health ({expected})");
+                var device = snapshot.Collectors.Single(c => c.Name == Platforms.Current);
+                var source = day.Collectors.Single(c => c.Name == Platforms.Current);
+                Check(device.Health == expected && device.ReadFailuresLastHour == 1 &&
+                    (expected == "attention"
+                        ? device.Problems is ["channel_down"] && source is { State: "channel_down", Channel: "input" } &&
+                            source.Channels.Single(c => c.Scope == "input").Down == "permission_denied"
+                        : device.Problems.Count == 0 && source.Channel is null && source.Channels.All(c => c.Down is null)),
+                    $"the desktop reports {expected} with a failed read");
+                Check(day.Collectors.Single(c => c.Name == "browser") is { State: "waiting", Health: "ok" },
+                    "the receiver waits for a browser connection in good health");
+            }
+
             var browser = Instance.Create(Path.Combine(temp.FullName, "browser"), "browser_test").Store;
             var browserClock = now - 601_000;
             using var connection = new SegmentStreamWriter(browser.Root, BrowserSchema.Schema, "browser-v1", clockUtcMs: () => browserClock);
@@ -244,8 +299,11 @@ internal static class CaptureStatusChecks
                     return r.WriteCoverage("x", "read", now, now, "read_failed", "fixture");
                 });
             }
+            connection.Run(r => r.WriteChannel(now - 90_000, "tabs", 0, "snapshot", "snapshot_timeout"));
             await BrowserHealth(1);
             using (var x = new SegmentStreamWriter(browser.Root, XSchema.Schema, "v2")) x.Run(_ => 0);
+            await BrowserHealth(0, channelDown: true);
+            connection.Run(r => r.WriteChannel(browserClock, "tabs", 1));
             await BrowserHealth(0);
             using (var site = new SegmentStreamWriter(browser.Root, BilibiliSchema.Schema, "v1"))
                 site.Run(r =>
@@ -256,13 +314,14 @@ internal static class CaptureStatusChecks
             await BrowserHealth(0, 2);
             Console.WriteLine("PASS: site streams contribute failures and drift while only browser runs determine freshness");
 
-            async Task BrowserHealth(int broken, int failures = 1)
+            async Task BrowserHealth(int broken, int failures = 1, bool channelDown = false)
             {
                 Check(await Invoke("capture", "status", "--json", "--store", browser.Root) == 0, "browser status");
                 using var json = JsonDocument.Parse(output.ToString());
                 var collector = json.RootElement.GetProperty("collectors").EnumerateArray().Single(item => item.GetProperty("name").GetString() == "browser");
                 var drift = collector.GetProperty("drift");
                 if (broken != 0) CheckHealth(collector, "attention", "drift_broken");
+                else if (channelDown) CheckHealth(collector, "attention", "channel_down");
                 else CheckHealth(collector, "ok");
                 Check(collector.GetProperty("name").GetString() == "browser" && collector.GetProperty("read_failures_last_hour").GetInt64() == failures &&
                     collector.GetProperty("run").GetProperty("collector_identity").GetString() == "browser-v1" &&

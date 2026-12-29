@@ -1,3 +1,4 @@
+using Orisumi.Capture.Segments;
 using Orisumi.Core;
 
 namespace Orisumi.Query;
@@ -142,7 +143,7 @@ public sealed class BilibiliQuery
 
     private IEnumerable<Event<Activity>> Follows()
     {
-        var actions = facts.Rows("action", "account", "action", "target", "started_at")
+        var actions = facts.Rows("action", "account", "action", "target", FieldObservation.RequestedAtColumn)
             .Where(r => r.Text("action") is "follow" or "unfollow" or "follow_season" or "unfollow_season")
             .Where(r => r.Text("target") != null).ToArray();
         Activity Follow(SiteRow row, string kind, string account, string target)
@@ -157,7 +158,7 @@ public sealed class BilibiliQuery
         foreach (var row in actions.Where(r => r.Text("action")!.StartsWith("un", StringComparison.Ordinal) && facts.Range.Contains(r.At)))
             yield return new(row.At, Follow(row, "unfollow", row.Text("account")!, row.Text("target")!), row.Stamp);
         if (!facts.Wants("follow")) yield break;
-        foreach (var item in Memberships("follow", "following", "followed_at", "follow", actions))
+        foreach (var item in Memberships("follow", "present", "followed_at", "follow", actions))
             yield return new(item.At, Follow(item.Row, "follow", item.Account, item.Media) with { After = item.After }, item.Row.Stamp);
     }
 
@@ -201,7 +202,7 @@ public sealed class BilibiliQuery
     private IEnumerable<Event<Activity>> Engagements()
     {
         var engagements = facts.Points("engagement", "liked", "coins", "coined_at").ToArray();
-        var actions = facts.Rows("action", "account", "action", "media_key", "folder_id", "coins", "started_at").ToArray();
+        var actions = facts.Rows("action", "account", "action", "media_key", "folder_id", "coins", FieldObservation.RequestedAtColumn).ToArray();
         if (facts.Wants("like"))
         foreach (var (row, account, kind, id, after) in facts.Reactions(actions, engagements))
             yield return new(row.At, Item(row, kind, account, id) with { After = after }, row.Stamp);

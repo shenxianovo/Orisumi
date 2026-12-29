@@ -124,11 +124,11 @@ internal static class SyncService
     }
 
     internal static async Task<int> Now(Instance instance, string? peer, TextWriter output, CancellationToken stop,
-        bool wait = false, TimeSpan? waitTimeout = null)
+        bool wait = false, TimeSpan? waitTimeout = null, HostIdentity? host = null)
     {
         var config = SyncConfig.Read(instance);
         SegmentContract.RequireCurrent(instance.Store);
-        var engine = new SyncEngine(instance);
+        var engine = new SyncEngine(instance, host);
         var sessions = new List<Session>();
         foreach (var endpoint in peer is null ? config.Peers ?? [] : [peer])
         {

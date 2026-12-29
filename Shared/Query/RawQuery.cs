@@ -10,7 +10,7 @@ using Orisumi.Core;
 
 namespace Orisumi.Query;
 
-// Reads stored tables through each segment's own description, without interpreting any source.
+// Read stored fields under each segment's declaration.
 public static class RawQuery
 {
     private const int TextLimit = 400;
@@ -456,24 +456,21 @@ public static class RawQuery
 
     // Continuous readings have bounds. Samples have no inferred duration, even within one run.
     public sealed record StateReading(FieldState Value, FactStamp Stamp, long? Start = null, long? End = null,
-        long? RequestedAt = null, FieldObservation? Confirmation = null, bool LastKnown = false, int? Total = null, bool Truncated = false);
+        long? RequestedAt = null, FieldObservation? Confirmation = null, bool LastKnown = false, int? Total = null, bool Truncated = false)
+    {
+        // Included when the same field has different declarations across segments.
+        public FieldSpec? Declaration { get; init; }
+    }
 
     public static IEnumerable<StateReading> ReadState(Store store, string table, QueryRange range,
         string? device = null, string? key = null, int limit = DefaultSampleLimit)
     {
         if (limit <= 0) throw new ArgumentException("--limit 需要正整数。");
         var (source, segments) = RawTable.Find(store, table, device);
-        ObservationKind? Observation(RawSegment s)
-        {
-            using var db = SegmentDb.Open(s.Path);
-            using var cmd = db.CreateCommand();
-            var value = cmd.Scalar("SELECT observation FROM _kinds WHERE name=$p0 AND shape='state'", source.Name);
-            return value is string text ? SegmentSchema.ParseObservation(text) : null;
-        }
-        var declared = segments.Select(s => (Segment: s, Observation: Observation(s))).Where(p => p.Observation != null).ToArray();
+        var declared = segments.GroupBy(s => s.Stream).SelectMany(g => StateParts(source, g)).ToArray();
         if (declared.Length == 0) throw new ArgumentException($"只有状态表能折叠：{source.Source}.{source.Name}");
         if (range.From >= range.To) yield break;
-        var sampled = declared.Where(p => p.Observation == ObservationKind.Sampled).Select(p => p.Segment).ToArray();
+        var sampled = declared.Where(p => p.Kind.Observation == ObservationKind.Sampled).ToArray();
         if (sampled.Length > 0)
         {
             if (key == null)
@@ -482,24 +479,22 @@ public static class RawQuery
             }
             else
             {
-                foreach (var group in sampled.GroupBy(s => s.Stream))
+                foreach (var group in sampled.GroupBy(s => s.Segment.Stream))
                 foreach (var reading in Samples(source, group, range, [key])) yield return reading;
             }
         }
-        foreach (var group in declared.Where(p => p.Observation == ObservationKind.Continuous).GroupBy(p => p.Segment.Stream, p => p.Segment))
+        foreach (var group in declared.Where(p => p.Kind.Observation == ObservationKind.Continuous).GroupBy(p => p.Segment.Stream))
         {
             var stream = group.Key;
-            var paths = stream.RunSegments(range.From, range.To).Intersect(group.Select(s => s.Path)).ToList();
+            var kinds = group.ToDictionary(p => p.Segment.Path, p => p.Kind);
+            var paths = stream.RunSegments(range.From, range.To).Where(kinds.ContainsKey).ToList();
             if (paths.Count == 0) continue;
-            var fields = new List<string>();
-            foreach (var path in paths)
-            {
-                using var db = SegmentDb.Open(path);
-                fields.AddRange(RawTable.Units(db, source.Name).Keys.Except(fields));
-            }
+            var fields = paths.SelectMany(path => kinds[path].Fields).Select(f => f.Name).Distinct().ToList();
             var context = SegmentFolder.LoadStreamContext(paths, range.From, range.To);
             var spans = Gather(fields, field => SegmentFolder.FoldField<object>(paths, context, source.Name, field,
                 range.From, range.To, (row, i) => row.GetValue(i), Unknown, key).Select(span => (Field: field, Span: span)));
+            if (source.Source == "browser")
+                spans.AddRange(BrowserQuery.SnapshotBaselines(paths, source.Name, range, key, Unknown));
             foreach (var (field, span) in spans.OrderBy(s => s.Span.Key, StringComparer.Ordinal).ThenBy(s => s.Span.Start)
                 .ThenBy(s => fields.IndexOf(s.Field)))
             {
@@ -507,24 +502,84 @@ public static class RawQuery
                     ReferenceEquals(span.Value, Unknown) ? FieldStatus.Unknown : FieldStatus.Known;
                 var id = new EntityKey(source.Source, stream.Id, span.Run, source.Name, span.Key);
                 yield return new(
-                    new(group.First().Device.Key, id, field, status, status == FieldStatus.Known ? span.Value : null),
+                    new(group.First().Segment.Device.Key, id, field, status, status == FieldStatus.Known ? span.Value : null),
                     new(span.ObservedAt, new(source.Source, stream.Id, span.Seq)) { EffectiveAt = span.At }, span.Start, span.End);
             }
         }
     }
 
-    // Rank keys before loading any payloads. Limit whole objects across all streams so a moment
-    // never shows only some fields of a selected object.
-    private static IEnumerable<StateReading> RecentSamples(RawTable table, RawSegment[] segments, QueryRange range, int limit)
+    private sealed record StatePart(RawSegment Segment, KindSpec Kind, string[] Dropped, long? DropAt);
+
+    // A sample expires at the next incompatible declaration, even when that segment
+    // has no sampled rows to read (the table became continuous, an event, or was removed).
+    private static IEnumerable<StatePart> StateParts(RawTable table, IEnumerable<RawSegment> segments)
     {
-        var latest = new Dictionary<(string Stream, string Key), long>();
-        foreach (var segment in segments)
+        var declarations = segments.OrderBy(s => s.File.SegmentNo).Select(segment =>
         {
             using var db = SegmentDb.Open(segment.Path);
+            var kind = SegmentSchema.Read(db, "facts", table.Source).Kinds.SingleOrDefault(k => k.Name == table.Name);
+            return (Segment: segment, Kind: kind);
+        }).ToArray();
+        for (var i = 0; i < declarations.Length; i++)
+        {
+            var (segment, kind) = declarations[i];
+            if (kind is not { Shape: KindShape.State }) continue;
+            if (kind.Observation == ObservationKind.Sampled && i + 1 < declarations.Length)
+            {
+                var next = declarations[i + 1];
+                var compatible = next.Kind?.CompatibleFieldsFrom(kind);
+                var dropped = kind.Fields.Select(f => f.Name).Where(f => compatible?.Contains(f) != true).ToArray();
+                yield return new(segment, kind, dropped, next.Segment.CreatedAt);
+            }
+            else yield return new(segment, kind, [], null);
+        }
+    }
+
+    // Rank keys before loading any payloads. Limit whole objects across all streams so a moment
+    // never shows only some fields of a selected object.
+    private static IEnumerable<StateReading> RecentSamples(RawTable table, StatePart[] segments, QueryRange range, int limit)
+    {
+        var latest = new Dictionary<(string Stream, string Key), long>();
+        var groups = segments.ToLookup(s => s.Segment.Stream.Id);
+        foreach (var group in groups)
+        {
+            // A key can survive rollover as an empty carry. Rank only fields that
+            // still exist at the start of the query, plus observations in range.
+            var retired = new HashSet<string>();
+            var survivors = new Dictionary<string, string[]>();
+            foreach (var part in group.Reverse())
+            {
+                if (part.DropAt <= range.From) retired.UnionWith(part.Dropped);
+                if (retired.Count > 0)
+                    survivors[part.Segment.Path] = part.Kind.Fields.Select(f => f.Name).Except(retired).ToArray();
+            }
+            foreach (var part in group) Rank(part, survivors.GetValueOrDefault(part.Segment.Path));
+        }
+
+        void Rank(StatePart part, string[]? survivors)
+        {
+            var (segment, kind, _, _) = part;
+            using var db = SegmentDb.Open(segment.Path);
             using var cmd = db.CreateCommand();
+            var filter = "";
+            var confirmation = "";
+            if (survivors != null)
+            {
+                var present = survivors.Select(f => $"v.{SegmentDb.Identifier(f)} IS NOT NULL OR instr(','||v.unknown||',',',{f},')>0" +
+                    (kind.HasCleared ? $" OR instr(','||v.cleared||',',',{f},')>0" : ""));
+                filter = $" AND (v.op='gone' OR v.at>=$from OR {string.Join(" OR ", present.DefaultIfEmpty("0"))})";
+                confirmation = $" AND field IN ({string.Join(",", survivors.Select(f => $"'{f}'"))})";
+                cmd.Parameters.AddWithValue("$from", range.From);
+            }
+            else if (kind.Carry)
+            {
+                var present = kind.Fields.Select(f => $"v.{SegmentDb.Identifier(f.Name)} IS NOT NULL");
+                filter = " AND (v.op!='carry' OR v.unknown IS NOT NULL" + (kind.HasCleared ? " OR v.cleared IS NOT NULL" : "") +
+                    $" OR {string.Join(" OR ", present.DefaultIfEmpty("0"))})";
+            }
             cmd.CommandText = $"""
-                SELECT v.key,v.op,v.at,(SELECT max(observed_at) FROM _confirmed WHERE value_seq=v.seq AND observed_at<$to)
-                FROM {SegmentDb.Identifier(table.Name)} v WHERE v.at<$to ORDER BY v.seq
+                SELECT v.key,v.op,v.at,(SELECT max(observed_at) FROM _confirmed WHERE value_seq=v.seq AND observed_at<$to{confirmation})
+                FROM {SegmentDb.Identifier(table.Name)} v WHERE v.at<$to{filter} ORDER BY v.seq
                 """;
             cmd.Parameters.AddWithValue("$to", range.To);
             using var rows = cmd.ExecuteReader();
@@ -543,7 +598,6 @@ public static class RawQuery
         }
         var selected = latest.OrderByDescending(p => p.Value).ThenBy(p => p.Key.Stream, StringComparer.Ordinal)
             .ThenBy(p => p.Key.Key, StringComparer.Ordinal).Take(limit).Select(p => p.Key).ToArray();
-        var groups = segments.ToLookup(s => s.Stream.Id);
         var readings = selected.GroupBy(id => id.Stream)
             .SelectMany(group => Samples(table, groups[group.Key], range, group.Select(id => id.Key)))
             .ToLookup(s => (s.Value.Entity.Stream, s.Value.Entity.Key));
@@ -552,7 +606,7 @@ public static class RawQuery
             yield return reading with { Total = latest.Count, Truncated = latest.Count > limit };
     }
 
-    private static IEnumerable<StateReading> Samples(RawTable table, IEnumerable<RawSegment> segments, QueryRange range, IEnumerable<string> keys)
+    private static IEnumerable<StateReading> Samples(RawTable table, IEnumerable<StatePart> segments, QueryRange range, IEnumerable<string> keys)
     {
         var current = new Dictionary<string, Dictionary<string, StateReading>>();
         var history = new List<StateReading>();
@@ -563,9 +617,28 @@ public static class RawQuery
                 history.Add(sample);
         }
 
-        var ordered = segments.OrderBy(s => s.File.SegmentNo).ToArray();
-        var first = ordered[0];
-        foreach (var row in SampleRow.Read(ordered.Select(s => s.Path), table.Name, before: range.To, keys: keys))
+        var ordered = segments.ToArray();
+        var first = ordered[0].Segment;
+        var redefined = ordered.SelectMany(p => p.Dropped).ToHashSet();
+        var parts = ordered.ToDictionary(s => s.Segment.Path);
+        Dictionary<string, FieldSpec> fields = [];
+        StatePart? active = null;
+        void EndSegment()
+        {
+            if (active?.DropAt is not long at || at >= range.To || active.Dropped.Length == 0) return;
+            foreach (var state in current.Values)
+            foreach (var field in active.Dropped)
+                if (state.Remove(field, out var old)) Retire(old, at);
+        }
+        string[] BeginSegment(string path)
+        {
+            EndSegment();
+            active = parts[path];
+            fields = active.Kind.Fields.ToDictionary(f => f.Name);
+            return fields.Keys.ToArray();
+        }
+        foreach (var row in SampleRow.Read(ordered.Select(p => p.Segment.Path), table.Name,
+                     before: range.To, keys: keys, beginSegment: BeginSegment))
         {
             if (row.Op == "gone")
             {
@@ -576,7 +649,7 @@ public static class RawQuery
             if (!current.TryGetValue(row.Key, out var state)) current.Add(row.Key, state = []);
             var entity = new EntityKey(table.Source, first.Stream.Id, row.Run, table.Name, row.Key);
             var stamp = new FactStamp(row.At, new(table.Source, first.Stream.Id, row.Seq));
-            var requested = row.Fields.GetValueOrDefault(SegmentSchema.StartedAtColumn) as long?;
+            var requested = row.Fields.GetValueOrDefault(FieldObservation.RequestedAtColumn) as long?;
             foreach (var (field, value) in row.Fields)
             {
                 var (confirmation, inherited) = row.Confirmations.GetValueOrDefault(field);
@@ -595,9 +668,10 @@ public static class RawQuery
                     else Retire(old, row.At);
                 }
                 state[field] = new(new(first.Device.Key, entity, field, status, value),
-                    stamp, RequestedAt: requested, Confirmation: confirmation);
+                    stamp, RequestedAt: requested, Confirmation: confirmation) { Declaration = redefined.Contains(field) ? fields[field] : null };
             }
         }
+        EndSegment();
         return history.Concat(current.Values.SelectMany(s => s.Values).Select(s => s with { LastKnown = true }))
             .OrderBy(s => s.Value.Entity.Key, StringComparer.Ordinal).ThenBy(s => s.Stamp.Ref.Seq);
     }
@@ -622,6 +696,11 @@ public static class RawQuery
                 {
                     json.WriteString("observation", "sampled");
                     json.WriteBoolean("last_known", span.LastKnown);
+                    if (span.Declaration is { } declaration)
+                    {
+                        json.WriteString("type", declaration.SqlType);
+                        json.WriteString("unit", declaration.Unit);
+                    }
                     if (span.Total is int total)
                     {
                         json.WriteNumber("total", total);

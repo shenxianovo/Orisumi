@@ -101,14 +101,14 @@ internal static partial class BrowserIntegrationChecks
         using var fixture = new Fixture();
         var receiverIdentity = Fixture.HostIdentity;
         const string oldIdentity = "dev+old";
-        foreach (var protocol in new int?[] { null, 2 })
+        foreach (var protocol in new int?[] { null, 1, 3 })
         {
             await using var rejected = await fixture.Connect(expectedOk: false, configureOpen: open =>
             {
                 if (protocol == null) open.Remove("protocol");
                 else open["protocol"] = protocol.Value;
             });
-            Equal(1, rejected.OpenReply["protocol"]?.GetValue<int>(), "host reports the required protocol");
+            Equal(2, rejected.OpenReply["protocol"]?.GetValue<int>(), "host reports the required protocol");
             Equal("browser protocol mismatch", rejected.OpenReply["error"]?.GetValue<string>(), "reject incompatible browser protocol");
             Equal(true, rejected.OpenReply["reload"]?.GetValue<bool>(), "incompatible protocol requests reload");
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -135,7 +135,7 @@ internal static partial class BrowserIntegrationChecks
         foreach (var (identity, reload) in new[] { (receiverIdentity, false), (oldIdentity, true) })
         {
             await using var port = await fixture.Connect(profile: Guid.NewGuid(), configureOpen: open => open["extensionIdentity"] = identity);
-            Equal(1, port.OpenReply["protocol"]?.GetValue<int>(), "open confirms the browser protocol");
+            Equal(2, port.OpenReply["protocol"]?.GetValue<int>(), "open confirms the browser protocol");
             Equal(receiverIdentity, port.OpenReply["receiverIdentity"]?.GetValue<string>(), "open reports the receiver identity");
             Equal(reload, port.OpenReply["reload"]?.GetValue<bool>(), "open requests reload only for a known mismatch");
         }
@@ -565,8 +565,8 @@ internal static partial class BrowserIntegrationChecks
             """, replay: true);
         await Observe("x.v3.fav.resource.list", 801, """{"items":[{"media_key":"av:8","folder_id":"6","present":true,"favorited_at":500}]}""");
         await Observe("x.v3.fav.resource.list", 820, """{"items":[{"media_key":"av:8","folder_id":"4","present":true,"favorited_at":810}]}""");
-        await Observe("x.relation.modify", 890, """{"follows":[{"target":"mid:2","following":false}]}""");
-        await Observe("x.relation.followings", 845, """{"follows":[{"target":"mid:2","following":true,"followed_at":700}]}""");
+        await Observe("x.relation.modify", 890, """{"follows":[{"target":"mid:2","present":false}]}""");
+        await Observe("x.relation.followings", 845, """{"follows":[{"target":"mid:2","present":true,"followed_at":700}]}""");
         await Observe("x.msgfeed.reply", 900, """
             {"messages":[{"message_id":"7","kind":"reply","root_id":"","source_id":"9876543210987654321","source_text":"hi"}]}
             """);
@@ -589,36 +589,38 @@ internal static partial class BrowserIntegrationChecks
         Equal(0L, Value(db, "SELECT count(*) FROM _coverage"), "accepted Bilibili messages");
         Equal(0L, Value(db, "SELECT count(*) FROM history_item WHERE progress_ms=9"), "history breaks equal request time ties by observation");
         Equal("[600,700,720]", Value(db, "SELECT value_json FROM _progress WHERE scope LIKE 'viewed:%'"), "history keeps its full cursor");
-        Equal(600L, Value(db, "SELECT started_at FROM action WHERE action='like'"), "Bilibili action keeps its outer request start");
+        Equal(600L, Value(db, "SELECT requested_at FROM action WHERE action='like'"), "Bilibili action keeps its outer request start");
         Equal("400,600", Value(db, "SELECT group_concat(viewed_at,',' ORDER BY seq) FROM history_item"), "rewatch and stale history");
         Equal("progress_ms", Value(db, "SELECT unknown FROM history_item WHERE finished=1"), "finished without a position cannot retain the old progress");
         Equal(1L, Value(db, "SELECT count(*) FROM list_read WHERE keys_json='[\"archive:8\"]'"), "duplicate list delivery");
         Equal(1L, Value(db, "SELECT count(*) FROM media JOIN user USING(obs) JOIN part USING(obs) JOIN history_item USING(obs)"), "single observation");
         Equal("0", Value(db, "SELECT group_concat(liked) FROM engagement"), "unchanged newer like observation");
         Equal("1,2", Value(db, "SELECT group_concat(coins,',' ORDER BY seq) FROM engagement"), "coin deltas capped and unknown totals omitted");
-        Equal(500L, Value(db, "SELECT started_at FROM list_read"), "Bilibili list keeps its request start");
-        Equal(800L, Value(db, "SELECT requested_at FROM _confirmed c JOIN engagement e ON e.seq=c.value_seq WHERE c.field='liked' AND liked=0"),
+        Equal(500L, Value(db, "SELECT requested_at FROM list_read"), "Bilibili list keeps its request start");
+        Equal(800L, Value(db, "SELECT c.requested_at FROM _confirmed c JOIN engagement e ON e.seq=c.value_seq WHERE c.field='liked' AND liked=0"),
             "unchanged Bilibili field is confirmed");
         Equal("new", Value(db, "SELECT group_concat(name) FROM folder"), "folder respects request order");
         Equal(3L, Value(db, "SELECT count(*) FROM action WHERE folder_id IS NOT NULL"), "one action for each folder, even after replay");
         Equal(2L, Value(db, "SELECT count(*) FROM folder_item WHERE unknown='favorited_at'"), "new favorites have no source time");
         Equal(810L, Value(db, "SELECT favorited_at FROM folder_item WHERE favorited_at IS NOT NULL"), "only a newer list can supply the time");
-        Equal("1,0", Value(db, "SELECT group_concat(following,',' ORDER BY seq) FROM follow WHERE key='1/mid:2'"), "relation uses known author");
-        Equal("followed_at", Value(db, "SELECT cleared FROM follow WHERE following=0"), "unfollow clears the time");
+        Equal("1,0", Value(db, "SELECT group_concat(present,',' ORDER BY seq) FROM follow WHERE key='1/mid:2'"), "relation uses known author");
+        Equal("followed_at", Value(db, "SELECT cleared FROM follow WHERE present=0"), "unfollow clears the time");
         Equal("9876543210987654321", Value(db, "SELECT source_id FROM inbox_message WHERE key='1/reply/7'"), "message reply ID is exact");
         Equal(1L, Value(db, "SELECT count(*) FROM playback WHERE rate=1.5 AND cid IS NULL AND [end]='lost'"), "fractional playback and replay");
         Equal("risk_blocked", Value(db, "SELECT group_concat(result) FROM sync"), "sync completion wins over replayed interruption");
         await Observe("x.web-interface.archive.like.triple", 901, """
             {"engagements":[{"media_key":"av:88","favorited":true}],"actions":[{"action":"favorite","media_key":"av:88"}]}
             """);
+        Equal("x.web-interface.archive.like.triple", Value(db, "SELECT operation FROM action WHERE media_key='av:88'"),
+            "the original operation identifies a triple even when only one part succeeds");
         Equal("favorite", Value(db, "SELECT group_concat(action) FROM action WHERE media_key='av:88' AND folder_id IS NULL"),
             "a favorites-only triple records just the successful operation");
         await Observe("x.v3.fav.resource.list", 902, """{"items":[{"media_key":"av:8","folder_id":"4","present":true,"favorited_at":810}]}""");
         await Observe("x.v3.fav.folder.created.list-all", 903, """{"folders":[{"folder_id":"4","name":"new","private":true}]}""");
-        await Observe("x.relation.modify", 904, """{"follows":[{"target":"mid:2","following":false}]}""");
+        await Observe("x.relation.modify", 904, """{"follows":[{"target":"mid:2","present":false}]}""");
         Equal("favorited_at,present", Value(db, "SELECT group_concat(field,',' ORDER BY field) FROM _confirmed WHERE requested_at=902"), "folder item confirmations");
         Equal("name,private", Value(db, "SELECT group_concat(field,',' ORDER BY field) FROM _confirmed WHERE requested_at=903"), "folder confirmations");
-        Equal("followed_at,following", Value(db, "SELECT group_concat(field,',' ORDER BY field) FROM _confirmed WHERE requested_at=904"), "cleared time confirmation");
+        Equal("followed_at,present", Value(db, "SELECT group_concat(field,',' ORDER BY field) FROM _confirmed WHERE requested_at=904"), "cleared time confirmation");
         Equal(0L, Value(db, "SELECT count(*) FROM _progress WHERE scope LIKE 'request:%'"), "no per-field progress for carried Bilibili values");
         var check = SegmentChecker.Check(path);
         Equal(true, check.Valid, string.Join(", ", check.Errors));
@@ -658,6 +660,12 @@ internal static partial class BrowserIntegrationChecks
         Equal(true, (await port.Deliver(++seq, "bilibili", "observation", malformed))["rejected"]?.GetValue<bool>(), "invalid action rejects response");
         Equal(0L, Value(db, "SELECT count(*) FROM folder_item WHERE media_key='av:80'"), "no partial facts");
         Equal(0L, Value(db, "SELECT count(*) FROM _coverage WHERE detail LIKE '%NoPartial%'"), "no partial signals");
+        var oldFollow = JsonNode.Parse("""
+            {"operation":"x.relation.modify","account":"1","startedAt":920,"follows":[{"target":"mid:2","following":true}]}
+            """)!;
+        Equal(true, (await port.Deliver(++seq, "bilibili", "observation", oldFollow))["rejected"]?.GetValue<bool>(),
+            "legacy v4 follow lacks the v5 present field");
+        Equal(0L, Value(db, "SELECT count(*) FROM follow WHERE requested_at=920"), "rejected v4 follow leaves no patch");
         Console.WriteLine("PASS: Bilibili request order, membership, history, actions, playback and sync recovery");
     }
 
@@ -803,14 +811,14 @@ internal static partial class BrowserIntegrationChecks
             {
                 foreach (var (key, flag) in new[] { ("2/41", 0L), ("2/51", 1L) })
                     r.WriteState("engagement", key, "set", 11, "web", new Dictionary<string, object?> {
-                        ["liked"] = flag, ["bookmarked"] = flag, ["started_at"] = 10L });
+                        ["liked"] = flag, ["bookmarked"] = flag, ["requested_at"] = 10L });
                 foreach (var (key, flag) in new[] { ("2/42", 0L), ("2/52", 1L) })
                     r.WriteState("follow", key, "set", 11, "web", new Dictionary<string, object?> {
-                        ["present"] = flag, ["started_at"] = 10L });
+                        ["present"] = flag, ["requested_at"] = 10L });
                 r.WriteState("account_metrics", "2", "set", 11, "web", new Dictionary<string, object?> {
-                    ["account"] = "2", ["followers"] = 6L, ["started_at"] = 10L });
+                    ["account"] = "2", ["followers"] = 6L, ["requested_at"] = 10L });
                 r.WriteState("post_metrics", "45", "set", 11, "web", new Dictionary<string, object?> {
-                    ["post_id"] = "45", ["like_count"] = 6L, ["started_at"] = 10L });
+                    ["post_id"] = "45", ["like_count"] = 6L, ["requested_at"] = 10L });
                 return r.WriteState("tweet", "53", "set", 11, "web", new Dictionary<string, object?> { ["author_id"] = "2" });
             });
         }
@@ -839,7 +847,7 @@ internal static partial class BrowserIntegrationChecks
                  "users":[{"id":"42","viewerFollows":true},{"id":"52","viewerFollows":false}]}
                 """)!, observedAt: 21);
             await port.Deliver(3, "x", "list_read", JsonNode.Parse("""
-                {"account":"2","viewer":{"id":"2"},"startedAt":10,"list":"likes","firstPage":true,"postIds":["43"]}
+                {"account":"2","viewer":{"id":"2"},"startedAt":10,"list":"likes","firstPage":true,"posts":[],"postIds":["43"]}
                 """)!);
             await port.Deliver(4, "x", "people", JsonNode.Parse("""
                 {"account":"2","viewer":{"id":"2"},"startedAt":21,"postId":"53","list":"likers","firstPage":true,"users":[{"id":"54"}]}
@@ -857,10 +865,10 @@ internal static partial class BrowserIntegrationChecks
             Equal(0L, Value(db, "SELECT count(*) FROM follow WHERE key='2/52'"), "a peer follow does not make a stranger known");
             Equal(0L, Value(db, "SELECT count(*) FROM people_read WHERE post_id='53'"), "peer author cannot establish ownership");
             Equal(0L, Value(db, "SELECT count(*) FROM inbox_message"), "peer author cannot establish an incoming quote");
-            Equal(21L, Value(db, "SELECT at FROM engagement WHERE key='2/43' AND liked=0 AND started_at=20"),
+            Equal(21L, Value(db, "SELECT at FROM engagement WHERE key='2/43' AND liked=0 AND requested_at=20"),
                 "skipped negative preserves original observation time");
             Equal(1L, Value(db, "SELECT count(*) FROM engagement WHERE key='2/41'"), "a peer cancellation never forces a new row");
-            Equal(20L, Value(db, "SELECT requested_at FROM _confirmed c JOIN engagement e ON e.seq=c.value_seq WHERE e.key='2/41' AND c.field='liked'"),
+            Equal(20L, Value(db, "SELECT c.requested_at FROM _confirmed c JOIN engagement e ON e.seq=c.value_seq WHERE e.key='2/41' AND c.field='liked'"),
                 "local like at 5 re-observed at 20 despite peer unlike at 10");
             Equal(true, XQuery.Snapshots(store, "likes").Any(x => x.PostId == "41"), "a confirmed like supersedes the peer unlike");
             Equal(true, XQuery.Snapshots(store, "following").Any(x => x.User?.UserId == "42"), "a confirmed follow supersedes the peer unfollow");
@@ -914,11 +922,11 @@ internal static partial class BrowserIntegrationChecks
              "users":[{"id":"23","viewerFollows":true},{"id":"24","viewerFollows":false},{"id":"25","viewerFollows":false}]}
             """, observed: 21);
         using var db = fixture.Database(fixture.XPath);
-        Equal(0L, Value(db, "SELECT count(*) FROM engagement WHERE key='8/21' AND started_at=20 AND liked IS NOT NULL"),
+        Equal(0L, Value(db, "SELECT count(*) FROM engagement WHERE key='8/21' AND requested_at=20 AND liked IS NOT NULL"),
             "a changed bookmark leaves the unchanged like sparse");
         for (var i = 0; i < 2; i++)
         {
-            await Send("list_read", """{"account":"8","startedAt":10,"list":"likes","firstPage":true,"postIds":["21"]}""");
+            await Send("list_read", """{"account":"8","startedAt":10,"list":"likes","firstPage":true,"posts":[],"postIds":["21"]}""");
             await Send("action", """{"account":"8","startedAt":10,"action":"unlike","postId":"22"}""", observed: 40);
             await Send("action", """{"account":"8","startedAt":10,"action":"unbookmark","postId":"22"}""");
             await Send("action", """{"account":"8","startedAt":10,"action":"unfollow","user":{"id":"23"}}""");
@@ -926,16 +934,16 @@ internal static partial class BrowserIntegrationChecks
         }
         Equal(1L, Value(db, """
             SELECT count(*) FROM engagement e JOIN _confirmed c ON e.seq=c.value_seq
-            WHERE e.key='8/21' AND e.liked=0 AND e.started_at=5 AND c.field='liked' AND c.requested_at=20
+            WHERE e.key='8/21' AND e.liked=0 AND e.requested_at=5 AND c.field='liked' AND c.requested_at=20
             """), "a bookmark update cannot hide a newer unlike from a stale list");
         Equal("bookmarked,liked", Value(db, """
             SELECT group_concat(c.field,',' ORDER BY c.field) FROM engagement e JOIN _confirmed c ON e.seq=c.value_seq
             WHERE e.key='8/22' AND e.liked=1 AND e.bookmarked=1 AND c.requested_at=20 AND c.observed_at=21
             """), "late cancellations preserve each newer positive and its original observation");
-        Equal(0L, Value(db, "SELECT count(*) FROM engagement WHERE key='8/22' AND started_at>1"), "no duplicate confirmations");
-        Equal(20L, Value(db, "SELECT requested_at FROM follow f JOIN _confirmed c ON f.seq=c.value_seq WHERE f.key='8/23' AND present=1"),
+        Equal(0L, Value(db, "SELECT count(*) FROM engagement WHERE key='8/22' AND requested_at>1"), "no duplicate confirmations");
+        Equal(20L, Value(db, "SELECT c.requested_at FROM follow f JOIN _confirmed c ON f.seq=c.value_seq WHERE f.key='8/23' AND present=1"),
             "stationary follow survives stale unfollow");
-        Equal(21L, Value(db, "SELECT at FROM follow WHERE key='8/24' AND present=0 AND started_at=20"),
+        Equal(21L, Value(db, "SELECT at FROM follow WHERE key='8/24' AND present=0 AND requested_at=20"),
             "late stranger list restores the skipped observation");
         Equal(0L, Value(db, "SELECT count(*) FROM follow WHERE key='8/25'"), "unlisted strangers stay out of storage");
 
@@ -944,17 +952,17 @@ internal static partial class BrowserIntegrationChecks
         await Send("page", """{"account":"8","startedAt":20,"posts":[{"id":"26","liked":false},{"id":"27","liked":false}],"users":[{"id":"28","followsViewer":false}]}""");
         for (var i = 0; i < 2; i++)
         {
-            await Send("list_read", """{"account":"8","startedAt":10,"list":"likes","firstPage":true,"postIds":["26","27"]}""");
+            await Send("list_read", """{"account":"8","startedAt":10,"list":"likes","firstPage":true,"posts":[],"postIds":["26","27"]}""");
             await Send("people", """{"account":"8","startedAt":10,"list":"followers","firstPage":true,"users":[{"id":"28"}]}""");
         }
-        Equal(1L, Value(db, "SELECT count(*) FROM engagement WHERE key='8/26' AND liked=0 AND started_at=20"),
+        Equal(1L, Value(db, "SELECT count(*) FROM engagement WHERE key='8/26' AND liked=0 AND requested_at=20"),
             "a changed like keeps its request time");
         Equal(1L, Value(db, """
             SELECT count(*) FROM engagement e JOIN _confirmed c ON e.seq=c.value_seq
             WHERE e.key='8/27' AND liked=0 AND c.requested_at=20 AND c.observed_at>20
             """), "an unchanged like advances its confirmation time");
         Equal(2L, Value(db, "SELECT count(*) FROM engagement WHERE key IN ('8/26','8/27') AND liked=0"), "no repeated confirmations");
-        Equal(1L, Value(db, "SELECT count(*) FROM follow WHERE key='28/8' AND present=0 AND started_at=20"),
+        Equal(1L, Value(db, "SELECT count(*) FROM follow WHERE key='28/8' AND present=0 AND requested_at=20"),
             "a late incoming list restores the original request time");
         Equal(0L, Value(db, "SELECT count(*) FROM _progress WHERE scope LIKE 'request:%'"), "no request cursors for carried fields");
     }
@@ -978,14 +986,14 @@ internal static partial class BrowserIntegrationChecks
         await Send("folders", """{"account":"1","startedAt":1005,"folders":[{"id":"3","name":"now"}]}""");
         await Send("folders", """{"account":"1","startedAt":1004,"folders":[{"id":"3","name":"old"}]}""");
         await Send("action", """{"account":"1","startedAt":1007,"action":"folder_remove","postId":"2","folderId":"3"}""");
-        await Send("list_read", """{"account":"1","startedAt":1006,"list":"folder","firstPage":true,"folderId":"3","postIds":["2"]}""");
+        await Send("list_read", """{"account":"1","startedAt":1006,"list":"folder","firstPage":true,"folderId":"3","posts":[],"postIds":["2"]}""");
         using var db = fixture.Database(fixture.XPath);
         Equal("1", Value(db, "SELECT group_concat(liked,',' ORDER BY seq) FROM engagement"), "unchanged newer response protects liked");
         Equal("1,0", Value(db, "SELECT group_concat(bookmarked,',' ORDER BY seq) FROM engagement"), "actions respect request order independently per flag");
         Equal(3L, Value(db, "SELECT count(*) FROM engagement"), "advancing request time alone writes no patch");
-        Equal("800,1001,1002", Value(db, "SELECT group_concat(started_at,',' ORDER BY seq) FROM engagement"),
+        Equal("800,1001,1002", Value(db, "SELECT group_concat(requested_at,',' ORDER BY seq) FROM engagement"),
             "only changed engagement flags record request time");
-        Equal(1006L, Value(db, "SELECT started_at FROM list_read"), "list records request time");
+        Equal(1006L, Value(db, "SELECT requested_at FROM list_read"), "list records request time");
         await Send("folders", """{"account":"1","startedAt":1010,"folders":[{"id":"3","name":"now"}]}""");
         await Send("action", """{"account":"1","startedAt":1009,"action":"folder_delete","folderId":"3"}""");
         Equal(1L, Value(db, "SELECT count(*) FROM folder"), "stale delete blocked by stationary confirmation");
@@ -998,8 +1006,15 @@ internal static partial class BrowserIntegrationChecks
         await Send("page", """{"account":"1","startedAt":1100,"posts":[{"id":"40","liked":false}]}""");
         await Send("page", """{"account":"1","startedAt":1099,"posts":[{"id":"40","liked":true,"bookmarked":false}]}""");
         Equal(0L, Value(db, "SELECT count(*) FROM engagement WHERE key='1/40'"), "a stale positive cannot persist an unrelated negative");
-        await Send("list_read", """{"account":"1","startedAt":1101,"list":"likes","firstPage":true,"postIds":["41"]}""");
-        await Send("page", """{"account":"1","startedAt":1102,"posts":[{"id":"41","liked":false}]}""");
+        await Send("list_read", """{"account":"1","startedAt":1101,"list":"likes","firstPage":true,"posts":[],"postIds":["41"]}""");
+        await Send("list_read", """
+            {"account":"1","startedAt":1102,"list":"likes","firstPage":true,"postIds":["41"],
+             "posts":[{"id":"41","liked":false,"bookmarked":true,"content":{"text":"Saved","textComplete":true}}]}
+            """);
+        Equal("1", Value(db, "SELECT group_concat(liked) FROM engagement WHERE key='1/41'"), "list membership overrides a stale negative flag without a toggle");
+        Equal(1L, Value(db, "SELECT count(*) FROM engagement WHERE key='1/41' AND bookmarked=1"), "list preserves independent flags");
+        Equal("Saved", Value(db, "SELECT text FROM tweet WHERE key='41'"), "list membership supplies the relationship");
+        await Send("page", """{"account":"1","startedAt":1103,"posts":[{"id":"41","liked":false}]}""");
         Equal("1,0", Value(db, "SELECT group_concat(liked,',' ORDER BY seq) FROM engagement WHERE key='1/41'"), "a local list establishes a known relation");
 
         // Stationary observations stay on the original state rows, even when a stale event arrives.
@@ -1013,9 +1028,9 @@ internal static partial class BrowserIntegrationChecks
             """;
         await Send("page", negatives);
         await Send("page", negatives.Replace(":5,", ":20,"));
-        Equal(0L, Value(db, "SELECT count(*) FROM engagement WHERE started_at=20"), "stationary engagement");
-        Equal(0L, Value(db, "SELECT count(*) FROM follow WHERE started_at=20"), "stationary follows");
-        await Send("list_read", """{"account":"7","startedAt":10,"list":"likes","firstPage":true,"postIds":["11"]}""");
+        Equal(0L, Value(db, "SELECT count(*) FROM engagement WHERE requested_at=20"), "stationary engagement");
+        Equal(0L, Value(db, "SELECT count(*) FROM follow WHERE requested_at=20"), "stationary follows");
+        await Send("list_read", """{"account":"7","startedAt":10,"list":"likes","firstPage":true,"posts":[],"postIds":["11"]}""");
         await Send("action", """{"account":"7","startedAt":10,"action":"bookmark","postId":"12"}""");
         await Send("people", """{"account":"7","startedAt":10,"list":"following","firstPage":true,"users":[{"id":"13"}]}""");
         await Send("people", """{"account":"7","startedAt":10,"list":"verified_followers","firstPage":true,"users":[{"id":"14"}]}""");
@@ -1023,21 +1038,21 @@ internal static partial class BrowserIntegrationChecks
         await Send("action", """{"account":"7","startedAt":11,"action":"like","postId":"11"}""");
         Equal("7/11,7/12", Value(db, """
             SELECT group_concat(key,',' ORDER BY seq) FROM engagement e JOIN _confirmed c ON e.seq=c.value_seq
-            WHERE requested_at=20 AND coalesce(liked,bookmarked)=0
+            WHERE c.requested_at=20 AND coalesce(liked,bookmarked)=0
             """), "late positive records preserve each negative");
         Equal("7/13,14/7,7/15", Value(db, """
             SELECT group_concat(key,',' ORDER BY seq) FROM follow f JOIN _confirmed c ON f.seq=c.value_seq
-            WHERE requested_at=20 AND present=0
+            WHERE c.requested_at=20 AND present=0
             """), "late people lists and actions preserve both directions");
 
         await Send("page", """{"account":"7","startedAt":1,"posts":[{"id":"18","liked":true,"bookmarked":true}]}""");
         await Send("page", """{"account":"7","startedAt":5,"posts":[{"id":"18","liked":false,"bookmarked":false}]}""");
         await Send("page", """{"account":"7","startedAt":20,"posts":[{"id":"18","liked":false,"bookmarked":false}]}""");
         foreach (var list in new[] { "likes", "bookmarks" })
-            await Send("list_read", $$"""{"account":"7","startedAt":10,"list":"{{list}}","firstPage":true,"postIds":["18"]}""");
+            await Send("list_read", $$"""{"account":"7","startedAt":10,"list":"{{list}}","firstPage":true,"posts":[],"postIds":["18"]}""");
         Equal(2L, Value(db, """
             SELECT count(*) FROM engagement e JOIN _confirmed c ON e.seq=c.value_seq
-            WHERE key='7/18' AND liked=0 AND bookmarked=0 AND requested_at=20
+            WHERE key='7/18' AND liked=0 AND bookmarked=0 AND c.requested_at=20
             """),
             "neither stale list revives the other flag on the same post");
 
@@ -1110,9 +1125,9 @@ internal static partial class BrowserIntegrationChecks
         Equal("1,0", Value(db, "SELECT group_concat(present,',' ORDER BY seq) FROM follow WHERE key='1/2'"), "follow and stale list");
         Equal(1L, Value(db, "SELECT count(*) FROM follow WHERE key='2/1' AND present=1"), "incoming follow");
         Equal(0L, Value(db, "SELECT count(*) FROM follow WHERE key IN ('1/3','3/1')"), "no negative rows for strangers");
-        Equal("1:910,0:930", Value(db, "SELECT group_concat(present||':'||started_at,',' ORDER BY seq) FROM follow WHERE key='1/4'"),
+        Equal("1:910,0:930", Value(db, "SELECT group_concat(present||':'||requested_at,',' ORDER BY seq) FROM follow WHERE key='1/4'"),
             "unchanged flags advance request order without writing rows");
-        Equal(1L, Value(db, "SELECT count(*) FROM follow WHERE key='1/5' AND present=0 AND started_at=940"),
+        Equal(1L, Value(db, "SELECT count(*) FROM follow WHERE key='1/5' AND present=0 AND requested_at=940"),
             "explicit unfollow without prior state");
         Equal(0L, Value(db, "SELECT count(*) FROM follow WHERE key='1/6'"),
             "initial negative observation blocks older late positive response without persisting stranger");
@@ -1126,6 +1141,18 @@ internal static partial class BrowserIntegrationChecks
             """), "stationary profile and post metrics confirm independently of changed counters");
         Equal(1L, Value(db, "SELECT count(*) FROM tweet WHERE in_reply_to_user_id='9' AND article_text='body' AND json_extract(media_json,'$[0].variants[0].bitrate')=500"), "rich content");
         Equal(1L, Value(db, "SELECT count(*) FROM user WHERE avatar_url='https://example.org/u' AND bio='a'"), "profile");
+        await Send("page", """
+            {"account":"1","startedAt":980,"posts":[],"users":[{"id":"8","handle":"new","name":"New","bio":"","followers":2}]}
+            """);
+        await Send("page", """
+            {"account":"1","startedAt":970,"posts":[],"users":[{"id":"8","handle":"old","name":"Old","bio":"old","followers":9,"avatarUrl":"https://example.org/8"}]}
+            """);
+        Equal(1L, Value(db, "SELECT count(*) FROM user WHERE key='8' AND requested_at=980 AND handle='new' AND name='New' AND bio='' AND followers=2"),
+            "profile fields share the response request time");
+        Equal(1L, Value(db, """
+            SELECT count(*) FROM user WHERE key='8' AND requested_at=970 AND avatar_url='https://example.org/8'
+                AND handle IS NULL AND name IS NULL AND bio IS NULL AND followers IS NULL
+            """), "a late profile fills only previously absent fields");
         var unchanged = page.Replace("\"likes\":4", "\"likes\":5");
         var corrected = unchanged.Replace("\"1\"", "\"3\"");
         await Send("page", corrected.Replace("800", "820"));
@@ -1245,11 +1272,26 @@ internal static partial class BrowserIntegrationChecks
 
         await Send("folders", """{"account":"17","viewer":{"id":"17"},"startedAt":1000,"folders":[{"id":"7","name":"Read"}]}""");
         await Send("action", """{"account":"17","viewer":{"id":"17"},"startedAt":1001,"action":"folder_rename","folderId":"7","name":"Later"}""");
-        await Send("page", """{"account":"17","viewer":{"id":"17"},"startedAt":1002,"posts":[{"id":"9","inFolder":true,"content":{"text":"Saved","textComplete":true}}]}""");
-        await Send("list_read", """
-            {"account":"17","viewer":{"id":"17"},"startedAt":1003,"list":"folder","folderId":"7","firstPage":true,"postIds":["9","3"],"syncId":"22222222-2222-2222-2222-222222222222"}
-            """);
-        await Send("list_read", """{"account":"17","viewer":{"id":"17"},"startedAt":1004,"list":"folder","folderId":"7","firstPage":false,"postIds":[]}""");
+        var list = JsonNode.Parse("""
+            {"account":"17","viewer":{"id":"17"},"startedAt":1003,"list":"folder","folderId":"7","firstPage":true,
+             "posts":[{"id":"9","inFolder":true,"content":{"text":"Saved","textComplete":true}}],"postIds":["9","3"],
+             "syncId":"22222222-2222-2222-2222-222222222222"}
+            """)!;
+        foreach (var field in new[] { "posts", "postIds" })
+        {
+            var invalid = list.DeepClone();
+            invalid["viewer"]!["handle"] = "rejected";
+            invalid[field]![0] = "invalid";
+            var reply = await port.Deliver(++sequence, "x", "list_read", invalid);
+            Equal(true, reply["rejected"]?.GetValue<bool>(), $"invalid {field} rejects the entire list");
+        }
+        ++sequence;
+        for (var i = 0; i < 2; i++)
+        {
+            var reply = await port.Deliver(sequence, "x", "list_read", list, observedAt: 1004);
+            Equal(null, reply["rejected"], "accepted X list with posts");
+        }
+        await Send("list_read", """{"account":"17","viewer":{"id":"17"},"startedAt":1004,"list":"folder","folderId":"7","firstPage":false,"posts":[],"postIds":[]}""");
         await Send("sync", """
             {"syncId":"22222222-2222-2222-2222-222222222222","trigger":"alarm","tabId":21,"startedAt":1001,"endedAt":1005,
              "urls":["https://x.com/i/bookmarks/7"],"result":"anchor_missing"}
@@ -1259,6 +1301,11 @@ internal static partial class BrowserIntegrationChecks
         using var db = fixture.Database(fixture.XPath);
         Equal("Read,Later", Value(db, "SELECT group_concat(name,',' ORDER BY seq) FROM folder"), "folder names retain changes");
         Equal("gone", Value(db, "SELECT op FROM folder WHERE key='17/7' ORDER BY seq DESC LIMIT 1"), "folder deletion is explicit");
+        Equal(0L, Value(db, "SELECT count(*) FROM user WHERE handle='rejected'"), "invalid list leaves no viewer patch");
+        Equal(1L, Value(db, """
+            SELECT count(*) FROM tweet t JOIN folder_item f USING(obs) JOIN list_read l ON l.at=t.at AND l.run=t.run
+            WHERE t.key='9' AND f.key='17/7/9' AND f.at=t.at AND t.at=1004 AND f.requested_at=l.requested_at AND l.requested_at=1003
+            """), "list, membership and tweet share a delivery");
         Equal("Saved", Value(db, "SELECT text FROM tweet WHERE key='9'"), "folder membership alone makes a post relevant");
         Equal(2L, Value(db, "SELECT count(*) FROM list_read"), "empty pages also produce list observations");
         Equal("""["9","3"]""", Value(db, "SELECT post_ids FROM list_read WHERE first_page=1"), "list order is preserved");

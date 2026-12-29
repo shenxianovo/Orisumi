@@ -19,7 +19,7 @@ internal static partial class StoreExport
         var results = new List<SegmentResult>();
         foreach (var item in Segments(source, target))
         {
-            try { results.Add(item.Result("exported", Copy(item), null)); }
+            try { results.Add(Copy(item)); }
             catch (Exception e) when (e is IOException or InvalidDataException or SqliteException or UnauthorizedAccessException)
             {
                 results.Add(item.Result("failed", null, e.Message));
@@ -56,7 +56,7 @@ internal static partial class StoreExport
                 yield return new(category, name, stream, file, path, target.SegmentFile(category, name, stream, file), sourceRoot, destination);
     }
 
-    private static long Copy(Segment segment)
+    private static SegmentResult Copy(Segment segment)
     {
         var final = segment.Final;
         var directory = Path.GetDirectoryName(final)!;
@@ -71,21 +71,15 @@ internal static partial class StoreExport
             throw new IOException($"目标存储正在写入这条流，不覆盖：{directory}");
         Directory.CreateDirectory(directory);
         DatabaseSnapshot.CheckDestination(final);
-        if (File.Exists(final))
-        {
-            using var previous = SegmentDb.Open(final, immutable: true);
-            Identity(previous, segment);
-        }
 
         var partial = final + ".partial";
         try
         {
             DatabaseSnapshot.DeletePartial(partial);
             using var source = SegmentDb.Open(segment.Path);
-            var sealedSegment = Identity(source, segment);
-            var directCopy = sealedSegment && File.GetAttributes(segment.Path).HasFlag(FileAttributes.ReadOnly);
+            var header = Identity(source, segment, segment.File);
             using var command = source.CreateCommand();
-            if (!directCopy)
+            if (!header.Version.Sealed)
             {
                 if (command.Scalar("PRAGMA integrity_check") is not "ok") throw new InvalidDataException("源分段未通过 SQLite 完整性检查。");
                 command.Execute("VACUUM INTO $p0", partial);
@@ -94,15 +88,18 @@ internal static partial class StoreExport
                 if (check.Scalar("PRAGMA journal_mode=DELETE") is not "delete")
                     throw new InvalidDataException("快照无法切换到 DELETE 日志模式。");
                 // Rollover can seal the source between the initial identity read and VACUUM's snapshot.
-                sealedSegment = Identity(copy, segment);
-                directCopy = sealedSegment && File.GetAttributes(segment.Path).HasFlag(FileAttributes.ReadOnly);
+                header = Identity(copy, segment, segment.File);
             }
-            if (directCopy)
+            if (header.Version.Sealed)
             {
-                if (command.Scalar("PRAGMA journal_mode") is not "delete") throw new InvalidDataException("已封存分段仍有活动日志。");
+                // The digest of a sealed revision identifies the original bytes, regardless of file permissions.
+                if (command.Scalar("PRAGMA journal_mode") is not "delete" ||
+                    new FileInfo(segment.Path + "-wal") is { Exists: true, Length: > 0 })
+                    throw new InvalidDataException("已封存分段仍有活动日志。");
                 DatabaseSnapshot.DeletePartial(partial);
                 File.Copy(segment.Path, partial);
             }
+            var sealedSegment = header.Version.Sealed;
             var verified = SegmentChecker.Check(partial);
             if (!verified.Valid || verified.Segment is not { } info ||
                 info.Category != segment.Category || info.Source != segment.Source || info.StreamId != segment.StreamId ||
@@ -115,6 +112,11 @@ internal static partial class StoreExport
                 if (check.Scalar("PRAGMA journal_mode") is not "delete")
                     throw new InvalidDataException("导出副本不是 DELETE 日志模式。");
             }
+            if (!NeedsInstall(segment, header, partial))
+            {
+                if (sealedSegment && !new FileInfo(final).IsReadOnly) Store.SetReadOnly(final, true);
+                return segment.Result("skipped", new FileInfo(final).Length, null);
+            }
             var bytes = new FileInfo(partial).Length;
             Store.SetReadOnly(partial, sealedSegment && !OperatingSystem.IsWindows());
             var restoreReadOnly = OperatingSystem.IsWindows() && File.Exists(final) && new FileInfo(final).IsReadOnly;
@@ -126,7 +128,7 @@ internal static partial class StoreExport
                 throw;
             }
             if (sealedSegment && OperatingSystem.IsWindows()) Store.SetReadOnly(final, true);
-            return bytes;
+            return segment.Result("exported", bytes, null);
         }
         finally
         {
@@ -135,21 +137,49 @@ internal static partial class StoreExport
         }
     }
 
-    private static bool Identity(SqliteConnection db, Segment segment)
+    private sealed record Header(SegmentVersion Version, DatabaseHost Host);
+
+    private static bool NeedsInstall(Segment segment, Header snapshot, string partial)
+    {
+        // Revisions use different filenames. Compare with the authoritative destination for this number.
+        var target = new Store(segment.Destination);
+        var install = true;
+        foreach (var (path, file) in target.LatestSegments(segment.Category, segment.Source, segment.StreamId))
+        {
+            DatabaseSnapshot.CheckDestination(path);
+            using var db = SegmentDb.Open(path, immutable: true);
+            var previous = Identity(db, segment, file);
+            if (previous.Host != snapshot.Host)
+                throw new InvalidDataException($"目标流的主机身份不符：{path}");
+            if (file.SegmentNo != segment.File.SegmentNo) continue;
+            if (file.Month != segment.File.Month)
+                throw new InvalidDataException($"目标分段的月份不符：{path}");
+            var result = SegmentReplacement.Compare(previous.Version, snapshot.Version,
+                () => SegmentReplacement.Digest(path), () => SegmentReplacement.Digest(partial));
+            if (result.Action == ReplacementAction.Refuse)
+                throw new InvalidDataException($"拒绝覆盖目标分段（{result.Reason}）：{path}");
+            install = result.Action == ReplacementAction.Install;
+        }
+        return install;
+    }
+
+    private static Header Identity(SqliteConnection db, Segment segment, SegmentFileName file)
     {
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
-            SELECT sealed_at FROM _segment WHERE category=$category AND source=$source AND stream_id=$id
+            SELECT sealed_at,coalesce(seq_max,0),write_version,platform,hardware_uuid,machine_guid
+            FROM _segment WHERE category=$category AND source=$source AND stream_id=$id
             AND segment_no=$number AND revision=$revision AND (SELECT count(*) FROM _segment)=1
             """;
         cmd.Parameters.AddWithValue("$category", segment.Category);
         cmd.Parameters.AddWithValue("$source", segment.Source);
         cmd.Parameters.AddWithValue("$id", segment.StreamId);
-        cmd.Parameters.AddWithValue("$number", segment.File.SegmentNo);
-        cmd.Parameters.AddWithValue("$revision", segment.File.Revision);
+        cmd.Parameters.AddWithValue("$number", file.SegmentNo);
+        cmd.Parameters.AddWithValue("$revision", file.Revision);
         using var row = cmd.ExecuteReader();
         if (!row.Read()) throw new InvalidDataException($"_segment 与分段路径不符：{db.DataSource}");
-        return !row.IsDBNull(0);
+        return new(new(file.Revision, !row.IsDBNull(0), row.GetInt64(1), row.GetInt64(2)),
+            new(row.GetString(3), row.Text(4), row.Text(5)));
     }
 
     private sealed record ExportResult(string Store, string Destination, List<SegmentResult> Segments);

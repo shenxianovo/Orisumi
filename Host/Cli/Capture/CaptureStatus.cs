@@ -11,18 +11,7 @@ namespace Orisumi.Cli.Capture;
 
 internal static partial class CaptureStatus
 {
-    private const string NotInstalled = "not_installed";
-    private const string NotLoaded = "not_loaded";
-    private const string NotRunning = "not_running";
-    private const string Restarting = "restarting";
-    private const string RunFailed = "run_failed";
-    private const string Stale = "stale";
-    private const string DriftBroken = "drift_broken";
-    internal static readonly string[] ProblemCodes = [NotInstalled, NotLoaded, NotRunning, Restarting, RunFailed, Stale, DriftBroken];
-
-    private const string Ok = "ok";
-    private const string Attention = "attention";
-    private const string Stopped = "stopped";
+    internal static readonly string[] ProblemCodes = CaptureHealth.ProblemCodes;
     private const int RecentRunLimit = 5;
     private const int RecentFailureLimit = 10;
 
@@ -40,7 +29,7 @@ internal static partial class CaptureStatus
     {
         var store = instance.Store;
         var manifest = ReleaseManifest.ReadInstalled(store);
-        var hostIdentity = manifest?.Identity ?? Commands.HostBuild;
+        var buildIdentity = manifest?.Identity ?? Commands.HostBuild;
         var sources = Platforms.Collectors(Platforms.CurrentRid);
         var host = HostIdentity.Read();
         // Sync brings other devices' sources; only those this host wrote are collectors here.
@@ -54,62 +43,28 @@ internal static partial class CaptureStatus
             if (!store.CollectorEnabled(name) && !job.Supervised) continue;
             var agent = new AgentStatus(job.State, job.Pid, job.LastExitCode);
             var drift = new CaptureDrift(now);
-            var (runs, failures, recentFailures) = ReadHistory(streams[name], now - 3_600_000, now, drift);
+            var (runs, failures, recentFailures, open) = ReadHistory(streams[name], now - 3_600_000, now, drift);
             var counts = drift.OpenCounts();
-            var run = runs.FirstOrDefault() is { } latest ? latest with { Stream = null } : null;
-            var identity = sources.Contains(name) ? hostIdentity : null;
-            var (health, problems) = Assess(name, identity, job, run, now, counts.Broken);
+            var latest = runs.FirstOrDefault();
+            var run = latest is null ? null : latest with { Stream = null };
+            var identity = sources.Contains(name) ? buildIdentity : null;
+            var (health, problems) = CaptureHealth.Assess(name, identity, job, latest, now, counts.Broken, open);
             collectors.Add(new(name, identity, agent, run, failures, health, problems, runs, recentFailures, counts, job));
         }
 
-        var overallHealth = Overall(collectors.Select(collector => collector.Health));
+        var overallHealth = CaptureHealth.Overall(collectors.Select(collector => collector.Health));
         var source = manifest?.Source;
         var deployment = source is null ? null : new DeploymentSource(source.Branch, source.Commit, source.Clean);
-        return new Status(instance.Name, store.Root, hostIdentity, collectors, now, overallHealth,
+        return new Status(instance.Name, store.Root, buildIdentity, collectors, now, overallHealth,
             manifest?.Version, manifest?.Channel, ShowVersion.Display(manifest, Commands.HostBuild), deployment);
     }
 
-    internal static string Overall(IEnumerable<string> healths)
-    {
-        var all = healths.ToArray();
-        return all.Length > 0 && all.All(health => health == Stopped) ? Stopped : all.Any(health => health != Ok) ? Attention : Ok;
-    }
-
-    // Read failures are evidence, not health: short AX timeouts happen every hour (see capture/index.mdx).
-    private static (string Health, List<string> Problems) Assess(string name, string? identity, SavedJob job, RunStatus? run, long now, int broken)
-    {
-        var problems = new List<string>();
-        // Registered but not supervised: the Windows supervisor died, or launchd didn't take the job. It is still wanted.
-        var wanted = job.Supervised || job.Registered;
-        var stopped = identity is not null && !wanted;
-        if (identity is null) problems.Add(NotInstalled);
-        if (stopped) problems.Add(NotLoaded);
-        if (wanted && job.State != "running") problems.Add(NotRunning);
-        // A process restarted after a failed exit that has not started a run yet, as when it fails at every start. The
-        // browser starts a run only when Chrome connects, so a healthy one can have none.
-        if (name != "browser" && job is { State: "running", StartedAtUtcMs: long started } && Failed(job.LastExitCode) &&
-            !(run?.StartedAtUtcMs >= started))
-            problems.Add(Restarting);
-        if (run?.StopReason == "failed") problems.Add(RunFailed);
-        if (run is { StoppedAtUtcMs: null } &&
-            Math.Max(run.ConfirmedUntilUtcMs ?? run.StartedAtUtcMs, run.StartedAtUtcMs) < now - 300_000)
-            problems.Add(Stale);
-
-        if (broken > 0)
-        {
-            problems.Add(DriftBroken);
-            return (Attention, problems);
-        }
-        return (stopped ? Stopped : problems.Count > 0 ? Attention : Ok, problems);
-    }
-
-    // Exit codes are numbers, or text such as the signal "Killed: 9".
-    private static bool Failed(JsonValue? exit) => exit is not null && exit.ToJsonString() != "0";
-
-    private static (RunStatus[] Runs, long Failures, ReadFailure[] RecentFailures) ReadHistory(
+    private static (RunStatus[] Runs, long Failures, ReadFailure[] RecentFailures,
+        List<(FactStream Stream, FactStream.Run Run)> Open) ReadHistory(
         IEnumerable<(string Source, FactStream Stream)> streams, long after, long now, CaptureDrift drift)
     {
         var runs = new List<RunStatus>();
+        var open = new List<(FactStream, FactStream.Run)>();
         var recent = new List<(long Seq, ReadFailure Failure)>();
         long failures = 0;
         foreach (var (source, stream) in streams)
@@ -124,6 +79,7 @@ internal static partial class CaptureStatus
                     failures += row.GetInt64(0);
                 continue;
             }
+            open.AddRange(history.Values.Where(r => r.Stop is null).Select(r => (stream, r)));
             runs.AddRange(history.Values.Select(r => new RunStatus(r.Id, r.Start, r.Identity, r.Confirmed,
                 r.Stop, r.Reason, r.Error, stream.Id)));
             foreach (var path in stream.Paths)
@@ -144,7 +100,7 @@ internal static partial class CaptureStatus
         }
         return (runs.OrderByDescending(r => r.StartedAtUtcMs).ThenBy(r => r.Stream, StringComparer.Ordinal).ThenByDescending(r => r.RunId).Take(RecentRunLimit).ToArray(), failures,
             recent.OrderByDescending(r => r.Failure.ObservedAtUtcMs).ThenByDescending(r => r.Seq)
-                .Take(RecentFailureLimit).Select(r => r.Failure).ToArray());
+                .Take(RecentFailureLimit).Select(r => r.Failure).ToArray(), open);
     }
 
     private static void WriteText(Status status, TextWriter output)
@@ -178,10 +134,10 @@ internal static partial class CaptureStatus
         };
     }
 
-    internal sealed record Status(string Instance, string Store, string HostIdentity, List<CollectorStatus> Collectors,
+    internal sealed record Status(string Instance, string Store, string BuildIdentity, List<CollectorStatus> Collectors,
         long GeneratedAtUtcMs, string Health, string? Version, string? Channel, string DisplayVersion, DeploymentSource? Source);
     internal sealed record DeploymentSource(string? Branch, string Commit, bool Clean);
-    internal sealed record CollectorStatus(string Name, string? Identity, AgentStatus Agent, RunStatus? Run, long ReadFailuresLastHour,
+    internal sealed record CollectorStatus(string Name, string? BuildIdentity, AgentStatus Agent, RunStatus? Run, long ReadFailuresLastHour,
         string Health, List<string> Problems, RunStatus[] RecentRuns, ReadFailure[] RecentReadFailures, CaptureDrift.Counts Drift,
         [property: JsonIgnore] SavedJob Job);
     internal sealed record AgentStatus(string State, int? Pid, JsonValue? LastExitCode);

@@ -208,7 +208,7 @@ internal sealed class Tray : IDisposable
     }
 
     /// An update installs a new host while this program keeps running from the old, moved-away directory.
-    private bool Updated() => configuration.Installed && today?.HostIdentity is { } installed && installed != identity &&
+    private bool Updated() => configuration.Installed && today?.BuildIdentity is { } installed && installed != identity &&
         File.Exists(configuration.Executable);
 
     private bool ReplaceWhenIdle()

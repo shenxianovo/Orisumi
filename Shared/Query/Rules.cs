@@ -8,7 +8,7 @@ namespace Orisumi.Query;
 public static class Rules
 {
     public sealed record Statement(string Key, string? Kind, string? BodyJson, string? Note, long At,
-        [property: JsonPropertyName("stream")] string StreamId, long Seq);
+        [property: JsonPropertyName("stream")] string StreamId, long Seq, long Version);
 
     // Rules the queries read. Each is checked before it is saved, since a broken one stops every query.
     private static readonly Dictionary<string, (string Kind, string Empty, Action<string> Check)> Known = new(StringComparer.Ordinal)
@@ -50,15 +50,13 @@ public static class Rules
         foreach (var stream in store.StatementStreams())
         {
             var local = new Dictionary<string, (Statement Row, bool Gone)>(StringComparer.Ordinal);
-            long? prevSegNo = null;
-            foreach (var segment in store.LatestSegments("statements", "statements", stream))
+            var paths = store.LatestSegments("statements", "statements", stream).Select(s => s.Path).ToArray();
+            foreach (var group in SegmentFolder.ContiguousGroups(paths))
+            foreach (var path in group.Paths)
             {
-                var segNo = segment.File.SegmentNo;
-                var contiguous = prevSegNo == null || segNo == prevSegNo.Value + 1;
-                prevSegNo = segNo;
-                if (!contiguous) local.Clear();
+                if (group.StartsAfterGap(path)) local.Clear();
                 var prior = local.Keys.ToHashSet(StringComparer.Ordinal);
-                foreach (var r in SegmentRows.Read([segment.Path], "SELECT key,op,at,seq,kind,body_json,note,unknown FROM statement ORDER BY seq"))
+                foreach (var r in SegmentRows.Read([path], "SELECT key,op,at,seq,kind,body_json,note,unknown,version FROM statement ORDER BY seq"))
                 {
                     var key = r.GetString(0);
                     var op = r.GetString(1);
@@ -69,7 +67,7 @@ public static class Rules
                     string? Field(int i, string name, string? fallback) =>
                         unknown.Contains(name) ? null : r.Text(i) ?? fallback;
                     var candidate = (Row: new Statement(key, Field(4, "kind", old?.Kind), Field(5, "body_json", old?.BodyJson),
-                        Field(6, "note", old?.Note), r.GetInt64(2), stream, r.GetInt64(3)), Gone: op == "gone");
+                        Field(6, "note", old?.Note), r.GetInt64(2), stream, r.GetInt64(3), r.Number(8) ?? 0), Gone: op == "gone");
                     local[key] = candidate;
                     if (!winners.TryGetValue(key, out var best) || Compare(candidate.Row, best.Row) > 0)
                         winners[key] = candidate;
@@ -80,8 +78,8 @@ public static class Rules
 
         static int Compare(Statement a, Statement b)
         {
-            var time = a.At.CompareTo(b.At);
-            if (time != 0) return time;
+            var version = a.Version.CompareTo(b.Version);
+            if (version != 0) return version;
             var sequence = a.Seq.CompareTo(b.Seq);
             return sequence != 0 ? sequence : string.CompareOrdinal(a.StreamId, b.StreamId);
         }

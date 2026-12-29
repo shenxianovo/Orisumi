@@ -51,10 +51,10 @@ internal static class RawChecks
             SegmentStreamWriter Browser(string name) => new(store.Root, XSchema.Schema, name, name, clockUtcMs: () => observed);
             using (var chrome = Browser("chrome"))
             {
-                chrome.Run(r => r.WriteState("engagement", "a/p", "set", observed, null, Fields(("liked", 1L), ("started_at", observed - 50))));
+                chrome.Run(r => r.WriteState("engagement", "a/p", "set", observed, null, Fields(("liked", 1L), ("requested_at", observed - 50))));
                 // Two independent fields, with the earlier request delivered last.
-                chrome.Run(r => r.WriteState("engagement", "a/order", "set", observed, null, Fields(("liked", 1L), ("started_at", start - 10))));
-                chrome.Run(r => r.WriteState("engagement", "a/order", "set", observed + 1, null, Fields(("bookmarked", 1L), ("started_at", start - 30))));
+                chrome.Run(r => r.WriteState("engagement", "a/order", "set", observed, null, Fields(("liked", 1L), ("requested_at", start - 10))));
+                chrome.Run(r => r.WriteState("engagement", "a/order", "set", observed + 1, null, Fields(("bookmarked", 1L), ("requested_at", start - 30))));
                 chrome.Run(r => r.WriteState("engagement", "a/gap", "set", observed, null, Fields(("liked", 1L))));
             }
             observed += 2000;
@@ -104,7 +104,7 @@ internal static class RawChecks
                 "the sampled object view can locate a disappearance even without any live fields");
 
             async Task<JsonElement[]> Requests() => (await Lines("raw", "state", "x.engagement", "--key", "a/order",
-                "--from", Instant(start), "--to", Instant(observed + 1))).Where(row => Text(row, "field") == "started_at").ToArray();
+                "--from", Instant(start), "--to", Instant(observed + 1))).Where(row => Text(row, "field") == "requested_at").ToArray();
             RawQuery.StateReading[] SameTime() =>
                 RawQuery.ReadState(store, "x.engagement", new(TimeZoneInfo.Utc, start, observed + 1), key: "a/same").ToArray();
             var same = SameTime();
@@ -118,12 +118,12 @@ internal static class RawChecks
             using (var writer = Writer(BilibiliSchema.Schema))
                 writer.Run(r =>
                 {
-                    r.WriteState("follow", "a/b", "set", start, null, Fields(("following", 1L), ("followed_at", start)));
-                    return r.WriteState("follow", "a/b", "set", start + 1, null, unknownFields: ["following"], clearedFields: ["followed_at"]);
+                    r.WriteState("follow", "a/b", "set", start, null, Fields(("present", 1L), ("followed_at", start)));
+                    return r.WriteState("follow", "a/b", "set", start + 1, null, unknownFields: ["present"], clearedFields: ["followed_at"]);
                 });
             var missingFields = RawQuery.ReadState(store, "bilibili.follow", new(TimeZoneInfo.Utc, start + 2, now), key: "a/b")
                 .ToDictionary(s => s.Value.Field, s => s.Value.Status);
-            Check(missingFields["following"] == RawQuery.FieldStatus.Unknown && missingFields["followed_at"] == RawQuery.FieldStatus.Cleared,
+            Check(missingFields["present"] == RawQuery.FieldStatus.Unknown && missingFields["followed_at"] == RawQuery.FieldStatus.Cleared,
                 "sampled fields retain distinct unknown and cleared states");
 
             using (var browser = Writer(BrowserSchema.Schema))
@@ -310,7 +310,7 @@ internal static class RawChecks
             Store.SetReadOnly(xFiles[0].Path, false);
             File.Delete(xFiles[0].Path);
             var currentRequest = (await Requests()).Single(r => r.GetProperty("last_known").GetBoolean());
-            Check(currentRequest.GetProperty("value").GetInt64() == start - 30, "a prefix carry restores started_at by write order");
+            Check(currentRequest.GetProperty("value").GetInt64() == start - 30, "a prefix carry restores requested_at by write order");
             var latest = carried.GetProperty("confirmed_at").GetInt64();
             Check((await Samples(latest, latest + 1)).Single(s => Text(s, "field") == "liked").GetProperty("confirmed_at").GetInt64() == latest,
                 "carry alone restores a sample with its confirmation");
@@ -341,6 +341,92 @@ internal static class RawChecks
             })
                 try { await Lines(invalid); throw new Exception("accepted: " + string.Join(' ', invalid)); }
                 catch (ArgumentException error) { Check(error.Message.Contains(message), error.Message); }
+
+            SegmentStreamWriter Connect() => new(store.Root, BrowserSchema.Schema, "fixture",
+                configJson: """{"browser":"chrome","profileId":"p"}""", clockUtcMs: () => now);
+            foreach (var table in new[] { "bookmark", "download" })
+            {
+                var initial = now;
+                const string key = "chrome/p/1";
+                long? Snapshot(SegmentRound round) => round.ReconcileSnapshot(table, table + "s", now,
+                    new Dictionary<string, SnapshotState> { [key] = new(Fields(("url", "original"))) },
+                    keyInScope: k => k.StartsWith("chrome/p/", StringComparison.Ordinal), reuseAcrossRuns: true);
+                using (var writer = Connect())
+                {
+                    writer.Run(Snapshot);
+                    foreach (var other in new[] { "edge/p/1", "chrome/q/1" })
+                        writer.Run(r => r.WriteState(table, other, "set", now, null, Fields(("url", "other"))));
+                    now += 1000;
+                }
+                now += table == "download" ? 32 * 86_400_000L : 1000;
+                using var reconnected = Connect();
+                now += 1000;
+                Check(reconnected.Run(Snapshot) == null, "the reconnect snapshot has no changed rows");
+                var complete = now;
+                now += 1000;
+                reconnected.Run(r => r.WriteState(table, key, "set", now, null, Fields(("url", "changed"))));
+                now += 1000;
+                reconnected.Run(r => r.WriteCoverage(table + "s", "snapshot", now, now, "complete"));
+                var spans = RawQuery.ReadState(store, "browser." + table, new(TimeZoneInfo.Utc, initial, now), key: key).ToArray();
+                Check(spans.Length == 3 && spans[0].End == initial + 1000 && spans[1].Start == complete &&
+                    spans[1].End == complete + 1000 && spans[1].Stamp.Ref == spans[0].Stamp.Ref &&
+                    spans[1].Value.Entity.Run == reconnected.RunId && spans[2].Value.Value is "changed",
+                    table + " restores unchanged fields from snapshot completion until the next patch, leaving the disconnect empty");
+                var restored = (await Lines("raw", "state", "browser." + table, "--from", Instant(complete + 1),
+                    "--to", Instant(complete + 2))).Single();
+                Check(Text(restored, "key") == key && Text(restored, "value") == "original" &&
+                    restored.GetProperty("at").GetInt64() == initial, table + " only recovers the confirming browser and profile");
+            }
+
+            StreamSchema Metric(string unit, string type, ObservationKind observation = ObservationKind.Sampled) => new("facts", "metric",
+                [new("reading", observation, IdentityScope.Device, true, "mixed", "id", "fixture", "",
+                    [new("duration", "INTEGER", "", unit), new("score", type, ""), new("name", "TEXT", "")])]);
+            var measurement = now;
+            using (var writer = Writer(Metric("ms", "INTEGER")))
+            {
+                writer.Run(r => r.WriteState("reading", "a", "set", now, null, Fields(("duration", 123L), ("score", 1L), ("name", "one"))));
+                writer.Run(r => r.WriteState("reading", "c", "set", now + 1, null, Fields(("duration", 1L))));
+            }
+            now += 1000;
+            using (var writer = Writer(Metric("s", "REAL")))
+                writer.Run(r => r.WriteState("reading", "b", "set", now, null, Fields(("duration", 42L), ("score", 0.5))));
+            var metrics = await Lines("raw", "state", "metric.reading", "--from", Instant(measurement), "--to", Instant(now + 1));
+            var oldDuration = metrics.Single(r => Text(r, "field") == "duration" && Text(r, "key") == "a");
+            Check(!oldDuration.GetProperty("last_known").GetBoolean() && oldDuration.GetProperty("value").GetInt64() == 123 &&
+                Text(oldDuration, "unit") == "ms", "a change of units retires the sample under its original declaration");
+            var scores = metrics.Where(r => Text(r, "field") == "score").ToDictionary(r => Text(r, "key")!);
+            Check(!scores["a"].GetProperty("last_known").GetBoolean() && Text(scores["a"], "type") == "INTEGER" &&
+                scores["b"].GetProperty("last_known").GetBoolean() && Text(scores["b"], "type") == "REAL",
+                "a type change preserves both declarations");
+            Check(RawQuery.ReadState(store, "metric.reading", new(TimeZoneInfo.Utc, now, now + 1), key: "a")
+                .Single().Value.Field == "name", "only compatible sampled fields remain known under the new declaration");
+            Check(RawQuery.ReadState(store, "metric.reading", new(TimeZoneInfo.Utc, measurement, now), key: "a")
+                .Single(s => s.Value.Field == "duration").LastKnown, "a later schema change cannot affect an earlier query");
+            var ranked = RawQuery.ReadState(store, "metric.reading", new(TimeZoneInfo.Utc, now, now + 1), limit: 2).ToArray();
+            Check(ranked.Select(s => s.Value.Entity.Key).Distinct().SequenceEqual(["b", "a"]) && ranked.All(s => s.Total == 2),
+                "a key with only retired fields does not displace a current sample");
+
+            now += 1000;
+            var changed = now;
+            using (var writer = Writer(Metric("s", "REAL", ObservationKind.Continuous)))
+            {
+                writer.Run(r => r.WriteState("reading", "live", "set", now, null, Fields(("name", "continuous"))));
+                now += 1000;
+            }
+            var continuous = new QueryRange(TimeZoneInfo.Utc, changed, now);
+            Check(!RawQuery.ReadState(store, "metric.reading", continuous, key: "a").Any(),
+                "a continuous declaration retires a keyed sample even without a replacement row");
+            Check(RawQuery.ReadState(store, "metric.reading", continuous).Single() is { Start: not null, Value.Value: "continuous" },
+                "retired samples no longer rank alongside continuous values");
+            bool[] LastKnown(long until) => RawQuery.ReadState(store, "metric.reading", new(TimeZoneInfo.Utc, measurement, until), key: "b")
+                .Select(r => r.LastKnown).ToArray();
+            Check(LastKnown(changed) is [true, true] && LastKnown(now) is [false, false],
+                "the observation change only retires samples once it falls inside the range");
+            using (var writer = Writer(Metric("s", "REAL")))
+                writer.Run(r => r.WriteState("reading", "new", "set", now, null, Fields(("name", "sample"))));
+            Check(RawQuery.ReadState(store, "metric.reading", new(TimeZoneInfo.Utc, now, now + 1), limit: 1)
+                .Single() is { Value.Entity.Key: "new", Total: 1, Truncated: false },
+                "sampling again does not restore retired objects to the ranking");
 
             Console.WriteLine("PASS: raw tables, value counts, conditions, paging and folded state");
 
