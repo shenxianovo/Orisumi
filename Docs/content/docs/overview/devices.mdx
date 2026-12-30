@@ -52,7 +52,7 @@ Windows 主机键中的 GUID 统一转成大写。
 
 同步协议为 v5。握手先核对协议号、[分段契约](../capture/index.mdx)和实例名，任一不匹配就拒绝会话。两端的产品版本和构建标识可以不同。发起方先拉后推，发送端开启共享且接收端订阅了对应来源才会传分段。每个存储同时只跑一个会话，锁被占用时返回 `busy`。
 
-手机的记录经 Mac 转到 Windows，两台电脑都要订阅 `android`。如果 Mac 的 `sources` 名单非空却少了 `android`，手机直发时会收到 `source_not_subscribed`。如果只有 Windows 漏订，Mac 转发的副本就和其他未订阅的来源一样被跳过。同步可以成功，Windows 上却看不到手机记录。
+手机的记录经 Mac 转到 Windows，两台电脑都要订阅 `android`。Mac 不写 `sources` 时接收全部来源。若写了 `sources` 却没列出 `android`，包括空名单 `[]`，手机直发时会收到 `source_not_subscribed`。未订阅的普通来源和转发副本会静默跳过。例如只有 Windows 漏订时，Mac 转发手机记录的同步会话可以成功，Windows 上却看不到这些记录。
 
 ### 配置与拓扑
 

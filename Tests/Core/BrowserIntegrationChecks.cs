@@ -101,14 +101,14 @@ internal static partial class BrowserIntegrationChecks
         using var fixture = new Fixture();
         var receiverIdentity = Fixture.HostIdentity;
         const string oldIdentity = "dev+old";
-        foreach (var protocol in new int?[] { null, 1, 3 })
+        foreach (var protocol in new int?[] { null, 1, 2, 4 })
         {
             await using var rejected = await fixture.Connect(expectedOk: false, configureOpen: open =>
             {
                 if (protocol == null) open.Remove("protocol");
                 else open["protocol"] = protocol.Value;
             });
-            Equal(2, rejected.OpenReply["protocol"]?.GetValue<int>(), "host reports the required protocol");
+            Equal(3, rejected.OpenReply["protocol"]?.GetValue<int>(), "host reports the required protocol");
             Equal("browser protocol mismatch", rejected.OpenReply["error"]?.GetValue<string>(), "reject incompatible browser protocol");
             Equal(true, rejected.OpenReply["reload"]?.GetValue<bool>(), "incompatible protocol requests reload");
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -135,7 +135,7 @@ internal static partial class BrowserIntegrationChecks
         foreach (var (identity, reload) in new[] { (receiverIdentity, false), (oldIdentity, true) })
         {
             await using var port = await fixture.Connect(profile: Guid.NewGuid(), configureOpen: open => open["extensionIdentity"] = identity);
-            Equal(2, port.OpenReply["protocol"]?.GetValue<int>(), "open confirms the browser protocol");
+            Equal(3, port.OpenReply["protocol"]?.GetValue<int>(), "open confirms the browser protocol");
             Equal(receiverIdentity, port.OpenReply["receiverIdentity"]?.GetValue<string>(), "open reports the receiver identity");
             Equal(reload, port.OpenReply["reload"]?.GetValue<bool>(), "open requests reload only for a known mismatch");
         }
@@ -167,29 +167,41 @@ internal static partial class BrowserIntegrationChecks
              {"url":"https://www.bilibili.com/history","visits":[{"visitId":"6","visitTime":1000,"isLocal":true}]}]
             """);
         await port.Deliver(4, "history", "range", range);
+        using var db = fixture.Database();
         long sequence = 4;
-        foreach (var (site, url) in new[] { ("x", "https://x.com/me/likes"), ("bilibili", "https://www.bilibili.com/history") })
+        foreach (var (site, tabId, url) in new[] { ("x", 8, "https://x.com/me/likes"), ("bilibili", 9, "https://www.bilibili.com/history") })
         {
+            var tab = new JsonObject { ["tabId"] = tabId };
+            await port.Deliver(++sequence, "tabs", "tab_created",
+                new JsonObject { ["id"] = tabId, ["windowId"] = 1, ["active"] = false, ["url"] = url }, observedAt: 900);
+            await port.Deliver(++sequence, "tabs", "collector_tab", tab, observedAt: 901);
+            await port.Deliver(++sequence, "tabs", "collector_tab", tab, observedAt: 902);
+            Equal(fixture.Tab(tabId), Value(db, "SELECT tab FROM collector_tab ORDER BY seq DESC LIMIT 1"),
+                $"{site} collector tab is marked before the sync finishes");
+            Check(!BrowserQuery.Visits(new Store(fixture.Store), new(TimeZoneInfo.Utc, 0, 2000)).Any(v => v.Value.Url == url),
+                $"{site} collector visits are filtered while the tab is still open");
+            await port.Deliver(++sequence, "tabs", "tab_removed", tab, observedAt: 1100);
+
+            var syncId = Guid.NewGuid();
             var sync = new JsonObject
             {
-                ["syncId"] = Guid.NewGuid(), ["trigger"] = "alarm", ["startedAt"] = 900, ["endedAt"] = 1100,
-                ["urls"] = new JsonArray(url), ["result"] = "empty"
+                ["syncId"] = syncId, ["trigger"] = "alarm", ["startedAt"] = 900, ["endedAt"] = 1100, ["result"] = "empty"
             };
+            var version = Value(db, "SELECT write_version FROM _segment");
+            var confirmed = Value(db, "SELECT confirmed_until_at FROM _runs WHERE stopped_at IS NULL");
             await port.Deliver(++sequence, site, "sync", sync);
-            using var browser = fixture.Database();
-            var version = Value(browser, "SELECT write_version FROM _segment");
-            var confirmed = Value(browser, "SELECT confirmed_until_at FROM _runs WHERE stopped_at IS NULL");
             await port.Deliver(++sequence, site, "sync", sync);
-            Equal(version, Value(browser, "SELECT write_version FROM _segment"), $"{site} duplicate sync leaves browser version unchanged");
-            Equal(confirmed, Value(browser, "SELECT confirmed_until_at FROM _runs WHERE stopped_at IS NULL"), $"{site} duplicate sync leaves browser run unchanged");
+            using var stream = fixture.Database(fixture.SitePath(site));
+            Equal(syncId.ToString(), Value(stream, "SELECT group_concat(sync_id) FROM sync"), $"{site} stores only its own completion once");
+            Equal(version, Value(db, "SELECT write_version FROM _segment"), $"{site} sync leaves browser version unchanged");
+            Equal(confirmed, Value(db, "SELECT confirmed_until_at FROM _runs WHERE stopped_at IS NULL"), $"{site} sync leaves browser run unchanged");
         }
 
-        using var db = fixture.Database();
         var prefix = $"edge/{fixture.Hello.ProfileId}/";
         Equal("edge", Value(db, "SELECT browser FROM browser"), "Edge browser session");
         Equal(fixture.SessionKey, Value(db, "SELECT key FROM browser"), "Edge session key");
         Equal(fixture.Tab(7), fixture.FocusedTab(), "Edge focused tab belongs to this session");
-        Equal(fixture.Tab(7), Value(db, "SELECT key FROM tab"), "Edge tab key");
+        Equal(fixture.Tab(7), Value(db, "SELECT key FROM tab ORDER BY seq LIMIT 1"), "Edge tab key");
         Equal(prefix + "2", Value(db, "SELECT key FROM download"), "Edge download key");
         Equal(prefix + "3", Value(db, "SELECT key FROM bookmark"), "Edge bookmark key");
         Equal(prefix + "https://example.test", Value(db, "SELECT key FROM page"), "Edge page key");
@@ -201,7 +213,7 @@ internal static partial class BrowserIntegrationChecks
             Equal("edge", Value(stream, "SELECT json_extract(config_json,'$.browser') FROM _runs"), $"{source} Edge run");
         }
         var visit = BrowserQuery.Visits(new Store(fixture.Store), new(TimeZoneInfo.Utc, 0, 2000)).Single();
-        Equal("edge", visit.Value.Browser, "Edge visit after excluding both site syncs");
+        Equal("edge", visit.Value.Browser, "Edge visit after excluding both collector tabs");
         Equal("https://example.test", visit.Value.Url, "preserve unrelated simultaneous visit");
         using var replica = new Fixture();
         var copy = Path.Combine(replica.Store, Path.GetRelativePath(fixture.Store, fixture.SitePath("browser")));
@@ -212,12 +224,8 @@ internal static partial class BrowserIntegrationChecks
             db.BackupDatabase(destination);
         }
         var local = BrowserQuery.Visits(new Store(replica.Store), new(TimeZoneInfo.Utc, 0, 2000)).Single();
-        Equal(visit.Value, local.Value, "a browser-only replica excludes both site syncs");
-        Equal(2L, Value(db, "SELECT count(*) FROM site_sync"), "each sync_id is recorded once across repeated completions");
-        Equal(2L, Value(db, $"""
-            SELECT count(DISTINCT site) FROM site_sync WHERE profile_id='{fixture.Hello.ProfileId}'
-            AND browser_session='{fixture.Hello.BrowserSession}' AND trigger='alarm' AND result='empty'
-            """), "site syncs retain site, profile and session");
+        Equal(visit.Value, local.Value, "a browser-only replica excludes both collector tabs");
+        Equal(2L, Value(db, "SELECT count(*) FROM collector_tab"), "one marker per opened tab");
         Console.WriteLine("PASS: Edge browser facts and site run configuration");
     }
 
@@ -268,6 +276,15 @@ internal static partial class BrowserIntegrationChecks
                 "an extension read failure keeps its scope apart from the error");
             Equal(1L, Value(db, "SELECT COUNT(*) FROM _coverage WHERE scope='downloads' AND evidence='read_failed'"),
                 "the read failure shows on its scope's coverage");
+            var invalidTab = await port.Deliver(6, "tabs", "collector_tab", new JsonObject { ["tabId"] = -1 });
+            Equal(true, invalidTab["rejected"]?.GetValue<bool>(), "collector tabs require a nonnegative ID");
+            var previousSession = Guid.NewGuid();
+            await port.Exchange(new JsonObject {
+                ["type"] = "delivery", ["sequence"] = 7, ["scope"] = "tabs", ["kind"] = "collector_tab",
+                ["browserSession"] = previousSession, ["observedAtUtcMs"] = 1007, ["data"] = new JsonObject { ["tabId"] = 0 }
+            });
+            Equal($"{fixture.Hello.ProfileId}/{previousSession}/t/0", Value(db, "SELECT tab FROM collector_tab"),
+                "recovered collector tab belongs to the delivery session");
         }
         Console.WriteLine("PASS: permanent delivery rejection is durable, duplicate-safe and unblocks later deliveries; busy is retryable");
     }
@@ -577,9 +594,10 @@ internal static partial class BrowserIntegrationChecks
         await port.Deliver(++seq, "bilibili", "playback", playback);
         await port.Deliver(seq, "bilibili", "playback", playback);
         var sync = JsonNode.Parse("""
-            {"syncId":"00000000-0000-0000-0000-000000000002","trigger":"manual","tabId":23,"startedAt":500,"endedAt":900,
-             "urls":["https://www.bilibili.com/history","https://space.bilibili.com/1"],"result":"risk_blocked"}
+            {"syncId":"00000000-0000-0000-0000-000000000002","trigger":"manual","startedAt":500,"endedAt":900,"result":"risk_blocked"}
             """)!;
+        var rejected = await port.Deliver(++seq, "x", "sync", sync);
+        Equal(true, rejected["rejected"]?.GetValue<bool>(), "risk_blocked is specific to Bilibili");
         await port.Deliver(++seq, "bilibili", "sync", sync);
         sync["result"] = "failed";
         await port.Deliver(++seq, "bilibili", "sync", sync);
@@ -1293,8 +1311,7 @@ internal static partial class BrowserIntegrationChecks
         }
         await Send("list_read", """{"account":"17","viewer":{"id":"17"},"startedAt":1004,"list":"folder","folderId":"7","firstPage":false,"posts":[],"postIds":[]}""");
         await Send("sync", """
-            {"syncId":"22222222-2222-2222-2222-222222222222","trigger":"alarm","tabId":21,"startedAt":1001,"endedAt":1005,
-             "urls":["https://x.com/i/bookmarks/7"],"result":"anchor_missing"}
+            {"syncId":"22222222-2222-2222-2222-222222222222","trigger":"alarm","startedAt":1001,"endedAt":1005,"result":"anchor_missing"}
             """);
         await Send("action", """{"account":"17","viewer":{"id":"17"},"startedAt":1006,"action":"folder_remove","folderId":"7","postId":"3"}""");
         await Send("action", """{"account":"17","viewer":{"id":"17"},"startedAt":1007,"action":"folder_delete","folderId":"7"}""");
@@ -1309,10 +1326,10 @@ internal static partial class BrowserIntegrationChecks
         Equal("Saved", Value(db, "SELECT text FROM tweet WHERE key='9'"), "folder membership alone makes a post relevant");
         Equal(2L, Value(db, "SELECT count(*) FROM list_read"), "empty pages also produce list observations");
         Equal("""["9","3"]""", Value(db, "SELECT post_ids FROM list_read WHERE first_page=1"), "list order is preserved");
-        Equal(fixture.Hello.BrowserSession.ToString(), Value(db, """
-            SELECT browser_session FROM sync JOIN list_read USING(sync_id)
-            WHERE tab_id=21 AND json_extract(urls_json,'$[0]')='https://x.com/i/bookmarks/7'
-            """), "list observations join their refresh and Chrome session");
+        Equal("anchor_missing", Value(db, """
+            SELECT result FROM sync JOIN list_read USING(sync_id)
+            WHERE sync.trigger='alarm' AND sync.started_at=1001 AND sync.ended_at=1005 AND sync.via='web'
+            """), "list observations join their refresh by sync_id");
         Equal("1,0", Value(db, "SELECT group_concat(present,',' ORDER BY seq) FROM folder_item WHERE key='17/7/3'"),
             "explicit removal clears membership");
         Equal("1", Value(db, "SELECT group_concat(present,',' ORDER BY seq) FROM folder_item WHERE key='17/7/9'"),

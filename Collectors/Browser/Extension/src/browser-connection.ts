@@ -1,7 +1,7 @@
 import { readHistory, type Range } from "./history.js";
 import { openOutbox, type Playback, type Scope } from "./outbox.js";
 
-const protocol = 2;
+const protocol = 3;
 type Reply = { ok: boolean; protocol?: number; sequence?: number; rejected?: boolean; history?: Range; articles?: string[]; error?: string; receiverIdentity?: string; reload?: boolean };
 
 export const report = (error: unknown) => console.error("Orisumi browser capture", error);

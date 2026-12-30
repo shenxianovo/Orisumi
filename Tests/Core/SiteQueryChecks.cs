@@ -38,10 +38,16 @@ internal sealed partial class SiteQueryChecks(DirectoryInfo temp)
     {
         Write(BrowserSchema.Schema, (r, _) =>
         {
-            Sync(r, "x", xUrl, browser: true);
-            Sync(r, "bilibili", biliUrl, browser: true);
-            foreach (var (id, at, url) in new[] { ("1", 10, xUrl), ("2", 20, biliUrl), ("3", 40, xUrl) })
-                r.WriteEvent("visit", start + 50, Fields(("browser", "chrome"), ("profile_id", "p"), ("visit_id", id), ("url", url),
+            void CollectorTab(string key, string url)
+            {
+                r.WriteEvent("collector_tab", start, Fields(("tab", key)));
+                Set(r, 0, "tab", key, ("url", url));
+                r.WriteState("tab", key, "gone", start + 30, null);
+            }
+            CollectorTab("p/b/t/1", xUrl);
+            CollectorTab("p/b/t/2", biliUrl);
+            foreach (var (id, at, url) in new[] { ("1", 10, xUrl), ("2", 20, biliUrl), ("3", 1_031, xUrl) })
+                r.WriteEvent("visit", start + 1_050, Fields(("browser", "chrome"), ("profile_id", "p"), ("visit_id", id), ("url", url),
                     ("visited_at", start + at), ("is_local", 1), ("transition", "link")));
         });
 
@@ -52,11 +58,12 @@ internal sealed partial class SiteQueryChecks(DirectoryInfo temp)
             "only derived events by default: " + string.Join(",", events.Select(e => e.Kind).Distinct()));
         var rawKinds = EventQuery.Read(store, range, ["x"], ["action", "tweet"], null).Select(e => e.Kind).ToArray();
         Check(rawKinds.SequenceEqual(["action", "action", "action"]), "opt-in generic tables: " + string.Join(",", rawKinds));
-        Check(EventQuery.Read(store, range, ["browser"], [], null).Single().At == start + 40, "browser-only excludes site syncs");
+        Check(EventQuery.Read(store, range, ["browser"], [], null).Single().At == start + 1_031, "browser-only excludes collector visits");
 
-        var syncs = EventQuery.Read(store, range with { To = start + 1 }, ["browser"], ["site_sync"], null).ToArray();
-        Check(syncs.Length == 2 && syncs.All(e => e.At == start && (string?)e.Data["ended_at"] == range.Format(start + 30)),
-            "an explicitly requested background read uses the start even when the end is out of range");
+        var syncs = EventQuery.Read(store, range with { To = start + 2 }, ["x", "bilibili"], ["sync"], null).ToArray();
+        Check(syncs.Select(e => (e.Source, e.At)).SequenceEqual([("x", start), ("bilibili", start + 1)]) &&
+            syncs.All(e => (string?)e.Data["ended_at"] == range.Format(start + 30)),
+            "both site syncs use their start time even when the end is out of range");
 
         using var output = new StringWriter();
         Check(await Commands.Create(null, output).Parse(["--store", store.Root, "overview", "--from", "2026-07-02", "--to", "2026-07-03",
@@ -69,8 +76,8 @@ internal sealed partial class SiteQueryChecks(DirectoryInfo temp)
         var devices = report.GetProperty("devices").EnumerateArray()
             .ToDictionary(d => d.GetProperty("device").GetString()!);
         Check(devices.Values.Single(d => d.GetProperty("this_host").GetBoolean())
-            .GetProperty("rows").GetProperty("browser").GetProperty("site_sync").GetInt32() == 2,
-            "count each background read once alongside the derived visits");
+            .GetProperty("rows").GetProperty("browser").GetProperty("collector_tab").GetInt32() == 2,
+            "count collector markers alongside the derived visits");
         Check(devices.Values.All(d => !d.TryGetProperty("activities", out var activities) || !activities.TryGetProperty("bilibili", out var b) ||
             !b.TryGetProperty("watch", out _)), "shared watches are excluded from device counts");
         Check(devices.Values.All(d => !d.TryGetProperty("rows", out var tables) || tables.EnumerateObject()
@@ -116,13 +123,9 @@ internal sealed partial class SiteQueryChecks(DirectoryInfo temp)
     private long Set(SegmentRound r, int t, string kind, string key, params (string, object?)[] fields) =>
         r.WriteState(kind, key, "set", start + t, null, Fields(fields));
 
-    private void Sync(SegmentRound r, string site, string url, bool browser = false)
-    {
-        var fields = Fields(("sync_id", site + "-sync"), ("trigger", "alarm"), ("browser_session", "b"),
-            ("started_at", start), ("ended_at", start + 30), ("urls_json", $"""["{url}"]"""), ("result", "empty"));
-        if (browser) { fields["site"] = site; fields["profile_id"] = "p"; }
-        r.WriteEvent(browser ? "site_sync" : "sync", start + 30, fields);
-    }
+    private static void Sync(SegmentRound r, long startedAt) =>
+        r.WriteEvent("sync", start + 30, Fields(("sync_id", Guid.NewGuid().ToString()), ("trigger", "alarm"),
+            ("started_at", startedAt), ("ended_at", start + 30), ("result", "empty")));
 
     private async Task<JsonElement[]> Cli(params string[] args)
     {

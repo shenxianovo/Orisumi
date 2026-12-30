@@ -39,10 +39,9 @@ public static class BrowserSchema
             new("visit_id", "TEXT", "浏览器访问记录 ID", NotNull: true), new("visited_at", "INTEGER", "访问时间", Unit: "utc_ms", NotNull: true),
             new("url", "TEXT", "访问的网址", NotNull: true), new("transition", "TEXT", "导航方式"),
             new("referring_visit_id", "TEXT", "引发本次访问的访问记录 ID", EmptyMeaning: "无"), new("is_local", "INTEGER", "是否在本机访问（0/1）")], MinimalEnvelope: true),
-        new("site_sync", ObservationKind.Event, IdentityScope.Profile, false, "mixed", "", "站点后台补读", "按浏览器配置、网址和起止时间识别后台访问", [
-            new("site", "TEXT", "补读站点，x 或 bilibili", NotNull: true),
-            new("profile_id", "TEXT", "扩展安装对应的配置 ID", NotNull: true),
-            .. SiteSchema.Sync(riskBlocked: true).Fields]),
+        new("collector_tab", ObservationKind.Event, IdentityScope.Profile, false, "notify", "", "采集器自动打开的标签页",
+            "用于结合 tab 表的网址停留区间，从访问历史中排除非人工浏览", [
+            new("tab", "TEXT", "标签页的键，格式与 tab 表一致", NotNull: true)], MinimalEnvelope: true),
         new("rejected_delivery", ObservationKind.Event, IdentityScope.Profile, false, "mixed", "", "被永久拒收的扩展投递", "只能确认身份可识别的投递", [
             new("profile_id", "TEXT", "扩展安装对应的配置 ID", NotNull: true), new("queue_id", "TEXT", "发件队列 ID", NotNull: true),
             new("sequence", "INTEGER", "发件队列序号", NotNull: true), new("scope", "TEXT", "投递范围", NotNull: true),

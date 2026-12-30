@@ -316,7 +316,6 @@ public sealed class SegmentStreamWriter : IDisposable
             row.GetString(8) != binding.Platform || row.Text(9) != binding.HardwareUuid || row.Text(10) != binding.MachineGuid)
             throw new InvalidDataException($"Segment identity mismatch: {path}");
         SegmentContract.CheckVersion(row.GetInt64(7), path);
-        SegmentContract.CheckDeclarations(db, path, schema.Category, schema.Source);
         return (row.Number(0), row.GetString(1));
     }
 

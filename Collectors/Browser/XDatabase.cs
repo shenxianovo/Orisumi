@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Core;
 using static Orisumi.Collectors.Browser.SiteData;
@@ -107,6 +108,7 @@ internal static class XDatabase
 
     private static Action<Observation> PrepareDelivery(string kind, JsonElement data, Context? context)
     {
+        if (kind == "sync") return SiteData.Sync(data, XSchema.SyncResults);
         if (kind == "schema" && data.Has("schema")) return _ => { };
         if (kind == "diagnostic")
             return data.Field("evidence") is { ValueKind: JsonValueKind.String } evidence && evidence.ValueEquals("schema_broken")

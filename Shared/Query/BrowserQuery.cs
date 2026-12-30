@@ -17,7 +17,7 @@ public static partial class BrowserQuery
         public string Summary => EventText.Summary(Title is { Length: > 0 } ? Title : Url ?? "");
     }
 
-    // Site syncs also leave entries in the local history. Match them on the same device and profile.
+    // Collector tabs also leave entries in the local history. Match them on the same device and profile.
     public static IEnumerable<Event<Visit>> Visits(Store store, QueryRange range, bool titles = true) =>
         Devices(store, range).SelectMany(d =>
             Visits(d, range, d.Sources["browser"], titles));
@@ -127,20 +127,100 @@ public static partial class BrowserQuery
         return history;
     }
 
-    private static Dictionary<Page, List<(long Start, long End)>> ReadSyncVisits(FactDevice device, QueryRange range)
+    private readonly record struct CollectorStay(Page Page, long Run, long Start, long LastRunEnd);
+
+    private static Dictionary<Page, List<(long Start, long End)>> ReadCollectorVisits(FactDevice device, QueryRange range)
     {
         var intervals = new Dictionary<Page, List<(long Start, long End)>>();
-        // History has no tab ID. Match the profile and the time Chrome visited each URL.
+        // A recovered worker can mark a tab after its history and tab changes have already been sealed.
+        var collectorTabs = new HashSet<string>(StringComparer.Ordinal);
         foreach (var stream in device.Sources["browser"])
-        foreach (var r in SegmentRows.Read(stream.Paths, """
-            SELECT json_extract(config_json,'$.browser'),s.profile_id,url.value,s.started_at,s.ended_at
-            FROM site_sync s JOIN _runs USING(run) CROSS JOIN json_each(s.urls_json) url
-            WHERE s.started_at < $to AND s.ended_at >= $from AND url.value IS NOT NULL
-            """, range.From, range.To))
+        foreach (var r in SegmentRows.Read(stream.Paths, "SELECT tab FROM collector_tab"))
+            collectorTabs.Add(r.GetString(0));
+        if (collectorTabs.Count == 0) return intervals;
+
+        foreach (var stream in device.Sources["browser"])
+        foreach (var group in stream.ContiguousGroups())
         {
-            var page = new Page(r.Text(0), r.Text(1), r.GetString(2));
-            if (!intervals.TryGetValue(page, out var list)) intervals.Add(page, list = []);
-            list.Add((r.GetInt64(3), r.GetInt64(4)));
+            var paths = group.Paths;
+            var ctx = SegmentFolder.LoadStreamContext(paths, long.MinValue, range.To);
+            var runs = new Dictionary<long, (string? Browser, long End)>();
+            foreach (var r in SegmentRows.Read(paths, """
+                SELECT run, json_extract(config_json,'$.browser'),
+                    max(started_at, coalesce(stopped_at,started_at), coalesce(confirmed_until_at,started_at))
+                FROM _runs
+                """))
+            {
+                var id = r.GetInt64(0);
+                var end = r.GetInt64(2);
+                if (runs.TryGetValue(id, out var prior)) end = Math.Max(end, prior.End);
+                runs[id] = (r.Text(1) ?? prior.Browser, end);
+            }
+            var outages = new Dictionary<long, List<long>>();
+            void AddOutage(long runId, long at)
+            {
+                if (!outages.TryGetValue(runId, out var list)) outages.Add(runId, list = []);
+                list.Add(at);
+            }
+            foreach (var ch in ctx.Channels)
+                if (ch.Name == "tabs" && ch.Available == 0) AddOutage(ch.Run, ch.At);
+            foreach (var cov in ctx.Coverage)
+                if (cov.Scope == "tabs" && cov.Evidence == "snapshot_timeout") AddOutage(cov.Run, cov.Start);
+            foreach (var list in outages.Values) list.Sort();
+
+            var active = new Dictionary<string, CollectorStay>(StringComparer.Ordinal);
+            foreach (var r in SegmentRows.Read(paths, "SELECT key,url,unknown,op,at,run FROM tab ORDER BY seq"))
+            {
+                var key = r.GetString(0);
+                if (!collectorTabs.Contains(key)) continue;
+                var op = r.GetString(3);
+                var rawAt = r.GetInt64(4);
+                var runId = r.GetInt64(5);
+                var known = active.TryGetValue(key, out var previous);
+                if (known && previous.Run != runId)
+                {
+                    Close(previous, previous.LastRunEnd);
+                    active.Remove(key);
+                    known = false;
+                    previous = default;
+                }
+                if (op == "gone")
+                {
+                    if (known && active.Remove(key, out var closed)) Close(closed, rawAt);
+                    continue;
+                }
+
+                // Carries can split the title and URL into separate rows after a gap.
+                if (op == "carry" && (known || r.IsDBNull(1))) continue;
+                var run = runs[runId];
+                var at = op == "carry" ? group.EffectiveAt(rawAt) : rawAt;
+                if (op == "carry" && at > run.End) continue;
+                var profile = previous.Page.Profile ?? key.Split('/', 2)[0];
+                var url = r.Text(1);
+                if (url == "" || SegmentDb.Names(r.Text(2)).Contains("url")) url = null;
+                else url ??= previous.Page.Url;
+                var changed = !known || url != previous.Page.Url;
+                if (known && changed) Close(previous, at);
+                var page = new Page(run.Browser ?? previous.Page.Browser, profile, url);
+                var end = Math.Max(at, run.End);
+                active[key] = new(page, runId, changed ? at : previous.Start, known ? Math.Max(previous.LastRunEnd, end) : end);
+            }
+            foreach (var stay in active.Values) Close(stay, stay.LastRunEnd);
+
+            void Close(CollectorStay stay, long at)
+            {
+                if (stay.Page.Url == null) return;
+                var bounded = at;
+                if (outages.TryGetValue(stay.Run, out var list))
+                    foreach (var outageAt in list)
+                        if (outageAt >= stay.Start && outageAt < bounded) { bounded = outageAt; break; }
+                // Allow one second for differences between history and tab notification timestamps.
+                var start = stay.Start - 1000;
+                var end = Math.Max(stay.Start, bounded) + 1000;
+                if (end < range.From || start >= range.To) return;
+                if (!intervals.TryGetValue(stay.Page, out var spans)) intervals.Add(stay.Page, spans = []);
+                spans.Add((start, end));
+            }
         }
         return intervals;
     }
@@ -149,7 +229,7 @@ public static partial class BrowserQuery
         bool includeTitles = true)
     {
         var groups = Ordered(streams).ToArray();
-        var syncVisits = ReadSyncVisits(device, range);
+        var collectorVisits = ReadCollectorVisits(device, range);
         var titles = includeTitles ? ReadTitles(groups) : null;
         (string? Title, long? ObservedAt) TitleAt(Page page, long observed)
         {
@@ -169,7 +249,7 @@ public static partial class BrowserQuery
         // Reinstalling the extension gives the same browser history a new profile ID. The browser numbers visits per profile,
         // so an equal number, URL and time is one record read twice. Two profiles only share a number by chance.
         var visits = new Dictionary<(string Browser, string Id, string? Url, long At), Event<Visit>>();
-        var synced = new HashSet<(string Browser, string Id, string? Url, long At)>();
+        var collected = new HashSet<(string Browser, string Id, string? Url, long At)>();
         // Streams are ordered by ID, so equal observation times retain the smaller ID.
         foreach (var stream in groups)
         {
@@ -185,9 +265,9 @@ public static partial class BrowserQuery
                 var visited = r.GetInt64(4);
                 var id = r.Text(2) ?? "";
                 var key = (browser, id, url, visited);
-                if (syncVisits.TryGetValue(page, out var syncs) && syncs.Any(s => s.Start <= visited && visited <= s.End))
+                if (collectorVisits.TryGetValue(page, out var stays) && stays.Any(s => s.Start <= visited && visited <= s.End))
                 {
-                    if (id.Length > 0) synced.Add(key);
+                    if (id.Length > 0) collected.Add(key);
                     continue;
                 }
                 var observed = r.GetInt64(6);
@@ -200,7 +280,7 @@ public static partial class BrowserQuery
             }
         }
         foreach (var (key, visit) in visits)
-            if (!synced.Contains(key)) yield return visit;
+            if (!collected.Contains(key)) yield return visit;
     }
 
     // The same bookmark or download read under two profile IDs keeps its own ID. IDs count up within a profile,

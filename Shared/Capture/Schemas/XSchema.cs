@@ -4,6 +4,8 @@ namespace Orisumi.Capture.Schemas;
 
 public static class XSchema
 {
+    public static IReadOnlyList<string> SyncResults { get; } = SiteSchema.CommonSyncResults;
+
     public static StreamSchema Schema { get; } = new("facts", "x", [
         new("tweet", ObservationKind.Sampled, IdentityScope.Global, false, "mixed", "<post_id>",
             "相关帖子和直接引用的内容，多个账号共用",
@@ -109,7 +111,7 @@ public static class XSchema
             new("last_page", "INTEGER", "网页明确到达末页（1）"),
             new("post_ids", "TEXT", "按顺序排列的帖子 ID 数组（JSON）", NotNull: true),
             new("sync_id", "TEXT", "在刷新标签页读取时对应的刷新 ID")]),
-        SiteSchema.Sync(riskBlocked: false),
+        SiteSchema.Sync(SyncResults),
     ]);
 
     private static FieldSpec ReadAt() => new("read_at", "INTEGER", "导出来源的读取时间，网页直接读取时见 at", Unit: "utc_ms");

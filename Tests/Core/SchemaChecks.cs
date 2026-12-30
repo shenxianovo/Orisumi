@@ -81,6 +81,7 @@ internal static class SchemaChecks
                     var expectedScope = schema.Source switch
                     {
                         "browser" => "profile",
+                        "x" or "bilibili" when kind.Name == "sync" => "profile",
                         "chatgpt" or "statements" => "global",
                         "x" when kind.Name is "tweet" or "user" or "post_metrics" => "global",
                         "bilibili" when kind.Name is "media" or "part" or "user" or "comment" => "global",
@@ -92,6 +93,12 @@ internal static class SchemaChecks
                         ? "sampled" : "continuous";
                     Check(Number(db, $"SELECT count(*) FROM _kinds WHERE name='{kind.Name}' AND observation='{observation}' AND identity_scope='{expectedScope}'") == 1,
                         $"{schema.Source}.{kind.Name} observation and identity scope");
+                    if (schema.Source is "x" or "bilibili" && kind.Name == "sync")
+                        Check(kind.Fields.Select(f => f.Name).SequenceEqual(["sync_id", "trigger", "started_at", "ended_at", "result"]),
+                            $"{schema.Source}.sync stores only the site result");
+                    if (schema.Source == "browser" && kind.Name == "collector_tab")
+                        Check(kind.MinimalEnvelope && kind.Fields is [{ Name: "tab", NotNull: true }],
+                            "collector tab markers contain only the tab key");
                 }
                 if (schema.Source == "browser")
                     Check(Number(db, """

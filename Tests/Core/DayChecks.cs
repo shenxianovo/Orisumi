@@ -867,13 +867,13 @@ internal static class DayChecks
                 samplesInRange.All(e => !e.GetProperty("data").TryGetProperty("payload", out _)),
                 "unregistered tables use observation time, no blobs, excluded source stays closed");
 
-            await CheckSiteSyncVisits();
+            await CheckCollectorVisits();
             await CheckPresence();
             await CheckWindows();
             await CheckPresenceBoundaries();
             Console.WriteLine("PASS: daily activity, idle facts, remote activity, events, fact references, source inventory and multi-day overview");
 
-            async Task CheckSiteSyncVisits()
+            async Task CheckCollectorVisits()
             {
                 var target = new Store(Path.Combine(temp.FullName, "x-sync"));
                 var profile = Guid.NewGuid().ToString();
@@ -884,21 +884,42 @@ internal static class DayChecks
                 var end = start + 20_000;
                 var config = $$"""{"browser":"edge","profileId":"{{profile}}","browserSession":"{{session}}","extensionIdentity":"fixture"}""";
                 const string bilibili = "https://www.bilibili.com/history";
-                // History can arrive well after the sync tab has closed.
+                var xTab = $"{profile}/{session}/t/17";
+                var biliTab = $"{profile}/{session}/t/18";
+                var confirmed = end + 5_000;
                 var observed = end + 60_000;
-                var legacy = BrowserSchema.Schema with { Kinds = BrowserSchema.Schema.Kinds.Where(k => k.Name != "site_sync").ToArray() };
-                using (var browser = new SegmentStreamWriter(target.Root, legacy, "fixture", clockUtcMs: () => observed))
+                var legacy = BrowserSchema.Schema with { Kinds = BrowserSchema.Schema.Kinds.Where(k => k.Name != "collector_tab").ToArray() };
+                // Leave the first run open, with no stop time or gone row for the Bilibili tab.
+                using (var browser = new SegmentStreamWriter(target.Root, legacy, "fixture", profile, config, clockUtcMs: () => start, resumable: true))
                     browser.Run(r =>
                     {
-                        long Visit(string id, string owner, string url, long at, string product = "edge") => r.WriteEvent("visit", observed,
+                        void Navigate(long at, string url) => r.WriteState("tab", xTab, "set", at, null, Fields(("url", url)));
+                        Navigate(start, bookmarks);
+                        r.WriteState("tab", biliTab, "set", start + 3, null, Fields(("url", bilibili)));
+                        r.WriteState("tab", xTab, "set", start + 3_000, null, Fields(("title", "Bookmarks")));
+                        Navigate(start + 4_000, bookmarks);
+                        Navigate(start + 8_000, likes);
+                        Navigate(start + 12_000, "");
+                        Navigate(start + 15_000, bookmarks);
+                        r.WriteState("tab", xTab, "set", start + 16_000, null, unknownFields: ["url"]);
+                        Navigate(start + 18_000, likes);
+                        r.WriteState("tab", xTab, "gone", end, null);
+
+                        long Visit(string id, string owner, string url, long at, string product = "edge") => r.WriteEvent("visit", confirmed,
                             Fields(("browser", product), ("profile_id", owner), ("visit_id", id), ("url", url),
                                 ("visited_at", at), ("is_local", 1), ("transition", "link")));
                         Visit("1", profile, bookmarks, start);
                         Visit("1", profile, bookmarks, start, "chrome");
-                        Visit("2", profile, likes, end);
+                        Visit("2", profile, likes, end + 1_000);
                         Visit("3", other, bookmarks, start + 1);
                         Visit("4", profile, home, start + 2);
                         Visit("6", profile, bilibili, start + 3);
+                        Visit("7", profile, likes, start + 6_999);
+                        Visit("8", profile, likes, start + 7_000);
+                        Visit("9", profile, bookmarks, start + 9_000);
+                        Visit("10", profile, bookmarks, start + 9_001);
+                        Visit("11", profile, likes, start + 13_500);
+                        Visit("12", profile, bookmarks, start + 17_500);
                         // Only the last mark, seen after reinstalling the Edge extension, duplicates the first.
                         void Mark(string owner, int age, string product = "edge") => Set(r, "bookmark", $"{product}/{owner}/42", ("node_kind", "bookmark"),
                             ("title", "Mark"), ("url", "https://mark.test"), ("added_at", start + age), ("last_used_at", start + age + 10));
@@ -909,44 +930,108 @@ internal static class DayChecks
                         // The same browser record, read again after the extension was reinstalled.
                         Visit("1", other, bookmarks, start);
                         Visit("4", other, home, start + 2);
-                        return Visit("5", profile, likes, end + 1);
-                    });
-                Check(BrowserQuery.Visits(target, day).Count() == 7, "history in a segment without site_sync remains readable");
-                using (var browser = new SegmentStreamWriter(target.Root, BrowserSchema.Schema, "fixture", profile, config, clockUtcMs: () => observed + 1))
+                        return Visit("5", profile, likes, end + 1_001);
+                    }, observedThrough: confirmed);
+                Equal(13, BrowserQuery.Visits(target, day).Count(), "history without collector_tab remains readable");
+
+                using (var browser = new SegmentStreamWriter(target.Root, BrowserSchema.Schema, "fixture", profile, config, clockUtcMs: () => observed))
                 {
-                    void Sync(string site, string urls) => browser.Run(r => r.WriteEvent("site_sync", observed + 1,
-                        Fields(("site", site), ("profile_id", profile), ("sync_id", Guid.NewGuid().ToString()), ("trigger", "alarm"),
-                            ("browser_session", session), ("started_at", start), ("ended_at", end), ("urls_json", urls), ("result", "anchor_reached"))));
-                    Sync("x", $"""["{bookmarks}","{likes}"]""");
+                    void MarkTab(string key) => browser.Run(r => r.WriteEvent("collector_tab", observed, Fields(("tab", key))));
+                    MarkTab(xTab);
                     var afterX = BrowserQuery.Visits(target, day).ToArray();
-                    Check(afterX.Length == 5 && afterX.Any(v => v.Value.Url == bilibili) && afterX.All(v => v.At != end),
-                        "a new browser segment filters visits in the previous segment");
-                    Sync("bilibili", $"""["{bilibili}"]""");
-                    Check(BrowserQuery.Visits(target, day).All(v => v.Value.Url != bilibili),
-                        "a completion appended to the hot browser segment filters earlier visits");
+                    Check(afterX.Length == 9 && afterX.Any(v => v.Value.Url == bilibili) && afterX.All(v => v.At != end + 1_000),
+                        "a later marker filters visits to the closed tab in the previous segment");
+                    browser.Run(r =>
+                    {
+                        long Visit(string id, long at) => r.WriteEvent("visit", observed, Fields(("browser", "edge"),
+                            ("profile_id", profile), ("visit_id", id), ("url", bilibili), ("visited_at", at), ("is_local", 1)));
+                        Visit("13", confirmed + 1_000);
+                        return Visit("14", confirmed + 1_001);
+                    });
+                    MarkTab(biliTab);
+                    MarkTab(biliTab);
+                    Equal(confirmed + 1_001, BrowserQuery.Visits(target, day).Single(v => v.Value.Url == bilibili).At,
+                        "replayed markers filter an unclosed tab only through its run confirmation plus one second");
                 }
-                var daily = DayQuery.Read(target, day).Devices.Single().Visits;
-                var filtered = await Lines(target, ["events", .. dates, "--source", "browser", "--kind", "visit"]);
                 var counted = DayQuery.Read(target, day).Devices.Single();
                 Check(counted.BookmarksAdded == 3 && counted.BookmarksUsed == 3, "bookmark deduplication preserves browser identity");
-                Check(daily.Select(v => (v.Value.Browser, v.Value.Profile, v.Value.Url)).ToHashSet().SetEquals([
-                    ("chrome", profile, bookmarks), ("edge", other, bookmarks), ("edge", profile, home), ("edge", profile, likes)])
-                    && daily.Count == 4, "exclude only matching browser, local profile, URL and inclusive sync interval");
+                Check(counted.Visits.Select(v => (v.Value.Browser, v.Value.Profile, v.Value.Url)).ToHashSet().SetEquals([
+                    ("chrome", profile, bookmarks), ("edge", other, bookmarks), ("edge", profile, home), ("edge", profile, likes),
+                    ("edge", profile, bookmarks), ("edge", profile, bilibili)]) && counted.Visits.Count == 9,
+                    "exclude only visits to the same browser, profile and URL");
+                var filtered = await Lines(target, ["events", .. dates, "--source", "browser", "--kind", "visit"]);
                 Check(filtered.All(e => Text(e, "kind") == "visit") &&
-                    filtered.Select(e => At(e, "at")).SequenceEqual([start, start + 1, start + 2, end + 1]),
-                    "browser-only events use both site sync intervals without emitting site events");
+                    filtered.Select(e => At(e, "at")).SequenceEqual([start, start + 1, start + 2, start + 6_999, start + 9_001,
+                        start + 13_500, start + 17_500, end + 1_001, confirmed + 1_001]),
+                    "retain manual visits before and after navigation and while the URL is empty or unknown");
                 var clippedVisits = await Lines(target, "events", "--source", "browser", "--kind", "visit",
-                    "--from", day.Format(end), "--to", day.Format(end + 2));
-                Equal(end + 1, At(clippedVisits.Single(), "at"), "sync started before query and ended at its lower bound");
+                    "--from", day.Format(end + 1_000), "--to", day.Format(end + 1_002));
+                Equal(end + 1_001, At(clippedVisits.Single(), "at"), "padded stay ends exactly at the lower query bound");
 
-                // Site streams cannot suppress visits, even when a browser segment predates site_sync.
                 using (var x = new SegmentStreamWriter(target.Root, XSchema.Schema, "fixture", profile, config, clockUtcMs: () => end))
                     x.Run(r => r.WriteEvent("sync", end, Fields(("sync_id", Guid.NewGuid().ToString()), ("trigger", "alarm"),
-                        ("browser_session", session), ("tab_id", 17), ("started_at", start), ("ended_at", end),
-                        ("urls_json", $"""["{home}"]"""), ("result", "anchor_reached"))));
+                        ("started_at", start), ("ended_at", end), ("result", "anchor_reached"))));
                 Check(BrowserQuery.Visits(target, day).Any(v => v.Value.Url == home) &&
                     DayQuery.Read(target, day).Devices.Single().Visits.Any(v => v.Value.Url == home),
                     "browser and day queries ignore site-stream syncs");
+
+                // A later run's gone row cannot stretch an earlier run's stay across a disconnect gap.
+                var disconnect = new Store(Path.Combine(temp.FullName, "collector-disconnect"));
+                var dTab = $"{profile}/{session}/t/29";
+                var t0 = from + 10_000;
+                using (var w = new SegmentStreamWriter(disconnect.Root, BrowserSchema.Schema, "fixture", profile, config, clockUtcMs: () => t0))
+                {
+                    w.Run(r =>
+                    {
+                        r.WriteEvent("collector_tab", t0, Fields(("tab", dTab)));
+                        r.WriteState("tab", dTab, "set", t0, null, Fields(("url", bookmarks)));
+                        return 0;
+                    }, observedThrough: t0 + 1_000);
+                }
+                using (var w = new SegmentStreamWriter(disconnect.Root, BrowserSchema.Schema, "fixture", profile, config, clockUtcMs: () => t0 + 3_600_000))
+                {
+                    w.Run(r =>
+                    {
+                        r.WriteState("tab", dTab, "gone", t0 + 3_600_000, null);
+                        r.WriteEvent("visit", t0 + 3_600_000, Fields(("browser", "edge"), ("profile_id", profile),
+                            ("visit_id", "d1"), ("url", bookmarks), ("visited_at", t0 + 500), ("is_local", 1)));
+                        return r.WriteEvent("visit", t0 + 3_600_000, Fields(("browser", "edge"), ("profile_id", profile),
+                            ("visit_id", "d2"), ("url", bookmarks), ("visited_at", t0 + 1_800_000), ("is_local", 1)));
+                    }, observedThrough: t0 + 3_600_000);
+                }
+                Equal(t0 + 1_800_000, BrowserQuery.Visits(disconnect, day).Single().At,
+                    "a manual visit during a disconnect gap is not filtered by a later run's gone row");
+
+                // A carry after a missing segment starts no earlier than the post-gap segment's creation time.
+                var gapped = new Store(Path.Combine(temp.FullName, "collector-gap"));
+                var gTab = $"{profile}/{session}/t/31";
+                var gNow = DateTimeOffset.Parse("2026-01-15T00:00:00Z").ToUnixTimeMilliseconds();
+                var g3 = gNow + 59 * 86_400_000L;
+                using (var w = new SegmentStreamWriter(gapped.Root, BrowserSchema.Schema, "fixture", profile, config, clockUtcMs: () => gNow))
+                {
+                    w.Run(r =>
+                    {
+                        r.WriteEvent("collector_tab", gNow, Fields(("tab", gTab)));
+                        return r.WriteState("tab", gTab, "set", gNow, null, Fields(("url", bookmarks)));
+                    }, observedThrough: gNow + 5_000);
+                    gNow += 31 * 86_400_000L;
+                    w.Run(r => r.WriteState("tab", gTab, "set", gNow, null, Fields(("title", "Mid"))), observedThrough: gNow + 5_000);
+                    gNow = g3;
+                    w.Run(r =>
+                    {
+                        r.WriteEvent("visit", g3 + 10_000, Fields(("browser", "edge"), ("profile_id", profile),
+                            ("visit_id", "g1"), ("url", bookmarks), ("visited_at", g3 - 10_000), ("is_local", 1)));
+                        return r.WriteEvent("visit", g3 + 10_000, Fields(("browser", "edge"), ("profile_id", profile),
+                            ("visit_id", "g2"), ("url", bookmarks), ("visited_at", g3 + 5_000), ("is_local", 1)));
+                    }, observedThrough: g3 + 30_000);
+                }
+                var gStream = gapped.FactStreams("browser").Single();
+                var gSegs = gapped.LatestSegments("facts", "browser", gStream);
+                Equal(3, gSegs.Count, "3 collector gap segments created");
+                Store.SetReadOnly(gSegs[1].Path, false);
+                File.Delete(gSegs[1].Path);
+                Equal(g3 - 10_000, BrowserQuery.Visits(gapped, new(TimeZoneInfo.Utc, g3 - 60_000, g3 + 60_000)).Single().At,
+                    "a post-gap carry does not filter visits before the post-gap segment existed");
             }
 
             async Task CheckPresenceBoundaries()

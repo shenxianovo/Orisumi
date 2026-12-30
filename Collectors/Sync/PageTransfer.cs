@@ -205,7 +205,7 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
                 if (!Want(entry))
                 {
                     if (entry.RequireSubscription && entry.Category == "facts" &&
-                        config.Sources is { Length: > 0 } sources && !sources.Contains(entry.Source))
+                        config.Sources is { } sources && !sources.Contains(entry.Source))
                     {
                         var fault = new Fault("refused", "source_not_subscribed", $"Not subscribed to {entry.Source}", entry.Source);
                         Reject(transfer, fault);

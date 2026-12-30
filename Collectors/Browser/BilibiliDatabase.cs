@@ -25,6 +25,7 @@ internal static class BilibiliDatabase
             }, "bilibili"));
         switch (kind)
         {
+            case "sync": writes.Add(SiteData.Sync(data, BilibiliSchema.SyncResults)); break;
             case "schema" when data.Has("schema"): break;
             case "diagnostic": writes.Add(Diagnostic(data)); break;
             case "observation" or "playback":

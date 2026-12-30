@@ -62,7 +62,7 @@ internal sealed partial class SiteQueryChecks
             List(r, -40, """["90"]""", list: "bookmarks");
             List(r, 50, """["91","92"]""", list: "bookmarks");
             List(r, 52, """["93","90"]""", 0, "bookmarks");
-            Sync(r, "x", xUrl);
+            Sync(r, start);
         });
         Write(XSchema.Schema, (r, _) =>
         {

@@ -142,15 +142,16 @@ internal static class Catalog
             if (local.Month != entry.Month) throw new Refusal("segment_refused", "Inconsistent segment month", entry.Source);
             same = Version(local);
         }
-        var result = SegmentReplacement.Compare(same, Version(entry), () => SegmentReplacement.Digest(target), () => entry.Sha256!);
+        var result = SegmentReplacement.Compare(same, Version(entry), () => SegmentReplacement.Digest(target),
+            () => entry.Sha256!, skipOlder: true);
         if (result.Action == ReplacementAction.Refuse)
             throw result.Reason switch
             {
-                ReplacementRefusal.AlreadySealed => new Refusal("segment_refused", "Local segment is already sealed", entry.Source),
                 ReplacementRefusal.SealedDigestMismatch => new Refusal("sealed_digest_mismatch", "Sealed segment digest mismatch", entry.Source),
                 _ => new Refusal("older_revision", "Older revision", entry.Source)
             };
-        if (result.Action == ReplacementAction.Skip && entry.Sealed && !new FileInfo(target).IsReadOnly)
+        if (result.Action == ReplacementAction.Skip && entry.Sealed && same is { Sealed: true } &&
+            same.Value.Revision == entry.Revision && !new FileInfo(target).IsReadOnly)
             Store.SetReadOnly(target, true);
         return result.Action == ReplacementAction.Install;
 

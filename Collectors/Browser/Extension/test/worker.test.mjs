@@ -69,7 +69,7 @@ async function harness(t, { worker = "worker-dev+test.js" } = {}) {
     history: { onVisitRemoved: event(), search: async () => [], getVisits: async () => [] },
   };
   const harness = { ...base, ports: [], retries,
-    controls: { hold: () => false, history: undefined, acceptOpen: true, manifest: {}, openReply: { ok: true, protocol: 2, receiverIdentity: "dev+test" } } };
+    controls: { hold: () => false, history: undefined, acceptOpen: true, manifest: {}, openReply: { ok: true, protocol: 3, receiverIdentity: "dev+test" } } };
   t.mock.method(globalThis, "fetch", async url => {
     if (url.startsWith("chrome-extension://fixture/icons/")) return new Response("png");
     assert.equal(url, "chrome-extension://fixture/config.json");
@@ -154,7 +154,7 @@ for (const [signal, navigator] of Object.entries({
 test("a cached worker reports its own build even when Chrome has read the new manifest", async t => {
   const h = await harness(t);
   h.controls.manifest = { version_name: "dev+new" };
-  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+new", reload: false };
+  h.controls.openReply = { ok: true, protocol: 3, receiverIdentity: "dev+new", reload: false };
   const port = await h.ready();
   assert.equal(port.messages[0].extensionIdentity, "dev+test");
   assert.equal(h.reload.mock.callCount(), 0);
@@ -166,15 +166,15 @@ test("incompatible handshakes reload once and keep the queue until a compatible 
   await outbox.add({ scope: "tabs", kind: "tab_removed", data: { tabId: 7 }, observedAtUtcMs: 1000,
     browserSession: crypto.randomUUID() });
   const pending = await outbox.first();
-  h.controls.openReply = { ok: false, protocol: 1, error: "browser protocol mismatch", reload: true };
+  h.controls.openReply = { ok: false, protocol: 2, error: "browser protocol mismatch", reload: true };
   await h.worker();
   await eventually(() => h.reload.mock.callCount() === 1);
   assert.equal(h.retries.length, 0);
   await h.worker();
   await eventually(() => h.retries.length === 1);
   for (const reply of [
-    { ok: false, protocol: 2, receiverIdentity: "dev+test" },
-    { ok: true, protocol: 1, receiverIdentity: "dev+test" },
+    { ok: false, protocol: 3, receiverIdentity: "dev+test" },
+    { ok: true, protocol: 2, receiverIdentity: "dev+test" },
     { ok: true, receiverIdentity: "dev+test" },
   ]) {
     h.controls.openReply = reply;
@@ -184,11 +184,11 @@ test("incompatible handshakes reload once and keep the queue until a compatible 
   }
   for (const port of h.ports) {
     assert.equal(port.readyState, 3);
-    assert.deepEqual(port.messages.map(m => [m.type, m.protocol]), [["open", 2]]);
+    assert.deepEqual(port.messages.map(m => [m.type, m.protocol]), [["open", 3]]);
   }
   assert.equal(h.reload.mock.callCount(), 1);
   assert.deepEqual(await outbox.first(), pending);
-  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+test" };
+  h.controls.openReply = { ok: true, protocol: 3, receiverIdentity: "dev+test" };
   h.retries.at(-1).callback();
   const replay = await eventually(() => deliveries(h.ports.at(-1))[0]);
   assert.deepEqual(replay, { type: "delivery", ...pending });
@@ -197,7 +197,7 @@ test("incompatible handshakes reload once and keep the queue until a compatible 
 test("a requested reload closes the socket and preserves the pending outbox for the next worker", async t => {
   const h = await harness(t);
   h.controls.manifest = { version_name: "dev+new" };
-  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+new", reload: true };
+  h.controls.openReply = { ok: true, protocol: 3, receiverIdentity: "dev+new", reload: true };
   const outbox = await openOutbox();
   await outbox.add({ scope: "tabs", kind: "tab_updated", data: { tabId: 7, change: { title: "Still pending" } },
     observedAtUtcMs: 1000, browserSession: crypto.randomUUID() });
@@ -218,13 +218,13 @@ test("a requested reload closes the socket and preserves the pending outbox for 
 
 test("returning to a previous dev build can reload again after a matching connection", async t => {
   const h = await harness(t);
-  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+new", reload: true };
+  h.controls.openReply = { ok: true, protocol: 3, receiverIdentity: "dev+new", reload: true };
   await h.worker();
   await eventually(() => h.reload.mock.callCount() === 1);
-  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+test", reload: false };
+  h.controls.openReply = { ok: true, protocol: 3, receiverIdentity: "dev+test", reload: false };
   await h.worker();
   await eventually(() => h.ports[1]?.messages.some(m => m.type === "history_poll"));
-  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+new", reload: true };
+  h.controls.openReply = { ok: true, protocol: 3, receiverIdentity: "dev+new", reload: true };
   await h.worker();
   await eventually(() => h.reload.mock.callCount() === 2 || h.ports[2]?.messages.some(m => m.type === "history_poll"));
   assert.equal(h.reload.mock.callCount(), 2);
@@ -526,6 +526,19 @@ function popup(message) {
   return new Promise(resolve => chrome.runtime.onMessage.emit(message, { url: "chrome-extension://fixture/popup.html" }, resolve));
 }
 
+test("startup replays a collector tab and interrupted sync under their original browser session", async t => {
+  const h = await harness(t);
+  const browserSession = crypto.randomUUID(), syncId = crypto.randomUUID();
+  h.storage.local.saved.activeSync = { site: "x", tabId: 7, browserSession, syncId, trigger: "alarm", startedAt: 123 };
+  const port = await h.ready();
+  const sync = await eventually(() => deliveries(port).find(m => m.kind === "sync"));
+  assert.notEqual(h.storage.session.saved.browserSession, browserSession);
+  assert.deepEqual(deliveries(port).filter(m => m.browserSession === browserSession).map(m => [m.scope, m.kind, m.data]), [
+    ["tabs", "collector_tab", { tabId: 7 }],
+    ["x", "sync", { syncId, trigger: "alarm", startedAt: 123, endedAt: sync.observedAtUtcMs, result: "failed" }],
+  ]);
+});
+
 test("X alarm and manual sync require a known account and a normal window", async t => {
   const h = await syncHarness(t);
   assert.ok(h.alarms.create.mock.calls.some(call =>
@@ -539,6 +552,7 @@ test("X alarm and manual sync require a known account and a normal window", asyn
   await popup({ type: "x-sync" });
   assert.equal((await h.complete(2)).result, "skipped_no_window");
   assert.deepEqual(h.opened, []);
+  assert.ok(!deliveries(h.ports[0]).some(m => m.kind === "collector_tab"));
 });
 
 test("X runs one background sync, reads folders in order, stops at anchors or five pages", async t => {
@@ -547,38 +561,43 @@ test("X runs one background sync, reads folders in order, stops at anchors or fi
   h.viewer();
   await popup({ type: "x-sync" });
   h.alarms.onAlarm.emit({ name: "orisumi-x" });
-  await eventually(() => h.opened.length);
+  const marker = await eventually(() => deliveries(h.ports[0]).find(m => m.kind === "collector_tab"));
+  assert.equal(marker.scope, "tabs");
+  assert.deepEqual(marker.data, { tabId: 23 });
+  assert.equal(marker.browserSession, h.storage.session.saved.browserSession);
+  assert.equal(h.storage.local.saved.activeSync.tabId, 23);
+  assert.deepEqual(h.messages("sync"), []);
   assert.deepEqual(h.storage.local.saved["xAnchors:15"], { bookmarks: ["1"], "folder/30": ["5"], likes: ["6"], posts: ["9"] });
   h.list("bookmarks", ["2"]);
   h.emit("folders", { folders: [{ id: "30", name: "A" }, { id: "31", name: "B" }] });
   await eventually(() => h.scrolled.length === 1);
   h.list("bookmarks", ["1"], false);
-  await eventually(() => h.navigated.length === 1);
-  h.list("folder", ["5"], true, { folderId: "30" });
   await eventually(() => h.navigated.length === 2);
-  h.list("folder", [], true, { folderId: "31" });
+  h.list("folder", ["5"], true, { folderId: "30" });
   await eventually(() => h.navigated.length === 3);
+  h.list("folder", [], true, { folderId: "31" });
+  await eventually(() => h.navigated.length === 4);
   for (let i = 0; i < 5; ++i) {
     h.list("likes", [String(i + 1)], i === 0);
     if (i < 4) await eventually(() => h.scrolled.length === i + 2);
   }
-  await eventually(() => h.navigated.length === 4);
-  h.list("posts", ["10", "9"]);
   await eventually(() => h.navigated.length === 5);
+  h.list("posts", ["10", "9"]);
+  await eventually(() => h.navigated.length === 6);
   h.list("reposts", []);
   await h.relationships();
   const sync = await h.complete();
   const urls = ["i/bookmarks", "i/bookmarks/30", "i/bookmarks/31", "Alice/likes", "Alice/all", "Alice/reposts", "Alice/following", "Alice/followers"]
     .map(path => "https://x.com/" + path);
-  assert.deepEqual(h.opened, [{ windowId: 1, active: false, url: urls[0] }]);
-  assert.deepEqual(h.navigated, urls.slice(1).map(url => ({ id: 23, url })));
+  assert.deepEqual(h.opened, [{ windowId: 1, active: false, url: "about:blank" }]);
+  assert.deepEqual(h.navigated, urls.map(url => ({ id: 23, url })));
   assert.deepEqual(h.scrolled, Array(5).fill(23));
   assert.deepEqual(h.closed, [23]);
   assert.equal(sync.trigger, "manual");
   assert.equal(sync.result, "anchor_missing");
-  assert.equal(sync.tabId, 23);
+  assert.deepEqual(deliveries(h.ports[0]).filter(m => m.kind === "collector_tab"), [marker]);
   assert.ok(sync.endedAt >= sync.startedAt);
-  assert.deepEqual(sync.urls, urls);
+  assert.deepEqual(Object.keys(sync).sort(), ["endedAt", "result", "startedAt", "syncId", "trigger"]);
   assert.ok(sync.syncId);
   assert.equal(h.messages("list_read").length, 11);
   assert.ok(h.messages("list_read").every(m => m.syncId === sync.syncId));
@@ -595,7 +614,7 @@ test("X alarm polls after delivery, waits for the target article and stops on 42
   await eventually(() => h.opened.length);
   h.emit("folders", { folders: [] });
   for (const [i, list] of ["bookmarks", "likes", "posts", "reposts"].entries()) {
-    await eventually(() => h.navigated.length === i);
+    await eventually(() => h.navigated.length === i + 1);
     h.list(list, []);
   }
   await h.relationships();
@@ -613,7 +632,7 @@ test("X alarm polls after delivery, waits for the target article and stops on 42
   h.emit("diagnostic", { evidence: "http_error", operation: "TweetDetail", field: "status_429" });
   const sync = await h.complete();
   assert.equal(sync.result, "failed");
-  assert.deepEqual(sync.urls.slice(-2), ["https://x.com/i/status/32", "https://x.com/i/status/31"]);
+  assert.deepEqual(h.navigated.slice(-2).map(n => n.url), ["https://x.com/i/status/32", "https://x.com/i/status/31"]);
   assert.equal(h.storage.local.saved["xLastArticle:15"], "32");
   assert.deepEqual(h.messages("page").slice(-2).map(p => p.posts[0].articleText), [undefined, "quoted body"]);
   assert.deepEqual(h.closed, [23]);
@@ -627,7 +646,7 @@ test("X leaves completed lists queued offline and defers the article lookup", as
   h.ports[0].close();
   h.emit("folders", { folders: [] });
   for (const [i, list] of ["bookmarks", "likes", "posts", "reposts"].entries()) {
-    await eventually(() => h.navigated.length === i);
+    await eventually(() => h.navigated.length === i + 1);
     h.list(list, list === "likes" ? ["20"] : [], true, { end: true });
   }
   await h.relationships();
@@ -643,16 +662,17 @@ test("X ignores other tabs, continues after a page timeout and records a stalled
   h.viewer();
   h.alarms.onAlarm.emit({ name: "orisumi-x" });
   await eventually(() => h.opened.length);
+  await eventually(() => h.navigated.length === 1);
   h.emit("folders", { folders: [] });
   h.emit("list_read", { list: "bookmarks", firstPage: true, postIds: ["20"] }, 7);
   h.seen = ["Viewer", "BookmarksV2"];
   await h.timeout(45_000);
-  await eventually(() => h.navigated.length === 1);
+  await eventually(() => h.navigated.length === 2);
   h.list("likes", ["7"]);
   await h.timeout(12_000);
-  await eventually(() => h.navigated.length === 2);
-  h.list("posts", []);
   await eventually(() => h.navigated.length === 3);
+  h.list("posts", []);
+  await eventually(() => h.navigated.length === 4);
   h.list("reposts", []);
   await h.relationships();
   assert.equal((await h.complete()).result, "failed");
@@ -668,13 +688,14 @@ test("X sync loads saved configuration, recognizes a previous anchor and abandon
   h.storage.local.saved["xAnchors:15"] = { bookmarks: "1" };
   await popup({ type: "x-sync" });
   await eventually(() => h.opened.length);
+  await eventually(() => h.navigated.length === 1);
   h.emit("folders", { folders: [] });
   h.list("bookmarks", ["2", "1"]);
-  await eventually(() => h.navigated.length === 1);
-  h.list("likes", []);
   await eventually(() => h.navigated.length === 2);
-  h.list("posts", []);
+  h.list("likes", []);
   await eventually(() => h.navigated.length === 3);
+  h.list("posts", []);
+  await eventually(() => h.navigated.length === 4);
   h.list("reposts", []);
   await h.relationships();
   assert.equal((await h.complete()).result, "anchor_reached");
@@ -685,21 +706,6 @@ test("X sync loads saved configuration, recognizes a previous anchor and abandon
   assert.deepEqual(h.storage.local.saved["xAnchors:15"], { bookmarks: ["2", "1"] });
   assert.deepEqual(h.storage.local.saved.xViewer, { id: "16", handle: "Betty" });
   assert.deepEqual(h.closed, [23, 23]);
-});
-
-test("X rejects an oversized folder itinerary before visiting it", async t => {
-  const h = await syncHarness(t);
-  h.viewer();
-  await popup({ type: "x-sync" });
-  await eventually(() => h.opened.length);
-  h.list("bookmarks", []);
-  h.emit("folders", { folders: Array.from({ length: 2500 }, (_, i) => ({ id: String(i + 1), name: "A" })) });
-  const sync = await h.complete();
-  assert.equal(sync.result, "failed");
-  assert.deepEqual(sync.urls, ["https://x.com/i/bookmarks"]);
-  assert.deepEqual(h.messages("diagnostic"), [{ evidence: "delivery_rejected", operation: "sync", field: "urls" }]);
-  assert.deepEqual(h.navigated, []);
-  assert.deepEqual(h.closed, [23]);
 });
 
 test("the popup reads connection and X sync status, toggles automatic sync and the worker marks dev builds", async t => {
@@ -724,22 +730,23 @@ test("the popup reads connection and X sync status, toggles automatic sync and t
   chrome.runtime.onMessage.emit({ type: "x-sync" }, { frameId: 0, origin: "https://x.com", tab: { id: 7 } }, () => { answered = true; });
   await popup({ type: "x-sync" });
   await eventually(() => h.opened.length);
+  await eventually(() => h.navigated.length === 1);
   h.emit("folders", { folders: [{ id: "30", name: "读书" }] });
   h.list("bookmarks", ["2"]);
   await eventually(() => h.scrolled.length === 1);
   h.list("bookmarks", [], false);
-  await eventually(() => h.navigated.length === 1);
+  await eventually(() => h.navigated.length === 2);
   status = await popup({ type: "status" });
   assert.equal(status.x.running, true);
   assert.deepEqual(status.x.current, { list: "folder", name: "读书", pages: 0, posts: 0, ok: false });
   h.list("folder", ["2"], true, { folderId: "30" });
   await eventually(() => h.scrolled.length === 2);
   h.list("folder", [], false, { folderId: "30" });
-  await eventually(() => h.navigated.length === 2);
-  h.list("likes", []);
   await eventually(() => h.navigated.length === 3);
-  h.list("posts", []);
+  h.list("likes", []);
   await eventually(() => h.navigated.length === 4);
+  h.list("posts", []);
+  await eventually(() => h.navigated.length === 5);
   h.list("reposts", []);
   await h.relationships();
   await h.complete();
@@ -794,12 +801,13 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
   h.viewer();
   h.alarms.onAlarm.emit({ name: "orisumi-x" });
   await eventually(() => h.opened.length);
-  await h.timeout(45_000);
   await eventually(() => h.navigated.length === 1);
-  h.list("likes", []);
+  await h.timeout(45_000);
   await eventually(() => h.navigated.length === 2);
-  h.list("posts", []);
+  h.list("likes", []);
   await eventually(() => h.navigated.length === 3);
+  h.list("posts", []);
+  await eventually(() => h.navigated.length === 4);
   h.list("reposts", []);
   await h.relationships();
   assert.equal((await h.complete()).result, "failed");
@@ -814,13 +822,14 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
 
   h.alarms.onAlarm.emit({ name: "orisumi-x" });
   await eventually(() => h.opened.length === 2);
+  await eventually(() => h.navigated.length === 7);
   h.emit("folders", { folders: [] });
   h.list("bookmarks", []);
-  await eventually(() => h.navigated.length === 6);
-  h.list("likes", []);
-  await eventually(() => h.navigated.length === 7);
-  h.list("posts", []);
   await eventually(() => h.navigated.length === 8);
+  h.list("likes", []);
+  await eventually(() => h.navigated.length === 9);
+  h.list("posts", []);
+  await eventually(() => h.navigated.length === 10);
   h.list("reposts", []);
   await h.relationships();
   await eventually(() => h.action.title === "Orisumi");
@@ -833,7 +842,7 @@ test("the toolbar icon fades while disconnected and gets a dot after a failed X 
 test("status reports per-channel deliveries, rejections, read failures and open counts to both extension pages", async t => {
   const h = await harness(t);
   h.controls.manifest = { version_name: "dev+receiver" };
-  h.controls.openReply = { ok: true, protocol: 2, receiverIdentity: "dev+receiver" };
+  h.controls.openReply = { ok: true, protocol: 3, receiverIdentity: "dev+receiver" };
   const port = await h.ready();
   const ask = (url, sender = {}) => new Promise(resolve =>
     chrome.runtime.onMessage.emit({ type: "status" }, { url, ...sender }, resolve));
@@ -887,11 +896,14 @@ test("Bilibili preserves observation time, rejects the old protocol, separates t
   assert.equal(h.storage.local.saved.xAutoSync, true);
   assert.equal(h.storage.local.saved.bilibiliAutoSync, true);
   await popup({ type: "bilibili-sync" });
-  await eventually(() => h.opened.length);
+  const marker = await eventually(() => deliveries(h.ports[0]).find(m => m.kind === "collector_tab"));
+  assert.deepEqual([marker.scope, marker.data], ["tabs", { tabId: 23 }]);
   bili(23, "d", "playback", { phase: "start", play_id: "play1", segment: 1, ended_at: 1000, account: "23" });
   bili(23, "d", "diagnostic", { evidence: "risk_blocked", operation: "navigation" });
   const done = await eventually(() => messages().find(m => m.kind === "sync"));
-  assert.deepEqual([done.data.result, h.closed, h.navigated], ["risk_blocked", [23], []]);
+  assert.deepEqual(Object.keys(done.data).sort(), ["endedAt", "result", "startedAt", "syncId", "trigger"]);
+  assert.equal(marker.browserSession, done.browserSession);
+  assert.deepEqual([done.data.result, h.closed, h.navigated], ["risk_blocked", [23], [{ id: 23, url: "https://www.bilibili.com/history" }]]);
   assert.deepEqual(await h.outbox.active(), []);
 });
 

@@ -1,6 +1,7 @@
 import { report } from "./browser-connection.js";
 
-type Site = "x" | "bilibili";
+type Site = string;
+type MarkTab = (tabId: number, browserSession: string) => Promise<void> | void;
 type Trigger = "manual" | "alarm";
 export type Send = (kind: string, data: unknown, observedAt?: number, browserSession?: string) => Promise<void> | void;
 export type ListSummary = { list: string; name?: string; pages: number; posts: number; ok: boolean; error?: string };
@@ -8,20 +9,23 @@ export type SyncSummary = { trigger: Trigger; startedAt: number; endedAt: number
 
 type Journal = {
   site: Site; browserSession: string; syncId: string; trigger: Trigger; startedAt: number;
-  tabId?: number; urls: string[];
+  tabId?: number; marked?: boolean;
 };
 type Signal = { evidence?: string; field?: string; bytes?: number };
 type Message = Signal & { account?: string; list?: string; issues?: Signal[] };
+export type SitePolicy = {
+  scroll: () => void;
+  scrollTimeoutMs: number;
+  stopOn: (kind: string, signal: Signal) => { error: string; result?: string } | undefined;
+};
 const key = "activeSync";
 const cancelled = Symbol();
-const oversized = (urls: string[]) => new TextEncoder().encode(JSON.stringify(urls)).byteLength > 64 * 1024;
 
 async function finish(send: Send, journal: Journal, result: string, lists: ListSummary[]) {
-  const { site, browserSession, ...record } = journal;
-  const { trigger, startedAt } = record;
+  const { site, browserSession, syncId, trigger, startedAt } = journal;
   const endedAt = Date.now();
   // If interrupted between enqueue and remove, the receiver recognizes the same syncId.
-  await send("sync", { ...record, endedAt, result }, endedAt, browserSession);
+  await send("sync", { syncId, trigger, startedAt, endedAt, result }, endedAt, browserSession);
   await chrome.storage.local.remove(key);
   await chrome.storage.local.set({ [site + "LastSync"]: { trigger, startedAt, endedAt, result, lists } });
 }
@@ -37,9 +41,9 @@ class SyncRun<Data extends Message> {
   private wake?: () => void;
   private receive?: (kind: string, data: Data) => void;
   private writing = new Set<Promise<void>>();
-  private saved = Promise.resolve();
 
-  constructor(readonly journal: Journal, private send: Send, readonly deep: boolean) {}
+  constructor(readonly journal: Journal, private send: Send, readonly deep: boolean,
+    private policy: SitePolicy, private markTab: MarkTab) {}
 
   async start(account?: string) {
     this.account = account;
@@ -66,10 +70,10 @@ class SyncRun<Data extends Message> {
     void Promise.resolve(this.send("diagnostic", { evidence: "sync_failed", operation, ...field ? { field } : {} })).catch(report);
   }
 
-  private stop(error: string) {
+  private stop(error: string, result?: string) {
     if (this.stopped) return;
     if (this.current && !this.current.ok) this.current.error = error;
-    if (error === "risk_blocked") this.result = error;
+    if (result) this.result = result;
     else this.fail("sync", error);
     this.stopped = true;
     this.wake?.();
@@ -78,18 +82,15 @@ class SyncRun<Data extends Message> {
   // Interrupt waits immediately, but only let durable responses satisfy a list or advance a cursor.
   observe(kind: string, data: Data, observedAt?: number) {
     const signals = kind === "diagnostic" ? [data] : data.issues ?? [];
-    if (signals.some(s => s.evidence === "risk_blocked")) this.stop("risk_blocked");
+    for (const signal of signals) {
+      const stop = this.policy.stopOn(kind, signal);
+      if (stop) this.stop(stop.error, stop.result);
+    }
     if (kind === "logout" || data.account && data.account !== this.account ||
         signals.some(s => s.evidence === "account_mismatch")) this.stop("account_switched");
     if (kind === "logout") return;
     const status = signals.find(s => s.evidence === "http_error");
     if (status && this.current) this.current.error ??= status.field;
-    if (this.journal.site === "x") {
-      if (status?.field === "status_429") this.stop(status.field);
-      // The X bridge still delivered the page when it dropped an oversized article.
-      if (kind === "diagnostic" && data.evidence === "delivery_rejected" &&
-          !(data.field === "articleText" && data.bytes !== undefined)) this.stop("delivery_failed");
-    }
     const receive = this.receive;
     const payload = data.list ? { ...data, syncId: this.journal.syncId } : data;
     const writing = Promise.resolve(this.send(kind, payload, observedAt)).then(() => {
@@ -101,25 +102,6 @@ class SyncRun<Data extends Message> {
       this.writing.add(writing);
       void writing.then(() => this.writing.delete(writing));
     }
-  }
-
-  checkUrls(urls: string[]) {
-    if (!oversized(urls)) return true;
-    this.result = "failed";
-    void Promise.resolve(this.send("diagnostic", { evidence: "delivery_rejected", operation: "sync", field: "urls" })).catch(report);
-    this.stopped = true;
-    this.wake?.();
-    return false;
-  }
-
-  visit(url: string) {
-    const { urls, site } = this.journal;
-    if (urls.includes(url) || !(site === "x" ? url.startsWith("https://x.com/") :
-        /^https:\/\/(?!live\.|passport\.|pay\.)[\w.-]+\.bilibili\.com\//i.test(url))) return;
-    if (!this.checkUrls([...urls, url])) return;
-    urls.push(url);
-    this.saved = this.saved.then(() => chrome.storage.local.set({ [key]: this.journal }));
-    void this.saved.catch(() => this.stop("journal_failed"));
   }
 
   get tabId() { return this.journal.tabId!; }
@@ -136,16 +118,17 @@ class SyncRun<Data extends Message> {
     if (this.stopped) throw cancelled;
     this.receive = receive;
     if (this.tabId === undefined) {
-      const tab = await chrome.tabs.create({ windowId: this.windowId, active: this.deep, url });
+      const tab = await chrome.tabs.create({ windowId: this.windowId, active: this.deep, url: "about:blank" });
       if (tab.id === undefined) throw new Error("Missing sync tab");
       this.journal.tabId = tab.id;
-      this.visit(url);
-      if (tab.url) this.visit(tab.url);
+      await chrome.storage.local.set({ [key]: this.journal });
+      await this.markTab(tab.id, this.journal.browserSession);
+      this.journal.marked = true;
+      await chrome.storage.local.set({ [key]: this.journal });
+      await chrome.tabs.update(tab.id, { url });
     } else {
       await chrome.tabs.update(this.tabId, { url });
-      this.visit(url);
     }
-    await this.saved;
     if (this.stopped) throw cancelled;
   }
 
@@ -168,29 +151,8 @@ class SyncRun<Data extends Message> {
 
   async scroll(ready: () => boolean) {
     if (this.stopped) throw cancelled;
-    // Let the site render the previous response. Background tabs may never request another page.
-    void chrome.scripting.executeScript({ target: { tabId: this.tabId }, args: [this.journal.site], func: (site: Site) => {
-      const bottom = () => window.scrollTo(0, document.documentElement.scrollHeight);
-      if (site !== "x") { setTimeout(bottom, 500); return; }
-      // Hidden tabs can suspend ResizeObserver. Follow mounted rows as the virtual list grows.
-      const key = Symbol.for("orisumi.x.scroll");
-      Reflect.get(window, key)?.();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const observer = new MutationObserver(() => {
-        if (timer === undefined) timer = setTimeout(() => { timer = undefined; bottom(); }, 100);
-      });
-      observer.observe(document.body, { childList: true, subtree: true });
-      const stop = () => {
-        observer.disconnect();
-        clearTimeout(timer);
-        clearTimeout(expire);
-        Reflect.deleteProperty(window, key);
-      };
-      const expire = setTimeout(stop, 10_000);
-      Reflect.set(window, key, stop);
-      bottom();
-    } }).catch(report);
-    await this.wait(ready, this.journal.site === "x" ? 12_000 : 5_000);
+    void chrome.scripting.executeScript({ target: { tabId: this.tabId }, func: this.policy.scroll }).catch(report);
+    await this.wait(ready, this.policy.scrollTimeoutMs);
   }
 
   async close() {
@@ -198,34 +160,36 @@ class SyncRun<Data extends Message> {
       this.closing = true;
       await chrome.tabs.remove(this.tabId).catch(() => this.fail("sync"));
     }
-    await this.saved.catch(report);
     await finish(this.send, this.journal, this.result, this.lists);
   }
 }
 
 export type SyncQueue = ReturnType<typeof syncQueue>;
 
-export function syncQueue(getSession: () => Promise<string>) {
+export function syncQueue(getSession: () => Promise<string>, markTab: MarkTab) {
   const senders = new Map<Site, Send>();
   let journal: Journal | undefined;
-  let visit: ((url: string) => void) | undefined;
-  chrome.tabs.onUpdated.addListener((tabId, change) => {
-    if (change.url && tabId === journal?.tabId) visit?.(change.url);
-  });
 
   async function resume() {
     const saved = (await chrome.storage.local.get<Record<string, Journal>>(key))[key];
     if (!saved) return;
-    journal = saved;
-    if (saved.tabId !== undefined && saved.browserSession === await getSession())
-      await chrome.tabs.remove(saved.tabId).catch(() => {});
-    await finish(senders.get(saved.site)!, saved, "failed", []);
-    journal = undefined;
+    const sameSession = saved.browserSession === await getSession();
+    if (sameSession) journal = saved;
+    try {
+      if (saved.tabId !== undefined) {
+        // The worker may have stopped after saving the tab but before enqueueing its marker.
+        if (!saved.marked) await Promise.resolve(markTab(saved.tabId, saved.browserSession)).catch(report);
+        if (sameSession) await chrome.tabs.remove(saved.tabId).catch(() => {});
+      }
+      await finish(senders.get(saved.site)!, saved, "failed", []);
+    } finally {
+      journal = undefined;
+    }
   }
 
   let tail: Promise<void> | undefined;
   const recover = () => tail ??= resume();
-  function site<Data extends Message>(name: Site, send: Send, read: (run: SyncRun<Data>) => Promise<void>) {
+  function site<Data extends Message>(name: Site, send: Send, policy: SitePolicy, read: (run: SyncRun<Data>) => Promise<void>) {
     senders.set(name, send);
     let pending: Promise<void> | undefined;
     let active: SyncRun<Data> | undefined;
@@ -234,9 +198,8 @@ export function syncQueue(getSession: () => Promise<string>) {
     });
     async function run(trigger: Trigger, deep: boolean) {
       const browserSession = await getSession();
-      journal = { site: name, browserSession, trigger, syncId: crypto.randomUUID(), startedAt: Date.now(), urls: [] };
-      const job = active = new SyncRun<Data>(journal, send, deep);
-      visit = url => job.visit(url);
+      journal = { site: name, browserSession, trigger, syncId: crypto.randomUUID(), startedAt: Date.now() };
+      const job = active = new SyncRun<Data>(journal, send, deep, policy, markTab);
       // Some pages need more than Chrome's idle worker timeout.
       let timer: ReturnType<typeof setTimeout>;
       function keepAlive() {
@@ -250,7 +213,7 @@ export function syncQueue(getSession: () => Promise<string>) {
         if (error !== cancelled) { report(error); job.fail("sync"); }
       } finally {
         try { await job.close(); }
-        finally { clearTimeout(timer!); visit = journal = active = undefined; }
+        finally { clearTimeout(timer!); journal = active = undefined; }
       }
     }
     function sync(trigger: Trigger, deep = false) {

@@ -9,7 +9,7 @@ namespace Orisumi.Collectors.Browser;
 
 internal sealed class BrowserDatabase : IDisposable
 {
-    internal const int Protocol = 2;
+    internal const int Protocol = 3;
     internal static readonly Collector Collector = new("browser", typeof(BrowserDatabase).Assembly);
     private readonly SegmentStreamWriter writer;
     private readonly SegmentStreamWriter xWriter;
@@ -88,7 +88,6 @@ internal sealed class BrowserDatabase : IDisposable
                 throw new InvalidDataException("invalid browser delivery");
             var captureSite = scope switch
             {
-                "x" or "bilibili" when entry.Kind == "sync" => CaptureSync(entry, now),
                 "x" => XDatabase.Prepare(entry.Kind, entry.Data, xContext),
                 "bilibili" => BilibiliDatabase.Prepare(entry.Kind, entry.Data),
                 _ => null
@@ -166,18 +165,6 @@ internal sealed class BrowserDatabase : IDisposable
                 return new Reply(Sequence: sequence, Rejected: true);
             }, confirm: false);
         }
-    }
-
-    private Action<Observation> CaptureSync(Delivery entry, long now)
-    {
-        var sync = SiteData.Sync(entry.Data, entry.Scope);
-        // Commit the browser copy first. A retry after either commit is safe in both streams.
-        writer.Run(round =>
-        {
-            sync(new Observation(round, browser, profile, entry, resumed: false), browserCopy: true);
-            return 0;
-        }, observedThrough: now);
-        return o => sync(o, browserCopy: false);
     }
 
     internal Reply PollHistory(long now) =>

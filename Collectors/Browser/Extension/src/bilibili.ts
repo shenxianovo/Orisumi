@@ -1,5 +1,5 @@
 import { report } from "./browser-connection.js";
-import type { ListSummary, Send, SyncQueue } from "./sync.js";
+import type { ListSummary, Send, SitePolicy, SyncQueue } from "./sync.js";
 
 type Folder = { folder_id: string; name: string; media_count?: number; default?: boolean };
 type Data = {
@@ -27,6 +27,17 @@ const operations = {
   folder: "x.v3.fav.resource.list",
 };
 type List = keyof typeof operations;
+
+const policy: SitePolicy = {
+  stopOn(_, signal) {
+    if (signal.evidence === "risk_blocked") return { error: "risk_blocked", result: "risk_blocked" };
+  },
+  scrollTimeoutMs: 5_000,
+  scroll: () => {
+    // Let the page render the previous response before requesting another page.
+    setTimeout(() => window.scrollTo(0, document.documentElement.scrollHeight), 500);
+  },
+};
 
 // Reserve one slot for a different unchanged folder each time. Newly seen folders
 // have no successful count yet and stay in the changed set until actually read.
@@ -63,7 +74,7 @@ export function bilibiliCapture(send: Send, queue: SyncQueue) {
     }
   }
 
-  const site = queue.site<Data>("bilibili", send, async run => {
+  const site = queue.site<Data>("bilibili", send, policy, async run => {
     await loadAccount();
     const id = account;
     if (!await run.start(id)) return;

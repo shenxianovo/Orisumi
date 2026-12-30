@@ -91,6 +91,13 @@ internal static class TabDatabase
                 if (Read("browser", browser, "focused_window") == removed) SetFocus(null);
                 break;
             case "window_focus_changed": SetFocus(Focus("windowId")); break;
+            case "collector_tab":
+                var collector = Tab(Id(data, "tabId"));
+                var marker = "collector_tab:" + collector;
+                if (o.Round.GetProgress(marker) != null) break;
+                o.Round.SetProgress(marker, "1");
+                o.Round.WriteEvent("collector_tab", o.Time, new Dictionary<string, object?> { ["tab"] = collector });
+                break;
             case "tab_created": Created(data); break;
             case "tab_removed" or "tab_detached": Depart(Tab(Id(data, "tabId")), o.Kind == "tab_removed"); break;
             case "tab_attached" or "tab_activated":

@@ -1809,13 +1809,13 @@
         "name": "sync",
         "shape": "event",
         "keyMeaning": "",
-        "description": "一次后台列表刷新",
-        "limitations": "按运行时的浏览器配置、网址和含两端的时间区间匹配访问。跳过刷新时没有标签页",
+        "description": "一次后台补读任务",
+        "limitations": "只记录站点补读的起止和结果，不含浏览器标签页与网址",
         "fields": [
           {
             "name": "sync_id",
             "sqlType": "TEXT",
-            "description": "刷新 UUID",
+            "description": "补读 UUID",
             "unit": "",
             "channel": "",
             "together": "",
@@ -1833,29 +1833,9 @@
             "notNull": true
           },
           {
-            "name": "browser_session",
-            "sqlType": "TEXT",
-            "description": "浏览器会话 ID",
-            "unit": "",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": true
-          },
-          {
-            "name": "tab_id",
-            "sqlType": "INTEGER",
-            "description": "后台浏览器标签页 ID",
-            "unit": "",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": false
-          },
-          {
             "name": "started_at",
             "sqlType": "INTEGER",
-            "description": "刷新开始时间",
+            "description": "补读开始时间",
             "unit": "utc_ms",
             "channel": "",
             "together": "",
@@ -1865,18 +1845,8 @@
           {
             "name": "ended_at",
             "sqlType": "INTEGER",
-            "description": "刷新结束时间",
+            "description": "补读结束时间",
             "unit": "utc_ms",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": true
-          },
-          {
-            "name": "urls_json",
-            "sqlType": "TEXT",
-            "description": "导航到的 HTTPS 网址组成的 JSON 数组",
-            "unit": "",
             "channel": "",
             "together": "",
             "emptyMeaning": "",
@@ -1885,7 +1855,7 @@
           {
             "name": "result",
             "sqlType": "TEXT",
-            "description": "刷新结果，取值为 anchor_reached、anchor_missing、empty、failed、skipped_no_account、skipped_no_window 或 risk_blocked",
+            "description": "补读结果，取值为 anchor_reached、anchor_missing、empty、failed、skipped_no_account、skipped_no_window 或 risk_blocked",
             "unit": "",
             "channel": "",
             "together": "",
@@ -2040,6 +2010,25 @@
             "together": "",
             "emptyMeaning": "没有浏览器窗口聚焦",
             "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "collector_tab",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "采集器自动打开的标签页",
+        "limitations": "用于结合 tab 表的网址停留区间，从访问历史中排除非人工浏览",
+        "fields": [
+          {
+            "name": "tab",
+            "sqlType": "TEXT",
+            "description": "标签页的键，格式与 tab 表一致",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
           }
         ]
       },
@@ -2242,115 +2231,6 @@
             "name": "error",
             "sqlType": "TEXT",
             "description": "拒收原因",
-            "unit": "",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": true
-          }
-        ]
-      },
-      {
-        "name": "site_sync",
-        "shape": "event",
-        "keyMeaning": "",
-        "description": "站点后台补读",
-        "limitations": "按浏览器配置、网址和起止时间识别后台访问",
-        "fields": [
-          {
-            "name": "site",
-            "sqlType": "TEXT",
-            "description": "补读站点，x 或 bilibili",
-            "unit": "",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": true
-          },
-          {
-            "name": "profile_id",
-            "sqlType": "TEXT",
-            "description": "扩展安装对应的配置 ID",
-            "unit": "",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": true
-          },
-          {
-            "name": "sync_id",
-            "sqlType": "TEXT",
-            "description": "刷新 UUID",
-            "unit": "",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": true
-          },
-          {
-            "name": "trigger",
-            "sqlType": "TEXT",
-            "description": "触发方式，alarm 为定时，manual 为手动",
-            "unit": "",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": true
-          },
-          {
-            "name": "browser_session",
-            "sqlType": "TEXT",
-            "description": "浏览器会话 ID",
-            "unit": "",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": true
-          },
-          {
-            "name": "tab_id",
-            "sqlType": "INTEGER",
-            "description": "后台浏览器标签页 ID",
-            "unit": "",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": false
-          },
-          {
-            "name": "started_at",
-            "sqlType": "INTEGER",
-            "description": "刷新开始时间",
-            "unit": "utc_ms",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": true
-          },
-          {
-            "name": "ended_at",
-            "sqlType": "INTEGER",
-            "description": "刷新结束时间",
-            "unit": "utc_ms",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": true
-          },
-          {
-            "name": "urls_json",
-            "sqlType": "TEXT",
-            "description": "导航到的 HTTPS 网址组成的 JSON 数组",
-            "unit": "",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": true
-          },
-          {
-            "name": "result",
-            "sqlType": "TEXT",
-            "description": "刷新结果，取值为 anchor_reached、anchor_missing、empty、failed、skipped_no_account、skipped_no_window 或 risk_blocked",
             "unit": "",
             "channel": "",
             "together": "",
@@ -6868,13 +6748,13 @@
         "name": "sync",
         "shape": "event",
         "keyMeaning": "",
-        "description": "一次后台列表刷新",
-        "limitations": "按运行时的浏览器配置、网址和含两端的时间区间匹配访问。跳过刷新时没有标签页",
+        "description": "一次后台补读任务",
+        "limitations": "只记录站点补读的起止和结果，不含浏览器标签页与网址",
         "fields": [
           {
             "name": "sync_id",
             "sqlType": "TEXT",
-            "description": "刷新 UUID",
+            "description": "补读 UUID",
             "unit": "",
             "channel": "",
             "together": "",
@@ -6892,29 +6772,9 @@
             "notNull": true
           },
           {
-            "name": "browser_session",
-            "sqlType": "TEXT",
-            "description": "浏览器会话 ID",
-            "unit": "",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": true
-          },
-          {
-            "name": "tab_id",
-            "sqlType": "INTEGER",
-            "description": "后台浏览器标签页 ID",
-            "unit": "",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": false
-          },
-          {
             "name": "started_at",
             "sqlType": "INTEGER",
-            "description": "刷新开始时间",
+            "description": "补读开始时间",
             "unit": "utc_ms",
             "channel": "",
             "together": "",
@@ -6924,18 +6784,8 @@
           {
             "name": "ended_at",
             "sqlType": "INTEGER",
-            "description": "刷新结束时间",
+            "description": "补读结束时间",
             "unit": "utc_ms",
-            "channel": "",
-            "together": "",
-            "emptyMeaning": "",
-            "notNull": true
-          },
-          {
-            "name": "urls_json",
-            "sqlType": "TEXT",
-            "description": "导航到的 HTTPS 网址组成的 JSON 数组",
-            "unit": "",
             "channel": "",
             "together": "",
             "emptyMeaning": "",
@@ -6944,7 +6794,7 @@
           {
             "name": "result",
             "sqlType": "TEXT",
-            "description": "刷新结果，取值为 anchor_reached、anchor_missing、empty、failed、skipped_no_account 或 skipped_no_window",
+            "description": "补读结果，取值为 anchor_reached、anchor_missing、empty、failed、skipped_no_account 或 skipped_no_window",
             "unit": "",
             "channel": "",
             "together": "",

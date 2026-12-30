@@ -24,12 +24,11 @@ function harness(t, saved = {}, articles = async () => []) {
     remove: async k => { delete saved[k]; },
   };
   const calls = [], messages = [], activation = [];
-  let navigate;
+  const markers = [];
   const removed = [];
   globalThis.chrome = {
     storage: { local: storage, session: storage },
     tabs: {
-      onUpdated: { addListener: fn => { navigate = fn; } },
       onRemoved: { addListener: fn => removed.push(fn) },
       create: async ({ url, active }) => { activation.push(active); calls.push(url); return { id: 8 }; },
       update: async (id, { url }) => { assert.equal(id, 8); calls.push(url); },
@@ -38,7 +37,9 @@ function harness(t, saved = {}, articles = async () => []) {
     windows: { getLastFocused: async () => ({ id: 2, type: "normal" }) },
     scripting: { executeScript: async () => { calls.push("scroll"); } },
   };
-  const queue = syncQueue(async () => "session");
+  const queue = syncQueue(async () => "session", (tabId, session) => {
+    markers.push({ tabId, session, savedId: saved.activeSync.tabId, lastCall: calls.at(-1) });
+  });
   const blocked = [];
   function send(site) {
     return async (kind, data, at, session) => {
@@ -53,7 +54,7 @@ function harness(t, saved = {}, articles = async () => []) {
     keys: times.map(String), firstPage, historyEnd: !times.length });
   const block = () => b.observe(8, "diagnostic", { evidence: "risk_blocked", operation: "navigation" });
   return { tick, b, x, queue, list, history, block, calls, messages, saved, blocked, activation,
-    visit: (url, tab = 8) => navigate(tab, { url }), close: id => removed.forEach(f => f(id)) };
+    markers, close: id => removed.forEach(f => f(id)) };
 }
 
 test("X advances an anchor only after the complete list response is durable", async t => {
@@ -94,7 +95,7 @@ test("Bilibili waits for durable complete pages across the boundary second, and 
   const h = harness(t, { bilibiliAccount: "1", [key]: { through: 100, counts: { 3: 2, 4: 1, 5: 1 }, rotated: "4" } });
   const done = h.b.sync("manual");
   await turn();
-  assert.deepEqual(h.calls, ["https://www.bilibili.com/history"]);
+  assert.deepEqual(h.calls, ["about:blank", "https://www.bilibili.com/history"]);
   h.history([200, 100]);
   await turn();
   assert.equal(h.calls.at(-1), "scroll");
@@ -170,43 +171,71 @@ test("Risk stops the cycle during an inter-page delay, with a single pending job
   assert.equal(h.x.sync("manual"), next);
   await turn();
   assert.ok(h.queue.owns(8));
-  h.visit("https://www.bilibili.com/ja/history");
-  h.visit("https://unrelated.example.com/");
-  h.visit("https://www.bilibili.com/other", 4);
+  assert.deepEqual(h.markers, [{ tabId: 8, session: "session", savedId: 8, lastCall: "about:blank" }]);
+  const { syncId, startedAt } = h.saved.activeSync;
   h.list("history", { history: [{ viewed_at: 200 }], historyEnd: true });
   await turn();
   h.block();
   await first;
   await turn();
   const result = h.messages.find(m => m.kind === "sync").data;
-  assert.equal(result.result, "risk_blocked");
-  assert.deepEqual(result.urls, ["https://www.bilibili.com/history", "https://www.bilibili.com/ja/history"]);
-  assert.deepEqual(h.calls, [result.urls[0], "close 8", "https://x.com/i/bookmarks"]);
+  assert.deepEqual(result, { syncId, trigger: "manual", startedAt, endedAt: result.endedAt, result: "risk_blocked" });
+  assert.deepEqual(h.calls, ["about:blank", "https://www.bilibili.com/history", "close 8", "about:blank", "https://x.com/i/bookmarks"]);
   h.x.observe(8, "page", { account: "5" });
   await next;
   assert.equal((await h.x.lastSync()).result, "failed");
   assert.equal(h.queue.owns(8), false);
 });
 
-test("Recovery records the interrupted sync with visited URLs and closes only a same-session tab", async t => {
+test("Recovery marks the saved tab before closing it and reports the interrupted sync", async t => {
   const saved = { activeSync: { site: "bilibili", browserSession: "session", syncId: "sync", tabId: 8,
-    trigger: "manual", startedAt: 123, urls: [user, user + "/bangumi"] } };
+    trigger: "manual", startedAt: 123 } };
   const h = harness(t, saved);
   await h.queue.recover();
   assert.deepEqual(h.calls, ["close 8"]);
   assert.equal(saved.activeSync, undefined);
-  assert.equal(h.messages[0].data.result, "failed");
+  assert.deepEqual(h.markers, [{ tabId: 8, session: "session", savedId: 8, lastCall: undefined }]);
   assert.equal(h.messages[0].session, "session");
-  assert.deepEqual(h.messages[0].data.urls, [user, user + "/bangumi"]);
+  assert.deepEqual(h.messages[0].data, { syncId: "sync", trigger: "manual", startedAt: 123,
+    endedAt: h.messages[0].at, result: "failed" });
 });
 
 test("A previous browser session is reported with its original identity, without closing a reused tab", async t => {
   const h = harness(t, { activeSync: { site: "x", browserSession: "old", syncId: "sync", tabId: 8,
-    trigger: "alarm", startedAt: 123, urls: ["https://x.com/i/bookmarks"] } });
+    trigger: "alarm", startedAt: 123 } });
+  let ownedDuringMark;
+  const orig = h.queue.owns;
+  const saved = { activeSync: { site: "x", browserSession: "old", syncId: "sync", tabId: 8,
+    trigger: "alarm", startedAt: 123, marked: true } };
   await h.queue.recover();
   assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.markers, [{ tabId: 8, session: "old", savedId: 8, lastCall: undefined }]);
   assert.equal(h.messages[0].session, "old");
   assert.equal((await h.x.lastSync()).result, "failed");
+  assert.equal(orig(8), false);
+
+  const already = harness(t, saved);
+  await already.queue.recover();
+  assert.deepEqual(already.markers, []);
+  assert.equal(already.messages[0].data.result, "failed");
+
+  const failingSaved = { activeSync: { site: "bilibili", browserSession: "session", syncId: "sync2", tabId: 8,
+    trigger: "manual", startedAt: 123 } };
+  const failing = harness(t, failingSaved);
+  let blocked;
+  const q = syncQueue(async () => "session", async () => {
+    blocked = q.owns(8);
+    throw new Error("mark failed");
+  });
+  const s = [];
+  q.site("bilibili", (kind, data) => { s.push({ kind, data }); }, { scroll() {}, scrollTimeoutMs: 5000, stopOn() {} }, async () => {});
+  await q.recover();
+  assert.equal(blocked, true);
+  assert.equal(q.owns(8), false);
+  assert.deepEqual(failing.calls, ["close 8"]);
+  assert.equal(failingSaved.activeSync, undefined);
+  assert.equal(s[0].data.result, "failed");
+  assert.equal(ownedDuringMark, undefined);
 });
 
 test("Bilibili reports a gap once after five history pages, then continues from the newest entry, and reserves a rotation slot among ten folders", async t => {
@@ -369,7 +398,7 @@ test("closing the visible deep refresh immediately stops the run and leaves othe
   h.close(8);
   await job;
   assert.equal((await h.x.lastSync()).lists[0].error, "tab_closed");
-  assert.deepEqual(h.calls, ["https://x.com/i/bookmarks"]);
+  assert.deepEqual(h.calls, ["about:blank", "https://x.com/i/bookmarks"]);
 });
 
 test("a partial X response containing the old anchor cannot confirm a refresh", async t => {

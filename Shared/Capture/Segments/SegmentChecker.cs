@@ -84,7 +84,6 @@ public static class SegmentChecker
                 if ((observedMin == null) != (observedMax == null) || observedMin > observedMax)
                     errors.Add("Invalid observed_time bounds");
                 Store.ValidateSegmentSource(info.Category, info.Source);
-                SegmentContract.CheckDeclarations(db, path, info.Category, info.Source);
                 if (!Store.IsStreamId(info.StreamId) || info.SegmentNo is < 1 or > 999999 || info.Revision < 1)
                     errors.Add("Invalid _segment identity");
                 if (SegmentFileName.Parse(Path.GetFileName(path)) is { } file && (file.SegmentNo != info.SegmentNo || file.Revision != info.Revision))

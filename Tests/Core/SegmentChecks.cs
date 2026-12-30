@@ -104,37 +104,6 @@ internal static class SegmentChecks
                 Sql(segment, $"UPDATE _segment SET contract_version={SegmentContract.Version - 1}", write: true);
                 Throws<MigrationRequiredException>(() => Rules.Latest(statements));
             }
-            foreach (var (current, change) in new[]
-            {
-                (StatementsSchema.Schema, "UPDATE _kinds SET observation='continuous'"),
-                (StatementsSchema.Schema, "UPDATE _kinds SET identity_scope='device'"),
-                (StatementsSchema.Schema, "DELETE FROM _fields WHERE name='version'"),
-                (XSchema.Schema, "UPDATE _fields SET name='started_at' WHERE kind='engagement' AND name='requested_at'"),
-                (BilibiliSchema.Schema, "UPDATE _fields SET name='following' WHERE kind='follow' AND name='present'"),
-                (AntigravitySchema.Schema, "UPDATE _fields SET description='旧输入' WHERE kind='step' AND name='input_tokens'")
-            })
-            {
-                var unmigrated = new Store(temp.CreateSubdirectory(Guid.NewGuid().ToString("N")).FullName);
-                string segment;
-                using (var writer = new SegmentStreamWriter(unmigrated.Root, current, "fixture")) segment = writer.CurrentPath;
-                Sql(segment, change, write: true);
-                Reject(() =>
-                {
-                    if (current.Category == "statements") Rules.Latest(unmigrated);
-                    else _ = FactStream.Read(unmigrated, current.Source).ToArray();
-                });
-                Reject(() => { using var writer = new SegmentStreamWriter(unmigrated.Root, current, "fixture"); });
-                var report = SegmentChecker.Check(segment);
-                Check(!report.Valid && report.Errors.Any(e => e.Contains("orisumi-dev dev migrate-v8 --help")),
-                    $"expected the migration help command for {change}, got {string.Join(", ", report.Errors)}");
-
-                void Reject(Action run)
-                {
-                    try { run(); }
-                    catch (MigrationRequiredException e) when (e.Message.Contains("migrate-v8")) { return; }
-                    throw new Exception($"accepted old declaration: {change}");
-                }
-            }
             {
                 var physical = new Store(Path.Combine(temp.FullName, "physical"));
                 string segment;

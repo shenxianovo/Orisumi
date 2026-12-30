@@ -17,7 +17,7 @@ internal static class SourceTables
     internal static string EventTime(string source, string table) => (source, table) switch
     {
         (X or Bilibili, "action") => "at",
-        (Bilibili, "playback") or ("sync", "session") or (X or Bilibili, "sync") or ("browser", "site_sync") => "started_at",
+        (Bilibili, "playback") or ("sync", "session") or (X or Bilibili, "sync") => "started_at",
         ("android", "usage") => "occurred_at",
         ("claude" or "codex", "usage") => "coalesce(recorded_at,at)",
         _ => "at"

@@ -237,6 +237,8 @@ test("Bridge reprojects forged signals, excludes old protocol and rejects invali
   emit("schema", { schema: { variants: [] } }, "orisumi:bilibili");
   emit("schema", { schema: { variants: [] } }, "orisumi:bilibili:v2");
   emit("action", { body: secret });
+  emit("collector_tab", { tabId: 23 });
+  emit("sync", { syncId: crypto.randomUUID(), trigger: "alarm", startedAt: 100, endedAt: 101, result: "empty" });
   emit("diagnostic", { evidence: "schema_broken", reason: secret });
   send("request", {});
   send("item", Object.fromEntries(Array.from({ length: 6000 }, (_, i) => ["field" + i, secret])));

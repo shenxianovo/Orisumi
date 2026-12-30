@@ -13,7 +13,7 @@ const activity = activityLog();
 const link = browserConnection(extensionIdentity, () => sample(true), value => { connected = value; updateIcon(); },
   (scope, kind, rejected, data) => void activity.record(scope, kind, rejected, data)
     .then(() => { if (rejected || kind === "read_failed" || kind === "snapshot" || kind === "range") updateIcon(); }).catch(report));
-const queue = syncQueue(link.session);
+const queue = syncQueue(link.session, (tabId, session) => send("tabs", "collector_tab", { tabId }, Date.now(), session));
 const x = xCapture((...args) => send("x", ...args), queue, link.missingArticles);
 const bilibili = bilibiliCapture((...args) => send("bilibili", ...args), queue);
 // Counts stay unknown until the first snapshot of their kind.

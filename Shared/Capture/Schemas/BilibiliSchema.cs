@@ -14,6 +14,8 @@ public static class BilibiliSchema
     private static readonly FieldSpec OidType = new("oid_type", "INTEGER", "来源对象类型码");
     private static readonly FieldSpec RootId = new("root_id", "TEXT", "评论串的根评论 ID", EmptyMeaning: "没有上级评论");
 
+    public static IReadOnlyList<string> SyncResults { get; } = [.. SiteSchema.CommonSyncResults, "risk_blocked"];
+
     public static StreamSchema Schema { get; } = new("facts", "bilibili", [
         new("media", ObservationKind.Sampled, IdentityScope.Global, false, "mixed", "<media_key>",
             "与当前账号有关的媒体", "列表返回的元数据可能不完整", [
@@ -96,6 +98,6 @@ public static class BilibiliSchema
             FolderId, new("first_page", "INTEGER", "是否为第一页（0/1）", NotNull: true),
             new("keys_json", "TEXT", "按顺序排列的 JSON 数组，元素为历史记录的 business:oid、收藏夹 ID、媒体标识、关注对象或消息 ID", NotNull: true),
             new("sync_id", "TEXT", "后台标签页这次刷新的 UUID")]),
-        SiteSchema.Sync(riskBlocked: true),
+        SiteSchema.Sync(SyncResults),
     ]);
 }

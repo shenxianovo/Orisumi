@@ -21,7 +21,6 @@ try
         return await RunProcess.WithCancellation(token => OnCommand.Run(rest, Console.Out, token));
 
     var dev = DevCommand.Create();
-    dev.Add(MigrateV8Command.Create());
     var root = new RootCommand("Orisumi · 开发与部署")
     {
         dev, CheckCommand.Create(),

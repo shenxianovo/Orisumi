@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Observation = Orisumi.Collectors.Browser.BrowserDatabase.Observation;
 using Fields = System.Collections.Generic.Dictionary<string, object?>;
@@ -89,47 +88,26 @@ internal static class SiteData
         }
     }
 
-    internal delegate void WriteSync(Observation observation, bool browserCopy);
-
-    internal static WriteSync Sync(JsonElement data, string site)
+    internal static Action<Observation> Sync(JsonElement data, IReadOnlyList<string> results)
     {
         var sync = Uuid(data, "syncId");
         var trigger = data.Text("trigger");
         var result = data.Text("result");
         if (trigger is not ("alarm" or "manual")) throw Invalid("trigger");
-        if (result == null || !SiteSchema.SyncResults(site == "bilibili").Contains(result)) throw Invalid("result");
+        if (result == null || !results.Contains(result)) throw Invalid("result");
         var start = Number(data, "startedAt");
         var end = Number(data, "endedAt");
         if (end < start) throw Invalid("endedAt");
-        long? tab = data.Has("tabId") ? Number(data, "tabId") : null;
-        foreach (var url in Array(data, "urls"))
-        {
-            if (url.ValueKind != JsonValueKind.String || !Uri.TryCreate(url.GetString(), UriKind.Absolute, out var uri)
-                || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo != "" || !uri.IsDefaultPort ||
-                !(site == "x" ? uri.Host == "x.com" : uri.Host == "bilibili.com" || uri.Host.EndsWith(".bilibili.com", StringComparison.Ordinal)))
-                throw Invalid("urls");
-        }
-        var urls = Json(data, "urls");
-        return (o, browserCopy) =>
+        return o =>
         {
             // Worker termination between appending the final delivery and removing
             // the recovery record can enqueue a second completion for the same sync.
             var marker = "sync:" + sync;
-            if (o.Round.GetProgress(marker) != null)
-            {
-                if (browserCopy) o.Round.SuppressConfirm();
-                return;
-            }
+            if (o.Round.GetProgress(marker) != null) return;
             o.Round.SetProgress(marker, "1");
-            var fields = new Fields {
-                ["sync_id"] = sync, ["trigger"] = trigger, ["browser_session"] = o.Session, ["tab_id"] = tab,
-                ["started_at"] = start, ["ended_at"] = end, ["urls_json"] = urls, ["result"] = result };
-            if (browserCopy)
-            {
-                fields["site"] = site;
-                fields["profile_id"] = o.Profile;
-            }
-            o.Round.WriteEvent(browserCopy ? "site_sync" : "sync", o.Time, fields, via: "web");
+            o.Round.WriteEvent("sync", o.Time, new Fields {
+                ["sync_id"] = sync, ["trigger"] = trigger, ["started_at"] = start, ["ended_at"] = end, ["result"] = result
+            }, via: "web");
         };
     }
 }

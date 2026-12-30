@@ -144,13 +144,15 @@ internal static class SyncChecks
             Check((await Exchange()).Pull.Transfers.Single(t => t.StreamId == id).Outcome == "superseded",
                 "safe older revisions can be archived without reading their schema");
 
+            await OlderReplicaChecks();
+
             void RefusalFor(Entry offer, string code)
             {
                 try { Catalog.Want(b.Store, host, fast, offer, 0); throw new Exception("unexpectedly accepted " + offer); }
                 catch (Refusal e) when (e.Code == code && e.Source == offer.Source) { }
             }
-            RefusalFor(entry, "older_revision");
-            RefusalFor(entry with { Revision = 3 }, "segment_refused");
+            Check(!Catalog.Want(b.Store, host, fast, entry, 0), "an older revision is skipped");
+            Check(!Catalog.Want(b.Store, host, fast, entry with { Revision = 3 }, 0), "a sealed revision skips its hot copy");
             RefusalFor(entry with { HardwareUuid = Guid.NewGuid().ToString() }, "segment_refused");
             foreach (var invalid in new[] { entry with { Source = "../x" }, entry with { StreamId = "../escape" },
                 entry with { Month = "2000-13" }, entry with { Category = "archive" }, entry with { Revision = 0 },
@@ -184,18 +186,31 @@ internal static class SyncChecks
                 catch (Refusal) { }
             }
             finally { Directory.Delete(linked.FactsRoot); }
-            // Neither fact sequence nor write version may move backwards within a hot revision.
+            // A hot copy can lag behind on either counter, but they cannot move in opposite directions.
             var (newerHotId, newerHotPath) = Fixture(b, ClaudeSchema.Schema, false);
             Update(newerHotPath, "UPDATE _segment SET seq_max=500,write_version=50; UPDATE _runs SET confirmed_until_at=5000");
             var localHot = Catalog.Read(b.Store).Single(e => e.StreamId == newerHotId);
             var sealedOffer = localHot with { Sealed = true, Sha256 = SegmentReplacement.Digest(newerHotPath) };
-            RefusalFor(sealedOffer with { Progress = new(2, 501, 5001, 49) }, "older_revision");
+            foreach (var (seq, version) in new[] { (499, 50), (500, 49), (499, 49) })
+            {
+                var progress = new Progress(2, seq, 5001, version);
+                Check(!Catalog.Want(b.Store, host, fast, localHot with { Progress = progress }, 0), "older hot copy skipped");
+                RefusalFor(sealedOffer with { Progress = progress }, "older_revision");
+            }
             foreach (var offer in new[] { localHot, sealedOffer })
             {
+                RefusalFor(offer with { Progress = new(2, 501, 5001, 49) }, "older_revision");
                 var fewerFacts = offer with { Progress = new(2, 499, 5001, 51) };
                 RefusalFor(fewerFacts, "older_revision");
                 Check(Catalog.Want(b.Store, host, fast, fewerFacts with { Revision = 2 }, 0), "a new revision may have fewer facts");
             }
+            // When the local revision is already sealed, an incoming hot copy with higher seq or write_version conflicts.
+            Seal(newerHotPath);
+            var localSealed = Catalog.Read(b.Store).Single(e => e.StreamId == newerHotId);
+            Check(!Catalog.Want(b.Store, host, fast, localSealed with { Sealed = false, Sha256 = null }, 0),
+                "a hot copy that does not exceed a sealed local revision is skipped");
+            RefusalFor(localSealed with { Sealed = false, Sha256 = null, Progress = localSealed.Progress with { Seq = localSealed.Progress.Seq + 1, WriteVersion = localSealed.Progress.WriteVersion - 1 } }, "older_revision");
+            RefusalFor(localSealed with { Sealed = false, Sha256 = null, Progress = localSealed.Progress with { WriteVersion = localSealed.Progress.WriteVersion + 1 } }, "older_revision");
             foreach (var invalidConfig in new[] { """{"sources":["../escape"]}""", """{"since_days":0}""" })
             {
                 File.WriteAllText(b.Store.SyncConfig, invalidConfig);
@@ -213,33 +228,6 @@ internal static class SyncChecks
                 catch (MigrationRequiredException) { }
                 Check(output.ToString() == "", "old contract does not emit a session");
             }
-
-            var legacy = Instance.Create(Path.Combine(temp.FullName, "legacy"), "dev");
-            var (legacyStream, legacyPath) = Fixture(legacy, AntigravitySchema.Schema, true);
-            var offerBeforeChange = Catalog.Read(legacy.Store).Single();
-            Store.SetReadOnly(legacyPath, false);
-            Update(legacyPath, "UPDATE _fields SET description='旧输入' WHERE kind='step' AND name='input_tokens'");
-            Store.SetReadOnly(legacyPath, true);
-            try { Catalog.Read(legacy.Store); throw new Exception("catalog accepted or silently skipped an old declaration"); }
-            catch (MigrationRequiredException error) when (error.Message.Contains("migrate-v8")) { }
-            // Simulate an older peer that still offers this contract-5 segment.
-            var legacyOffer = offerBeforeChange with
-            {
-                Sha256 = SegmentReplacement.Digest(legacyPath), Size = new FileInfo(legacyPath).Length
-            };
-            var refusedLegacy = await Scripted(wire =>
-            {
-                wire.Send(Tag.Catalog, new[] { legacyOffer }, SyncJson.Default.EntryArray);
-                _ = wire.Receive(Tag.Request, SyncJson.Default.Request);
-                wire.Send(Tag.Metadata, new Metadata(legacyOffer.Size, 0, legacyOffer.Sha256!, true, legacyOffer.Progress), SyncJson.Default.Metadata);
-                using var compressor = new ZstdSharp.Compressor();
-                wire.Write(Tag.Data, compressor.Wrap(File.ReadAllBytes(legacyPath)));
-                wire.Signal(Tag.DataEnd);
-                try { wire.Expect(Tag.Stored); throw new Exception("legacy snapshot was installed"); }
-                catch (PeerError error) when (error.Fault.Message.Contains("migrate-v8")) { }
-            });
-            Check(refusedLegacy.Error?.Contains("migrate-v8") == true && b.Store.LatestSegments("facts", "antigravity", legacyStream).Count == 0,
-                "the receiver rejects an old declaration before installation");
 
             var (statement, _) = Fixture(a, StatementsSchema.Schema, true);
             var (reading, _) = Fixture(a, new StreamSchema("readings", "test", []), true);
@@ -298,9 +286,19 @@ internal static class SyncChecks
             var pushConnect = native.Connect(endpoint, fast with { Sources = [] }, token);
             var pushReceive = await server.Respond(await listener.AcceptTcpClientAsync(token), fast with { Sources = [] }, token);
             var pushSend = await pushConnect;
-            Completed(pushSend);
-            Completed(pushReceive);
-            Check(pushReceive.Transfers.Count == 0, "an empty subscription also skips pushed facts silently");
+            Check(pushSend is { Outcome: "refused", ErrorCode: "source_not_subscribed", ErrorSource: "android" } &&
+                pushReceive is { Outcome: "refused", ErrorCode: "source_not_subscribed", ErrorSource: "android",
+                    Transfers: [{ Outcome: "refused", ReasonCode: "source_not_subscribed", Source: "android" }] },
+                "an empty subscription refuses a direct Android push on both ends");
+
+            var forward = server.Connect(endpoint, sendConfig, token);
+            var skippedPush = await new SyncEngine(fresh).Respond(await listener.AcceptTcpClientAsync(token),
+                sendConfig with { Share = false }, token);
+            Completed(await forward);
+            Completed(skippedPush);
+            Check(skippedPush.Transfers.Count == 0 && !fresh.Store.FactStreams("android").Contains(own) &&
+                !fresh.Store.FactStreams("browser").Contains(ignored),
+                "an empty subscription silently skips forwarded Android and ordinary facts on push");
 
             var mixed = Instance.Create(Path.Combine(temp.FullName, "mixed"), "dev");
             async Task<Session> PushMixed()
@@ -598,6 +596,58 @@ internal static class SyncChecks
             Console.WriteLine($"PASS: 3 MB at 1 MB/s took {bulk:F2}s; 2 MiB in pages at 2 MB/s took {watch.Elapsed.TotalSeconds:F2}s");
         }
         finally { DeleteFixture(temp); }
+
+        async Task OlderReplicaChecks()
+        {
+            var source = Instance.Create(Path.Combine(temp.FullName, "replica"), "dev");
+            var sink = Instance.Create(Path.Combine(temp.FullName, "newer"), "dev");
+            var receiver = new SyncEngine(sink);
+
+            string Copy(StreamSchema schema, bool seal)
+            {
+                var (_, path) = Fixture(source, schema, seal);
+                var local = Path.Combine(sink.Store.Root, Path.GetRelativePath(source.Store.Root, path));
+                Directory.CreateDirectory(Path.GetDirectoryName(local)!);
+                File.Copy(path, local);
+                if (seal) Store.SetReadOnly(local, false);
+                return local;
+            }
+
+            Update(Copy(BrowserSchema.Schema, false), "UPDATE _segment SET write_version=write_version+1");
+            Seal(Copy(ClaudeSchema.Schema, false));
+            var prior = Copy(CodexSchema.Schema, true);
+            var file = SegmentFileName.Parse(Path.GetFileName(prior))!.Value;
+            var current = Path.Combine(Path.GetDirectoryName(prior)!, new SegmentFileName(file.SegmentNo, file.Month, 2).ToString());
+            File.Move(prior, current);
+            Update(current, "UPDATE _segment SET revision=2");
+            Store.SetReadOnly(current, true);
+
+            async Task<(Session Received, int Exit, JsonElement Sent)> Push()
+            {
+                using var output = new StringWriter();
+                var now = SyncService.Now(source, endpoint, output, token);
+                var received = await receiver.Respond(await listener.AcceptTcpClientAsync(token), fast with { Share = false }, token);
+                var exit = await now;
+                using var report = JsonDocument.Parse(output.ToString());
+                return (received, exit, report.RootElement[0].Clone());
+            }
+
+            var skipped = await Push();
+            Check(skipped.Received is { Outcome: "completed", ErrorCode: null, Transfers.Count: 0 } &&
+                skipped.Exit == 0 && skipped.Sent.GetProperty("outcome").GetString() == "completed" &&
+                !skipped.Sent.TryGetProperty("error_code", out _) && !File.Exists(prior),
+                "older hot, pre-seal and superseded sealed replicas are silent: " + skipped.Sent);
+
+            // The catalog lists x after the three stale offers.
+            var conflict = Copy(XSchema.Schema, true);
+            Update(conflict, "UPDATE _runs SET config_json='conflict'");
+            Store.SetReadOnly(conflict, true);
+            var refused = await Push();
+            Check(refused.Received is { Outcome: "refused", ErrorCode: "sealed_digest_mismatch", ErrorSource: "x",
+                    Transfers: [{ Source: "x", ReasonCode: "sealed_digest_mismatch" }] } &&
+                refused.Exit == 1 && refused.Sent.GetProperty("error_code").GetString() == "sealed_digest_mismatch" &&
+                refused.Sent.GetProperty("error_source").GetString() == "x", "stale offers do not mask a later digest conflict");
+        }
 
         async Task ConfirmationChecks()
         {

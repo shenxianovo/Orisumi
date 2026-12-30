@@ -1,5 +1,5 @@
 import { report } from "./browser-connection.js";
-import type { Send, SyncQueue } from "./sync.js";
+import type { Send, SitePolicy, SyncQueue } from "./sync.js";
 
 type Viewer = { id: string; handle?: string };
 type Audience = "replies" | "quotes" | "likers" | "retweeters";
@@ -31,6 +31,36 @@ const operations = { bookmarks: "Bookmarks", folder: "BookmarkFolderTimeline", l
   likers: "Favoriters", retweeters: "Retweeters", replies: "TweetDetail", quotes: "SearchTimeline" };
 const paths = { replies: "", quotes: "/quotes", likers: "/likes", retweeters: "/retweets" };
 const maxAutoPages = 30;
+
+const policy: SitePolicy = {
+  stopOn(kind, signal) {
+    if (signal.evidence === "http_error" && signal.field === "status_429") return { error: signal.field };
+    // The bridge still delivered the page when it dropped an oversized article.
+    if (kind === "diagnostic" && signal.evidence === "delivery_rejected" &&
+        !(signal.field === "articleText" && signal.bytes !== undefined)) return { error: "delivery_failed" };
+  },
+  scrollTimeoutMs: 12_000,
+  scroll: () => {
+    const bottom = () => window.scrollTo(0, document.documentElement.scrollHeight);
+    // Hidden tabs can suspend ResizeObserver. Follow mounted rows as the virtual list grows.
+    const key = Symbol.for("orisumi.x.scroll");
+    Reflect.get(window, key)?.();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new MutationObserver(() => {
+      if (timer === undefined) timer = setTimeout(() => { timer = undefined; bottom(); }, 100);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    const stop = () => {
+      observer.disconnect();
+      clearTimeout(timer);
+      clearTimeout(expire);
+      Reflect.deleteProperty(window, key);
+    };
+    const expire = setTimeout(stop, 10_000);
+    Reflect.set(window, key, stop);
+    bottom();
+  },
+};
 
 // Only schedule lists for posts observed as our own. A changed count takes priority,
 // but visit unchanged ones in rotation as well: a like can be replaced by another.
@@ -105,7 +135,7 @@ export function xCapture(send: Send, queue: SyncQueue, missingArticles: (account
     return "seen_" + (names.length > 75 ? names.slice(-75) : names);
   }
 
-  const site = queue.site<Data>("x", send, async run => {
+  const site = queue.site<Data>("x", send, policy, async run => {
     await loadViewer();
     const account = viewer;
     if (!await run.start(account?.handle ? account.id : undefined) || !account) return;
@@ -174,7 +204,6 @@ export function xCapture(send: Send, queue: SyncQueue, missingArticles: (account
           const extra = folders.map(({ id, name }) => ({
             list: "folder" as const, url: url + "/" + id, folderId: id, name,
           }));
-          if (!run.checkUrls([...targets, ...extra].map(item => item.url))) return;
           targets.splice(1, 0, ...extra);
         }
       }

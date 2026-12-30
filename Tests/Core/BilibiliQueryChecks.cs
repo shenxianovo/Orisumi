@@ -91,7 +91,7 @@ internal sealed partial class SiteQueryChecks
             // Added again today, but the first list read afterwards only has the folder it has been in for months.
             r.WriteEvent("action", start + 33, Fields(("action", "favorite"), ("account", "1"), ("media_key", "av:50")));
             Set(r, 34, "folder_item", "1/8/av:50", ("account", "1"), ("folder_id", "8"), ("media_key", "av:50"), ("favorited_at", start - 90 * day), ("present", 1));
-            Sync(r, "bilibili", biliUrl);
+            Sync(r, start + 1);
             r.WriteState("history_item", key, "set", beforeSix, null, Fields(("account", "1"), ("business", "archive"),
                 ("media_key", "av:7"), ("page", 2), ("viewed_at", beforeSix), ("progress_ms", 100), ("device_type", 5), ("finished", 0)));
             var seq = r.WriteState("history_item", key, "set", observed, null, Fields(("viewed_at", afterSix)));
