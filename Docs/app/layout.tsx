@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { RootProvider } from 'fumadocs-ui/provider/next';
 import { i18nProvider } from 'fumadocs-ui/i18n';
 import { SiteFavicon } from '@/components/site-icon';
+import { StaticSearchDialog } from '@/components/search';
 import { translations } from '@/lib/translations';
 import './global.css';
 
@@ -15,7 +16,7 @@ export default function Layout({ children }: LayoutProps<'/'>) {
     <html lang="zh-CN" suppressHydrationWarning>
       <body className="flex min-h-screen flex-col">
         <SiteFavicon />
-        <RootProvider i18n={i18nProvider(translations)} search={{ options: { type: 'static' } }}>
+        <RootProvider i18n={i18nProvider(translations)} search={{ SearchDialog: StaticSearchDialog }}>
           {children}
         </RootProvider>
       </body>

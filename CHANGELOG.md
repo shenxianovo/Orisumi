@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-**升级宿主前，先让浏览器扩展把待发队列发完，再停采并备份。** 新接收端会拒收旧格式的 X 列表和 B站关注、三连记录。旧库需要手动迁到分段契约 5，安装包不自动迁移。契约 5 下仍使用旧声明的 statements、X、B站和 Antigravity 分段需在停采、停同步后运行 `orisumi-dev migrate-v8`，否则查询、写入和同步会拒绝这些分段。升级到 8.0 时，每个实例先清理旧登录项和采集任务，移走旧 `app/`（含旧清单和独立采集器），保留数据与配置，再用[新包里的宿主](https://github.com/shenxianovo/Orisumi/blob/main/Docs/content/docs/development/release.mdx#首次安装)指定版本号更新。所有同步设备升级完成后再恢复同步。浏览器扩展握手字段已变，升级后需在 Chrome / Edge 扩展页手动重载一次原扩展（保留原路径），并刷新已打开的 X 和 B站页面；若曾在 Edge 上使用旧版扩展，历史段中的 `chrome/` 键和配置需同步重写，否则书签和下载会重复统计。
+**升级到 8.0 前，先等浏览器扩展发完待发队列，再停采、停同步并备份。** 旧库要先迁到分段契约 5。即使已是契约 5，仍用旧声明的 `statements`、X、B站和 Antigravity 分段也要用 `orisumi-dev dev migrate-v8` 离线迁移。用过旧版 Edge 扩展的还要单独处理浏览器历史数据。具体步骤见 [8.0 升级说明](https://github.com/shenxianovo/Orisumi/blob/main/Docs/content/docs/development/release.mdx#首次安装)。所有设备都升完再恢复同步。
 
 - 桌面采集器合入 `orisumi`，每个来源仍独立运行，统一用 `orisumi <来源> capture`。macOS 和 Windows 默认开启全部观测通道。部署、安装和 NativeAOT 验证改为整包操作，`describe` 只报告宿主名和整包构建标识。
 - 浏览器扩展在连接时上报实际浏览器产品名（`chrome` 或 `edge`），不再将 Edge 记录为 `chrome`；`download`、`bookmark`、`page` 的对象键前缀改为 `<browser>/<profile_id>/…`。

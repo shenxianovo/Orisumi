@@ -125,8 +125,8 @@ internal static class SegmentChecks
                 });
                 Reject(() => { using var writer = new SegmentStreamWriter(unmigrated.Root, current, "fixture"); });
                 var report = SegmentChecker.Check(segment);
-                Check(!report.Valid && report.Errors.Any(e => e.Contains("migrate-v8")),
-                    $"sync snapshot validation rejects {change}");
+                Check(!report.Valid && report.Errors.Any(e => e.Contains("orisumi-dev dev migrate-v8 --help")),
+                    $"expected the migration help command for {change}, got {string.Join(", ", report.Errors)}");
 
                 void Reject(Action run)
                 {

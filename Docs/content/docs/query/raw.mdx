@@ -63,6 +63,8 @@ orisumi raw rows bilibili.folder_item --where favorited_at:2026-11-01..2026-11-3
 
 按观测时间从新到旧，`_progress` 没有时间，按行号。`row` 只列非 `NULL` 的列；`cut` 是被截断的文本的原长，`raw_zstd` 只给字节数，完整内容用 `orisumi show <ref>`；`_runs` 和 `_progress` 的行没有 `ref`。把最后一行的 `cursor` 传给 `--after` 读下一页。
 
+比如周一晚上 11 点在手机上打开一个应用，周二凌晨 1 点才补读到这条系统日志。用 `raw rows android.usage` 查周二，按的是读到日志的时间 `at`。用 [`events --source android --kind usage`](./events.mdx) 查周一，按的是打开应用的时间 `occurred_at`。
+
 ## `state`
 
 只用于状态表，默认查今天。一行对应一个对象的一个字段，`at` 是观测时间，`ref` 指向存值的行。没有 `value` 时，`state` 说明是 `unknown` 还是 `cleared`。
@@ -80,4 +82,4 @@ orisumi raw rows bilibili.folder_item --where favorited_at:2026-11-01..2026-11-3
 orisumi raw state browser.tab --from 2026-12-16T22:00:00+09:00 --to 2026-12-16T22:00:00.001+09:00
 ```
 
-来源读取器另外做的修正不在这里，例如浏览器用快照确认标签页还在。
+浏览器重连后，完整快照确认一条书签没变，就不用再写一行。`raw state` 里的 `at` 和 `ref` 仍指向旧记录，新区间从快照完成时算起，断开期间留空。下载也一样。标签页的快照修正由浏览器读取器另做，`raw state` 里看不到。

@@ -15,10 +15,10 @@ description: 读 Orisumi 采集的个人数据，回答这个人做了什么、�
 | 一天里各设备的在席、前台、会话与访问，以及 `accounts` 中的云端活动 | `orisumi day --date D` |
 | 本人对各家助手说的话，`--replies` 带上回复 | `orisumi said --from T --to T` |
 | 一条记录的原始行（含 `said` 去掉的包装和上下文）；它在对话里的前后文 | `orisumi show <ref>`；`orisumi said --around <ref> --replies` |
-| 哪段时间有采集、哪里断了 | `orisumi capture coverage --from <时刻> --to <时刻>` |
+| 哪段时间有采集、哪里断了 | `orisumi capture coverage --from T --to T` |
 | 字段含义和每类数据的局限 | 段内 `_readme`、`_kinds`（看 `limitations`）、`_fields` |
 
-`T` 可以是日期，也可以是带时区偏移的时刻，用来精确截断；`capture coverage` 只接受时刻。时段折叠、设备归组和去重交给这些命令，不要自己从表里重算。
+`T` 可以是日期，也可以是带时区偏移的时刻，用来精确截断。时段折叠、设备归组和去重交给这些命令，不要自己从表里重算。
 
 ## 读法
 

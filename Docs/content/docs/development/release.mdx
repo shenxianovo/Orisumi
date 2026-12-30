@@ -18,7 +18,7 @@ flowchart TD
   R --> F["Android 下载并安装 APK"]
 ```
 
-生产实例只在 `update` 时改变，`orisumi-dev` 的任何命令都不写它。[可视化站点](../query/viz-service.mdx#更新)不进发布，用 `orisumi-dev publish viz` 单独上线。一次改动两边都涉及时，先更新桌面版，再上线站点。
+生产程序只由 `update` 更新，日常开发命令只动开发实例。离线迁移是个例外，`orisumi-dev dev migrate-v8 apply` 会直接改写你传给它的存储目录，可以是生产库。[可视化站点](../query/viz-service.mdx#更新)不进发布，用 `orisumi-dev publish viz` 单独上线。一次改动两边都涉及时，先更新桌面版，再上线站点。
 
 ## 实例
 
@@ -112,7 +112,7 @@ Mac 上传慢时，可另开终端运行 `ssh -N -L 127.0.0.1:17897:127.0.0.1:78
 orisumi update [版本] [--from <目录>]
 ```
 
-只用于生产。`release build` 和 `release publish` 只打印更新命令，由你手动执行。构建机用 `--from` 从本地目录读取清单和包。其他设备默认从 GitHub Release 读取。首次安装取有本平台清单的最新正式版。已有安装默认只更新到当前主版本内更高的正式版。跨主版本更新、降级或换用同版本的其他构建时显式指定版本。
+只用于生产。`release build` 和 `release publish` 只打印更新命令，由你手动执行。构建机用 `--from` 从本地目录读取清单和包。其他设备默认从 GitHub Release 读取。首次安装取同时上传了本平台清单和压缩包的最新正式版。已有安装默认只更新到当前主版本内更高的正式版。跨主版本更新、降级或换用同版本的其他构建时显式指定版本。
 
 同一主版本、同一构建类型且整包标识相同就跳过更新。
 
@@ -120,11 +120,18 @@ orisumi update [版本] [--from <目录>]
 
 ### 首次安装
 
-从旧版升级到 8.0 时，每个实例先做一次清理。
+从旧版升级到 8.0 时，先停机迁移，再清理并装上新包。
 
-1. 等浏览器扩展发完待发队列，用旧宿主运行 `capture stop`，退出菜单栏或托盘，备份实例。数据迁移要求见仓库的 `CHANGELOG.md`。
-2. 清理该实例残留的启动项。macOS 在 `~/Library/LaunchAgents` 卸载并移除对应的 `dev.orisumi.<实例>.capture.*` 和 `dev.orisumi.<实例>.app`，Windows 在任务计划程序中结束并删除 `\Orisumi\<实例>` 下的 Capture 和 App 任务，移走旧的 `state/jobs/`。重新启动采集时需要管理员权限。
-3. 把旧 `app/` 整个移出实例，保留数据、配置和分段指针。开发实例重新运行 `orisumi-dev deploy`，生产实例按下文安装。安装后在扩展页重载原扩展，路径和 ID 保持不变，并刷新已打开的 B站页面。
+1. 等浏览器扩展发完待发队列。新接收端会拒收旧格式的 X 列表和 B站关注、三连记录。之后停掉各端采集与同步，桌面端用旧宿主运行 `capture stop` 并退出菜单栏或托盘，再备份实例。
+2. 安装包不自动迁移数据。旧库先迁到分段契约 5。即使已是契约 5，`statements`、`x`、`bilibili` 和 `antigravity` 中仍用旧声明的分段也要离线迁移，新版才能读写和同步。各步用法见 `orisumi-dev dev migrate-v8 --help`。
+
+   同一条流有多份副本时，在一台机器上依次做 `plan`、`rewrite` 和 `verify`，再把同一份校验过的文件分别 `apply` 到各台设备。各自重写可能让同一修订的封存段内容不同，恢复同步时会被拒收。
+
+   `plan` 按主库里的流生成计划。`--extra-store` 可以补这些流的缺段或提供较新修订。只在另一台设备上的流要另做计划。`apply` 默认只更新目标库里已有的流。
+
+   以前在 Edge 上用过旧版扩展的，还要把历史段里的 `chrome/` 对象键和配置一起改写，不然书签和下载会重复统计。
+3. 清理该实例残留的启动项。macOS 在 `~/Library/LaunchAgents` 卸载并移除对应的 `dev.orisumi.<实例>.capture.*` 和 `dev.orisumi.<实例>.app`。Windows 在任务计划程序中结束并删除 `\Orisumi\<实例>` 下的 Capture 和 App 任务，并移走旧的 `state/jobs/`，之后重开采集需要管理员权限。然后把旧 `app/` 整个移出实例，保留数据、配置和分段指针。
+4. 开发实例运行 `orisumi-dev deploy`，生产实例按下文用新包里的宿主指定版本号运行 `update`。装好后在 Chrome 或 Edge 的扩展页重载原扩展，路径和 ID 保持不变，再刷新已打开的 X 和 B站页面。所有同步设备都升完再恢复同步。
 
 下载本平台的清单和压缩包，解包后用包里的宿主运行 `update`。之后宿主内置解压。没给 `--store`、而程序所在目录往上找不到 `instance.json` 时，`update` 在默认生产目录建 `prod` 实例。
 
@@ -162,6 +169,8 @@ macOS 上换了宿主，GUI 和所有在运行的采集器都要卸载，按新�
 Windows 的生产命令不用链接，而是把 `<存储>\app\host` 加进用户 `Path`：从链接启动时 `AppContext.BaseDirectory` 是链接所在目录，找不到实例。从 SSH 安装时 `WM_SETTINGCHANGE` 广播到不了桌面会话，要用一次性的 `Interactive` 计划任务在桌面会话里再广播一次（或重新登录）。
 
 `capture start` 按平台内置名单和实例配置启动各来源。macOS 为每个来源注册一个 LaunchAgent，登录时启动、退出后 10 秒重启；macOS 上有采集器没能连续运行 1 秒就报错，并停掉全部采集器。`capture stop` 停掉并删除它们，每次运行以 `completed` 结束。`capture` 只管采集器，不动 GUI。日志在 `logs/<来源>.{out,err}.log`。
+
+停采时在浏览器打开的网页，恢复采集后依然可能出现在访问记录里。桌面端停的是本机采集进程，恢复时还能[补读](../capture/recovery.mdx#恢复边界)浏览器扩展和本地日志留下的记录。手机上[主动暂停](../capture/sources/android.mdx#开始记录)的这段时间，恢复后也不补采。
 
 `capture status` 给每个采集器一个健康状态：`stopped`、`attention`（附问题代码）或 `ok`。读取失败只计数，不影响健康：AX 超时这类短暂失败每小时都有。`drift` 给出待处理的[结构漂移](../capture/index.mdx#结构漂移)计数，其中只有解析失败（`drift_broken`）影响健康；X 和 B站的流算在 `browser` 下。
 

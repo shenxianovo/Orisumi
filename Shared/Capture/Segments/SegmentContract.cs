@@ -60,7 +60,7 @@ public static class SegmentContract
         }
 
         MigrationRequiredException Legacy(string name) =>
-            new($"旧分段声明 {source}.{name}，需要运行 orisumi-dev migrate-v8：{path}");
+            new($"旧分段声明 {source}.{name}（{path}）。迁移步骤见 orisumi-dev dev migrate-v8 --help");
     }
 
     internal static bool NeedsTokenMigration(string description) =>

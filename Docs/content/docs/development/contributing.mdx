@@ -1,6 +1,6 @@
 ---
 title: 文档维护
-description: 内容约定、预览、检查与页面历史。
+description: 内容约定、预览、检查、Factory 与页面历史。
 ---
 
 文档集中在 `Docs/content/docs`，使用 Markdown/MDX；frontmatter 声明 `title`、`description`，页面间用相对文件链接。
@@ -27,6 +27,22 @@ orisumi-dev dev docs build
 ```
 
 预览地址为 [127.0.0.1:3020](http://127.0.0.1:3020)，Ctrl+C 停止。`build` 把整站导出成静态文件，放在 `Docs/out`。
+
+## 用 Factory 检查文档遗漏
+
+在 `Docs` 目录运行 [Fumadocs Factory](https://www.fumadocs.dev/docs/cli/factory#local-usage)。`npx --no @fumadocs/factory check` 只验证页面能否加载，无需密钥。
+
+`run` 直连 OpenAI，模型和推理强度见 `Docs/factory.config.ts`。在终端设置 `OPENAI_API_KEY`。已有含 `OPENAI_API_KEY` 的 JSON 文件时，可在当前目录新建 `.env.factory.local`，设置 `OPENAI_API_KEY_FILE` 为该文件的绝对路径。Factory 优先读取文件。
+
+```sh
+# 审查最近一次提交和未提交的改动
+npx --no @fumadocs/factory run --since HEAD~1 --request '只审查文档，列出遗漏和依据，不修改文件'
+
+# 根据未提交的代码改动更新文档
+npx --no @fumadocs/factory run --since HEAD
+```
+
+Factory 把差异和相关上下文发给模型，在本机以当前用户的权限执行命令。「只审查」靠模型遵守指令，进程仍有写权限。更新范围设为 `Docs/content/docs`，改动留在工作区，提交前检查 `git status` 和 `git diff`。
 
 ## 发布
 

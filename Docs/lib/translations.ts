@@ -12,6 +12,8 @@ export const translations = defineTranslations()
     'Open Search(search trigger)(aria-label)': '打开搜索',
     'Close Search(search dialog)(aria-label)': '关闭搜索',
     'No results found(search dialog)': '没有找到结果',
+    'Search failed(search dialog)': '搜索失败',
+    'Search failed, showing results for {query}(search dialog)': '搜索失败，仍显示“{query}”的结果',
     'On this page(table of contents)': '本页内容',
     'No Headings(table of contents)': '暂无标题',
     'Table of Contents(inline table of contents)': '目录',
