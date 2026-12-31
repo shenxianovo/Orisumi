@@ -62,16 +62,24 @@ internal sealed record ReleaseManifest(
             throw new InvalidDataException("无效的构建类型或发布版本。");
         if (Source is null || !IsTreeId(Source.Commit) || Source.Branch is { Length: 0 } || !IsTreeId(Identity))
             throw new InvalidDataException("发布清单缺少有效的来源或构建标识。");
-        if (Files is null || !Files.Keys.Any(path => path.StartsWith("host/", StringComparison.Ordinal)) ||
-            !Files.ContainsKey(ExtensionPath + "/manifest.json"))
-            throw new InvalidDataException("发布清单缺少宿主或 Chrome 扩展。");
+        if (Files is not { Count: > 0 }) throw new InvalidDataException("发布清单缺少文件。");
         foreach (var (path, digest) in Files)
-            if (!(path.StartsWith("host/", StringComparison.Ordinal) || path.StartsWith(ExtensionPath + "/", StringComparison.Ordinal)) ||
-                path.Contains('\\') || path.Split('/').Any(part => part is "" or "." or "..") ||
+            if (Path.IsPathRooted(path) || path.Contains('\\') || path.Split('/').Any(part => part is "" or "." or "..") ||
                 digest is not { Length: 64 } || !digest.All(char.IsAsciiHexDigit))
                 throw new InvalidDataException($"无效的发布文件或 SHA-256：{path}");
         if (Package is { } package && (!package.HasDigest || string.IsNullOrWhiteSpace(package.Name)))
             throw new InvalidDataException("无效的安装包名称或 SHA-256。");
+    }
+
+    // The installer and publisher know their own layout. An older updater only needs to find the host.
+    internal void VerifyLayout()
+    {
+        if (!Files.Keys.Any(path => path.StartsWith("host/", StringComparison.Ordinal)) ||
+            !Files.ContainsKey(ExtensionPath + "/manifest.json"))
+            throw new InvalidDataException("发布清单缺少宿主或 Chrome 扩展。");
+        foreach (var path in Files.Keys)
+            if (!path.StartsWith("host/", StringComparison.Ordinal) && !path.StartsWith(ExtensionPath + "/", StringComparison.Ordinal))
+                throw new InvalidDataException($"无效的发布文件路径：{path}");
     }
 
     private static bool IsTreeId(string? value) => value is { Length: 40 or 64 } && value.All(char.IsAsciiHexDigit);

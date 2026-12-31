@@ -57,6 +57,22 @@ function harness(t, saved = {}, articles = async () => []) {
     markers, close: id => removed.forEach(f => f(id)) };
 }
 
+test("X saves the navigation handle locally and forwards only the observed viewer", async t => {
+  const h = harness(t);
+  for (const [viewer, handle] of [[{ id: "4" }, "before"], [{ id: "4", handle: "after", name: "New" }, "after"]]) {
+    const data = { account: "4", viewer, viewerHandle: "before", posts: [] };
+    h.x.observe(7, "page", data, 105);
+    await turn();
+    assert.deepEqual(h.saved.xViewer, { id: "4", handle });
+    assert.equal(data.viewerHandle, "before");
+    assert.deepEqual(h.messages.at(-1).data, { account: "4", viewer, posts: [] });
+  }
+  // A mismatched viewer must not overwrite the saved navigation handle via viewerHandle.
+  h.x.observe(7, "page", { account: "4", viewer: { id: "9" }, viewerHandle: "other", posts: [] }, 106);
+  await turn();
+  assert.deepEqual(h.saved.xViewer, { id: "4", handle: "after" });
+});
+
 test("X advances an anchor only after the complete list response is durable", async t => {
   const h = harness(t, { xViewer: { id: "4", handle: "A" }, "xAnchors:4": { bookmarks: ["9"] } });
   const job = h.x.sync("alarm");
@@ -80,7 +96,7 @@ test("X advances an anchor only after the complete list response is durable", as
 });
 
 test("X preserves the last confirmed anchor when scrolling stalls", async t => {
-  const h = harness(t, { xViewer: { id: "4", handle: "A" }, "xAnchors:4": { bookmarks: "9" } });
+  const h = harness(t, { xViewer: { id: "4", handle: "A" }, "xAnchors:4": { bookmarks: ["9"] } });
   const job = h.x.sync("alarm");
   await turn();
   h.x.observe(8, "folders", { account: "4", folders: [] });

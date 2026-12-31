@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Hosting;
 using Orisumi.Capture.Schemas;
@@ -6,6 +8,9 @@ using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
 
 namespace Orisumi.Collectors.Antigravity;
+
+internal sealed record SummariesState([property: JsonPropertyName("run")] long Run,
+    [property: JsonPropertyName("available")] bool Available);
 
 public static partial class AntigravityCollector
 {
@@ -53,14 +58,21 @@ public static partial class AntigravityCollector
     private static int PollSummaries(SegmentRound round, string path, CancellationToken stop)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var previouslySeen = round.GetProgress("summaries:state");
+        const string scope = "summaries:state";
+        var state = round.GetProgress(scope) is { } saved
+            ? JsonSerializer.Deserialize(saved, AntigravityJson.Default.SummariesState) : null;
+
+        void Report(bool available, string reason)
+        {
+            var next = new SummariesState(round.RunId, available);
+            if (state == next) return;
+            round.WriteChannel(now, "summaries", available: available ? 1 : 0, mode: "poll", reason: reason);
+            round.SetProgress(scope, JsonSerializer.Serialize(next, AntigravityJson.Default.SummariesState));
+        }
+
         if (!File.Exists(path))
         {
-            if (previouslySeen == "available")
-            {
-                round.WriteChannel(now, "summaries", available: 0, mode: "poll", reason: "missing");
-                round.SetProgress("summaries:state", "missing");
-            }
+            if (state != null) Report(false, "missing");
             return 0;
         }
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder
@@ -72,11 +84,7 @@ public static partial class AntigravityCollector
         using var command = db.CreateCommand();
         using var rows = DeclaredTable.Read(command, round, "conversation_summaries", "summaries", now);
         if (rows is null) return 0;
-        if (previouslySeen != "available")
-        {
-            round.WriteChannel(now, "summaries", available: 1, mode: "poll", reason: previouslySeen == null ? "initial" : "recovered");
-            round.SetProgress("summaries:state", "available");
-        }
+        Report(true, state?.Available == false ? "recovered" : "initial");
         var seenIds = new HashSet<string>(StringComparer.Ordinal);
         var count = 0;
         while (rows.Read())

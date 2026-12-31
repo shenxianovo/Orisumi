@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Orisumi.Desktop;
@@ -122,21 +123,34 @@ internal static class WindowsSupervisorChecks
             Check(history.Contains($"fixture force-killing pid={stubborn.Pid}") && history.Contains($"fixture exited pid={stubborn.Pid} code="),
                 "forced stop records the kill and exit code");
             host.Dispose();
-            var legacy = JsonSerializer.Serialize(fixture, JobJson.Default.JobSpec);
+            JobFiles.Write(files.StatusPath, """{"fixture":{"state":"running","pid":42,"hash":"abc","version":"7.0"}}"""u8.ToArray());
+            Check(files.Status()["fixture"] is { State: "running", Pid: 42, Hash: "abc" }, "status accepts additional fields");
+            JobFiles.Write(files.StatusPath, """{"fixture":{"state":"running","state":"waiting","hash":"abc"}}"""u8.ToArray());
+            try { files.Status(); throw new Exception("accepted a duplicate status field"); }
+            catch (JsonException) { }
+            JobFiles.Write(files.StatusPath, """{"fixture":{"state":"running","hash":"abc","version":"1","version":"2"}}"""u8.ToArray());
+            try { files.Status(); throw new Exception("accepted a duplicate unknown status field"); }
+            catch (JsonException) { }
+            JobFiles.Write(files.StatusPath, null);
+            var spec = JsonSerializer.Serialize(fixture, JobJson.Default.JobSpec);
+            var legacy = Encoding.UTF8.GetBytes(spec.Insert(1, "\"version\":\"7.0\","));
+            var parsed = JobFiles.Parse(legacy);
+            Check(parsed.Identity == fixture.Identity && parsed.Command.SequenceEqual(fixture.Command), "job accepts additional fields");
             var invalid = new Dictionary<string, string>
             {
                 ["corrupt"] = "{",
-                ["legacy"] = legacy.Insert(1, "\"version\":\"7.0\","),
-                ["duplicate"] = legacy.Insert(1, "\"identity\":\"other\","),
-                ["missing"] = legacy.Replace(",\"identity\":\"build-one\"", ""),
+                ["duplicate"] = spec.Insert(1, "\"identity\":\"other\","),
+                ["dupunknown"] = spec.Insert(1, "\"version\":\"1\",\"version\":\"2\","),
+                ["missing"] = spec.Replace(",\"identity\":\"build-one\"", ""),
                 ["blank"] = JsonSerializer.Serialize(fixture with { Identity = " " }, JobJson.Default.JobSpec),
                 ["empty"] = JsonSerializer.Serialize(fixture with { Command = [] }, JobJson.Default.JobSpec),
             };
             foreach (var (name, content) in invalid)
-                JobFiles.Write(files.Desired(name), System.Text.Encoding.UTF8.GetBytes(content));
-            Set("fixture", fixture);
+                JobFiles.Write(files.Desired(name), Encoding.UTF8.GetBytes(content));
+            JobFiles.Write(files.Desired("fixture"), legacy);
             host = Start();
             var healthy = await Running("fixture");
+            Check(healthy.Hash == JobFiles.Hash(legacy), "supervisor starts the job with additional fields");
             await Until(() => invalid.Keys.All(name => Log(supervisorErr).Contains($"{name} invalid job:")), "invalid jobs logged");
             Check(files.Status().Count == 1, "invalid jobs stay out of status");
             Set("corrupt", Spec("corrupt", fixture.Command));
@@ -343,7 +357,7 @@ internal static class WindowsSupervisorChecks
             }));
         }
 
-        static string Log(string path) => JobFiles.Read(path) is { } bytes ? System.Text.Encoding.UTF8.GetString(bytes) : "";
+        static string Log(string path) => JobFiles.Read(path) is { } bytes ? Encoding.UTF8.GetString(bytes) : "";
     }
 
     sealed class FixtureCaptureTask(Action start) : IWindowsScheduledTask

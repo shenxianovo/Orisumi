@@ -61,7 +61,8 @@ internal static class UpdateCommand
             if (!ReleaseArchive.MatchesManifest(packaged, release))
                 throw new InvalidDataException("安装包中的清单与发布清单不符。");
             release.VerifyFiles(extracted);
-            var host = await InstallCommand.VerifyHost(extracted, release, platform, requireReleaseCertificate: true, token);
+            var host = await InstallCommand.VerifyHost(extracted, release, platform,
+                requireReleaseCertificate: true, requireCurrentLayout: false, token);
 
             string? previous;
             using var updateLock = Store.WaitLock(store.LockFile("update"));

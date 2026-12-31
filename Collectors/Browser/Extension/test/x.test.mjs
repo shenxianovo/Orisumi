@@ -111,7 +111,8 @@ test("X merges repeated IDs, unwraps reposts and visibility and projects just re
   assert.equal(messages.length, 1);
   const { posts, account, viewer } = messages[0].data;
   assert.equal(account, "15");
-  assert.deepEqual(viewer, { id: "15", handle: "me" });
+  assert.deepEqual(viewer, { id: "15" });
+  assert.equal(messages[0].data.viewerHandle, "me");
   assert.equal(posts.length, 5);
   const byId = Object.fromEntries(posts.map(p => [p.id, p]));
   assert.equal(byId["15"].content.retweetOfId, original.rest_id);
@@ -344,7 +345,7 @@ test("X diagnostics report changed or unknown operations and visible silent page
 test("X bridge ignores the old channel and requires the original observation time", () => {
   const { document, messages } = setup();
   const data = { account: "15", viewer: { id: "15" }, startedAt: 80, list: "likes", firstPage: true, postIds: [], posts: [] };
-  for (const [channel, observedAt] of [["v3", 81], ["v4", undefined], ["v4", -1], ["v4", 90]])
+  for (const [channel, observedAt] of [["v4", 81], ["v5", undefined], ["v5", -1], ["v5", 90]])
     document.dispatchEvent(new CustomEvent("orisumi:x:" + channel, { detail: { kind: "list_read", data, observedAt } }));
   assert.deepEqual(messages, [{ type: "x", kind: "list_read", data, observedAt: 90 }]);
 });
@@ -355,7 +356,7 @@ test("X bridge rejects oversized text and non-HTTPS links, and drops only an ove
   const detail = { observedAt: 110, kind: "page", data: { account: "15", viewer: { id: "15" }, startedAt: 100, posts: [
     { id: "1", liked: true, content: { text: "body", textComplete: true, card: { title: "z".repeat(65536) } } },
   ] } };
-  const emit = () => document.dispatchEvent(new CustomEvent("orisumi:x:v4", { detail }));
+  const emit = () => document.dispatchEvent(new CustomEvent("orisumi:x:v5", { detail }));
   emit();
   detail.data.posts[0].content.card = { url: "http://example.test/" };
   emit();
@@ -477,7 +478,7 @@ test("X oversized schema and malformed issues leave actions and pages intact", a
   post("FavoriteTweet", { tweet_id: "1" }, { favorite_tweet: "Done", wide });
   await load("UserReplies" + "v".repeat(70), timeline(tweet("2")), { userId: "15" });
   for (const extra of [{ issues: [null] }, { schema: { operation: "HomeTimeline", variants: false } }])
-    document.dispatchEvent(new CustomEvent("orisumi:x:v4", { detail: { observedAt: 110, kind: "page", data: {
+    document.dispatchEvent(new CustomEvent("orisumi:x:v5", { detail: { observedAt: 110, kind: "page", data: {
       account: "15", viewer: { id: "15" }, startedAt: 10, posts: [], ...extra,
     } } }));
   assert.deepEqual(messages.filter(m => m.kind !== "diagnostic").map(m => m.data.action ?? m.kind),
@@ -493,10 +494,10 @@ test("X filters dynamic keys and reports invalid operations and types without id
   await load("HomeTimeline", timeline({ __typename: "Result.Item-v2", "a-b.c": 1, "81234": 0, "/private": 0 },
     { __typename: "81234" }, { __typename: null }));
   for (const [operation, value] of [["81234", "Tweet"], ["Feed", "81234"]])
-    document.dispatchEvent(new CustomEvent("orisumi:x:v4", { detail: { observedAt: 110, kind: "schema", data: {
+    document.dispatchEvent(new CustomEvent("orisumi:x:v5", { detail: { observedAt: 110, kind: "schema", data: {
       schema: { operation, variants: [{ path: "__typename", value, shape: {} }] },
     } } }));
-  assert.doesNotMatch(JSON.stringify([schemas, messages, window[Symbol.for("orisumi.x.seen.v4")]]), /81234|private/);
+  assert.doesNotMatch(JSON.stringify([schemas, messages, window[Symbol.for("orisumi.x.seen.v5")]]), /81234|private/);
   assert.deepEqual(schemas.at(-1).variants.at(-1), { path: "__typename", value: "Result.Item-v2", shape: { __typename: "", "a-b.c": 0 } });
   assert.deepEqual(messages.filter(m => m.data.evidence === "schema_broken").map(m => m.data.field), ["operation", "__typename"]);
 });
@@ -730,7 +731,8 @@ test("X sends counts and profiles only from the response that carried them", asy
   own.core = { user_results: { result: person("15", { legacy: { followers_count: 8 } }) } };
   own.article = { article_results: { result: { plain_text: "body" } } };
   await load("HomeTimeline", { timeline: timeline(own) });
-  assert.deepEqual(messages[0].data.viewer, { id: "15", handle: "me", name: "Me" });
+  assert.deepEqual(messages[0].data.viewer, { id: "15" });
+  assert.equal(messages[0].data.viewerHandle, "me");
   assert.equal(messages[0].data.posts[0].content.author.followers, 8);
   // A later page without the article body does not erase it from the cache.
   await load("HomeTimeline", { timeline: timeline({ ...own, article: undefined }) });
@@ -738,11 +740,43 @@ test("X sends counts and profiles only from the response that carried them", asy
   const cached = messages.at(-1).data.posts[0].content;
   assert.equal(cached.articleText, "body");
   assert.equal(cached.metrics, undefined);
-  assert.deepEqual(cached.author, { id: "15", handle: "u15" });
+  assert.deepEqual(cached.author, { id: "15" });
   await load("Viewer", { viewer: { user_results: { result: person("15", { core: { screen_name: "me" }, legacy: { followers_count: 9 } }) } } });
   assert.deepEqual(messages.at(-1).data.viewer, { id: "15", handle: "me", followers: 9 });
   await load("HomeTimeline", { timeline: timeline(own) });
-  assert.deepEqual(messages.at(-1).data.viewer, { id: "15", handle: "me" });
+  assert.deepEqual(messages.at(-1).data.viewer, { id: "15" });
+  assert.equal(messages.at(-1).data.viewerHandle, "me");
+});
+
+test("X bookmarking an earlier post cannot replay its author's previous profile", async () => {
+  const { messages, load, post } = setup();
+  for (const [id, handle, name] of [["10", "before", "Old"], ["11", "after", "New"]]) {
+    const item = tweet(id, { favorited: true });
+    item.core = { user_results: { result: person("99", { core: { screen_name: handle, name } }) } };
+    await load("HomeTimeline", { timeline: timeline(item) });
+    assert.deepEqual(messages.at(-1).data.posts[0].content.author, { id: "99", handle, name });
+  }
+  post("CreateBookmark", { tweet_id: "10" }, { tweet_bookmark_put: "Done" });
+  assert.deepEqual(messages.at(-1).data.posts[0].content.author, { id: "99" });
+});
+
+test("X uses remembered handles for navigation without repeating the viewer profile", async () => {
+  const { messages, load, document } = setup({ state: { session: { user_id: "15" }, entities: { users: { entities: {
+    15: { screen_name: "before", name: "Old" } } } } } });
+  document.querySelector = () => null;
+  const home = () => load("HomeTimeline", { timeline: timeline(tweet("10")) });
+  await home();
+  assert.deepEqual(messages.at(-1).data.viewer, { id: "15" });
+  assert.equal(messages.at(-1).data.viewerHandle, "before");
+  await load("Viewer", { viewer: { user_results: { result: person("15", { core: { screen_name: "after", name: "New" } }) } } });
+  assert.deepEqual(messages.at(-1).data.viewer, { id: "15", handle: "after", name: "New" });
+  await home();
+  assert.deepEqual(messages.at(-1).data.viewer, { id: "15" });
+  assert.equal(messages.at(-1).data.viewerHandle, "after");
+  document.querySelector = () => ({ pathname: "/after" });
+  await load("ViewerV2", { viewer_v2: { user_results: { result: { rest_id: "15" } } } });
+  assert.deepEqual(messages.at(-1).data.viewer, { id: "15" });
+  assert.equal(messages.at(-1).data.viewerHandle, "after");
 });
 
 test("X leaves the follow state out of a follow confirmation, which X may answer before applying it", () => {
@@ -774,7 +808,7 @@ test("X keeps a page whose article is too large or whose links and handles are u
 test("X bridge projects forged people, profiles and content to the declared fields", () => {
   const { messages, document } = setup();
   const emit = (kind, data) => {
-    document.dispatchEvent(new CustomEvent("orisumi:x:v4", { detail: { observedAt: 110, kind, data: {
+    document.dispatchEvent(new CustomEvent("orisumi:x:v5", { detail: { observedAt: 110, kind, data: {
       account: "15", viewer: { id: "15" }, startedAt: 100, ...data } } }));
     return messages.splice(0).map(m => m.kind === "diagnostic" ? m.data.field : m.data);
   };

@@ -7,8 +7,7 @@ namespace Orisumi.Desktop;
 
 internal sealed record JobStatus(string State, int? Pid, int? LastExitCode, string Hash, long? StartedAtUtcMs);
 
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower,
-    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false)]
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower, AllowDuplicateProperties = false)]
 [JsonSerializable(typeof(JobSpec))]
 [JsonSerializable(typeof(Dictionary<string, JobStatus>))]
 internal sealed partial class JobJson : JsonSerializerContext;
@@ -48,6 +47,7 @@ internal sealed class JobFiles(Store store)
 
     internal static JobSpec Parse(byte[] bytes)
     {
+        RejectDuplicateKeys(bytes);
         var spec = JsonSerializer.Deserialize(bytes, JobJson.Default.JobSpec);
         if (spec is null || string.IsNullOrWhiteSpace(spec.Identity)) throw new JsonException("Missing job identity");
         if (spec.Command is not { Length: > 0 } || string.IsNullOrWhiteSpace(spec.Command[0]) ||
@@ -72,8 +72,18 @@ internal sealed class JobFiles(Store store)
         catch (DirectoryNotFoundException) { return null; }
     }
 
-    internal Dictionary<string, JobStatus> Status() => Read(StatusPath) is { } bytes
-        ? JsonSerializer.Deserialize(bytes, JobJson.Default.DictionaryStringJobStatus)! : [];
+    internal Dictionary<string, JobStatus> Status()
+    {
+        if (Read(StatusPath) is not { } bytes) return [];
+        RejectDuplicateKeys(bytes);
+        return JsonSerializer.Deserialize(bytes, JobJson.Default.DictionaryStringJobStatus)!;
+    }
+
+    // Source-generated deserialization with skipped unknown members only catches duplicate mapped keys.
+    private static void RejectDuplicateKeys(byte[] bytes)
+    {
+        using var _ = JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
+    }
 
     internal static void Write(string path, byte[]? bytes)
     {

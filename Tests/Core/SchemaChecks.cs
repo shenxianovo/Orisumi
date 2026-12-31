@@ -115,7 +115,9 @@ internal static class SchemaChecks
             var hostDescription = await ProgramDescription.Read(RunProcess.Dotnet, [host], default);
             Check(hostDescription is { Name: "host" }, "host describes only its name and identity");
             await DescriptionShape(host, "identity", "name");
-            await InvalidDescription("""{"name":"host","identity":"1","arguments":["capture"]}""");
+            Check(await ReadDescription("""{"name":"host","identity":"1","arguments":["capture"]}""") is { Name: "host", Identity: "1" },
+                "describe accepts additional fields from a newer host");
+            await InvalidDescription("{");
             await InvalidDescription("""{"name":"browser","identity":"1"}""");
             await InvalidDescription("""{"name":"host","identity":""}""");
             Check(hostDescription.Identity == Commands.HostBuild && System.Text.RegularExpressions.Regex.IsMatch(hostDescription.Identity, @"^[0-9a-f]{40}$"),
@@ -177,16 +179,16 @@ internal static class SchemaChecks
                 executable + " describe JSON fields");
         }
 
+        static Task<ProgramDescription> ReadDescription(string json) =>
+            ProgramDescription.Read("fixture", [], default, (_, _, output, _) =>
+            {
+                output!.WriteLine(json);
+                return Task.FromResult(0);
+            });
+
         static async Task InvalidDescription(string json)
         {
-            try
-            {
-                await ProgramDescription.Read("fixture", [], default, (_, _, output, _) =>
-                {
-                    output!.WriteLine(json);
-                    return Task.FromResult(0);
-                });
-            }
+            try { await ReadDescription(json); }
             catch (InvalidDataException) { return; }
             throw new Exception("accepted invalid describe payload " + json);
         }

@@ -324,7 +324,7 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
                 }
                 transfer.Outcome = Install(entry, name, target, partial, meta.Sealed);
             }
-            catch (IOException error)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 var fault = Fault.From(error, entry.Source);
                 Reject(transfer, fault);
@@ -333,7 +333,11 @@ internal sealed class PageTransfer(Instance instance, HostIdentity host, Wire wi
             }
             wire.Signal(Tag.Stored);
         }
-        finally { DatabaseSnapshot.DeletePartial(partial); }
+        finally
+        {
+            try { DatabaseSnapshot.DeletePartial(partial); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     private string Install(Entry entry, SegmentFileName name, string target, string partial, bool sealedFile)

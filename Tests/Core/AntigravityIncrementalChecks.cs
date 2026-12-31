@@ -20,6 +20,8 @@ internal static class AntigravityIncrementalChecks
             Capture();
             using var db = Open(TranscriptSegments.Latest(store, "antigravity")!);
             Check("SELECT count(*) FROM _coverage", 0L);
+            Check("SELECT count(*) FROM channel WHERE name='summaries'", 0L);
+            Check("SELECT count(*) FROM _progress WHERE scope='summaries:state'", 0L);
             var dir = Directory.CreateDirectory(Path.Combine(home, "brain", "conv", ".system_generated", "logs"));
             var log = Path.Combine(dir.FullName, "transcript_full.jsonl");
             var summaryPath = Path.Combine(home, "conversation_summaries.db");
@@ -178,6 +180,52 @@ internal static class AntigravityIncrementalChecks
             Check("SELECT group_concat(input_tokens ORDER BY seq) FROM step WHERE key='conv/1'", "12,15,16");
             Check("SELECT input_tokens FROM step WHERE key='conv/11' ORDER BY seq DESC LIMIT 1", 12L);
             Check("SELECT input_tokens FROM step WHERE key='conv/12' ORDER BY seq DESC LIMIT 1", 4L);
+            var lastRun = (long)Sql(db, "SELECT max(run) FROM _runs")!;
+            CheckChannel(db, lastRun, "1:initial");
+            CheckProgress(db, lastRun, true);
+
+            // The final line stays byte-identical through appends, replacements and in-place rewrites.
+            const string first = """{"step_index":13,"type":"PLANNER_RESPONSE","content":"v1","thinking":"private","tool_calls":[{"name":"ls"}],"error":"old"}""";
+            const string done = """{"step_index":13,"status":"DONE"}""";
+            var patchDir = Directory.CreateDirectory(Path.Combine(home, "brain", "patches", ".system_generated", "logs"));
+            var patches = Path.Combine(patchDir.FullName, "transcript_full.jsonl");
+            File.WriteAllText(patches, first + "\n");
+            Capture();
+            File.AppendAllText(patches, done + "\n");
+            Capture();
+            Check("SELECT count(*) FROM step WHERE key='patches/13'", 2L);
+
+            void Replace(string start)
+            {
+                File.WriteAllText(patches + ".new", start + "\n" + done + "\n");
+                File.Move(patches + ".new", patches, overwrite: true);
+                Capture();
+            }
+            var second = first.Replace("v1", "v2", StringComparison.Ordinal);
+            Replace(second);
+            Check("SELECT content FROM step WHERE key='patches/13' ORDER BY seq DESC LIMIT 1", "v2");
+            const string latestRaw = "SELECT raw_zstd FROM step WHERE key='patches/13' ORDER BY seq DESC LIMIT 1";
+            using (var raw = JsonDocument.Parse(TranscriptSegments.Raw(db, latestRaw)))
+            {
+                var step = raw.RootElement;
+                if (step.GetProperty("content").GetString() != "v2" || step.GetProperty("status").GetString() != "DONE" ||
+                    step.GetProperty("tool_calls")[0].GetProperty("name").GetString() != "ls" || step.TryGetProperty("thinking", out _))
+                    throw new Exception("Incomplete or unredacted rewritten dialogue");
+            }
+            var changedTool = second.Replace("\"ls\"", "\"cd\"", StringComparison.Ordinal);
+            File.WriteAllText(patches, changedTool + "\n" + done + "\n");
+            Capture();
+            Check("SELECT tool_calls_json FROM step WHERE key='patches/13' ORDER BY seq DESC LIMIT 1", """[{"name":"cd"}]""");
+            const string cleared = """{"step_index":13,"type":"PLANNER_RESPONSE","content":"v2","tool_calls":[],"error":null}""";
+            Replace(cleared);
+            Check("SELECT count(*) FROM step WHERE key='patches/13' AND tool_calls_json='' AND unknown='error'", 1L);
+            using (var raw = JsonDocument.Parse(TranscriptSegments.Raw(db, latestRaw)))
+                if (raw.RootElement.GetProperty("tool_calls").GetArrayLength() != 0 || raw.RootElement.GetProperty("error").ValueKind != JsonValueKind.Null)
+                    throw new Exception("Explicit clears lost in rewritten dialogue");
+            Replace(cleared);
+            File.SetLastWriteTimeUtc(patches, File.GetLastWriteTimeUtc(patches).AddSeconds(2));
+            Capture();
+            Check("SELECT count(*) FROM step WHERE key='patches/13'", 5L);
 
             // In-place rewrite OPEN -> DONE -> OPEN, tool_calls [] empty string, WAL read, summary row deletion & missing DB channel,
             // and cross-segment update omitting type (retaining content + updating raw_zstd).
@@ -208,6 +256,8 @@ internal static class AntigravityIncrementalChecks
                 RunAt();
                 using (var seg1 = Open(writer.CurrentPath))
                 {
+                    CheckChannel(seg1, writer.RunId, "1:initial");
+                    CheckProgress(seg1, writer.RunId, true);
                     if (!Equals(Sql(seg1, "SELECT group_concat(status,',' ORDER BY seq) FROM step WHERE key='c1/0'"), "OPEN,DONE,OPEN"))
                         throw new Exception("In-place rewrite OPEN -> DONE -> OPEN lost final transition");
                     if (!Equals(Sql(seg1, "SELECT count(*) FROM step WHERE key='c1/0' AND tool_calls_json='' AND unknown IS NULL"), 1L))
@@ -218,11 +268,68 @@ internal static class AntigravityIncrementalChecks
                     {"step_index":1,"cache_read_tokens":2}
                     """ + "\n");
                 RunAt();
+                File.Copy(rwLog, rwLog + ".new");
+                File.Move(rwLog + ".new", rwLog, overwrite: true);
+                RunAt();
+                using (var seg1 = Open(writer.CurrentPath))
+                    if (!Equals(Sql(seg1, "SELECT count(*) FROM step WHERE key='c1/1'"), 2L))
+                        throw new Exception("Replacing an unchanged transcript after append replayed a step");
                 File.WriteAllText(rwLog, File.ReadAllText(rwLog).Replace("\"input_tokens\":6", "\"input_tokens\":7", StringComparison.Ordinal));
                 RunAt();
                 using (var seg1 = Open(writer.CurrentPath))
                     if (!Equals(Sql(seg1, "SELECT group_concat(input_tokens ORDER BY seq) FROM step WHERE key='c1/1'"), "8,9"))
                         throw new Exception("An unchanged final patch masked a rewritten input count");
+                // Rewritten multi-line step: non-content type must not leak into dialogue, invalid surrogate in thinking must not fail,
+                // and in-place shorter rewrite (Truncated) must keep the final status and produce stable hashes.
+                var extraDir = Directory.CreateDirectory(Path.Combine(rwHome, "brain", "c2", ".system_generated", "logs"));
+                var extraLog = Path.Combine(extraDir.FullName, "transcript_full.jsonl");
+                File.WriteAllText(extraLog, """
+                    {"step_index":0,"type":"PLANNER_RESPONSE","status":"OPEN","content":"ab","thinking":"\ud800"}
+                    {"step_index":0,"status":"DONE"}
+                    """ + "\n");
+                RunAt();
+                // Shorten in place ("ab" -> "a") so JsonlReader classifies it as Truncated.
+                File.WriteAllText(extraLog, """
+                    {"step_index":0,"type":"PLANNER_RESPONSE","status":"OPEN","content":"a","thinking":"\ud800"}
+                    {"step_index":0,"status":"DONE"}
+                    """ + "\n");
+                RunAt();
+                using (var seg1 = Open(writer.CurrentPath))
+                {
+                    if (!Equals(Sql(seg1, "SELECT status FROM step WHERE key='c2/0' AND status IS NOT NULL ORDER BY seq DESC LIMIT 1"), "DONE"))
+                        throw new Exception("In-place shorter rewrite lost final status");
+                    if (!Equals(Sql(seg1, "SELECT content FROM step WHERE key='c2/0' AND content IS NOT NULL ORDER BY seq DESC LIMIT 1"), "a"))
+                        throw new Exception("In-place shorter rewrite lost updated content");
+                }
+                // Truncate to first line, append second line back, then replace with identical bytes -> no extra row.
+                File.WriteAllText(extraLog, "{\"step_index\":0,\"type\":\"PLANNER_RESPONSE\",\"status\":\"OPEN\",\"content\":\"a\",\"thinking\":\"\\ud800\"}\n");
+                RunAt();
+                File.AppendAllText(extraLog, "{\"step_index\":0,\"status\":\"DONE\"}\n");
+                RunAt();
+                long beforeIdenticalReplace;
+                using (var seg1 = Open(writer.CurrentPath))
+                    beforeIdenticalReplace = (long)Sql(seg1, "SELECT count(*) FROM step WHERE key='c2/0'")!;
+                File.Copy(extraLog, extraLog + ".same");
+                File.Move(extraLog + ".same", extraLog, overwrite: true);
+                RunAt();
+                using (var seg1 = Open(writer.CurrentPath))
+                    if (!Equals(Sql(seg1, "SELECT count(*) FROM step WHERE key='c2/0'"), beforeIdenticalReplace))
+                        throw new Exception("Identical replace after truncate + append wrote an extra step row");
+                // Replace with GENERIC content followed by PLANNER_RESPONSE -> GENERIC content must not leak.
+                File.WriteAllText(extraLog + ".gen", """
+                    {"step_index":1,"type":"GENERIC","content":"tool output"}
+                    {"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE"}
+                    """ + "\n");
+                File.Move(extraLog + ".gen", extraLog, overwrite: true);
+                RunAt();
+                using (var seg1 = Open(writer.CurrentPath))
+                {
+                    if (Sql(seg1, "SELECT content FROM step WHERE key='c2/1' ORDER BY seq DESC LIMIT 1") is not DBNull)
+                        throw new Exception("Replaced GENERIC content leaked into PLANNER_RESPONSE");
+                    var rawGen = TranscriptSegments.Raw(seg1, "SELECT raw_zstd FROM step WHERE key='c2/1' ORDER BY seq DESC LIMIT 1");
+                    if (rawGen.Contains("tool output", StringComparison.Ordinal))
+                        throw new Exception("Replaced GENERIC content leaked into raw_zstd");
+                }
                 // Roll over to next month, then append revision omitting "type".
                 clock = clock.AddDays(1);
                 File.AppendAllText(rwLog, """{"step_index":0,"content":"revised-next-month"}""" + "\n");
@@ -243,12 +350,30 @@ internal static class AntigravityIncrementalChecks
                         throw new Exception("Deleted summary row did not retire conversation");
                 }
                 walSource.Close();
-                File.Delete(rwSum);
+                File.Move(rwSum, rwSum + ".away");
+                RunAt();
                 RunAt();
                 using (var seg2 = Open(writer.CurrentPath))
-                    if (!Equals(Sql(seg2, "SELECT count(*) FROM channel WHERE name='summaries' AND available=0 AND reason='missing'"), 1L))
-                        throw new Exception("Disappearing summaries DB did not record unavailable channel");
+                {
+                    CheckChannel(seg2, writer.RunId, "1:initial,0:missing");
+                    CheckProgress(seg2, writer.RunId, false);
+                }
                 writer.Stop();
+                using (var restart = new SegmentStreamWriter(rwStore, AntigravitySchema.Schema, "test",
+                    clockUtcMs: () => clock.ToUnixTimeMilliseconds()))
+                {
+                    void Poll() => AntigravityCollector.Capture(restart, rwHome, true, null, CancellationToken.None);
+                    Poll();
+                    Poll();
+                    using var seg2 = Open(restart.CurrentPath);
+                    CheckChannel(seg2, restart.RunId, "0:missing");
+                    CheckProgress(seg2, restart.RunId, false);
+                    File.Move(rwSum + ".away", rwSum);
+                    Poll();
+                    Poll();
+                    CheckChannel(seg2, restart.RunId, "0:missing,1:recovered");
+                    CheckProgress(seg2, restart.RunId, true);
+                }
                 TranscriptSegments.Validate(rwStore, "antigravity");
             }
 
@@ -265,6 +390,30 @@ internal static class AntigravityIncrementalChecks
         {
             Environment.SetEnvironmentVariable("ANTIGRAVITY_HOME", oldHome);
             DirectoryPaths.DeleteTreeWithSegments(root);
+        }
+
+        static void CheckChannel(SqliteConnection db, long run, string expected)
+        {
+            var events = Sql(db, $"SELECT group_concat(available || ':' || reason ORDER BY seq) FROM channel WHERE run={run} AND name='summaries' AND mode='poll'");
+            if (!Equals(events, expected)) throw new Exception($"Summaries channel in run {run}: expected {expected}, got {events}");
+        }
+
+        static void CheckProgress(SqliteConnection db, long run, bool available)
+        {
+            using var command = db.CreateCommand();
+            command.CommandText = "SELECT scope,value_json FROM _progress";
+            using var rows = command.ExecuteReader();
+            var found = false;
+            while (rows.Read())
+            {
+                using var doc = JsonDocument.Parse(rows.GetString(1));
+                if (rows.GetString(0) != "summaries:state") continue;
+                found = true;
+                var state = doc.RootElement;
+                if (state.GetProperty("run").GetInt64() != run || state.GetProperty("available").GetBoolean() != available)
+                    throw new Exception($"Unexpected summaries state: {state}");
+            }
+            if (!found) throw new Exception("Missing summaries progress");
         }
 
         static SqliteConnection Open(string path)

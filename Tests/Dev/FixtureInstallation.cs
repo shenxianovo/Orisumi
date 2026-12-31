@@ -55,7 +55,12 @@ sealed class FixtureInstallation(ICollectorJobs? jobs = null, TextWriter? consol
         if (InstallCode == 0) await InstallCommand.Run(Instance.Open(root), release, jobs!, this, console ?? TextWriter.Null, token);
         return InstallCode;
     };
-    public Task VerifyHost(string directory, bool requireReleaseCertificate, CancellationToken token) => Task.CompletedTask;
+    public (bool ReleaseCertificate, bool CurrentLayout)? HostVerification { get; private set; }
+    public Task VerifyHost(string directory, bool requireReleaseCertificate, bool requireCurrentLayout, CancellationToken token)
+    {
+        HostVerification = (requireReleaseCertificate, requireCurrentLayout);
+        return Task.CompletedTask;
+    }
     public Task<ILoginRegistration> PrepareLogin(CancellationToken token) => Task.FromResult<ILoginRegistration>(this);
     public Task Apply(CancellationToken token) => Task.CompletedTask;
     public Task Restore(CancellationToken token) => Task.CompletedTask;

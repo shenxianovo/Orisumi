@@ -319,6 +319,7 @@ internal static class ReleaseCommand
         {
             release = ReleaseManifest.Read(manifest);
             release.VerifyFor("prod", decision.Rid);
+            release.VerifyLayout();
         }
         catch (Exception error) when (error is JsonException or InvalidDataException) { return null; }
 

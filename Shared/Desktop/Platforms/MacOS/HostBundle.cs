@@ -24,7 +24,8 @@ internal static class HostBundle
     private static string Executable(string release, string instance, string role) =>
         Path.Combine(release, Name, "Contents", "MacOS", $"{Instance.AppNameFor(instance)} {role}");
 
-    internal static async Task Verify(string release, string instance, CancellationToken token, Tools tools)
+    internal static async Task Verify(string release, string instance, CancellationToken token, Tools tools,
+        bool requireMainExecutable = true)
     {
         var bundle = Path.Combine(release, Name);
         using var errors = new StringWriter();
@@ -40,6 +41,7 @@ internal static class HostBundle
         if (code != 0 || !metadata.Contains($"Identifier={identifier}") ||
             metadata.FirstOrDefault(line => line.StartsWith("Authority=", StringComparison.Ordinal)) != $"Authority={Authority}")
             throw new InvalidDataException($"{bundle}: expected identifier {identifier} and signing authority {Authority}");
+        if (!requireMainExecutable) return;
         var app = AppExecutable(release, instance);
         if (!metadata.Any(line => line.StartsWith("Executable=", StringComparison.Ordinal) &&
                 line.EndsWith($"/Contents/MacOS/{Path.GetFileName(app)}", StringComparison.Ordinal)) ||
@@ -48,9 +50,9 @@ internal static class HostBundle
     }
 
     internal static async Task VerifyCertificate(string release, string instance, string expected,
-        CancellationToken token, Tools tools)
+        CancellationToken token, Tools tools, bool requireMainExecutable = true)
     {
-        await Verify(release, instance, token, tools);
+        await Verify(release, instance, token, tools, requireMainExecutable);
         var bundle = Path.Combine(release, Name);
         var temporary = Directory.CreateTempSubdirectory("orisumi-certificate-");
         try

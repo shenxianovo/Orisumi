@@ -3,7 +3,6 @@ using System.Text.Json.Serialization;
 
 namespace Orisumi.Core;
 
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ProgramDescription(string Name, string Identity)
 {
     public static Task<ProgramDescription> Read(string executable, string[] prefix, CancellationToken token) =>

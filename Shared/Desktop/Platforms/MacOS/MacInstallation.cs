@@ -7,9 +7,10 @@ internal sealed class MacInstallation(Instance instance, SystemLocations locatio
 {
     public string HostExecutable(string directory) => HostBundle.Executable(directory);
     public CommandProcess RunHost => host.Run;
-    public Task VerifyHost(string directory, bool requireReleaseCertificate, CancellationToken token) =>
-        requireReleaseCertificate ? HostBundle.VerifyCertificate(directory, instance.Name, certificate, token, host)
-            : HostBundle.Verify(directory, instance.Name, token, host);
+    public Task VerifyHost(string directory, bool requireReleaseCertificate, bool requireCurrentLayout, CancellationToken token) =>
+        requireReleaseCertificate
+            ? HostBundle.VerifyCertificate(directory, instance.Name, certificate, token, host, requireMainExecutable: requireCurrentLayout)
+            : HostBundle.Verify(directory, instance.Name, token, host, requireMainExecutable: requireCurrentLayout);
 
     public Action ActivateDirectory(string staged, string destination)
     {

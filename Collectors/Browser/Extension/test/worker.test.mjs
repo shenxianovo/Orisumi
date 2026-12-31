@@ -557,7 +557,7 @@ test("X alarm and manual sync require a known account and a normal window", asyn
 
 test("X runs one background sync, reads folders in order, stops at anchors or five pages", async t => {
   const h = await syncHarness(t);
-  h.storage.local.saved["xAnchors:15"] = { bookmarks: "1", "folder/30": ["5"], likes: "6", posts: "9" };
+  h.storage.local.saved["xAnchors:15"] = { bookmarks: ["1"], "folder/30": ["5"], likes: ["6"], posts: ["9"] };
   h.viewer();
   await popup({ type: "x-sync" });
   h.alarms.onAlarm.emit({ name: "orisumi-x" });
@@ -685,7 +685,7 @@ test("X ignores other tabs, continues after a page timeout and records a stalled
 test("X sync loads saved configuration, recognizes a previous anchor and abandons a changed account", async t => {
   const h = await syncHarness(t);
   h.storage.local.saved.xViewer = { id: "15", handle: "Alice" };
-  h.storage.local.saved["xAnchors:15"] = { bookmarks: "1" };
+  h.storage.local.saved["xAnchors:15"] = { bookmarks: ["1"] };
   await popup({ type: "x-sync" });
   await eventually(() => h.opened.length);
   await eventually(() => h.navigated.length === 1);

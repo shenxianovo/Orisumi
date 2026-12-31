@@ -2,7 +2,7 @@
 
 // Each installation has a separate isolated world. Ignore duplicate injections.
 (() => {
-  const installed = Symbol.for("orisumi.x.bridge.v4");
+  const installed = Symbol.for("orisumi.x.bridge.v5");
   if (Reflect.has(window, installed)) return;
   Reflect.set(window, installed, true);
 
@@ -41,7 +41,7 @@
       variants: optional(array(object({ url, contentType: optional(string), bitrate: count }))) })))),
     card: fitting(bounded(object({ title: optional(string), description: optional(string), url: optional(url) }))),
   });
-  const base = { account: id, viewer: user, startedAt: number, partial: optional(bool) };
+  const base = { account: id, viewer: user, viewerHandle: handle, startedAt: number, partial: optional(bool) };
   const post = object({
     id, liked: optional(bool), bookmarked: optional(bool), reposted: optional(bool),
     inFolder: optional(bool), inbox: optional(check(v => v === "reply" || v === "quote" || v === "mention")),
@@ -80,7 +80,7 @@
     ["schema", object({})],
     ["diagnostic", bounded(diagnostic)],
   ]);
-  document.addEventListener("orisumi:x:v4", event => {
+  document.addEventListener("orisumi:x:v5", event => {
     if (!chrome.runtime?.id) return;
     const { kind, data, observedAt } = (event as CustomEvent).detail ?? {};
     const read = schemas.get(kind);

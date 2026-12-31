@@ -6,7 +6,7 @@ declare const xActions: [string, [string, string]][];
 
 // Share the hook only between installations speaking the same bridge protocol.
 (() => {
-  const installed = Symbol.for("orisumi.x.observer.v4");
+  const installed = Symbol.for("orisumi.x.observer.v5");
   if (Reflect.has(window, installed)) return;
   Reflect.set(window, installed, true);
 
@@ -41,7 +41,7 @@ declare const xActions: [string, [string, string]][];
   const handleOf = (v: unknown) => typeof v === "string" && /^\w{1,15}$/.test(v) ? v : undefined;
   const unwrap = (v?: Raw) => v?.__typename === "TweetWithVisibilityResults" ? v.tweet : v;
   const dispatch = (kind: string, data: Raw, observedAt = Date.now()) =>
-    document.dispatchEvent(new CustomEvent("orisumi:x:v4", { detail: { kind, data, observedAt } }));
+    document.dispatchEvent(new CustomEvent("orisumi:x:v5", { detail: { kind, data, observedAt } }));
   type Emit = (kind: string, data: Raw) => void;
   // Replace each value with a constant of the same JSON type in the page world.
   function shape(row?: Raw) {
@@ -136,9 +136,8 @@ declare const xActions: [string, [string, string]][];
     return result;
   }
   // Profiles and counts change. Repeating a remembered one later would record an old value as current.
-  const identified = ({ id, handle, name }: User): User => ({ id, handle, name });
   const lasting = (content: Content): Content =>
-    ({ ...content, author: content.author && identified(content.author), metrics: undefined });
+    ({ ...content, author: content.author ? { id: content.author.id } : undefined, metrics: undefined });
 
   // X may drop its startup state after hydration. Keep the last value it assigned.
   let initial: Raw | undefined = Reflect.get(window, "__INITIAL_STATE__");
@@ -497,7 +496,7 @@ declare const xActions: [string, [string, string]][];
   const ok = (status: number) => status >= 200 && status < 300;
   // Operation names this document requested. A sync that waits in vain reads them for its diagnostic.
   const seen: string[] = [];
-  Reflect.set(window, Symbol.for("orisumi.x.seen.v4"), seen);
+  Reflect.set(window, Symbol.for("orisumi.x.seen.v5"), seen);
   let requestNumber = 0;
   function observe(target: string, body: () => unknown) {
     const url = new URL(target, location.origin);
@@ -532,7 +531,9 @@ declare const xActions: [string, [string, string]][];
         return emit("diagnostic", { evidence: "account_mismatch", operation });
       if (confirmed && confirmed.id !== current.id) recent.clear();
       confirmed = current;
-      const base = { account: current.id, viewer: isViewer ? current : identified(current), startedAt };
+      // identity() can fill the handle from the sidebar. Only the response is profile evidence.
+      const base = { account: current.id, viewer: isViewer ? viewer : { id: current.id }, startedAt,
+        ...(current.handle && { viewerHandle: current.handle }) };
       if (isViewer) { emit("page", { ...base, posts: [] }); return; }
       let variables: Raw = {};
       if (rest) variables.user_id = new URLSearchParams(String(requestBody)).get("user_id");

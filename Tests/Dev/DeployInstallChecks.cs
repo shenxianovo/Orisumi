@@ -91,6 +91,19 @@ internal sealed partial class InstanceChecks
     private async Task Install()
     {
         var instance = Instance.Create(Under("whole package install"), "dev");
+#if Windows
+        var windows = new WindowsInstallation(instance);
+        var host = Directory.CreateDirectory(Under("windows host")).FullName;
+        Task Verify(bool current) => windows.VerifyHost(host, requireReleaseCertificate: !current, requireCurrentLayout: current, default);
+        await ExpectAsync<FileNotFoundException>(() => Verify(false), "orisumi.exe");
+        File.WriteAllText(windows.HostExecutable(host), "");
+        await Verify(false);
+        await ExpectAsync<FileNotFoundException>(() => Verify(true), WindowsInstallation.SupervisorExecutable);
+        File.WriteAllText(Path.Combine(host, WindowsInstallation.SupervisorExecutable), "");
+        await ExpectAsync<FileNotFoundException>(() => Verify(true), WindowsInstallation.AppExecutable);
+        File.WriteAllText(Path.Combine(host, WindowsInstallation.AppExecutable), "");
+        await Verify(true);
+#endif
         var jobs = new MemoryJobs();
         var platform = new FixtureInstallation();
         Task Apply(string package) => InstallCommand.Run(instance, package, jobs, platform, TextWriter.Null, default);
@@ -122,6 +135,7 @@ internal sealed partial class InstanceChecks
         Check(!File.Exists(instance.Store.Manifest) && jobs.Changes.Count == 0, "migration guard precedes installation");
         ChangeContract(SegmentContract.Version);
         await Apply(first);
+        Check(platform.HostVerification is { ReleaseCertificate: false, CurrentLayout: true }, "install requires the current host layout");
         Check(jobs.Changes.Count == 0, "first install leaves capture stopped");
         var installedBinaries = Path.GetDirectoryName(instance.Store.HostExecutable)!;
         File.WriteAllText(Path.Combine(installedBinaries, "launcher"), "changed");
@@ -148,7 +162,9 @@ internal sealed partial class InstanceChecks
         (manifest with { Identity = new string('2', 40) }).Write(path);
         await ExpectAsync<InvalidDataException>(() => Apply(invalid), "describe");
         (manifest with { Files = manifest.Files.Where(pair => pair.Key.StartsWith("host/")).ToDictionary() }).Write(path);
-        await ExpectAsync<InvalidDataException>(() => Apply(invalid));
+        await ExpectAsync<InvalidDataException>(() => Apply(invalid), "Chrome 扩展");
+        (manifest with { Files = new(manifest.Files) { ["additional/file"] = new string('0', 64) } }).Write(path);
+        await ExpectAsync<InvalidDataException>(() => Apply(invalid), "无效的发布文件路径");
         (manifest with { Channel = "local" }).Write(path);
         await ExpectAsync<InvalidDataException>(() => Apply(invalid), "版本");
         (manifest with { Platform = "other" }).Write(path);

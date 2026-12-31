@@ -22,9 +22,10 @@ internal static class InstallCommand
 
         var release = ReleaseManifest.Read(Path.Combine(source, ReleaseManifest.FileName));
         release.VerifyFor(instance, Platforms.CurrentRid);
+        release.VerifyLayout();
         release.VerifyFiles(source);
         SegmentContract.RequireCurrent(store);
-        await VerifyHost(source, release, platform, requireReleaseCertificate: false, token);
+        await VerifyHost(source, release, platform, requireReleaseCertificate: false, requireCurrentLayout: true, token);
 
         var installed = ReleaseManifest.ReadInstalled(store);
         platform.CleanRetired();
@@ -101,10 +102,10 @@ internal static class InstallCommand
     }
 
     internal static async Task<string> VerifyHost(string source, ReleaseManifest release, IDesktopInstallation platform,
-        bool requireReleaseCertificate, CancellationToken token)
+        bool requireReleaseCertificate, bool requireCurrentLayout, CancellationToken token)
     {
         var directory = Path.Combine(source, "host");
-        await platform.VerifyHost(directory, requireReleaseCertificate, token);
+        await platform.VerifyHost(directory, requireReleaseCertificate, requireCurrentLayout, token);
         var executable = platform.HostExecutable(directory);
         var description = await ProgramDescription.Read(executable, [], token, platform.RunHost);
         if (description.Identity != release.Identity)

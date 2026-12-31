@@ -11,6 +11,7 @@ type Data = {
   account?: string;
   action?: string;
   viewer?: Viewer;
+  viewerHandle?: string;
   folders?: { id: string; name?: string }[];
   list?: List;
   folderId?: string;
@@ -103,14 +104,17 @@ export function xCapture(send: Send, queue: SyncQueue, missingArticles: (account
     return saving ??= chrome.storage.local.get<{ xViewer?: Viewer }>("xViewer").then(data => { viewer = data.xViewer; });
   }
 
-  function observe(tabId: number, kind: string, data: Data, observedAt: number) {
+  function observe(tabId: number, kind: string, { viewerHandle, ...data }: Data, observedAt: number) {
     const { account } = data;
     // Only the receiver's chosen article may bypass the normal relationship filter.
-    if (kind === "page" || kind === "list_read") for (const post of data.posts ?? [])
-      if (post.articleText !== undefined && (post.id !== article?.id || article.account !== account || !queue.owns(tabId)))
-        delete post.articleText;
+    if ((kind === "page" || kind === "list_read") && data.posts) data.posts = data.posts.map(post => {
+      if (post.articleText === undefined || post.id === article?.id && article.account === account && queue.owns(tabId))
+        return post;
+      const { articleText, ...rest } = post;
+      return rest;
+    });
     if (account) {
-      const handle = data.viewer?.id === account ? data.viewer.handle : undefined;
+      const handle = data.viewer?.id === account ? data.viewer.handle ?? viewerHandle : undefined;
       saving = loadViewer().then(async () => {
         if (kind === "action" && data.action === "delete" && data.postId) {
           const { key, checks } = await targetsFor(account);
@@ -128,7 +132,7 @@ export function xCapture(send: Send, queue: SyncQueue, missingArticles: (account
   // Name the operations the page did request, so a renamed or missing one shows in coverage.
   async function seen(tabId: number) {
     const [frame] = await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN",
-      func: () => (Reflect.get(window, Symbol.for("orisumi.x.seen.v4")) as string[] | undefined)?.join("_") ?? "" })
+      func: () => (Reflect.get(window, Symbol.for("orisumi.x.seen.v5")) as string[] | undefined)?.join("_") ?? "" })
       .catch(() => [undefined]) ?? [];
     // Coverage fields stop at 80 characters. Keep the latest names.
     const names = String(frame?.result || "none");
@@ -142,16 +146,7 @@ export function xCapture(send: Send, queue: SyncQueue, missingArticles: (account
     const key = "xAnchors:" + account.id;
     const depthKey = "xDepth:" + account.id;
     const { key: checkKey, checks } = await targetsFor(account.id);
-    const saved = (await chrome.storage.local.get<Record<string, Record<string, string[] | string>>>(key))[key] ?? {};
-    const anchors: Record<string, string[]> = {};
-    let migrated = false;
-    for (const [name, value] of Object.entries(saved)) {
-      if (typeof value === "string") {
-        anchors[name] = [value];
-        migrated = true;
-      } else anchors[name] = value;
-    }
-    if (migrated) await chrome.storage.local.set({ [key]: anchors });
+    const anchors = (await chrome.storage.local.get<Record<string, Record<string, string[]>>>(key))[key] ?? {};
     const depths = (await chrome.storage.local.get<Record<string, Record<string, number>>>(depthKey))[depthKey] ?? {};
     const profile = "https://x.com/" + account.handle;
     const targets: Target[] = [

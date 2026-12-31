@@ -13,14 +13,20 @@ internal sealed partial class WindowsInstallation(Instance instance) : IDesktopI
     public string HostExecutable(string directory) => Store.HostExecutableIn(directory);
     public CommandProcess RunHost => RunProcess.RunCommand;
 
-    public Task VerifyHost(string directory, bool requireReleaseCertificate, CancellationToken token)
+    public Task VerifyHost(string directory, bool requireReleaseCertificate, bool requireCurrentLayout, CancellationToken token)
     {
-        foreach (var executable in new[] { SupervisorExecutable, AppExecutable })
+        Require(HostExecutable(directory));
+        if (requireCurrentLayout)
         {
-            var path = Path.Combine(directory, executable);
-            if (!File.Exists(path)) throw new FileNotFoundException($"缺少宿主程序：{path}", path);
+            Require(Path.Combine(directory, SupervisorExecutable));
+            Require(Path.Combine(directory, AppExecutable));
         }
         return Task.CompletedTask;
+
+        static void Require(string path)
+        {
+            if (!File.Exists(path)) throw new FileNotFoundException($"缺少宿主程序：{path}", path);
+        }
     }
 
     public void CleanRetired()

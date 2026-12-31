@@ -173,10 +173,16 @@ internal static class MacOSInstanceChecks
             Check(new FileInfo(Path.Combine(locations.Commands, "orisumi")).LinkTarget == prod.Store.HostExecutable, "only prod installs the command link");
             var certificateFile = Path.Combine(fixture, "certificate.der");
             File.WriteAllText(certificateFile, "fixture certificate");
+            var menu = HostBundle.AppExecutable(prod.Store.Host, prod.Name);
+            var plist = Path.Combine(prod.Store.Host, HostBundle.Name, "Contents", "Info.plist");
+            File.Move(menu, menu + " next");
+            File.WriteAllText(plist, File.ReadAllText(plist).Replace(Path.GetFileName(menu), Path.GetFileName(menu) + " next"));
+            await ExpectAsync<InvalidDataException>(() => HostBundle.Verify(prod.Store.Host, prod.Name, default, FixtureTools(fixture)),
+                "expected main executable");
             await ExpectAsync<InvalidDataException>(() => new MacInstallation(prod, locations, FixtureTools(fixture))
-                .VerifyHost(prod.Store.Host, true, default), "证书 SHA-256");
+                .VerifyHost(prod.Store.Host, requireReleaseCertificate: true, requireCurrentLayout: false, default), "证书 SHA-256");
             await new MacInstallation(prod, locations, FixtureTools(fixture), ReleaseManifest.HashFile(certificateFile))
-                .VerifyHost(prod.Store.Host, true, default);
+                .VerifyHost(prod.Store.Host, requireReleaseCertificate: true, requireCurrentLayout: false, default);
             Console.WriteLine("PASS: launchd restarts and rollback, bundle signature, certificate and prod command link");
 
             Task Apply(string release) => InstallCommand.Run(instance, release, jobs, installation, output, default);

@@ -38,6 +38,7 @@ internal sealed partial class InstanceChecks
         Assets("5.1.0", 'a');
         Assets("5.2.0", 'c');
         Assets("5.10.0", 'd');
+        await FutureUpdate();
         await FirstUpdate();
         using var output = new StringWriter();
         await ExpectAsync<ArgumentException>(() => UpdateCommand.Run(dev, null, assets, platform, output, default), "prod");
@@ -176,13 +177,55 @@ internal sealed partial class InstanceChecks
             var directory = Package("update-release-" + version + commit, prod, version, hostId);
             var release = ReleaseManifest.Read(Path.Combine(directory, ReleaseManifest.FileName));
             if (commit is not null)
-            {
                 release = release with { Source = release.Source with { Commit = commit } };
-                release.Write(Path.Combine(directory, ReleaseManifest.FileName));
-            }
+            Pack(directory, release);
+        }
+
+        void Pack(string directory, ReleaseManifest release)
+        {
+            var version = release.Version!;
             var path = Asset(version, "tar.zst");
+            release.Write(Path.Combine(directory, ReleaseManifest.FileName));
             ReleaseBuild.Pack(directory, path, default);
             (release with { Package = new(Path.GetFileName(path), ReleaseManifest.HashFile(path)) }).Write(Asset(version, "json"));
+        }
+
+        async Task FutureUpdate()
+        {
+            const string version = "8.1.0";
+            var target = Instance.Create(Under("future update"), "prod");
+            // Stop at the new installer instead of running today's InstallCommand on its layout.
+            var future = new FixtureInstallation { InstallCode = 23 };
+            Task Run() => UpdateCommand.Run(target, version, assets, future, TextWriter.Null, default);
+            var directory = Package("future release", target, version, 'b');
+            var release = ReleaseManifest.Read(Path.Combine(directory, ReleaseManifest.FileName));
+            Directory.Move(Path.Combine(directory, "collectors", "browser"), Path.Combine(directory, "collectors", "firefox"));
+            var executable = Store.HostExecutableIn(Path.Combine(directory, "host"));
+            var description = Path.Combine(Path.GetDirectoryName(executable)!, "describe.json");
+            File.WriteAllText(description, $$"""{"name":"host","identity":"{{release.Identity}}","arguments":["capture"]}""");
+            release = release with { Files = ReleaseManifest.HashFiles(directory) };
+
+            Pack(directory, release);
+            var asset = Asset(version, "json");
+            var external = ReleaseManifest.Read(asset);
+            foreach (var unsafePath in new[] { "../escape", @"host\escape" })
+            {
+                (external with { Files = new(external.Files) { [unsafePath] = new string('0', 64) } }).Write(asset);
+                await ExpectAsync<InvalidDataException>(Run, "无效的发布文件");
+            }
+            (external with { Identity = new string('d', 40) }).Write(asset);
+            await ExpectAsync<InvalidDataException>(Run, "安装包中的清单");
+            Pack(directory, release with { Files = new(release.Files) { ["collectors/firefox/extension/worker.js"] = new string('0', 64) } });
+            await ExpectAsync<InvalidDataException>(Run, "发布文件的 SHA-256");
+            Pack(directory, release with { Identity = new string('d', 40) });
+            await ExpectAsync<InvalidDataException>(Run, "describe 与发布清单不符");
+            Check(future.Installers.Count == 0, "invalid packages never reach install");
+
+            Pack(directory, release);
+            await ExpectAsync<IOException>(Run, "退出码 23");
+            Check(future.HostVerification is { ReleaseCertificate: true, CurrentLayout: false }, "update requires a release certificate");
+            Check(future.Installers is [var installer] && Path.GetFileName(installer) == Path.GetFileName(executable),
+                "update hands the future layout to its packaged host");
         }
 
         async Task FirstUpdate()

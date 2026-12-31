@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -119,9 +121,19 @@ internal static class SyncChecks
             Store.SetReadOnly(next, false);
             Update(next, "UPDATE _segment SET revision=2");
             Store.SetReadOnly(next, true);
-            var upgraded = (await Exchange()).Pull.Transfers.Single(t => t.StreamId == id);
             var archive = b.Store.SupersededSegmentFile("facts", "claude", id, name);
             var copy2 = b.Store.SegmentFile("facts", "claude", id, revised);
+            var (hot, _) = Fixture(a, CodexSchema.Schema, false);
+            var (deniedPull, deniedOffer) = await WithArchiveDenied(Directory.CreateDirectory(Path.GetDirectoryName(archive)!));
+            foreach (var session in new[] { deniedPull, deniedOffer })
+                Check(session is { Outcome: "failed", ErrorCode: "io_error", ErrorSource: "claude" } &&
+                    session.Transfers[0] is { Source: "claude", Outcome: "failed", ReasonCode: "io_error" },
+                    $"archive failure reported to {session.Role}: {session.Error}");
+            Check(Hash(dst) == sealedHash && !File.Exists(copy2) && !File.Exists(copy2 + ".partial") &&
+                deniedPull.Transfers is [_, { Source: "codex", Outcome: "created" }] &&
+                SegmentChecker.Check(b.Store.LatestSegments("facts", "codex", hot).Single().Path).Valid,
+                "a denied archive preserves the old revision and the next source still arrives");
+            var upgraded = (await Exchange()).Pull.Transfers.Single(t => t.StreamId == id);
             Check(upgraded.Outcome == "superseded" && Hash(archive) == sealedHash && !File.Exists(dst) &&
                 new FileInfo(copy2).IsReadOnly && Hash(copy2) == Hash(next), "revision archive");
 
@@ -232,7 +244,6 @@ internal static class SyncChecks
             var (statement, _) = Fixture(a, StatementsSchema.Schema, true);
             var (reading, _) = Fixture(a, new StreamSchema("readings", "test", []), true);
             var (ignored, _) = Fixture(a, BrowserSchema.Schema, true);
-            var (hot, _) = Fixture(a, CodexSchema.Schema, false);
             var fresh = Instance.Create(Path.Combine(temp.FullName, "filtered"), "dev");
             var filtered = await Pair(new SyncEngine(fresh), fast with { Sources = ["test", "codex"], SinceDays = 1 });
             Completed(filtered.Pull);
@@ -596,6 +607,28 @@ internal static class SyncChecks
             Console.WriteLine($"PASS: 3 MB at 1 MB/s took {bulk:F2}s; 2 MiB in pages at 2 MB/s took {watch.Elapsed.TotalSeconds:F2}s");
         }
         finally { DeleteFixture(temp); }
+
+        async Task<(Session Pull, Session Offer)> WithArchiveDenied(DirectoryInfo directory)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                using var user = WindowsIdentity.GetCurrent();
+                var security = directory.GetAccessControl();
+                var deny = new FileSystemAccessRule(user.User!, FileSystemRights.CreateFiles, AccessControlType.Deny);
+                security.AddAccessRule(deny);
+                directory.SetAccessControl(security);
+                try { return await Pair(client, fast with { Share = false }); }
+                finally
+                {
+                    security.RemoveAccessRuleSpecific(deny);
+                    directory.SetAccessControl(security);
+                }
+            }
+            var mode = File.GetUnixFileMode(directory.FullName);
+            File.SetUnixFileMode(directory.FullName, mode & ~UnixFileMode.UserWrite);
+            try { return await Pair(client, fast with { Share = false }); }
+            finally { File.SetUnixFileMode(directory.FullName, mode); }
+        }
 
         async Task OlderReplicaChecks()
         {
