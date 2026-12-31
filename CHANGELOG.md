@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-**8.0 不会自动迁移 7.x 的旧库。** 先等旧浏览器扩展发完待发队列并停用旧扩展，再停采、停同步，保留旧存储目录作历史备份。清理旧启动项和 `app/` 后[全新安装 8.0](https://github.com/shenxianovo/Orisumi/blob/v8.0.0/Docs/content/docs/development/release.mdx#首次安装)（Android 端确认历史已同步后卸载旧版再重装），所有设备升完再恢复同步。
+**8.0 不提供 7.x 迁移。** 全新安装见[发布与更新](https://github.com/shenxianovo/Orisumi/blob/v8.0.0/Docs/content/docs/development/release.mdx#首次安装)。
 
 - 桌面采集器合入 `orisumi`，每个来源仍独立运行，统一用 `orisumi <来源> capture`。macOS 和 Windows 默认开启全部观测通道。部署、安装和 NativeAOT 验证改为整包操作，`describe` 只报告宿主名和整包构建标识。
 - 浏览器扩展在连接时上报实际浏览器产品名（`chrome` 或 `edge`），不再将 Edge 记录为 `chrome`；`download`、`bookmark`、`page` 的对象键前缀改为 `<browser>/<profile_id>/…`。
