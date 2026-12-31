@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [8.0.0] - 2026-12-31
+
 **8.0 不提供 7.x 迁移。** 全新安装见[发布与更新](https://github.com/shenxianovo/Orisumi/blob/v8.0.0/Docs/content/docs/development/release.mdx#首次安装)。
 
 - 桌面采集器合入 `orisumi`，每个来源仍独立运行，统一用 `orisumi <来源> capture`。macOS 和 Windows 默认开启全部观测通道。部署、安装和 NativeAOT 验证改为整包操作，`describe` 只报告宿主名和整包构建标识。
