@@ -62,6 +62,7 @@ diffuseColor.rgb *= 1.0 - uDetail * up * seam * 0.2 * min(1.0, 0.06 / px);
 type Near = Exclude<Extract<Hit, { bin: number } | { kind: "key" | "pile" }>, { kind: "bin" }> | { kind: "bin"; bin: number; to?: number }
 
 const always = 1e6
+const beyond = 1.5 // times as far away as something is still beside it, to a hand that moves the camera
 const onCurve = (h: Hit | undefined): h is CurveHit => !!h && h.kind in curves
 const answers = (h: Hit | undefined) => !!h && h.kind !== "bin" // to a click
 const floats = (h: Hit | undefined) => h?.kind === "key" || h?.kind === "keys" || h?.kind === "room" // along with the present
@@ -841,10 +842,12 @@ export class World {
       return this.travel(this.seat(), stiffness)
     }
     this.moved()
-    const { goal } = this.stage.rig, unit = this.stage.unit(goal)
-    const [s, c] = [Math.sin(goal.turn * rad), Math.cos(goal.turn * rad)]
-    const [side, away] = [-dx * unit, (-dy * unit) / Math.sin(goal.tilt * rad)]
-    this.steer({ ...goal, x: goal.x + side * c + away * s, z: goal.z - side * s + away * c }, stiffness)
+    const held = this.held(), unit = this.stage.unit(held)
+    const [s, c] = [Math.sin(held.turn * rad), Math.cos(held.turn * rad)]
+    const side = -dx * unit
+    // Seen straight from the front there is no floor to hold on to, so it goes up and down.
+    const upright = held.tilt < 8, away = upright ? 0 : (-dy * unit) / Math.sin(held.tilt * rad)
+    this.steer({ ...held, x: held.x + side * c + away * s, y: held.y + (upright ? dy * unit : 0), z: held.z - side * s + away * c }, stiffness)
   }
 
   private zoom(by: number, x: number, y: number) {
@@ -856,28 +859,48 @@ export class World {
       return
     }
     this.moved()
-    const { goal } = this.stage.rig
-    // Until about a dozen units fill the height, whatever the lens.
-    const far = Math.min(this.overall().far * 1.5, Math.max(6 / Math.tan((goal.lens * rad) / 2), goal.far * by))
-    const k = 1 - far / goal.far
-    const p = this.stage.floor(x, y)
-    this.steer({ ...goal, far, x: goal.x + (p ? (p.x - goal.x) * k : 0), z: goal.z + (p ? (p.z - goal.z) * k : 0) }, 90)
+    const held = this.held(), all = this.overall(), half = (lens: number) => Math.tan((lens * rad) / 2)
+    // Until about a dozen units fill the height, or half as much again as all there is, whatever the lens. What began beyond that stays.
+    const least = Math.min(held.far, 6 / half(held.lens)), most = Math.max(held.far, (all.far * 1.5 * half(all.lens)) / half(held.lens))
+    const far = Math.min(most, Math.max(least, held.far * by)), k = 1 - far / held.far
+    const p = this.grip(x, y, held)
+    this.steer({ ...held, far, x: held.x + (p.x - held.x) * k, y: held.y + (p.y - held.y) * k, z: held.z + (p.z - held.z) * k }, 90)
+  }
+
+  // Where the camera goes to, told by what a hand takes hold of: the floor it looks at, unless that lies far behind what it is
+  // about. Seen from low down it does, and moving about a point back there would throw the camera around.
+  private held(): Shot {
+    const { thing, ...goal } = this.stage.rig.goal
+    const floor = goal.far + goal.y / Math.sin(goal.tilt * rad), about = thing ?? goal.far
+    const far = floor <= about * beyond ? floor : about
+    const { x, y, z } = new Vector3(goal.x, goal.y, goal.z).addScaledVector(towards(goal.turn, goal.tilt), goal.far - far)
+    return { ...goal, x, y: far === floor ? 0 : y, z, far }
+  }
+  // What lies under a point of the canvas and stays there while the camera comes closer, never far behind what is held.
+  private grip(x: number, y: number, held: Shot) {
+    const { origin, direction } = this.stage.ray(x, y), back = towards(held.turn, held.tilt), middle = new Vector3(held.x, held.y, held.z)
+    const even = middle.clone().sub(origin).dot(back) / direction.dot(back)
+    if (!(even > 0)) return middle
+    const p = this.under(x, y)?.spot ?? this.stage.floor(x, y)
+    return p && p.distanceTo(origin) <= even * beyond ? p : origin.addScaledVector(direction, even)
   }
 
   // By hand: straight there, upright and with everything sharp.
   private steer(shot: Shot, stiffness: number) {
     this.stage.rig.bank = 0
-    this.stage.rig.go(this.within({ ...shot, lean: 0, blur: 0 }), stiffness)
+    this.stage.rig.steer(this.within({ ...shot, lean: 0, blur: 0 }), stiffness)
     this.wake()
   }
 
-  // The camera never leaves the yard. Seen from low down, what is close by has it look at a point far behind, which may lie outside.
+  // The camera never leaves the yard, nor goes under the floor. What it looks at may lie outside to begin with.
   private within(s: Shot): Shot {
     const all = this.things.reduce((b, o) => b.union(o.box), new Box3())
     if (all.isEmpty()) return s
-    const { goal } = this.stage.rig
-    all.expandByPoint(new Vector3(goal.x, 0, goal.z)).expandByPoint(new Vector3(0, 0, 12))
-    return { ...s, x: Math.min(all.max.x, Math.max(all.min.x, s.x)), z: Math.min(all.max.z, Math.max(all.min.z, s.z)) }
+    const { x, y, z } = this.held()
+    all.expandByPoint(new Vector3(x, y, z)).expandByPoint(new Vector3(0, 0, 12))
+    // Up to where everything would leave the picture at its foot.
+    const low = 1.5 - s.far * Math.sin(s.tilt * rad), high = all.max.y + s.far * Math.tan((s.lens * rad) / 2)
+    return { ...s, x: Math.min(all.max.x, Math.max(all.min.x, s.x)), y: Math.max(low, Math.min(high, s.y)), z: Math.min(all.max.z, Math.max(all.min.z, s.z)) }
   }
 
   // ---- the pointer ----
@@ -942,10 +965,10 @@ export class World {
   }
 
   // The nearest thing under a point of the canvas; on the day's own floor, at least its time.
-  private under(x: number, y: number): { hit: Hit; box?: Box3 } | undefined {
+  private under(x: number, y: number): { hit: Hit; box?: Box3; spot?: Vector3 } | undefined {
     const ray = this.stage.ray(x, y)
     const spot = new Vector3()
-    let best: { hit: Hit; box?: Box3 } | undefined
+    let best: { hit: Hit; box?: Box3; spot?: Vector3 } | undefined
     let near = Infinity
     if (this.seated) {
       for (const { hit, box: b } of this.inside) { const far = ray.intersectBox(b, spot)?.distanceToSquared(ray.origin) ?? Infinity; if (far < near) [near, best] = [far, { hit: hit(), box: b }] }
@@ -953,7 +976,7 @@ export class World {
     }
     for (const { hit, box: b } of this.finds) {
       const far = ray.intersectBox(b, spot)?.distanceToSquared(ray.origin) ?? Infinity
-      if (far < near) [near, best] = [far, { hit, box: b }]
+      if (far < near) [near, best] = [far, { hit, box: b, spot: spot.clone() }]
     }
     if (this.scene.view === "year") {
       const land = this.land.meet(ray)
@@ -970,7 +993,7 @@ export class World {
       if (far >= near) continue
       near = far
       // Of a whole row only the part around the pointer is marked.
-      best = { hit: t.hit(spot), box: t.near ? t.box.clone().intersect(box(spot.x - 4, spot.x + 4, 0, 99, -999, 999)) : t.box }
+      best = { hit: t.hit(spot), spot: spot.clone(), box: t.near ? t.box.clone().intersect(box(spot.x - 4, spot.x + 4, 0, 99, -999, 999)) : t.box }
     }
     if (best || this.scene.view !== "day" || !this.day) return best
     const p = this.stage.floor(x, y)

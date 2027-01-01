@@ -108,11 +108,11 @@ export class Stage {
     const lit = (k: "r" | "g" | "b") => (m.back[k] * Math.PI) / (m.sun[k] * m.power * Math.sin(m.lift * rad) + m.sky[k] * m.fill + 5.2 * m.room)
     this.ground.mesh.material.color.setRGB(lit("r"), lit("g"), lit("b"))
     const { position } = this.rig.camera
-    const sight = Math.max(this.rig.now.far, this.inside * 70)
+    const { reach } = this.rig, sight = reach + (70 - reach) * this.inside
     ;(uFar.value as Vector4).set(position.x, position.z, sight * 1.6, sight * 4.5)
     this.ao.configuration.aoRadius = 3.4 - 2.7 * this.inside
     this.shade(m.turn, m.lift)
-    const { blur, far } = this.rig.now
+    const { blur } = this.rig.now
     const shallow = blur > 0.02
     this.ends.shallow.enabled = shallow
     this.ends.deep.enabled = !shallow
@@ -120,7 +120,7 @@ export class Stage {
       const coc = this.depth.cocMaterial
       coc.adoptCameraSettings(this.rig.camera)
       coc.focusDistance = position.distanceTo(this.sharp)
-      coc.focusRange = far * 0.7
+      coc.focusRange = reach * 0.7
       this.depth.bokehScale = blur * 0.005 * this.renderer.getPixelRatio() * this.size.h
     }
     this.composer.render()
@@ -172,7 +172,8 @@ export class Stage {
     if (eye.y < 1.5) eye.addScaledVector(up, (1.5 - eye.y) / up.y)
     // The camera turns about a point on the floor.
     const far = eye.y / back.y
-    return { x: eye.x - back.x * far, y: 0, z: eye.z - back.z * far, turn, tilt, lean, far, lens, blur }
+    const depths = corners.map((c) => c.dot(back)), thing = eye.dot(back) - (Math.min(...depths) + Math.max(...depths)) / 2
+    return { x: eye.x - back.x * far, y: 0, z: eye.z - back.z * far, turn, tilt, lean, far, lens, blur, thing }
   }
 
   // What a pixel is worth at a point of a shot, or where it looks.

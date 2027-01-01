@@ -7,14 +7,15 @@ export type Shot = {
   turn: number; tilt: number; lean: number; lens: number // degrees
   far: number
   blur: number // of what is nearer or farther than what it is about, 0 to 1
+  thing?: number // how far away what it is about stands, where that is not the point it looks at
 }
 // How large the picture is where it looks says how near it seems, whatever the lens. It is moved by factors, not by steps.
-type State = Omit<Shot, "far"> & { size: number }
+type State = Omit<Shot, "far" | "thing"> & { size: number }
 const keys = ["x", "y", "z", "turn", "tilt", "lean", "lens", "blur", "size"] as const
 const pace: Record<(typeof keys)[number], number> = { x: 1, y: 1, z: 1, size: 1.12, turn: 0.86, tilt: 0.94, lean: 0.62, lens: 0.9, blur: 0.8 }
 
 const tan = (lens: number) => Math.tan((lens * Math.PI) / 360)
-const stateOf = ({ far, ...s }: Shot): State => ({ ...s, size: Math.log(far * tan(s.lens)) })
+const stateOf = ({ far, thing: _, ...s }: Shot): State => ({ ...s, size: Math.log(far * tan(s.lens)) })
 const shotOf = ({ size, ...s }: State): Shot => ({ ...s, far: Math.exp(size) / tan(s.lens) })
 
 export class Rig {
@@ -53,6 +54,26 @@ export class Rig {
     this.stiffness = stiffness
     this.via = via && { state: stateOf(via), left: seconds }
   }
+
+  // By hand, which also takes it up and down. The same picture is told by the point it shows as far away as what is looked
+  // at next, for seen from low down a little height is a long way over the floor.
+  steer(shot: Shot, stiffness: number) {
+    if (shot.y || this.state.y) {
+      const s = shotOf(this.state), [turn, tilt] = [s.turn, s.tilt].map(MathUtils.degToRad)
+      const back = new Vector3(Math.sin(turn) * Math.cos(tilt), Math.sin(tilt), Math.cos(turn) * Math.cos(tilt))
+      const nearer = new Vector3(shot.x - s.x, shot.y - s.y, shot.z - s.z).dot(back), far = s.far - nearer
+      if (far > 0.5) {
+        this.state = stateOf({ ...s, x: s.x + back.x * nearer, y: s.y + back.y * nearer, z: s.z + back.z * nearer, far })
+        this.speed.size *= s.far / far
+      }
+    }
+    this.goal = shot
+    this.stiffness = stiffness
+    this.via = undefined
+  }
+
+  // How far away the floor is where it looks.
+  get reach() { return this.now.far + this.now.y / Math.sin(MathUtils.degToRad(this.now.tilt)) }
 
   // Onto something that moves, or off it again, without a jump.
   ride(x: number) {
