@@ -16,8 +16,11 @@ import android.widget.Toast
 import java.time.LocalDate
 import rikka.shizuku.Shizuku
 
+private const val REQ_LOCATION = 3
+private const val REQ_BACKGROUND_LOCATION = 4
+
 class MainActivity : Activity() {
-    private val app get() = application as Orisumi
+    internal val app get() = application as Orisumi
     private val main = Handler(Looper.getMainLooper())
     private lateinit var screen: DayScreen
     private var sync: SyncSheet? = null
@@ -41,6 +44,7 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
         Shell.follow(this)
         selected = savedInstanceState?.getString("day")?.let(LocalDate::parse)
+        tried = savedInstanceState?.getString("tried")?.let(Step::valueOf)
         screen = DayScreen(this)
         app.latest?.takeIf { it.date == (selected ?: LocalDate.now()) }?.let(screen::show)
         setContentView(screen.root)
@@ -72,6 +76,7 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("day", selected?.toString())
+        outState.putString("tried", tried?.name)
         super.onSaveInstanceState(outState)
     }
 
@@ -113,6 +118,57 @@ class MainActivity : Activity() {
         else Touch.manager(this)?.let(::startActivity)
     }
 
+    internal fun allowLocation(problem: LocationProblem) {
+        when (problem) {
+            LocationProblem.NOT_ALLOWED -> askLocation(REQ_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION)
+            LocationProblem.BACKGROUND_NOT_ALLOWED -> askLocation(REQ_BACKGROUND_LOCATION, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            LocationProblem.DISABLED -> try {
+                startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            } catch (_: ActivityNotFoundException) {
+                tell(Shell.phone("location_disabled"))
+            }
+        }
+    }
+
+    private fun askLocation(code: Int, vararg permissions: String) {
+        if (!asks(permissions.first())) {
+            openAppSettings()
+            return
+        }
+        getPreferences(MODE_PRIVATE).edit().putBoolean(permissions.first(), true).apply()
+        requestPermissions(permissions, code)
+    }
+
+    /** Whether the system still asks for [permission] itself. After that only the app's own settings can change it. */
+    private fun asks(permission: String): Boolean {
+        // On Android 11+ the background grant lives in Settings. Some phones silently deny a repeat request.
+        val inSettings = permission == Manifest.permission.ACCESS_BACKGROUND_LOCATION && Build.VERSION.SDK_INT >= 30
+        return !getPreferences(MODE_PRIVATE).getBoolean(permission, false) || !inSettings && shouldShowRequestPermissionRationale(permission)
+    }
+
+    internal fun asks(problem: LocationProblem) = when (problem) {
+        LocationProblem.NOT_ALLOWED -> asks(Manifest.permission.ACCESS_FINE_LOCATION)
+        LocationProblem.BACKGROUND_NOT_ALLOWED -> asks(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        LocationProblem.DISABLED -> false
+    }
+
+    /** What to do about [problem]. The app's own settings open on a page that doesn't say where to go on. */
+    internal fun note(problem: LocationProblem) = when {
+        problem == LocationProblem.DISABLED -> "location_disabled"
+        !asks(problem) -> "location_in_settings"
+        problem == LocationProblem.NOT_ALLOWED -> "location_not_allowed"
+        else -> "location_background_not_allowed"
+    }
+
+    internal fun openAppSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        } catch (_: ActivityNotFoundException) {
+            tell(Shell.phone("find_location"))
+        }
+    }
+
     internal fun openSync() = (sync ?: SyncSheet(this).also { sync = it }).open()
 
     private fun showSync() {
@@ -138,6 +194,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_BACKGROUND_LOCATION && grantResults.isEmpty()) openAppSettings()
         if (requestCode != 1) return
         val action = pendingNetwork
         pendingNetwork = null
@@ -145,16 +202,37 @@ class MainActivity : Activity() {
         action?.invoke()
     }
 
-    internal fun openAccess() {
-        val action = Settings.ACTION_USAGE_ACCESS_SETTINGS
-        for (intent in listOf(Intent(action, Uri.parse("package:$packageName")), Intent(action))) {
+    /** The step whose screen was opened from here. Coming back without it says that something was in the way. */
+    internal var tried: Step? = null
+        private set
+
+    internal fun open(step: Step) {
+        if (step == Step.LOCATION) {
+            app.locationProblem()?.let(::allowLocation)
+            return
+        }
+        for (intent in app.setup.screens(step)) {
             try {
                 startActivity(intent)
+                tried = step
                 return
             } catch (_: ActivityNotFoundException) {
                 // Some vendor settings apps only expose the full list.
+            } catch (_: SecurityException) {
+                // And some keep a screen of theirs to themselves.
             }
         }
-        tell(Shell.phone("find_access"))
+        tell(if (step == Step.NOTIFICATIONS) Shell.phone("find_notifications") else Shell.phone("find_access"))
+    }
+
+    internal fun answer(step: Step) {
+        app.setup.answer(step)
+        refresh(collect = false)
+    }
+
+    internal fun setUpRest() {
+        tried = null
+        app.setup.again()
+        refresh(collect = false)
     }
 }

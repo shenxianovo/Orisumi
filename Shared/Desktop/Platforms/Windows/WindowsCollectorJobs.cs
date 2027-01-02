@@ -78,7 +78,7 @@ internal sealed class WindowsCollectorJobs(Instance instance, IWindowsScheduledT
             try { task.Register(null, token); }
             catch (Exception error) when (error.HResult == unchecked((int)0x80070005))
             {
-                throw new UnauthorizedAccessException($"{task.Name}: 采集器以最高权限运行，注册任务需要管理员。请在管理员终端里运行一次这条命令。", error);
+                throw new NeedsAdministratorException($"{task.Name}: 采集器以最高权限运行，注册任务需要管理员。请在管理员终端里运行一次这条命令。", error);
             }
         }
         JobFiles.Write(files.Desired(source), bytes);

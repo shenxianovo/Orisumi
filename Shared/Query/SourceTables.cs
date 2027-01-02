@@ -18,7 +18,8 @@ internal static class SourceTables
     {
         (X or Bilibili, "action") => "at",
         (Bilibili, "playback") or ("sync", "session") or (X or Bilibili, "sync") => "started_at",
-        ("android", "usage") => "occurred_at",
+        ("android", "usage" or "notification") => "occurred_at",
+        ("android", "location") => "fixed_at",
         ("claude" or "codex", "usage") => "coalesce(recorded_at,at)",
         _ => "at"
     };

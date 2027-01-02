@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using Orisumi.Capture.Schemas;
 using Orisumi.Capture.Segments;
 using Orisumi.Capture.Storage;
+using Orisumi.Cli;
 using Orisumi.Collectors.Android;
 using Orisumi.Core;
 using Orisumi.Phone;
@@ -16,6 +17,10 @@ internal static class AndroidChecks
         {
             MissingPrefix(new Store(Path.Combine(temp.FullName, "missing")), uncertain: false);
             MissingPrefix(new Store(Path.Combine(temp.FullName, "retention")), uncertain: true);
+            MediaPlaybackUsage(new Store(Path.Combine(temp.FullName, "media-usage")));
+            Recovery(Instance.Create(Path.Combine(temp.FullName, "recovery"), "dev").Store);
+            Notifications(Instance.Create(Path.Combine(temp.FullName, "notifications"), "dev").Store);
+            Sensors(Instance.Create(Path.Combine(temp.FullName, "sensors"), "dev").Store);
             var store = Instance.Create(temp.FullName, "dev").Store;
             const long midnight = 1_800_000_000_000;
             var a = new UsageSample(midnight, "RESUMED", "a", "a.Main");
@@ -118,7 +123,7 @@ internal static class AndroidChecks
                 "unchanged zone and clock are recorded once");
 
             history.AddRange([a with { Time = midnight + 121 * 60_000 }, a with { Time = midnight + 122 * 60_000, PackageName = "b" }]);
-            (zone, boot, uncaptured) = ("Asia/Shanghai", boot + 2000, [24, 99]);
+            (zone, boot, uncaptured) = ("Asia/Shanghai", boot + 2000, [10, 12, 19, 20, 24, 99]);
             Job(135);
             boot += 500;
             Job(150);
@@ -292,14 +297,7 @@ internal static class AndroidChecks
             catch (MigrationRequiredException) { }
             try { Touches(105, allowed: false); throw new Exception("old contract accepted while idle"); }
             catch (MigrationRequiredException) { }
-            Console.WriteLine("PASS: Android replay, authorization, rollback, restart, clock changes, touches, timeline and contract");
-
-            void SqlAt(Store target, string text)
-            {
-                using var db = DatabaseSnapshot.Open(target.LatestSegments("facts", "android", target.ReadSegmentStreamId("facts", "android")!)[^1].Path, SqliteOpenMode.ReadWrite);
-                using var cmd = db.CreateCommand();
-                cmd.Execute(text);
-            }
+            Console.WriteLine("PASS: Android replay, authorization, rollback, restart, clock changes, touches, location, Wi-Fi, notifications, media sessions, timeline and contract");
 
             void Sql(string text)
             {
@@ -309,6 +307,272 @@ internal static class AndroidChecks
             }
         }
         finally { DeleteFixture(temp); }
+    }
+
+    private static void SqlAt(Store target, string text)
+    {
+        using var db = DatabaseSnapshot.Open(target.LatestSegments("facts", "android", target.ReadSegmentStreamId("facts", "android")!)[^1].Path, SqliteOpenMode.ReadWrite);
+        using var cmd = db.CreateCommand();
+        cmd.Execute(text);
+    }
+
+    private static void Recovery(Store store)
+    {
+        const long start = 1_800_000_000_000;
+        var song = new MediaSession("player/1", "player", "playing", 1.5, 100, "Song", "Band", "Live", 60000);
+        var playing = new NotificationBatch("connected", [], "connected", [song]);
+        var denied = new UsageSample(start + 15, "RESUMED", "hidden", "Hidden");
+        var point = new LocationSample(1, start - 100, start - 101, 200, "gps", "passive", 31, 121);
+        void Read(long offset, bool allowed, NotificationBatch batch, LocationSample[]? fixes = null, long pausedAt = 0) =>
+            AndroidCollector.Capture(store, start + offset, allowed, null, new(start + offset, 100 + offset * 10, "UTC"),
+                (from, to) => new(denied.Time >= from && denied.Time < to ? [denied] : [], [], []), _ => null,
+                sensors: _ => new(new("1", "available", "notify", fixes ?? []), null), notifications: _ => batch, pausedAt: pausedAt);
+        FactStream Stream() => FactStream.Read(store, "android").Single();
+        IEnumerable<SqliteDataReader> Rows(string sql) => SegmentRows.Read(Stream().Paths, sql);
+
+        Read(0, true, playing with { Events = [new(1, start, "connected", Media: [song])] });
+        Read(5, true, playing);
+        var stopped = song with { State = "paused" };
+        var changed = playing with { Events = [new(2, start + 8, "media_state", Session: stopped)], CurrentMedia = [stopped] };
+        SqlAt(store, "CREATE TRIGGER fail BEFORE INSERT ON media_session BEGIN SELECT RAISE(ABORT,'abort'); END");
+        try { Read(10, false, changed, [point]); throw new Exception("expected failed media write"); }
+        catch (SqliteException e) when (e.SqliteErrorCode == 19) { }
+        SqlAt(store, "DROP TRIGGER fail");
+        Check(Rows($"SELECT 1 FROM location WHERE fixed_at={point.FixedAt}").Any(),
+            "monotonic fixes survive wall clock rollback and a subsequent media write failure");
+        Read(20, true, changed);
+        Read(21, true, playing with { Events = [new(3, start + 21, "media_state", Session: song)] });
+        Check(!Rows("SELECT 1 FROM usage").Any() && Rows("SELECT 1 FROM channel WHERE name='usage' AND reason='permission_denied'").Any(),
+            "a media failure cannot undo usage revocation or lead to replay of the denied interval");
+
+        Read(23, false, playing);
+        Read(25, true, playing);
+        Check(Rows($"SELECT 1 FROM media_session WHERE run=(SELECT max(run) FROM _runs) AND at={start + 25} " +
+            "AND state='playing' AND package_name='player' AND title='Song' AND artist='Band' AND album='Live' " +
+            "AND speed=1.5 AND position_ms=100 AND duration_ms=60000").Any(),
+            "usage recovery re-emits a continuing media session without new callbacks");
+        Read(30, true, playing);
+        Read(41, true, playing with { Events = [new(4, start + 40, "connected", Media: [song])] });
+        Check(Rows($"SELECT name FROM channel WHERE at={start + 30} AND reason='disconnected' ORDER BY name")
+            .Select(r => r.Text(0)).SequenceEqual(["media_session", "notification"]),
+            "unexpected reconnection ends both channels at their last heartbeat");
+        Read(45, true, new("connected", [new(5, start + 42, "disconnected"), new(6, start + 43, "error", Scope: "media_session"),
+            new(7, start + 43, "connected")], "read_failed"));
+        Check(Rows("SELECT available,reason FROM channel WHERE name='media_session' ORDER BY seq DESC LIMIT 1")
+            .Any(r => r.GetInt64(0) == 0 && r.Text(1) == "read_failed") &&
+            Rows("SELECT available FROM channel WHERE name='notification' ORDER BY seq DESC LIMIT 1").Any(r => r.GetInt64(0) == 1),
+            "failed media initialization leaves notifications open");
+        Read(47, true, playing with { Events = [new(8, start + 46, "media_snapshot", Media: [song])] });
+        Check(Rows($"SELECT 1 FROM channel WHERE name='media_session' AND at={start + 46} AND available=1").Any() &&
+            Rows($"SELECT 1 FROM media_session WHERE at={start + 46} AND title='Song'").Any(),
+            "a successful media snapshot restores the channel and its initial values");
+
+        // A background job that wakes after the pause still uses the persisted cutoff, even after process death.
+        var delivery = point with { Id = 2, ObservedAt = start + 49, FixedAt = start + 48, ElapsedRealtimeNs = 580 };
+        var note = new NotificationSample(start + 49, "posted", "chat:1", "chat", null, null, null, false, false, null);
+        var pending = new NotificationBatch("paused", [new(9, start + 49, "notification", Notification: note)]);
+        SqlAt(store, "CREATE TRIGGER fail BEFORE INSERT ON location BEGIN SELECT RAISE(ABORT,'abort'); END");
+        try { Read(70, true, pending, [delivery], start + 50); throw new Exception("expected failed location write"); }
+        catch (SqliteException e) when (e.SqliteErrorCode == 19) { }
+        SqlAt(store, "DROP TRIGGER fail");
+        Check(Stream().Runs().Values.Last() is { Confirmed: start + 50, Stop: not null } &&
+            Rows($"SELECT 1 FROM channel WHERE name='usage' AND reason='paused' AND at={start + 50}").Any() &&
+            Rows("SELECT 1 FROM notification").Count() == 1, "failed location write cannot block pause or notification commit");
+        Read(80, true, pending, [delivery, delivery with { Id = 3, ObservedAt = start + 50 }], start + 50);
+        Check(Rows($"SELECT 1 FROM location WHERE fixed_at={start + 48}").Count() == 1 && Rows("SELECT 1 FROM notification").Count() == 1,
+            "a retry retains pre-pause deliveries, discards the cutoff and skips committed notifications");
+        AndroidCollector.Capture(store, start + 90, true, false, new(start + 90, 1000, "UTC"),
+            (_, _) => new([], [], []), _ => null, sensors: _ => new(new("1", "available", "notify", []), null));
+        Read(92, true, new("paused", []), [delivery with { Id = 4, ObservedAt = start + 94, FixedAt = start + 93, ElapsedRealtimeNs = 1030 }],
+            start + 95);
+        Check(Stream().Runs().Values.Last().Confirmed == start + 92 && Rows($"SELECT 1 FROM location WHERE fixed_at={start + 93}").Any(),
+            "a queued usage window ending before the pause still drains passive deliveries up to the pause");
+        Check(Stream().Paths.All(path => SegmentChecker.Check(path).Valid), "contract after independent channel failures");
+    }
+
+    private static void Notifications(Store store)
+    {
+        const long start = 1_800_000_000_000;
+        bool Read(long offset, NotificationBatch batch, bool? pause = null, bool usage = false) =>
+            AndroidCollector.Capture(store, start + offset, usage, pause, new(start + offset, 0, "UTC"),
+                (_, _) => new([], [], []), _ => null,
+                sensors: _ => new(new("1", "permission_denied", "poll", []),
+                    new(start + offset, true, null, null, "permission_denied")), notifications: _ => batch);
+        FactStream Stream() => FactStream.Read(store, "android").Single();
+        IEnumerable<SqliteDataReader> Rows(string sql) => SegmentRows.Read(Stream().Paths, sql);
+        string[] Reasons(string name) => [.. Rows($"SELECT available,reason FROM channel WHERE name='{name}' ORDER BY seq")
+            .Select(r => r.GetInt64(0) == 1 ? "available" : r.GetString(1))];
+
+        Read(0, new("permission_denied", []));
+        var initial = AndroidCollector.DecodeNotifications("""
+            {"state":"connected","events":[{"id":1,"observedAt":1800000000002,"kind":"connected",
+              "notifications":[{"occurredAt":1800000000001,"eventKind":"snapshot","key":"chat:1","packageName":"chat",
+                "channelId":"friends","category":"msg","groupKey":"g","isOngoing":false,"isGroupSummary":true}],
+              "media":[{"key":"player/1","packageName":"player","state":"playing","speed":1.5,"positionMs":100,
+                "title":"Song","artist":"Band","album":"Live","durationMs":60000}]}]}
+            """);
+        Read(3, initial);
+        var sample = initial.Events.Single().Notifications!.Single();
+        var song = initial.Events.Single().Media!.Single();
+        var other = song with { Key = "player/2" };
+        ListenerEvent Event(long id, string kind, string? reason = null) => new(id, start + id + 2, "notification",
+            Notification: sample with { OccurredAt = start + id + 2, Key = "chat:2", EventKind = kind, RemoveReason = reason });
+        var update = new NotificationBatch("connected", [
+            Event(2, "posted"), Event(3, "updated"), Event(4, "removed", "click"),
+            new(5, start + 7, "media_snapshot", Media: [song, other]),
+            new(6, start + 8, "media_state", Session: song with { State = "paused" }),
+            new(7, start + 9, "media_state", Session: song with { State = "paused", Artist = null, DurationMs = null, PositionMs = null, Speed = null }),
+            new(8, start + 10, "media_gone", Key: song.Key),
+            new(9, start + 11, "error", Scope: "media_session")]);
+        SqlAt(store, "CREATE TRIGGER fail BEFORE INSERT ON media_session BEGIN SELECT RAISE(ABORT,'abort'); END");
+        try { Read(12, update); throw new Exception("expected listener write failure"); }
+        catch (SqliteException e) when (e.SqliteErrorCode == 19) { }
+        SqlAt(store, "DROP TRIGGER fail");
+        Check(Rows("SELECT 1 FROM notification").Count() == 1 &&
+            Rows("SELECT json_extract(value_json,'$.after') FROM _progress WHERE scope='notification'").Select(r => r.GetInt64(0)).Single() == 1,
+            "a media write failure rolls back notifications and the shared queue cursor");
+        Read(12, update);
+        Read(13, update);
+        Check(Rows("SELECT event_kind,remove_reason FROM notification ORDER BY seq").Select(r => (r.Text(0), r.Text(1)))
+            .SequenceEqual([("snapshot", null), ("posted", null), ("updated", null), ("removed", "click")]) &&
+            Stream().Runs().Values.Single().Confirmed == null, "listener-only capture, including redelivery, never confirms usage");
+        Check(Rows($"SELECT key,state,title,artist,cleared,op FROM media_session WHERE at>={start + 8} ORDER BY seq")
+            .Select(r => (r.Text(0), r.Text(1), r.Text(2), r.Text(3), r.Text(4), r.Text(5))).SequenceEqual([
+                (song.Key, "paused", null, null, null, "set"), (song.Key, null, null, "", "duration_ms,position_ms,speed", "set"),
+                (song.Key, null, null, null, null, "gone")]), "a single-session patch, explicit clears and removal leave the second session alone");
+        Check(Rows("SELECT scope FROM _coverage WHERE mode='notify' AND evidence='read_failed'").Select(r => r.Text(0)).Single() == "media_session",
+            "listener failure records the affected scope once");
+        var range = new QueryRange(TimeZoneInfo.Utc, start, start + 14);
+        Check(SourceTables.EventTime("android", "notification") == "occurred_at" &&
+            EventQuery.Read(store, range with { To = start + 2 }, ["android"], ["notification"], null).Single() is { At: start + 1 } entry &&
+            (long?)entry.Data["is_group_summary"] == 1 &&
+            EventQuery.Read(store, range, ["android"], ["media_session"], null).Any(e => e.At == start + 7 && (string?)e.Data["title"] == "Song") &&
+            !EventQuery.Read(store, range, ["android"], [], null).Any(e => e.Kind is "notification" or "media_session"),
+            "explicit event queries use notification post time and media observation time");
+
+        Read(16, new("not_connected", [new(10, start + 14, "media_snapshot", Media: [song, other]), new(11, start + 15, "disconnected")]));
+        Read(18, new("connected", [new(12, start + 17, "connected", Media: [song])]));
+        Check(Rows($"SELECT key,op,package_name,title FROM media_session WHERE at={start + 17} ORDER BY key")
+            .Select(r => (r.Text(0), r.Text(1), r.Text(2), r.Text(3))).SequenceEqual([
+                (song.Key, "set", "player", "Song"), (other.Key, "gone", null, null)]),
+            "reconnection re-establishes unchanged fields and retires sessions missing during the gap");
+        Read(19, new("permission_denied", []));
+        Read(20, new("connected", [new(13, start + 20, "connected", Media: [])]), usage: true);
+        Check(Read(23, new("paused", [Event(14, "posted") with { ObservedAt = start + 22 },
+            Event(15, "updated") with { ObservedAt = start + 23 }]), pause: true, usage: true) &&
+            Rows("SELECT count(*) FROM notification").Select(r => r.GetInt64(0)).Single() == 5 &&
+            new[] { "usage", "location", "wifi", "notification", "media_session" }.All(name => Reasons(name)[^1] == "paused"),
+            "pause drains only observations before the cutoff and closes all channels");
+        Check(Reasons("notification").SequenceEqual(["permission_denied", "available", "disconnected", "not_connected",
+            "available", "permission_denied", "available", "paused"]) && Reasons("notification").SequenceEqual(Reasons("media_session")),
+            "permission and connection changes apply to both listener channels");
+        Read(25, new("connected", [new(16, start + 25, "connected", Media: [song])]), pause: false);
+        Check(Stream().Runs().Values.Last().Confirmed == null && Reasons("media_session")[^1] == "available",
+            "resume without usage access");
+        SqlAt(store, "UPDATE _runs SET collector_identity='older' WHERE stopped_at IS NULL");
+        Read(26, new("connected", []));
+        Check(Rows($"SELECT name FROM channel WHERE at={start + 26} AND available=1 AND mode='notify' ORDER BY name")
+            .Select(r => r.Text(0)).SequenceEqual(["media_session", "notification"]) &&
+            Stream().Runs().Values.Last().Confirmed == null, "an empty queue still opens both listener channels in the new run");
+        Check(Stream().Paths.All(path => SegmentChecker.Check(path).Valid), "contract with notifications and media sessions");
+    }
+
+    private static void Sensors(Store store)
+    {
+        const long start = 1_800_000_000_000;
+        var fixes = new LocationBatch("1", "available", "notify", []);
+        var offline = new WifiSnapshot(start, false, "", "");
+        var home = new WifiSnapshot(start, true, "Home", "12:34:56:78:90:ab");
+        var hidden = new WifiSnapshot(start, true, null, null, "permission_denied");
+        var usage = new[] { new UsageSample(start, "RESUMED", "a", "A"), new UsageSample(start + 50, "RESUMED", "b", "B") };
+        LocationSample Point(long id, long at) => new(id, start + at + 1, start + at, (at + 1000) * 1_000_000,
+            id == 0 ? "fused" : "network", id == 0 ? "poll" : "passive", 31.1, 121.4);
+        var press = new TouchLine(1, "press", start + 55, 0, 0, 10, 20, null, null, null, null, null, null);
+        TouchLine Alive(long at) => new(0, "alive", start + at, null, null, null, null, null, null, null, null, null, null);
+        bool Read(long at, LocationBatch batch, WifiSnapshot wifi, bool allowed = true, bool? pause = null) =>
+            AndroidCollector.Capture(store, start + at, allowed, pause, new(start + at, (at + 1000) * 1_000_000, "UTC"),
+                (from, to) => new(usage.Where(e => e.Time >= from && e.Time < to).ToArray(), [], []),
+                after => at < 60 || !allowed ? null : after == 0 ? [press, Alive(at)] : [Alive(at)],
+                sensors: paused => new(batch, paused ? null : wifi with { ObservedAt = start + at }));
+        FactStream Stream() => FactStream.Read(store, "android").Single();
+        IEnumerable<SqliteDataReader> Rows(string sql) => SegmentRows.Read(Stream().Paths, sql);
+        long Count(string table) => Rows($"SELECT count(*) FROM {table}").Sum(r => r.GetInt64(0));
+        string[] Channels(string name) => [.. Rows($"SELECT available,reason FROM channel WHERE name='{name}' ORDER BY seq")
+            .Select(r => r.GetInt64(0) == 1 ? "available" : r.GetString(1))];
+
+        Read(0, fixes with { Samples = [Point(0, -1)] }, offline);
+        var point = Point(1, 2) with { AccuracyM = 8, IsMock = true };
+        Read(10, fixes with { Samples = [point, Point(0, 2), Point(0, 5)] }, home);
+        Read(20, fixes with { Samples = [point with { Id = 2, Latitude = 32 }, Point(3, 12)], PollError = "timeout" }, home, allowed: false);
+        Check(Rows($"SELECT fixed_at-{start},at-fixed_at,trigger FROM location ORDER BY seq")
+            .Select(r => (r.GetInt64(0), r.GetInt64(1), r.GetString(2))).SequenceEqual([(2L, 1L, "passive"), (5, 1, "poll"), (12, 1, "passive")]),
+            "stale, cross-provider and repeated fixes are skipped, new stationary measurements survive usage revocation");
+        Check(Rows($"SELECT 1 FROM _coverage WHERE scope='location' AND mode='poll' AND evidence='read_failed' AND detail='timeout' AND start_at=end_at AND end_at={start + 20}").Any(),
+            "a failed poll leaves evidence without closing the passive channel");
+        Read(30, fixes with { State = "permission_denied" }, hidden with { Ssid = "<unknown ssid>", Bssid = "02:00:00:00:00:00" }, allowed: false);
+        Read(40, fixes with { State = "location_disabled" }, offline, allowed: false);
+        Check(Stream().Runs().Values.Single() is { Confirmed: start + 10, Stop: null } &&
+            Channels("usage").SequenceEqual(["available", "permission_denied"]), "sensor-only writes leave the usage watermark untouched");
+        Check(Rows("SELECT ssid,bssid,unknown FROM wifi ORDER BY seq").Select(r => (r.Text(0), r.Text(1), r.Text(2)))
+            .SequenceEqual([("", "", null), (home.Ssid, home.Bssid, null), (null, null, "bssid,ssid"), ("", "", null)]) &&
+            Channels("wifi").SequenceEqual(["available", "permission_denied", "available"]),
+            "disconnected, connected, unchanged, redacted and disconnected again");
+        var range = new QueryRange(TimeZoneInfo.Utc, start, start + 41);
+        Check(SourceTables.EventTime("android", "location") == "fixed_at" &&
+            EventQuery.Read(store, range with { From = start + 2, To = start + 3 }, ["android"], ["location"], null).Single() is { At: start + 2 } entry &&
+            (long?)entry.Data["is_mock"] == 1 && (double?)entry.Data["accuracy_m"] == 8, "location query uses fix time, not receipt time");
+        Check(EventQuery.Read(store, range, ["android"], ["wifi"], null).Count() == 4 &&
+            !EventQuery.Read(store, range, ["android"], [], null).Any(e => e.Kind is "wifi" or "location"), "sensor rows are opt-in");
+
+        Read(50, fixes with { Samples = [Point(0, 49)] }, home);
+        Check(Count("location") == 3 && Channels("location")[^1] == "available", "recovery excludes the disabled interval");
+        Read(60, fixes with { State = "permission_denied" }, hidden);
+        var day = PhoneDay.Read(store, start, start + 60, start + 60);
+        Check(day is { UsedMs: 20, Taps: 1, Paused: false, Gaps: [{ From: start + 10, End: start + 50, Reason: "interrupted" }] },
+            "location revocation leaves touches and usage intact, usage recovery preserves the gap");
+        Read(65, fixes with { Mode = "poll" }, home);
+        Read(70, fixes, hidden with { Ssid = home.Ssid });
+        Check(Channels("wifi")[^1] == "available" && Rows("SELECT ssid,bssid,unknown FROM wifi ORDER BY seq DESC LIMIT 1")
+            .Any(r => r.IsDBNull(0) && r.IsDBNull(1) && r.Text(2) == "bssid"), "only the missing BSSID changes when the SSID remains readable");
+        Check(Channels("location").Take(3).SequenceEqual(["available", "permission_denied", "location_disabled"]) &&
+            Rows("SELECT mode FROM channel WHERE name='location' AND available=1 ORDER BY seq DESC LIMIT 2")
+                .Select(r => r.Text(0)).SequenceEqual(["notify", "poll"]), "location outages and recovery from polling to passive updates");
+        var pending = fixes with { Samples = [Point(4, 75), Point(5, 79), Point(6, 81)] };
+        Check(Read(80, pending, home, pause: true) && Read(85, fixes, home) &&
+            Channels("touch")[^1] != "available" && new[] { "usage", "location", "wifi" }.All(name => Channels(name)[^1] == "paused") &&
+            Stream().Runs().Values.All(run => run.Stop != null), "pause closes all channels and stays idle");
+        Read(90, fixes with { Samples = [Point(0, 85)] }, home, allowed: false, pause: false);
+        Check(Rows("SELECT fixed_at FROM location ORDER BY seq").Select(r => r.GetInt64(0) - start).SequenceEqual([2L, 5, 12, 75]) &&
+            Stream().Runs().Values.Last().Confirmed == null, "only fixes received before the pause survive, with no implicit usage coverage");
+
+        // Re-delivery after a lost acknowledgement can exceed the cache of recent fixes.
+        var queued = fixes with { Samples = [.. Enumerable.Range(100, 80).Select(i => Point(i, i))] };
+        Read(190, queued, home, allowed: false);
+        Read(200, queued, home, allowed: false);
+        Check(Count("location") == 84, "a whole queue replayed after commit is idempotent");
+        Read(210, fixes with { BootId = "2", Samples = [Point(180, 179) with { FixedAt = start + 209, ObservedAt = start + 210 },
+            Point(0, 178) with { FixedAt = start + 211, ObservedAt = start + 212 }] }, home, allowed: false);
+        Check(Count("location") == 85 && Stream().Runs().Values.Last().Confirmed == null &&
+            Rows($"SELECT 1 FROM location WHERE fixed_at={start + 209}").Any(),
+            "elapsed realtime can repeat across boots, queued fixes survive and stale polls use the new boundary");
+        var native = AndroidCollector.DecodeSensors("""
+            {"location":{"bootId":"2","state":"available","mode":"notify","samples":[
+              {"id":181,"observedAt":1800000000215,"fixedAt":1800000000214,"elapsedRealtimeNs":123456789012345,
+               "provider":"gps","trigger":"passive","latitude":31.1,"longitude":121.4,"speedMps":0.5,"isMock":false}]},
+             "wifi":{"observedAt":1800000000215,"connected":true,"unavailableReason":"permission_denied"}}
+            """);
+        Check(native.Location.Samples.Single() is { SpeedMps: 0.5, AccuracyM: null, ElapsedRealtimeNs: 123456789012345 } &&
+            native.Wifi is { Connected: true, Ssid: null, Bssid: null }, "native readings preserve absent values and nanoseconds");
+        Read(220, native.Location, home);
+        try
+        {
+            AndroidCollector.Capture(store, start + 230, true, null, new(start + 230, 0, "UTC"),
+                (_, _) => new([], [], []), _ => null, sensors: _ => throw new IOException("queue"));
+            throw new Exception("expected failed sensor read");
+        }
+        catch (IOException) { }
+        Check(Stream().Runs().Values.Last().Confirmed == start + 230, "sensor failure does not block usage replay");
+        Check(Stream().Paths.All(path => SegmentChecker.Check(path).Valid), "contract with location and Wi-Fi");
     }
 
     private static void MissingPrefix(Store store, bool uncertain)
@@ -354,5 +618,36 @@ internal static class AndroidChecks
             new AndroidStream(new(TimeZoneInfo.Utc, boundary - 100, boundary + 30), states.Add, _ => { }).Read(tail);
             return [.. states.Select(s => (s.Start - boundary, s.End - boundary, s.Value.Name))];
         }
+    }
+
+    private static void MediaPlaybackUsage(Store store)
+    {
+        const long start = 1_800_000_000_000, minute = 60_000;
+        var events = new List<UsageSample>();
+        void Read(long offset) => AndroidCollector.Capture(store, start + offset, true, null,
+            new(start + offset, offset * 1_000_000, "UTC"),
+            (from, end) => new([.. events.Where(e => e.Time >= from && e.Time < end)], [],
+                events.Select(e => e.PackageName).Where(p => p != "").Distinct().ToDictionary(p => p, p => (string?)p)),
+            _ => null);
+        Read(0);
+        // Media playback alone must not imply the screen is on.
+        events.Add(new(start + minute, "MEDIA_START", "tv.danmaku.bili", ""));
+        events.Add(new(start + 2 * minute, "MEDIA_STOP", "tv.danmaku.bili", ""));
+        Read(3 * minute);
+        var stream = FactStream.Read(store, "android").Single();
+        var states = new List<Interval<PresenceState>>();
+        new AndroidStream(new(TimeZoneInfo.Utc, start, start + 3 * minute), states.Add, _ => { }).Read(stream);
+        Check(states.Select(s => s.Value.Name).SequenceEqual(["unknown"]), "media playback alone does not infer screen on");
+
+        // On the launcher, media playback events must not reset the 5-minute idle timer.
+        events.Add(new(start + 4 * minute, "SCREEN_ON", "", ""));
+        events.Add(new(start + 4 * minute, "RESUMED", "com.miui.home", "Launcher"));
+        events.Add(new(start + 7 * minute, "MEDIA_START", "tv.danmaku.bili", ""));
+        events.Add(new(start + 10 * minute, "MEDIA_STOP", "tv.danmaku.bili", ""));
+        Read(11 * minute);
+        states.Clear();
+        new AndroidStream(new(TimeZoneInfo.Utc, start + 4 * minute, start + 11 * minute), states.Add, _ => { }).Read(FactStream.Read(store, "android").Single());
+        Check(states.Select(s => ((s.Start - start) / minute, (s.End - start) / minute, s.Value.Name))
+            .SequenceEqual([(4L, 9L, "active"), (9L, 11L, "idle")]), "media playback events do not reset launcher idle");
     }
 }

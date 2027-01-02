@@ -1714,6 +1714,7 @@ internal static partial class BrowserIntegrationChecks
             if (origin is not null) socket.Options.SetRequestHeader("Origin", origin);
             try { await socket.ConnectAsync(endpoint, deadline.Token); throw new Exception("unexpected WebSocket upgrade"); }
             catch (WebSocketException) when (socket.HttpStatusCode == HttpStatusCode.Forbidden) { }
+            Equal(origin is not null, File.Exists(new Store(fixture.Store).ExtensionRefused), "an extension from another directory leaves a mark, a web page doesn't");
         }
         await using (var duplicate = await fixture.Connect(expectedOk: false))
         {

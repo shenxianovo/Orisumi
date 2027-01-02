@@ -10,7 +10,21 @@ catch (ArgumentException error)
     return 2;
 }
 
-if (configuration.IsWindow) return RunWindow(configuration);
+if (configuration.IsWindow)
+{
+    // Dragging out of a window takes a single-threaded apartment.
+    var result = 0;
+    var thread = new Thread(() =>
+    {
+        Native.OleInitialize(0);
+        result = RunWindow(configuration);
+        Native.OleUninitialize();
+    });
+    thread.SetApartmentState(ApartmentState.STA);
+    thread.Start();
+    thread.Join();
+    return result;
+}
 
 // One icon per instance and user session; a second start (logon task plus a manual one) just leaves.
 // Its name is taken until this is closed, so that comes before the new tray starts.

@@ -31,6 +31,12 @@ internal interface ICollectorJobs
     Task Restore(SavedJob previous, CancellationToken token);
 }
 
+/// Only Windows needs one, to register the task. The window and the tray see this as its own exit code, and run the same command again as administrator.
+internal sealed class NeedsAdministratorException(string message, Exception inner) : UnauthorizedAccessException(message, inner)
+{
+    internal const int ExitCode = 5;
+}
+
 internal static class CollectorJobs
 {
     internal static async Task StopAll(this ICollectorJobs jobs, CancellationToken token, IEnumerable<string>? sources = null)

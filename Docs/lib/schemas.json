@@ -140,6 +140,353 @@
         ]
       },
       {
+        "name": "location",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "一次定位观测，来自被动接收或后台唤醒主动取点",
+        "limitations": "原样保存系统返回的坐标与精度，不做坐标系转换；休眠期间可能缺少主动取点，两次定位之间不推定停留在原地",
+        "fields": [
+          {
+            "name": "fixed_at",
+            "sqlType": "INTEGER",
+            "description": "系统报告的定位时刻",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "elapsed_realtime_ns",
+            "sqlType": "INTEGER",
+            "description": "本次开机以来该定位对应的单调时钟读数，用于去重同一缓存定位",
+            "unit": "ns",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "provider",
+            "sqlType": "TEXT",
+            "description": "系统给出的定位供应商，如 fused、network、gps",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "trigger",
+            "sqlType": "TEXT",
+            "description": "获取方式，passive 为被动接收，poll 为主动取点",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "latitude",
+            "sqlType": "REAL",
+            "description": "原始纬度",
+            "unit": "deg",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "longitude",
+            "sqlType": "REAL",
+            "description": "原始经度",
+            "unit": "deg",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "accuracy_m",
+            "sqlType": "REAL",
+            "description": "68% 置信水平下的水平误差半径",
+            "unit": "m",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "altitude_m",
+            "sqlType": "REAL",
+            "description": "海拔高度，来源未提供时为空",
+            "unit": "m",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "vertical_accuracy_m",
+            "sqlType": "REAL",
+            "description": "垂直精度",
+            "unit": "m",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "speed_mps",
+            "sqlType": "REAL",
+            "description": "移动速度",
+            "unit": "m/s",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "speed_accuracy_mps",
+            "sqlType": "REAL",
+            "description": "速度精度",
+            "unit": "m/s",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "bearing_deg",
+            "sqlType": "REAL",
+            "description": "行进方向角（0 到 360 度）",
+            "unit": "deg",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "bearing_accuracy_deg",
+            "sqlType": "REAL",
+            "description": "方向角精度",
+            "unit": "deg",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "is_mock",
+            "sqlType": "INTEGER",
+            "description": "系统标记是否为模拟定位，0 或 1",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          }
+        ]
+      },
+      {
+        "name": "media_session",
+        "shape": "state",
+        "keyMeaning": "媒体会话键（<包名>/<会话标识>）",
+        "description": "手机上活跃的媒体播放会话及播放状态",
+        "limitations": "仅在通知监听服务连接期间可见；只记录状态、倍速、曲目信息或显式跳转的变化，不按秒记录播放进度",
+        "fields": [
+          {
+            "name": "package_name",
+            "sqlType": "TEXT",
+            "description": "发布媒体会话的应用包名",
+            "unit": "",
+            "channel": "media_session",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "state",
+            "sqlType": "TEXT",
+            "description": "播放状态，如 playing、paused、buffering、stopped、none",
+            "unit": "",
+            "channel": "media_session",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "speed",
+            "sqlType": "REAL",
+            "description": "播放倍速",
+            "unit": "",
+            "channel": "media_session",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "position_ms",
+            "sqlType": "INTEGER",
+            "description": "状态变化或跳转时来源报告的播放位置",
+            "unit": "ms",
+            "channel": "media_session",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "title",
+            "sqlType": "TEXT",
+            "description": "当前媒体标题，未提供时为空串",
+            "unit": "",
+            "channel": "media_session",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "artist",
+            "sqlType": "TEXT",
+            "description": "作者或歌手，未提供时为空串",
+            "unit": "",
+            "channel": "media_session",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "album",
+            "sqlType": "TEXT",
+            "description": "专辑或合集名，未提供时为空串",
+            "unit": "",
+            "channel": "media_session",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "duration_ms",
+            "sqlType": "INTEGER",
+            "description": "媒体总时长，未知或直播时为空",
+            "unit": "ms",
+            "channel": "media_session",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
+        "name": "notification",
+        "shape": "event",
+        "keyMeaning": "",
+        "description": "通知栏一条通知的发布、更新或移除，仅记录元数据，不含标题和正文",
+        "limitations": "仅在通知监听服务连接期间可见，断连期间出现又消失的通知无法补回；常驻进行中通知的纯进度刷新不重复记更新",
+        "fields": [
+          {
+            "name": "occurred_at",
+            "sqlType": "INTEGER",
+            "description": "通知事件发生时刻，发布和更新取系统 postTime，移除取回调时刻",
+            "unit": "utc_ms",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "event_kind",
+            "sqlType": "TEXT",
+            "description": "事件类型：snapshot 为连上时的现存通知，posted 为新发布，updated 为已有通知更新，removed 为移除",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "notification_key",
+            "sqlType": "TEXT",
+            "description": "系统分配的通知唯一键",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "package_name",
+            "sqlType": "TEXT",
+            "description": "发送通知的应用包名",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "channel_id",
+            "sqlType": "TEXT",
+            "description": "通知渠道 ID，未提供时为空",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "category",
+            "sqlType": "TEXT",
+            "description": "通知分类，如 msg、call、transport，未提供时为空",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "group_key",
+            "sqlType": "TEXT",
+            "description": "通知分组键，未提供时为空",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "is_ongoing",
+            "sqlType": "INTEGER",
+            "description": "是否为常驻进行中通知，0 或 1",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "is_group_summary",
+            "sqlType": "INTEGER",
+            "description": "是否为分组汇总通知，0 或 1",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": true
+          },
+          {
+            "name": "remove_reason",
+            "sqlType": "TEXT",
+            "description": "仅 removed 时填写，映射系统移除原因，如 click、cancel、app_cancel、timeout",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          }
+        ]
+      },
+      {
         "name": "system",
         "shape": "state",
         "keyMeaning": "单例，键为空字符串 ''",
@@ -261,8 +608,8 @@
         "name": "usage",
         "shape": "event",
         "keyMeaning": "",
-        "description": "Android 使用情况日志中的一次屏幕、锁屏、开关机或 Activity 生命周期变化",
-        "limitations": "系统只短期保留事件，可能延迟上报。Activity 恢复不代表独占前台。系统没有提供稳定的事件 ID",
+        "description": "Android 使用情况日志中的一次屏幕、锁屏、开关机、Activity 生命周期或媒体播放起止变化",
+        "limitations": "系统只短期保留事件，可能延迟上报。Activity 恢复不代表独占前台。媒体播放起止在 Android 15 及以上可用。系统没有提供稳定的事件 ID",
         "fields": [
           {
             "name": "occurred_at",
@@ -277,7 +624,7 @@
           {
             "name": "type",
             "sqlType": "TEXT",
-            "description": "事件类型，区分屏幕交互、锁屏界面、Activity 和设备启停",
+            "description": "事件类型，区分屏幕交互、锁屏界面、Activity、媒体播放起止和设备启停",
             "unit": "",
             "channel": "",
             "together": "",
@@ -313,6 +660,35 @@
             "together": "",
             "emptyMeaning": "",
             "notNull": true
+          }
+        ]
+      },
+      {
+        "name": "wifi",
+        "shape": "state",
+        "keyMeaning": "单例，键为空字符串 ''",
+        "description": "当前连接的 Wi-Fi 接入点",
+        "limitations": "仅在采集唤醒时采样，两次读取之间的切换看不到；缺少定位权限或定位关闭时无法读取名称与接入点",
+        "fields": [
+          {
+            "name": "ssid",
+            "sqlType": "TEXT",
+            "description": "已连接的 Wi-Fi 名称；未连接 Wi-Fi 时为空串，缺少权限或系统隐藏时记入 unknown",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
+          },
+          {
+            "name": "bssid",
+            "sqlType": "TEXT",
+            "description": "已连接的接入点 MAC 地址；未连接 Wi-Fi 时为空串，缺少权限或系统隐藏时记入 unknown",
+            "unit": "",
+            "channel": "",
+            "together": "",
+            "emptyMeaning": "",
+            "notNull": false
           }
         ]
       }

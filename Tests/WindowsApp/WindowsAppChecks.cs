@@ -62,7 +62,7 @@ internal static class WindowsAppChecks
             Speaking("ko-KR").LanguageName == "en" && Speaking().LanguageName == "en", "the first of the person's languages, else English");
         Check(english.Sentence(today) == "1 needs attention" && english.Count("wrong", 2) == "2 need attention" &&
             Speaking("zh-CN").Sentence(today) == "1 个来源有问题", "the headline in words");
-        Check(string.Join("|", today.Collectors.Select(english.Doing)) == "Keyboard & mouse · No access|Capturing|Stopped", "what each source is doing");
+        Check(string.Join("|", today.Collectors.Select(english.Doing)) == "Keyboard & mouse · No access|Recording|Stopped", "what each source is doing");
         Check(english.Code("some_new_code") == "Some new code" && english.Source("some_source") == "Some source", "a code no one has worded stays readable");
         Check(english.Detail("小米云请求失败：Timeout") is null && Speaking("zh-CN").Detail("小米云请求失败：Timeout") == "小米云请求失败" &&
             english.Detail("permission_denied") == "No access", "a collector's own text shows only to those who read it");
@@ -107,6 +107,23 @@ internal static class WindowsAppChecks
             """);
         var after = new DayLayout(stoppedDay, english, look, new(636, 528), null);
         Check(after.TipAt(new(after.X(after.Now) - 6, after.Rows[0].Track + 5))?.More == "Stopped", "after a source stopped, its row says so");
+
+        // What a new installation still needs, and the floor that shows it.
+        Today Setup(bool loaded, bool seen, bool refused = false) => Today.Parse($$"""
+            {"store":"C:\\Orisumi","loaded":{{(loaded ? "true" : "false")}},"extension":{"directory":"C:\\x","refused":{{(refused ? "true" : "false")}}},"collectors":[
+              {"name":"windows","health":"ok","state":"capturing","seen":{{(seen ? "true" : "false")}}},{"name":"browser","health":"ok","state":"waiting"},
+              {"name":"codex","health":"attention","state":"not_running"}]}
+            """);
+        Check(Guide.Of(Setup(false, false), chrome: true) is { Next: Guide.Step.Start, Number: 1, Count: 2 }, "first it has to be started");
+        Check(Guide.Of(Setup(true, false), chrome: true) is { Next: Guide.Step.Browser, Number: 2, Elsewhere: false }, "then the browser");
+        Check(Guide.Of(Setup(true, true), chrome: false) is { Next: null, Count: 1 }, "without Chrome there is nothing to connect");
+        Check(Guide.Of(Setup(false, true), chrome: true) is { Next: Guide.Step.Start, Fresh: false } && Guide.Of(Setup(false, false), chrome: true).Fresh,
+            "nothing can be connected while capture is stopped, but only a computer without records opens the window");
+        Check(Guide.Of(Setup(true, true, refused: true), chrome: true).Elsewhere && Guide.Of(day, chrome: true).Next is null, "an extension from another folder, and everything connected");
+        var unstarted = Guide.Of(Setup(false, false), chrome: true).Board(Setup(false, false));
+        Check(unstarted.Collectors.TrueForAll(source => source is { Health: Health.Stopped, Runs.Length: 0 }), "before the start nothing is connected");
+        var board = Guide.Of(Setup(true, true), chrome: true).Board(Setup(true, true));
+        Check(string.Join(' ', board.Collectors.Select(source => $"{source.State}/{source.Runs.Length}")) == "capturing/1 unconnected/0 not_running/0", "connected, not connected, and wrong");
 
         if (!OperatingSystem.IsWindows()) { Console.WriteLine("Window checks passed."); return; }
 

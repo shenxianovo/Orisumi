@@ -13,7 +13,9 @@ internal data class Gap(val from: Long, val end: Long, val reason: String)
 internal data class App(val name: String, val paint: Int)
 
 /** What capture is doing. [problem] is one of the problem_ words. */
-internal data class State(val hasAccess: Boolean, val paused: Boolean, val lastRead: Long?, val taps: TouchProblem?, val problem: String?)
+internal data class State(val hasAccess: Boolean, val paused: Boolean, val lastRead: Long?, val taps: TouchProblem?,
+                          val problem: String?, val location: LocationProblem? = null, val notifications: NotificationProblem? = null,
+                          val guide: Guide? = null, val later: Set<Step> = emptySet())
 
 /** One day from [start] to [end], known up to [now] when that is today. */
 internal data class Day(val date: LocalDate, val start: Long, val end: Long, val now: Long?, val state: State, val uses: List<Use>,

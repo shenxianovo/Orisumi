@@ -4,8 +4,16 @@ import android.app.usage.UsageEvents.Event
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal fun interactionKind(category: String?, action: String?): String? =
+    if (category != "android.media") null else when (action) {
+        "start" -> "MEDIA_START"
+        "stop" -> "MEDIA_STOP"
+        else -> null
+    }
 
 /** Events of the captured kinds, the codes of all others, and the current names of the apps involved. */
 fun Context.usage(from: Long, end: Long): String {
@@ -16,14 +24,21 @@ fun Context.usage(from: Long, end: Long): String {
     val apps = sortedSetOf<String>()
     while (events.getNextEvent(event)) {
         if (event.timeStamp !in from until end) continue
-        val kind = Kind.byCode[event.eventType]
-        if (kind == null) {
+        val type = Kind.byCode[event.eventType]?.name ?: if (Build.VERSION.SDK_INT >= 35 && event.eventType == Event.USER_INTERACTION) {
+            try {
+                val extras = event.extras
+                interactionKind(extras.getString(UsageStatsManager.EXTRA_EVENT_CATEGORY), extras.getString(UsageStatsManager.EXTRA_EVENT_ACTION))
+            } catch (_: RuntimeException) {
+                null
+            }
+        } else null
+        if (type == null) {
             uncaptured.add(event.eventType)
             continue
         }
         val pkg = event.packageName.orEmpty()
         if (pkg.isNotEmpty()) apps.add(pkg)
-        rows.put(JSONObject().put("time", event.timeStamp).put("type", kind.name)
+        rows.put(JSONObject().put("time", event.timeStamp).put("type", type)
             .put("packageName", pkg).put("activity", event.className.orEmpty()))
     }
     val names = JSONObject()

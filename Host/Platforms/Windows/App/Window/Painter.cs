@@ -243,10 +243,10 @@ internal sealed unsafe class Painter : IDisposable
     }
 
     /// Writes words in as many lines as they take and returns their height.
-    internal float Paragraph(string words, float x, float top, float size, Paint paint, float room)
+    internal float Paragraph(string words, float x, float top, float size, Paint paint, float room, int weight = Plain)
     {
         IDWriteTextLayout* layout;
-        fixed (char* text = words) writing->CreateTextLayout(text, (uint)words.Length, Format(size, Plain), room, 1000, &layout);
+        fixed (char* text = words) writing->CreateTextLayout(text, (uint)words.Length, Format(size, weight), room, 1000, &layout);
         layout->SetWordWrapping(DWRITE_WORD_WRAPPING.DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
         DWRITE_TEXT_METRICS metrics;
         layout->GetMetrics(&metrics);

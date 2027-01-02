@@ -11,6 +11,8 @@ public sealed partial class Store(string root)
     public string Root { get; } = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
     public string State => Path.Combine(Root, "state");
     public string ReplicaUpdated => Path.Combine(State, "replica.updated");
+    /// Touched each time the browser receiver turns away an extension loaded from another directory.
+    internal string ExtensionRefused => Path.Combine(State, "extension.refused");
     public string SyncConfig => Path.Combine(Root, "sync.json");
     public string XiaomiConfig => Path.Combine(Root, "xiaomi.json");
     public bool CollectorEnabled(string name) => name != "xiaomi" || File.Exists(XiaomiConfig);

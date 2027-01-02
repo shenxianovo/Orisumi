@@ -28,7 +28,7 @@ internal sealed class Tray : IDisposable
     private FileSystemWatcher? manifest;
     private string? instance;
     private TrayIcons icons;
-    private bool added, refreshing, replacing;
+    private bool added, refreshing, replacing, shown;
     // Invalidate any status read started before a capture action or manifest change.
     private int actions;
     private string? running; // the command in progress: "start", "restart" or "stop"
@@ -193,7 +193,12 @@ internal sealed class Tray : IDisposable
                 (today, error) = (result, problem);
                 if (result is not null && result.Instance != instance) ChangeInstance(result.Instance);
                 replacing = Updated();
-                if (!ReplaceWhenIdle()) UpdateIcon();
+                if (ReplaceWhenIdle()) return;
+                UpdateIcon();
+                // Newly installed: nothing starts by itself, and an icon among others doesn't say so.
+                if (shown || result is null) return;
+                shown = true;
+                if (result.Collectors.Count > 0 && Guide.Of(result, chrome: false).Fresh && !File.Exists(Guide.Done(result))) OpenWindow();
             });
         });
     }
@@ -229,6 +234,7 @@ internal sealed class Tray : IDisposable
         {
             string? problem = null;
             try { await cli.Capture(action); }
+            catch (DeclinedException) { } // They know what they answered.
             catch (Exception failure) { problem = failure.Message; }
             Post(() =>
             {

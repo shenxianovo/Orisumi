@@ -111,7 +111,7 @@ orisumi-dev deploy
 orisumi-dev capture status
 ```
 
-入れたあと、アクセシビリティの許可とブラウザ拡張機能の読み込みを一度ずつ行います。手順は[開発ガイド](https://docs.orisumi.dev/development)にあります。Windows のツールチェーンは [Windows クライアント](https://docs.orisumi.dev/development/windows)、スマホアプリは [Android](https://docs.orisumi.dev/development#android) を見てください。
+入れたあと、ウィンドウの案内に沿って、アクセシビリティの許可とブラウザ拡張機能の追加を一度ずつ行います。コマンドは[開発ガイド](https://docs.orisumi.dev/development)にあります。Windows のツールチェーンは [Windows クライアント](https://docs.orisumi.dev/development/windows)、スマホアプリは [Android](https://docs.orisumi.dev/development#android) を見てください。
 
 私の版をそのまま使いたい場合は、[Releases](https://github.com/shenxianovo/Orisumi/releases) からダウンロードして、[初回インストール](https://docs.orisumi.dev/development/release#首次安装)の手順に従ってください。
 

@@ -121,9 +121,16 @@ internal sealed class Today
     public int ReadFailures { get; init; }
     public List<Issue> Issues { get; init; } = [];
     public List<Source> Collectors { get; init; } = [];
+    public Extension? Extension { get; init; }
 
     /// The version alone: where a local build came from is in `capture status`.
     internal string Version => DisplayVersion.Split(" (")[0];
+
+    internal Today With(Day day, long now, List<Source> collectors) => new()
+    {
+        Instance = Instance, Store = Store, BuildIdentity = BuildIdentity, DisplayVersion = DisplayVersion, GeneratedAtUtcMs = now, Health = Health,
+        Headline = Headline, HeadlineCount = HeadlineCount, Loaded = Loaded, Day = day, Collectors = collectors, Extension = Extension,
+    };
 
     internal static Today Parse(string json) =>
         JsonSerializer.Deserialize(json, ShellJson.Default.Today) ?? throw new JsonException("Empty day.");
@@ -132,11 +139,16 @@ internal sealed class Today
 /// `Hours` is midnight, every third hour and the next midnight; not evenly spaced when the clock changes.
 internal sealed record Day(long Start, long End, long[] Hours);
 
+/// Where Chrome has to load the extension from, and whether one loaded from elsewhere is trying to connect.
+internal sealed record Extension(string Directory, bool Refused);
+
 internal sealed class Source
 {
     public string Name { get; init; } = "";
     public Health Health { get; init; } = Health.Unavailable;
     public string State { get; init; } = "";
+    /// Whether it has ever run on this computer.
+    public bool Seen { get; init; }
     /// The channel that is down, when that is the problem.
     public string? Channel { get; init; }
     public long? SinceUtcMs { get; init; }

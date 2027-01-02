@@ -19,6 +19,13 @@ struct Today: Decodable, Equatable {
     let readFailures: Int
     let issues: [Issue]
     let collectors: [Source]
+    let `extension`: Extension?
+
+    func with(day: Day, now: Int64, collectors: [Source]) -> Today {
+        Today(store: store, buildIdentity: buildIdentity, displayVersion: displayVersion, generatedAtUtcMs: now, health: health, headline: headline,
+              headlineCount: headlineCount, loaded: loaded, day: day, recordedMs: recordedMs, breaks: breaks, brokenMs: brokenMs,
+              readFailures: readFailures, issues: issues, collectors: collectors, extension: `extension`)
+    }
 
     var sentence: String { Shell.count(headline, headlineCount) }
     var sources: [Source] { collectors.sorted { Shell.look.order($0.name) < Shell.look.order($1.name) } }
@@ -40,6 +47,12 @@ enum Health: String, Decodable {
     }
 }
 
+/// Where Chrome has to load the extension from, and whether one loaded from elsewhere is trying to connect.
+struct Extension: Decodable, Equatable {
+    let directory: String
+    let refused: Bool
+}
+
 struct Day: Decodable, Equatable {
     let start, end: Int64
     /// Midnight, every third hour and the next midnight; not evenly spaced when the clock changes.
@@ -50,6 +63,8 @@ struct Source: Decodable, Equatable, Identifiable {
     let name: String
     let health: Health
     let state: String
+    /// Whether it has ever run on this computer.
+    let seen: Bool
     /// The channel that is down, when that is the problem.
     let channel: String?
     let sinceUtcMs: Int64?

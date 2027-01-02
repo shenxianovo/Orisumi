@@ -7,7 +7,8 @@ using Orisumi.App;
 namespace Orisumi.Gui;
 
 /// What the window shows: on the left what is going on and what to do about it, on the right the day so far as boxes on
-/// a floor, one row per source. A row opens into its channels. DayView.swift draws the same for the macOS window.
+/// a floor, one row per source. A row opens into its channels. While something is left to set up, the left side asks for it
+/// and the floor shows what is connected. DayView.swift draws the same for the macOS window.
 internal sealed class DayPage(Painter painter, Shell shell, Look look)
 {
     /// Something to press. `Key` tells it from the others across frames.
@@ -24,11 +25,15 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
     private string? open, over, pressed, focus;
     private PointF? pointer;
     private Look.Side side = look.Dark;
+    private Guide? guide;
+    private bool mayInstall;
 
     internal required Action Start { get; init; }
     internal required Action Stop { get; init; }
     internal required Action Refresh { get; init; }
     internal required Action<string> Show { get; init; }
+    internal required Action Install { get; init; }
+    internal required Action Later { get; init; }
 
     /// Fixed by the person's settings: no movement.
     internal bool Still { get; set; }
@@ -83,7 +88,7 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
 
     private string? At(PointF? point) => point is { } at ? zones.Find(zone => zone.Area.Contains(at))?.Key : null;
 
-    private DayLayout.Tip? Tip() => pointer is { } at ? layout?.TipAt(new(at.X - Lead, at.Y - Top)) : null;
+    private DayLayout.Tip? Tip() => guide is null && pointer is { } at ? layout?.TipAt(new(at.X - Lead, at.Y - Top)) : null;
 
     private void Pick(string? source)
     {
@@ -93,8 +98,9 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
 
     // The picture
 
-    internal void Draw(SizeF size, Today? day, string? error, string where, bool busy, bool dark)
+    internal void Draw(SizeF size, Today? day, string? error, string where, bool busy, bool dark, Guide? guide, bool declined, bool mayInstall)
     {
+        (this.guide, this.mayInstall) = (guide, mayInstall);
         side = dark ? look.Dark : look.Light;
         zones.Clear();
         layout = null;
@@ -105,8 +111,8 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
         else if (day.Collectors.Count == 0) Message(shell.Sentence(day), []);
         else
         {
-            if (day.Collectors.TrueForAll(source => source.Name != open)) open = null;
-            Day(size, day, busy);
+            if (guide is not null || day.Collectors.TrueForAll(source => source.Name != open)) open = null;
+            Day(size, day, busy, declined);
         }
         // What the pointer rests on can be another thing in this frame than in the last one.
         over = At(pointer);
@@ -138,22 +144,22 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
         if (lines.Length > 0) Button("retry", shell.Say("retry"), Left, y + 4, first: true, Refresh);
     }
 
-    private void Day(SizeF size, Today day, bool busy)
+    private void Day(SizeF size, Today day, bool busy, bool declined)
     {
         revealed ??= since.Elapsed.TotalSeconds;
         var room = new SizeF(size.Width - Lead - Trail, size.Height - Top - Bottom);
-        layout = new(day, shell, look, room, open);
+        layout = new(guide?.Board(day) ?? day, shell, look, room, open);
         var picked = layout.Rows[0].Opened ? layout.Rows[0].Source : null;
         var share = Progress(moved, Move);
 
         painter.Origin = new(-20 * (1 - share), 0);
         painter.Strength = share;
-        if (picked is null) Overview(day); else Detail(picked, size.Height - Bottom - 70);
+        if (guide is not null) SetUp(guide, busy, declined); else if (picked is null) Overview(day); else Detail(picked, size.Height - Bottom - 70);
         (painter.Origin, painter.Strength) = (default, 1);
         Footer(day, picked, size.Height, busy);
 
         painter.Origin = new(Lead, Top);
-        Hours(room);
+        if (guide is null) Hours(room);
         // The opened row last: it passes over the others on its way up.
         drawn = [];
         foreach (var row in layout.Rows.OrderBy(row => row.Opened))
@@ -165,6 +171,13 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
                 (track, tall, strength) = (Between(was.Track, track, share), Between(was.Tall, tall, share), Between(was.Strength, strength, share));
             drawn[row.Source.Name] = (track, tall, strength);
             Boxes(row, track, tall, strength, Progress(revealed, Reveal));
+        }
+        if (guide is not null)
+        {
+            if (guide.Next == Guide.Step.Browser && layout.Rows.Find(row => row.Source.Name == "browser") is { } about)
+                Corners(new(-9, about.Track - 18, room.Width + 18, about.Tall + 26));
+            painter.Origin = default;
+            return;
         }
         foreach (var row in layout.Rows)
             zones.Add(new("row:" + row.Source.Name, new(Lead, Top + row.Track - 8, room.Width, row.Tall + 8), () => Pick(row.Source.Name)));
@@ -183,6 +196,31 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
     }
 
     // The left side
+
+    /// The one thing to do next.
+    private void SetUp(Guide guide, bool busy, bool declined)
+    {
+        var wide = painter.Write($"{guide.Number}", Left - 3, 88, 76, side.Ink, Painter.Wide);
+        painter.Write($"/{guide.Count}", Left + 1 + wide, 88, 26, side.Muted, Painter.Wide);
+        var starting = guide.Next != Guide.Step.Browser;
+        var (title, note) = starting ? ("guide_start", "guide_start_note") : guide.Elsewhere ? ("guide_elsewhere", "guide_elsewhere_note") : ("guide_browser", "guide_browser_note");
+        var y = 104f;
+        y += painter.Paragraph(shell.Say(title), Left, y, 20, side.Ink, LeftWidth, 700) + 10;
+        y += painter.Paragraph(shell.Say(note), Left, y, 13, side.Muted, LeftWidth) + 10;
+        if (starting) y += painter.Paragraph(shell.Say(declined ? "guide_declined" : "guide_admin"), Left, y, 13, declined ? side.Ink : side.Muted, LeftWidth) + 10;
+        y += 8;
+        if (starting) Button("start", shell.Say(busy ? "starting" : "start"), Left, y, first: true, busy ? null : Start, shield: true);
+        else
+        {
+            var words = shell.Say("guide_install");
+            Button("install", words, Left, y, first: true, Install);
+            var later = shell.Say("guide_later");
+            var area = new RectangleF(Left + painter.Width(words, 13, Painter.Bold) + 32, y + 3, painter.Width(later, 13) + 12, 22);
+            zones.Add(new("later", area, Later));
+            if (over == "later") painter.Fill(area, side.Ink);
+            painter.Write(later, area.X + 6, y + 18.5f, 13, over == "later" ? side.Paper : side.Muted);
+        }
+    }
 
     private void Overview(Today day)
     {
@@ -258,7 +296,7 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
         painter.Write(title, Left + 23, 62 + size * 0.35f, size, side.Ink, Painter.Wide, LeftWidth - 23);
 
         var doing = shell.Doing(source);
-        var when = (source.DownSince ?? source.SinceUtcMs) is { } since ? shell.Say("since", Shell.Clock(since)) : shell.Say("until", Shell.Clock(source.StoppedUtcMs ?? 0));
+        var when = shell.Say("since", Shell.Clock(source.DownSince ?? source.SinceUtcMs ?? source.StoppedUtcMs ?? 0));
         var wide = source.Health == Health.Attention ? Plate(doing, Left, 100, 13, side.Ink, side.Paper, LeftWidth) : painter.Write(doing, Left, 100, 13, side.Ink, Painter.Bold, LeftWidth);
         var beside = wide + 6 + painter.Width(when, 13) <= LeftWidth;
         painter.Write(when, beside ? Left + wide + 6 : Left, beside ? 100 : 122, 13, side.Muted);
@@ -295,7 +333,8 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
             Button(key, words, x, y, first, busy ? null : act);
             x += painter.Width(words, 13, Painter.Bold) + 32;
         }
-        if (picked is null)
+        if (guide is not null) { }
+        else if (picked is null)
         {
             if (day.Health != Health.Ok) Next(day.Loaded ? "restart" : "start", first: true, Start);
             if (day.Loaded) Next("stop", first: false, Stop);
@@ -307,21 +346,30 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
                 .Where(file => file is { Exists: true, Length: > 0 }).Select(file => file.FullName).ToList();
             var data = Path.Combine(day.Store, "facts", picked.Name);
             Next("log", first: false, logs.Count > 0 ? () => logs.ForEach(Show) : null);
-            Next("data", first: false, Directory.Exists(data) ? () => Show(data) : null);
+            if (mayInstall && picked.Name == "browser" && (!picked.Seen || day.Extension is { Refused: true })) Next("guide_install", first: true, Install);
+            else Next("data", first: false, Directory.Exists(data) ? () => Show(data) : null);
         }
         painter.Write(day.Version, Left, height - 30, 11, side.Muted, room: LeftWidth);
     }
 
-    private void Button(string key, string words, float x, float y, bool first, Action? act)
+    /// A `shield` is Windows' mark for what it will ask about.
+    private void Button(string key, string words, float x, float y, bool first, Action? act, bool shield = false)
     {
-        var area = new RectangleF(x, y, painter.Width(words, 13, Painter.Bold) + 24, 28);
+        var before = shield ? 17 : 0;
+        var area = new RectangleF(x, y, painter.Width(words, 13, Painter.Bold) + 24 + before, 28);
         if (act is not null) zones.Add(new(key, area, act));
         bool lit = act is not null && over == key, full = first || lit;
         var ground = first && lit ? look.Now : side.Ink;
         painter.Strength = act is null ? 0.4f : pressed == key ? 0.7f : 1;
         if (full) painter.Fill(area, ground);
         else painter.Frame(area, side.Edge);
-        painter.Write(words, x + 12, y + 18.5f, 13, first && lit ? look.InkOnPaint : full ? side.Paper : side.Ink, Painter.Bold);
+        if (shield)
+        {
+            float middle = x + 17, top = y + 8;
+            painter.Shape(look.Of("windows"), new(middle, top), new(middle, top + 12), new(middle - 4, top + 8), new(middle - 5, top + 2));
+            painter.Shape(look.Now.Mixed(Paint.Shade, 0.15f), new(middle, top), new(middle + 5, top + 2), new(middle + 4, top + 8), new(middle, top + 12));
+        }
+        painter.Write(words, x + 12 + before, y + 18.5f, 13, first && lit ? look.InkOnPaint : full ? side.Paper : side.Ink, Painter.Bold);
         painter.Strength = 1;
     }
 
@@ -412,6 +460,9 @@ internal sealed class DayPage(Painter painter, Shell shell, Look look)
         var all = wide + (words is null ? 0 : painter.Width(words, 12, Painter.Bold) + 24);
         var (x, onBox) = layout!.Name(source, wide, all);
         var ink = !onBox || strength < 0.6f ? side.Ink : look.Of(source.Name).Bright ? look.InkOnPaint : Paint.White;
+        // Lines through a name make it hard to read.
+        if (!onBox && source.Health == Health.Attention && layout.Gone(source) is var (from, _) && x + wide > from)
+            painter.Fill(x - 6, middle - size * 0.7f, wide + 12, size * 1.4f, side.Paper);
         painter.Write(name, x, middle + size * 0.35f, size, ink, Painter.Wide);
         // At the right edge it is cut short; what is beside the day says it in full.
         if (words is not null)

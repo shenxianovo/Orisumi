@@ -27,7 +27,9 @@ struct AppWindow: View {
             } else if let today = model.today {
                 if today.collectors.isEmpty { Message(title: today.sentence, lines: []) }
                 else {
-                    DayView(today: today, open: $open, busy: model.busy) { Task { await model.perform(.start) } } stop: { confirmingStop = true }
+                    DayView(today: today, guide: model.guided ? nil : model.guide, lacksAccess: model.lacksAccess, mayInstall: model.mayInstall, open: $open, busy: model.busy) {
+                        Task { await model.perform(.start) }
+                    } stop: { confirmingStop = true } help: { model.help(with: $0) } later: { model.putOff() }
                 }
             } else {
                 Message(title: Shell.say("reading"), lines: [])
@@ -45,6 +47,13 @@ struct AppWindow: View {
                 NSApp.activate()
             }
         })
+        .onChange(of: model.isNew) { _, new in
+            guard new, !model.windowOpen, let attached = window.value else { return }
+            model.windowRequested = true
+            windowOpened(attached)
+            attached.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard let attached = window.value, notification.object as? NSWindow === attached else { return }
             if !startsInMenuBar || model.windowRequested { windowOpened(attached) }

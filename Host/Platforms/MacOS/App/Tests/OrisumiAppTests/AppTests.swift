@@ -132,6 +132,44 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(after.tip(at: CGPoint(x: after.x(after.now) - 6, y: after.rows[1].track + 5))?.more, "Stopped")
     }
 
+    func testGuideGoesByTheState() throws {
+        let day = try fixture()
+        let new = try changed(loaded: false) { $0["seen"] = false }
+        let begun = try changed { if $0["name"] as? String == "browser" { $0["seen"] = false } }
+        XCTAssertEqual(Guide(new, trusted: false, chrome: true).steps, [.start, .access, .browser])
+        XCTAssertEqual(Guide(new, trusted: false, chrome: true).step, .start)
+        let stopped = Guide(try changed(loaded: false) { _ in }, trusted: false, chrome: true)
+        XCTAssertEqual([stopped.step, .start], [.start, stopped.steps.first], "nothing can be connected while capture is stopped")
+        XCTAssertEqual([Guide(new, trusted: false, chrome: true).fresh, stopped.fresh], [true, false], "only a computer without records opens the window")
+        let access = Guide(begun, trusted: false, chrome: true), browser = Guide(begun, trusted: true, chrome: true)
+        XCTAssertEqual([access.step, browser.step], [.access, .browser])
+        XCTAssertEqual([access.number, browser.number], [2, 3])
+        XCTAssertNil(Guide(begun, trusted: true, chrome: false).step, "without Chrome there is nothing to connect")
+        XCTAssertNil(Guide(day, trusted: nil, chrome: true).step)
+
+        let board = { (guide: Guide, today: Today, name: String) in guide.board(today).collectors.first { $0.name == name }! }
+        let later = Guide(begun, trusted: false, chrome: true, later: true)
+        XCTAssertEqual([later.step, .browser], [.browser, later.steps.last], "a permission put off is passed over")
+        XCTAssertEqual(later.number, 3)
+        XCTAssertNotNil(board(later, begun, "macos").downSince, "but still shown as missing")
+        XCTAssertFalse(access.board(begun).collectors.contains { $0.name == "sync" })
+        XCTAssertTrue(Guide(new, trusted: false, chrome: true).board(new).collectors.allSatisfy { $0.runs.isEmpty && $0.health == .stopped })
+        XCTAssertNotNil(board(access, begun, "macos").downSince)
+        XCTAssertFalse(board(access, begun, "macos").runs.isEmpty)
+        XCTAssertEqual(board(browser, begun, "macos").health, .ok)
+        XCTAssertEqual(board(browser, begun, "browser").state, "unconnected")
+        XCTAssertTrue(board(browser, begun, "browser").runs.isEmpty)
+    }
+
+    func testCardKeepsToTheScreen() {
+        let size = NSSize(width: 520, height: 104), screen = NSRect(x: 0, y: 60, width: 1440, height: 800)
+        XCTAssertEqual(GuideCard.origin(of: size, under: NSRect(x: 400, y: 300, width: 700, height: 500), on: screen), NSPoint(x: 490, y: 186))
+        XCTAssertEqual(GuideCard.origin(of: size, under: NSRect(x: 0, y: 60, width: 1440, height: 800), on: screen).y, 74, "a window down to the edge has the card on it")
+        XCTAssertEqual(GuideCard.origin(of: size, under: NSRect(x: 1300, y: 300, width: 400, height: 300), on: screen).x, 912)
+        let version = { OperatingSystemVersion(majorVersion: $0, minorVersion: $1, patchVersion: 0) }
+        XCTAssertEqual([version(26, 4), version(27, 2), version(27, 3), version(28, 0)].map(GuideCard.picks), [false, false, true, true])
+    }
+
     func testInstalledDiscoveryResolvesApplicationSymlinkAndHonorsOverrides() throws {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = temp.appendingPathComponent("Instance Store")
@@ -154,9 +192,10 @@ final class AppTests: XCTestCase {
     private func fixture() throws -> Today { try changed { _ in } }
 
     /// The fixture, a real day, with its sources changed.
-    private func changed(_ change: (inout [String: Any]) -> Void) throws -> Today {
+    private func changed(loaded: Bool = true, _ change: (inout [String: Any]) -> Void) throws -> Today {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "today", withExtension: "json", subdirectory: "Fixtures"))
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json["loaded"] = loaded
         json["collectors"] = try XCTUnwrap(json["collectors"] as? [[String: Any]]).map { source in
             var source = source
             change(&source)

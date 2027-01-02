@@ -44,15 +44,19 @@ internal class DayScreen(private val host: MainActivity) {
     private val note = host.prose()
     private val pause = host.act(Shell.phone("pause")) { askToPause() }
     private val first = host.act(first = true)
-    private val pauseToo = host.act(Shell.phone("pause")) { askToPause() }
-    private val help = host.row(first, pauseToo.at(start = 8))
+    private val toggleCapture = host.act()
+    private val help = host.row(first, toggleCapture.at(start = 8))
     private val used = Figure(host, Shell.phone("used"))
     private val switches = Figure(host, Shell.phone("switches"))
     private val taps = Figure(host, Shell.phone("taps"))
     private val figures = Figures(host, used, switches, taps)
+    private val guide = GuideView(host)
+    private val about: List<View>
     private val head: LinearLayout
     private val list = host.column()
     private val scroll = ScrollView(host)
+    /** What was put off in the guide is no trouble. It can be taken up again from under the day. */
+    private val rest = host.act { host.setUpRest() }
     private val sync = SyncBar(host)
     val root: LinearLayout
 
@@ -64,24 +68,28 @@ internal class DayScreen(private val host: MainActivity) {
         }
         date.accessibleAs(Button::class.java.name)
         date.setOnClickListener { pickDay() }
-        head = host.column(
-            host.row(
+        val days = host.row(
                 date.at(start = -2),
                 host.column(today, weekday.at()).at(width = 0, weight = 1f, start = 10),
                 arrow(R.drawable.previous, "previous_day") { go(wanted.minusDays(1)) },
                 next,
-            ).apply { gravity = Gravity.BOTTOM },
-            host.row(good, plate, read.at(width = 0, weight = 1f, start = 8), pause).wide(top = 12).apply { minimumHeight = host.dp(44) },
+            ).apply { gravity = Gravity.BOTTOM }
+        val doing = host.row(good, plate, read.at(width = 0, weight = 1f, start = 8), pause).wide(top = 12).apply { minimumHeight = host.dp(44) }
+        about = listOf(days, doing, note)
+        head = host.column(
+            guide,
+            days,
+            doing,
             note.wide(top = 2),
             help.wide(top = 10),
             figures.wide(top = 24).apply { visibility = View.INVISIBLE },
         ).apply { setPadding(host.dp(20), host.dp(20), host.dp(20), host.dp(10)) }
-        list.setPadding(host.dp(20), host.dp(4), host.dp(20), host.dp(28))
+        list.setPadding(host.dp(20), host.dp(4), host.dp(20), host.dp(12))
         scroll.apply {
             isVerticalScrollBarEnabled = false
             isVerticalFadingEdgeEnabled = true
             setFadingEdgeLength(host.dp(20))
-            addView(list)
+            addView(host.column(list.at(width = MATCH_PARENT), rest.at(start = 20)).apply { setPadding(0, 0, 0, host.dp(16)) })
         }
         root = host.column()
         root.background = Floor(host)
@@ -96,6 +104,8 @@ internal class DayScreen(private val host: MainActivity) {
         }
         showDate()
         showState(null)
+        // Known without the store, which takes a moment the first time.
+        guide(host.app.left().guide)
     }
 
     /** On its side the phone has no room for a head that stays in place. */
@@ -118,12 +128,16 @@ internal class DayScreen(private val host: MainActivity) {
         used.set(if (hours.unseen) "—" to "" else Shell.span(next.used))
         switches.set(times(next.switches.toLong().takeUnless { hours.unseen }))
         taps.set(times(next.taps))
+        taps.setOnClickListener { host.tell(Shell.phone("taps_not_installed")) }
+        taps.isClickable = next.state.taps == TouchProblem.NOT_INSTALLED
         if (before?.date != next.date) {
             touched.clear()
             list.scrollTo(0, 0)
             scroll.scrollTo(0, 0)
         }
-        figures.visibility = View.VISIBLE
+        figures.visibility = if (next.state.guide == null) View.VISIBLE else View.GONE
+        rest.show(next.now != null && next.state.guide == null && next.state.later.isNotEmpty())
+        rest.text = Shell.phone("guide_rest", next.state.later.size.toString())
         wait(false)
         showHours(next, hours)
     }
@@ -137,6 +151,7 @@ internal class DayScreen(private val host: MainActivity) {
     }
 
     fun unavailable(problem: String?) {
+        guide(null)
         good.show(false)
         plate.show(true)
         plate.text = Shell.say("unreadable")
@@ -171,19 +186,19 @@ internal class DayScreen(private val host: MainActivity) {
 
     private class Help(val plate: String, val note: String, val act: String? = null, val run: () -> Unit = {})
 
+    /** While something is left to set up, that takes the place of the day's own head. */
+    private fun guide(now: Guide?) {
+        guide.show(now != null)
+        about.forEach { it.show(now == null) }
+        if (now != null) guide.show(now)
+    }
+
     private fun showState(state: State?) {
         val help = when {
             state == null -> null
-            !state.hasAccess -> Help(Shell.phone("no_access"), Shell.phone("no_access_note"), Shell.phone("allow"), host::openAccess)
+            !state.hasAccess -> Help(Shell.phone("no_access"), Shell.phone("no_access_note"), Shell.phone("allow")) { host.open(Step.ACCESS) }
             state.paused -> Help(Shell.phone("paused"), Shell.phone("paused_note"), Shell.phone("resume")) { host.pause(false) }
-            state.problem == null && state.taps == null -> null
-            // Both can be wrong, and only one of them has something to tap.
-            else -> Help(Shell.phone(if (state.problem != null) "needs_care" else "no_taps"),
-                listOfNotNull(state.problem, state.taps?.note).joinToString("\n") { Shell.phone(it) }, when (state.taps) {
-                    TouchProblem.NOT_RUNNING -> Shell.phone("open_shizuku")
-                    TouchProblem.NOT_ALLOWED -> Shell.phone("allow")
-                    TouchProblem.NOT_INSTALLED, TouchProblem.NOT_STARTED, null -> null
-                }, host::allowTouch)
+            else -> captureHelp(state)
         }
         good.show(help == null)
         good.text = if (state == null) Shell.say("reading") else Shell.code("capturing")
@@ -192,13 +207,48 @@ internal class DayScreen(private val host: MainActivity) {
         read.text = if (state == null || state.paused || !state.hasAccess) "" else state.lastRead?.let { Shell.phone("read_at", Shell.moment(it)) } ?: Shell.phone("not_read")
         note.show(help != null)
         note.text = help?.note
-        // Whatever is wrong, a running capture can be paused.
-        val running = state != null && state.hasAccess && !state.paused
+        // Other channels can keep running without usage access.
         this.help.show(help?.act != null)
         first.text = help?.act
         first.setOnClickListener { help?.run?.invoke() }
-        pauseToo.show(running)
-        pause.show(running && help?.act == null)
+        toggleCapture.show(state != null && (!state.paused || !state.hasAccess))
+        toggleCapture.text = Shell.phone(if (state?.paused == true) "resume" else "pause")
+        toggleCapture.setOnClickListener { if (state?.paused == true) host.pause(false) else askToPause() }
+        pause.show(state != null && !state.paused && help?.act == null)
+        guide(state?.guide)
+        if (state?.guide != null) this.help.show(false)
+    }
+
+    private fun captureHelp(state: State): Help? {
+        val location = state.location.takeUnless { Step.LOCATION in state.later }
+        val notifications = state.notifications.takeUnless { Step.NOTIFICATIONS in state.later }
+        // Without Shizuku nothing is wrong: taps are an extra, and their figure says what they need.
+        val taps = state.taps.takeUnless { it == TouchProblem.NOT_INSTALLED }
+        val notes = listOfNotNull(state.problem, location?.let(host::note), notifications?.note, taps?.note)
+        if (notes.isEmpty()) return null
+        val title = when {
+            notes.size > 1 || state.problem != null -> "needs_care"
+            location != null -> "no_location"
+            notifications != null -> "no_notifications"
+            else -> "no_taps"
+        }
+        val note = notes.joinToString("\n") { Shell.phone(it) }
+        if (location != null) {
+            val action = if (location == LocationProblem.DISABLED) "open_location" else "allow_location"
+            return Help(Shell.phone(title), note, Shell.phone(action)) { host.allowLocation(location) }
+        }
+        if (notifications != null)
+            return Help(Shell.phone(title), note, Shell.phone("allow_notifications")) { host.open(Step.NOTIFICATIONS) }
+        return Help(Shell.phone(title), note, when (taps) {
+            TouchProblem.NOT_RUNNING -> Shell.phone("open_shizuku")
+            TouchProblem.NOT_ALLOWED -> Shell.phone("allow")
+            else -> null
+        }, host::allowTouch)
+    }
+
+    private val NotificationProblem.note get() = when (this) {
+        NotificationProblem.NOT_ALLOWED -> "notifications_not_allowed"
+        NotificationProblem.NOT_CONNECTED -> "notifications_not_connected"
     }
 
     private val TouchProblem.note get() = when (this) {
@@ -216,7 +266,7 @@ internal class DayScreen(private val host: MainActivity) {
         if (hours.unseen) {
             clear()
             // Without access or while paused the note above says why.
-            if (day.now == null || day.state.hasAccess && !day.state.paused)
+            if (day.state.guide == null && (day.now == null || day.state.hasAccess && !day.state.paused))
                 list.addView(host.prose(Shell.phone(if (day.now == null) "empty_day" else "empty_today"), 14f).wide(top = 24))
             return
         }

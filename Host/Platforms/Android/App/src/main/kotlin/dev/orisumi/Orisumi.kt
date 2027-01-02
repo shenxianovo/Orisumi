@@ -19,11 +19,25 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.UserManager
+import android.service.notification.NotificationListenerService
 import android.util.Log
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.Executors
 import org.json.JSONObject
+
+internal val Context.notificationQueue get() = (applicationContext as Orisumi).listenerQueue
+internal val Context.pausedAt get() = getSharedPreferences("capture", Context.MODE_PRIVATE).getLong("paused_at", 0L)
+internal val Context.capturePaused get() = pausedAt > 0
+
+internal data class CaptureWindow(val end: Long, val action: String)
+
+internal fun captureWindow(cutoff: Long, pause: Boolean?, pausedAt: Long) = when {
+    pause == false -> CaptureWindow(cutoff, "resume")
+    pausedAt > 0 -> CaptureWindow(minOf(cutoff, pausedAt), "pause")
+    pause == true -> CaptureWindow(cutoff, "pause")
+    else -> CaptureWindow(cutoff, "read")
+}
 
 abstract class Orisumi : Application() {
     // The job and foreground refresh share one writer and one ordered stream of reads.
@@ -32,7 +46,9 @@ abstract class Orisumi : Application() {
     private val jobs by lazy { getSystemService(JobScheduler::class.java)!! }
     private val ops by lazy { getSystemService(AppOpsManager::class.java)!! }
     private val activity by lazy { getSystemService(ActivityManager::class.java)!! }
-    var onCaptureChanged: (() -> Unit)? = null
+    internal val setup by lazy { Setup(this) }
+    internal fun left() = setup.left(hasAccess(), locationProblem(), notificationProblem())
+    @Volatile var onCaptureChanged: (() -> Unit)? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -196,6 +212,30 @@ abstract class Orisumi : Application() {
 
     // Only the capture worker talks to the reader.
     private val touch by lazy { Touch(this) }
+    internal val locations by lazy { Locations(this) }
+    internal val listenerQueue by lazy { JsonlQueue(this, "notification") }
+    private var pollLocation = true
+
+    private fun savePause(at: Long) {
+        check(getSharedPreferences("capture", MODE_PRIVATE).edit().putLong("paused_at", at).commit())
+    }
+
+    fun pauseTime() = pausedAt
+
+    fun readNotifications(paused: Boolean): String = OrisumiNotificationListener.refresh(this, paused).toString()
+
+    fun confirmNotifications(id: Long) = listenerQueue.confirm(id)
+
+    fun readSensors(paused: Boolean): String {
+        val data = JSONObject().put("location", locations.read(paused, onCaptureChanged != null, pollLocation))
+        if (!paused && !locations.active.stopping) {
+            val network = wifi()
+            if (!locations.active.stopping) data.put("wifi", network)
+        }
+        return data.toString()
+    }
+
+    fun confirmLocations(id: Long) = locations.confirm(id)
 
     private var closing = false
 
@@ -213,15 +253,23 @@ abstract class Orisumi : Application() {
     }
 
     /** Returns what is wrong with it, as one of the phone's words. */
-    private fun read(pause: Boolean? = null, cutoff: Long = System.currentTimeMillis(), denied: Boolean = false): String? {
+    private fun read(pause: Boolean? = null, cutoff: Long = System.currentTimeMillis(), denied: Boolean = false, poll: Boolean = true): String? {
         if (!getSystemService(UserManager::class.java)!!.isUserUnlocked) return null
-        val action = when (pause) { true -> "pause"; false -> "resume"; null -> "read" }
+        if (pause == false) savePause(0)
+        val (end, action) = captureWindow(cutoff, pause, pausedAt)
         val allowed = !denied && hasAccess()
-        closing = !allowed || pause == true
+        closing = !allowed || action == "pause"
         if (closing) touchesUntil = Long.MAX_VALUE
-        val result = capture(cutoff, allowed, action)
+        pollLocation = poll
+        val result = try {
+            capture(end, allowed, action)
+        } finally {
+            if (pause == true) locations.active.pauseHandled()
+        }
+        if (result == "paused" && !capturePaused) savePause(end)
         if (result == "migration") {
             touch.stop(0)
+            locations.listen(false)
             schedule(false)
             scheduleSync(false)
             return "problem_migration"
@@ -230,15 +278,18 @@ abstract class Orisumi : Application() {
         val revoked = allowed && !hasAccess()
         if (revoked) {
             closing = true
-            capture(System.currentTimeMillis(), false, "read")
+            val revokedWindow = captureWindow(System.currentTimeMillis(), null, pausedAt)
+            capture(revokedWindow.end, false, revokedWindow.action)
         }
         // Capture asks for nothing when it was paused before, but an earlier stop may have failed.
         if (closing || result == "paused") touch.stop(0)
-        val scheduled = schedule(allowed && !revoked && pause != true && result != "paused")
+        val active = !capturePaused && (allowed && !revoked || locationProblem() != LocationProblem.NOT_ALLOWED ||
+            notificationProblem() != NotificationProblem.NOT_ALLOWED)
+        val scheduled = schedule(active)
         return when {
             result == "error" -> "problem_read"
             !scheduled -> "problem_job"
-            allowed && pause != true && activity.isBackgroundRestricted -> "problem_background"
+            active && activity.isBackgroundRestricted -> "problem_background"
             else -> null
         }
     }
@@ -271,8 +322,10 @@ abstract class Orisumi : Application() {
         val data = JSONObject(queryDay(begin, end) ?: return null)
         fun <T> all(name: String, one: (JSONObject) -> T) = data.getJSONArray(name).let { rows -> List(rows.length()) { one(rows.getJSONObject(it)) } }
         val uses = all("uses") { Use(it.getLong("from"), it.getLong("end"), it.getString("app")) }
+        val left = left()
         return Day(date, begin, end, now.takeIf { it in begin until end },
-            State(hasAccess(), data.getBoolean("paused"), if (data.isNull("lastRead")) null else data.getLong("lastRead"), touch.problem, problem),
+            State(hasAccess(), data.getBoolean("paused"), if (data.isNull("lastRead")) null else data.getLong("lastRead"), touch.problem, problem,
+                locationProblem(), notificationProblem(), if (data.getBoolean("paused")) null else left.guide, left.later),
             uses, uses.map { it.app }.distinct().associateWith { pkg -> apps.getOrPut(pkg to Shell.locale.language) { app(pkg) } },
             data.getLong("usedMs"), data.getInt("switches"), if (data.isNull("taps")) null else data.getLong("taps"),
             all("gaps") { Gap(it.getLong("from"), it.getLong("end"), it.getString("reason")) })
@@ -288,9 +341,23 @@ abstract class Orisumi : Application() {
     /** Shows [day] as it is stored, after a read when it is to [collect] first. Without a day, the problem says why, if it is known. */
     internal fun refresh(day: LocalDate, collect: Boolean, pause: Boolean? = null, show: (Day?, String?) -> Unit) {
         val cutoff = System.currentTimeMillis()
-        if (pause == true) touchesUntil = cutoff
+        if (pause == true) {
+            if (!capturePaused) savePause(cutoff)
+            touchesUntil = cutoff
+            locations.active.pause()
+        }
         worker.execute {
-            if (collect) problem = read(pause, cutoff)
+            if (collect) {
+                problem = read(pause, cutoff)
+                // A disconnect itself requests a background read. Only a foreground refresh should request a rebind.
+                if (!capturePaused && notificationProblem() == NotificationProblem.NOT_CONNECTED) {
+                    try {
+                        NotificationListenerService.requestRebind(listenerComponent)
+                    } catch (_: SecurityException) {
+                        // Access was revoked after the check.
+                    }
+                }
+            }
             val result = try {
                 day(day, problem)
             } catch (e: RuntimeException) {
@@ -305,9 +372,9 @@ abstract class Orisumi : Application() {
         }
     }
 
-    fun background(finished: () -> Unit) {
+    fun background(poll: Boolean = true, finished: () -> Unit) {
         worker.execute {
-            problem = read()
+            problem = read(poll = poll)
             main.post {
                 finished()
                 onCaptureChanged?.invoke()
@@ -336,11 +403,12 @@ class CaptureJob : JobService() {
     }
 }
 
-/** The system wakes the app when the clock or the time zone is changed, so the new value is read at once. */
+/** Restore passive delivery at boot and record clock changes without waiting for a GPS request in a broadcast. */
 class ClockReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED)) return
         val pending = goAsync()
-        (context.applicationContext as Orisumi).background { pending.finish() }
+        (context.applicationContext as Orisumi).background(poll = false) { pending.finish() }
     }
 }
 

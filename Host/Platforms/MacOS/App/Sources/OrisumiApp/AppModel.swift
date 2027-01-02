@@ -7,6 +7,11 @@ final class AppModel {
     private let cli: CLI?
     let cliPath: String?
     private(set) var today: Today?
+    private(set) var guide: Guide?
+    /// Once everything was set up or put off, the window shows the day, whatever goes missing later.
+    private(set) var guided = false
+    private var accessLater = false
+    var permissions = Permissions.system
 
     private(set) var windowOpen = false
     private(set) var busy = false
@@ -14,6 +19,7 @@ final class AppModel {
     var actionError: String?
     var windowRequested = false
 
+    @ObservationIgnored private lazy var card = GuideCard(model: self)
     @ObservationIgnored private var windowVisible = false
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var call: Task<Void, Never>?
@@ -31,11 +37,13 @@ final class AppModel {
     }
 
     /// A model with fixed data, for SwiftUI previews and snapshot tests.
-    static func preview(_ today: Today?, error: String? = nil) -> AppModel {
+    static func preview(_ today: Today?, error: String? = nil, guided: Bool = true, trusted: Bool = true) -> AppModel {
         // Without a CLI the model never polls, so the fixed data stays.
         let model = AppModel(arguments: ["--preview"], bundle: URL(fileURLWithPath: "/"))
         model.windowOpen = true
-        model.today = today
+        model.permissions = Permissions(trusted: { trusted }, chrome: { URL(fileURLWithPath: "/") })
+        model.guided = guided
+        if let today { model.show(today) }
         model.error = error
         return model
     }
@@ -72,7 +80,7 @@ final class AppModel {
         let call = Task {
             defer { self.call = nil }
             do {
-                today = try await cli.today()
+                show(try await cli.today())
                 error = nil
             } catch {
                 today = nil
@@ -82,6 +90,41 @@ final class AppModel {
         self.call = call
         await call.value
     }
+
+    private func show(_ today: Today) {
+        self.today = today
+        let guide = Guide(today, trusted: permissions.trusted(), chrome: permissions.chrome() != nil, later: accessLater && !guided)
+        if self.guide != guide { self.guide = guide }
+        guard cli != nil else { return }
+        if !guided { guided = FileManager.default.fileExists(atPath: mark(today)) }
+        if guide.step == nil && !guided { finishGuide() }
+    }
+
+    private func mark(_ today: Today) -> String { today.store + "/state/guide.done" }
+
+    /// The step is left for later: its card goes too. What was put off shows as missing in the day.
+    func putOff() {
+        card.close()
+        guard guide?.step == .access, let today else { return finishGuide() }
+        accessLater = true
+        show(today)
+    }
+
+    private func finishGuide() {
+        guided = true
+        if accessLater, let today { show(today) }
+        if let today, cli != nil { FileManager.default.createFile(atPath: mark(today), contents: nil) }
+    }
+
+    /// The app opens its window by itself then, also when it was started into the menu bar.
+    var isNew: Bool { !guided && guide?.fresh == true }
+    /// The system keeps part of the keyboard, mouse and window titles back.
+    var lacksAccess: Bool { guide?.step == .access }
+
+    var mayInstall: Bool { guide?.steps.contains(.browser) == true }
+
+    /// Opens what the step is done in, with a card beside it that says how.
+    func help(with step: Guide.Step) { card.show(step) }
 
     func perform(_ action: CaptureAction) async {
         guard let cli, action == .start ? mayStart : mayStop else { return }

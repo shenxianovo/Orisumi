@@ -2,13 +2,19 @@ import AppKit
 import SwiftUI
 
 /// The whole window: on the left what is going on and what to do about it, on the right the day so far as boxes on a
-/// floor, one row per source. A row opens into its channels.
+/// floor, one row per source. A row opens into its channels. While something is left to set up, the left side asks for it
+/// and the floor shows what is connected.
 struct DayView: View {
     let today: Today
+    let guide: Guide?
+    let lacksAccess: Bool
+    let mayInstall: Bool
     @Binding var open: String?
     let busy: Bool
     let start: () -> Void
     let stop: () -> Void
+    let help: (Guide.Step) -> Void
+    let later: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var still
@@ -27,11 +33,11 @@ struct DayView: View {
     var body: some View {
         GeometryReader { window in
             let size = CGSize(width: window.size.width - Self.yard.leading - Self.yard.trailing, height: window.size.height - Self.yard.top - Self.yard.bottom)
-            let layout = DayLayout(today, size: size, open: open)
+            let layout = DayLayout(guide?.board(today) ?? today, size: size, open: guide == nil ? open : nil)
             ZStack(alignment: .topLeading) {
                 Floor(side: side)
                 Group {
-                    if let picked { detail(picked, layout) } else { overview }
+                    if let guide { setUp(guide) } else if let picked { detail(picked, layout) } else { overview }
                 }
                 .transition(still ? .identity : .asymmetric(insertion: .offset(x: -20).combined(with: .opacity), removal: .identity))
                 footer.frame(width: Self.left, alignment: .leading).frame(maxHeight: .infinity, alignment: .bottom)
@@ -61,7 +67,7 @@ struct DayView: View {
 
     private func rows(_ layout: DayLayout) -> some View {
         ZStack(alignment: .topLeading) {
-            Hours(layout: layout, side: side).frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
+            if guide == nil { Hours(layout: layout, side: side).frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading) }
             ForEach(layout.rows, id: \.source.id) { row in
                 let dim = open != nil && !row.opened
                 Button { pick(row.source.name) } label: {
@@ -74,7 +80,7 @@ struct DayView: View {
                 .accessibilityAddTraits(row.opened ? .isSelected : [])
                 .offset(y: row.track)
                 .zIndex(row.opened ? 1 : 0)
-                if row.opened {
+                if row.opened || row.source.name == guide?.source {
                     Brackets(side: side).frame(width: layout.size.width + 18, height: row.tall + 26).offset(x: -9, y: row.track - 18)
                         .allowsHitTesting(false).transition(.opacity)
                 }
@@ -85,15 +91,16 @@ struct DayView: View {
                     .id(row.source.name)
                     .transition(still ? .identity : .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.26).delay(0.16)), removal: .identity))
             }
-            Now(time: layout.now).frame(height: layout.size.height - 22 + 20).offset(x: layout.x(layout.now) - 1, y: -20).zIndex(2)
+            if guide == nil { Now(time: layout.now).frame(height: layout.size.height - 22 + 20).offset(x: layout.x(layout.now) - 1, y: -20).zIndex(2) }
         }
+        .allowsHitTesting(guide == nil)
         .contentShape(Rectangle())
         .onContinuousHover { phase in
             switch phase {
-            case .active(let point):
+            case .active(let point) where guide == nil:
                 tip = layout.tip(at: point)
                 over = layout.row(at: point)?.source.name
-            case .ended: (tip, over) = (nil, nil)
+            default: (tip, over) = (nil, nil)
             }
         }
     }
@@ -134,6 +141,42 @@ struct DayView: View {
         }
         .frame(width: Self.left, alignment: .leading)
         .padding(.leading, 32).padding(.top, 60)
+    }
+
+    /// The one thing to do next.
+    private func setUp(_ guide: Guide) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("\(guide.number)").font(Shell.wide(76)).tracking(-1.5)
+                Text("/\(guide.steps.count)").font(Shell.wide(26)).foregroundStyle(side.muted.color)
+            }
+            .frame(height: 68).offset(x: -3)
+            .accessibilityElement(children: .combine)
+            let words = words(guide)
+            Text(words.title).font(Shell.plain(20, 700)).padding(.top, 10)
+            Text(words.note).foregroundStyle(side.muted.color).lineSpacing(4).padding(.top, 10)
+            HStack(spacing: 8) {
+                switch guide.step {
+                case .access, .browser:
+                    Button(Shell.say(guide.step == .access ? "guide_open" : "guide_install")) { guide.step.map(help) }.buttonStyle(PlateStyle(side: side, first: true))
+                    Button(Shell.say("guide_later"), action: later).buttonStyle(LinkStyle(side: side))
+                default: Button(Shell.say(busy ? "starting" : "start"), action: start).buttonStyle(PlateStyle(side: side, first: true)).disabled(busy)
+                }
+            }
+            .padding(.top, 20)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: Self.left, alignment: .leading)
+        .padding(.leading, 32).padding(.top, 60)
+    }
+
+    private func words(_ guide: Guide) -> (title: String, note: String) {
+        switch guide.step {
+        case .access: (Shell.say("guide_access"), Shell.say("guide_access_note"))
+        case .browser where guide.elsewhere: (Shell.say("guide_elsewhere"), Shell.say("guide_elsewhere_note"))
+        case .browser: (Shell.say("guide_browser"), Shell.say("guide_browser_note"))
+        default: (Shell.say("guide_start"), Shell.say("guide_start_note"))
+        }
     }
 
     private func figure(_ name: String, of source: String = "", _ number: String, _ unit: String) -> some View {
@@ -210,20 +253,26 @@ struct DayView: View {
     @ViewBuilder
     private func doing(_ source: Source) -> some View {
         if source.health == .attention { Plate(text: source.words, side: side) } else { Text(source.words).font(Shell.plain(13, 600)) }
-        Text((source.downSince ?? source.sinceUtcMs).map { Shell.say("since", Shell.clock($0)) } ?? Shell.say("until", Shell.clock(source.stoppedUtcMs ?? 0)))
+        Text(Shell.say("since", Shell.clock(source.downSince ?? source.sinceUtcMs ?? source.stoppedUtcMs ?? 0)))
             .foregroundStyle(side.muted.color)
     }
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                if let picked {
+                if guide != nil {
+                } else if let picked {
                     let logs = logs(picked.name), data = store("facts/\(picked.name)")
                     Button(Shell.say("log")) { logs.forEach { NSWorkspace.shared.open($0) } }.buttonStyle(PlateStyle(side: side)).disabled(logs.isEmpty)
-                    Button(Shell.say("data")) { NSWorkspace.shared.open(data) }.buttonStyle(PlateStyle(side: side))
-                        .disabled(!FileManager.default.fileExists(atPath: data.path))
+                    if mayInstall, picked.name == "browser", !picked.seen || today.extension?.refused == true {
+                        Button(Shell.say("guide_install")) { help(.browser) }.buttonStyle(PlateStyle(side: side, first: true))
+                    } else {
+                        Button(Shell.say("data")) { NSWorkspace.shared.open(data) }.buttonStyle(PlateStyle(side: side))
+                            .disabled(!FileManager.default.fileExists(atPath: data.path))
+                    }
                 } else {
-                    if today.health != .ok { Button(Shell.say(today.loaded ? "restart" : "start"), action: start).buttonStyle(PlateStyle(side: side, first: true)) }
+                    if lacksAccess { Button(Shell.say("guide_open")) { help(.access) }.buttonStyle(PlateStyle(side: side, first: true)) }
+                    else if today.health != .ok { Button(Shell.say(today.loaded ? "restart" : "start"), action: start).buttonStyle(PlateStyle(side: side, first: true)) }
                     if today.loaded { Button(Shell.say("stop"), action: stop).buttonStyle(PlateStyle(side: side)) }
                 }
             }
@@ -368,6 +417,10 @@ private struct Boxes: View, Animatable {
         let all = wide + (words == nil ? 0 : plate.width + 28)
         let (x, onBox) = layout.name(source, wide: wide, all: all)
         let ink = !onBox || strength < 0.6 ? side.ink : paint.bright ? Shell.look.inkOnPaint : .white
+        if !onBox, source.health == .attention, let (from, _) = layout.gone(source), x + wide > from {
+            // Lines through a name make it hard to read.
+            g.fill(Path(CGRect(x: x - 6, y: tall / 2 - size * 0.7, width: wide + 12, height: size * 1.4)), with: .color(side.paper.color))
+        }
         g.draw(name.foregroundStyle(ink.color), at: CGPoint(x: x, y: tall / 2), anchor: .leading)
         if let words {
             // At the right edge it is cut short; what is beside the day says it in full.

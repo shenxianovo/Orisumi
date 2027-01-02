@@ -90,6 +90,12 @@ internal static unsafe partial class Native
     }
 
     // user32
+    /// Dragging out of a window needs it, once on the window's thread.
+    [LibraryImport("ole32")]
+    internal static partial int OleInitialize(nint reserved);
+    [LibraryImport("ole32")]
+    internal static partial void OleUninitialize();
+
     [LibraryImport("user32", SetLastError = true)]
     internal static partial ushort RegisterClassExW(WNDCLASSEXW* windowClass);
     [LibraryImport("user32", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]

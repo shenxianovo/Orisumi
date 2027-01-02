@@ -32,7 +32,9 @@ internal sealed class MainWindow : IDisposable
     private Today? today;
     private string? error;
     private Task? reading;
-    private bool busy, dark, minimized, tracking, failed;
+    private bool busy, dark, minimized, tracking, failed, declined, guided, mayInstall;
+    private Guide? guide;
+    private GuideCard? card;
 
     internal MainWindow(AppConfiguration configuration)
     {
@@ -41,7 +43,7 @@ internal sealed class MainWindow : IDisposable
         var instance = configuration.InstanceName();
         title = Shell.Title(instance);
         painter = new(Path.Combine(AppContext.BaseDirectory, "Archivo.ttf"), shell.LanguageName);
-        page = new(painter, shell, look) { Start = () => Perform("start"), Stop = ConfirmStop, Refresh = () => _ = Refresh(), Show = Show };
+        page = new(painter, shell, look) { Start = () => Perform("start"), Stop = ConfirmStop, Refresh = () => _ = Refresh(), Show = Show, Install = Install, Later = PutOff };
         icons = new TrayIcons(Path.Combine(AppContext.BaseDirectory, "AppIcon.png"), tagged: instance is not (null or "" or "prod"));
         current = this;
         Create();
@@ -98,7 +100,7 @@ internal sealed class MainWindow : IDisposable
     {
         // Leaves at once, so `reading` is set before the end of this clears it.
         await Task.Yield();
-        try { (today, error) = (await Task.Run(cli.Today), null); }
+        try { (today, error) = (await Task.Run(cli.Today), null); Follow(today); }
         // Whatever it was, the last state must not stay on show as if it were the present one.
         catch (Exception problem) { (today, error) = (null, problem.Message); }
         reading = null;
@@ -108,10 +110,11 @@ internal sealed class MainWindow : IDisposable
     private async void Perform(string action)
     {
         if (busy) return;
-        busy = true;
+        (busy, declined) = (true, false);
         Redraw();
         string? problem = null;
         try { await cli.Capture(action); }
+        catch (DeclinedException) { declined = true; }
         catch (CliException failure) { problem = failure.Message; }
         // A reading already under way may be from before the command.
         if (reading is { } earlier) await earlier;
@@ -119,6 +122,49 @@ internal sealed class MainWindow : IDisposable
         busy = false;
         Redraw();
         if (problem is not null) Ask($"{shell.Say("failed")}\n\n{problem}", Native.MB_ICONWARNING);
+    }
+
+    private void Follow(Today today)
+    {
+        var chrome = GuideCard.Chrome() is not null;
+        mayInstall = chrome && today.Extension is not null;
+        guided |= File.Exists(Guide.Done(today));
+        guide = guided ? null : Guide.Of(today, chrome);
+        if (guide is { Next: null }) FinishGuide();
+    }
+
+    /// The last step is left for later: its card goes too.
+    private void PutOff()
+    {
+        card?.Dispose();
+        card = null;
+        FinishGuide();
+    }
+
+    private void FinishGuide()
+    {
+        (guide, guided) = (null, true);
+        if (today is not null)
+        {
+            try { File.Create(Guide.Done(today)).Dispose(); }
+            // Asked again the next time the window opens.
+            catch (Exception problem) when (problem is IOException or UnauthorizedAccessException) { }
+        }
+        Redraw();
+    }
+
+    private void Install()
+    {
+        if (today?.Extension is not { } files || GuideCard.Chrome() is not { } chrome) return;
+        card?.Dispose();
+        try { card = new(shell, look, dark, chrome, files, Connected, () => { card = null; ComeForward(); }); }
+        catch (System.ComponentModel.Win32Exception problem) { Ask($"{shell.Say("failed")}\n\n{problem.Message}", Native.MB_ICONWARNING); }
+    }
+
+    private async Task<bool> Connected()
+    {
+        await Refresh();
+        return today is not null && today.Collectors.Exists(source => source is { Name: "browser", SinceUtcMs: not null });
     }
 
     private void ConfirmStop()
@@ -221,7 +267,7 @@ internal sealed class MainWindow : IDisposable
         PInvoke.ValidateRect(window, (RECT*)null);
         if (size.Width == 0 || size.Height == 0) return;
         var kept = painter.Draw(window, new(size.Width, size.Height), PInvoke.GetDpiForWindow(window) / 96f,
-            all => page.Draw(all, today, error, configuration.Cli, busy, dark));
+            all => page.Draw(all, today, error, configuration.Cli, busy, dark, guide, declined, mayInstall));
         if (!kept || page.Moving) Redraw();
     }
 
@@ -277,6 +323,7 @@ internal sealed class MainWindow : IDisposable
     public void Dispose()
     {
         current = null;
+        card?.Dispose();
         painter.Dispose();
         icons.Dispose();
     }

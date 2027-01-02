@@ -28,9 +28,15 @@ public sealed partial class PhoneApplication(IntPtr handle, JniHandleOwnership o
         try
         {
             bool? pause = action switch { "pause" => true, "resume" => false, _ => null };
+            PhoneSensors? sensors = null;
+            NotificationBatch? notifications = null;
             var paused = AndroidCollector.Capture(instance.Value.Store, end, allowed, pause, Clock(),
                 (from, until) => AndroidCollector.Decode(QueryUsage(from, until)!),
-                after => FetchTouches(after) is { } lines ? AndroidCollector.DecodeTouches(lines) : null, TouchesUntil);
+                after => FetchTouches(after) is { } lines ? AndroidCollector.DecodeTouches(lines) : null, TouchesUntil,
+                stopped => sensors = AndroidCollector.DecodeSensors(ReadSensors(stopped)!),
+                stopped => notifications = AndroidCollector.DecodeNotifications(ReadNotifications(stopped)!), PauseTime());
+            ConfirmNotifications(notifications!.Events.LastOrDefault()?.Id ?? 0);
+            ConfirmLocations(sensors!.Location.Samples.Select(sample => sample.Id).DefaultIfEmpty().Max());
             return paused ? "paused" : "active";
         }
         catch (MigrationRequiredException) { return "migration"; }

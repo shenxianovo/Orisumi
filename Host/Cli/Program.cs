@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Text.Json;
 using Orisumi.Cli;
 using Orisumi.Core;
+using Orisumi.Desktop;
 using Microsoft.Data.Sqlite;
 using Spectre.Console;
 
@@ -30,5 +31,5 @@ catch (Exception error) when (error is ArgumentException or IOException or COMEx
 {
     var console = AnsiConsole.Create(new AnsiConsoleSettings { Out = new AnsiConsoleOutput(Console.Error) });
     console.Write(new Text($"orisumi: {error.Message}{Environment.NewLine}", new Style(Color.Red)));
-    return error is ArgumentException ? 2 : 1;
+    return error switch { ArgumentException => 2, NeedsAdministratorException => NeedsAdministratorException.ExitCode, _ => 1 };
 }

@@ -137,6 +137,26 @@ internal static class CaptureTodayChecks
             var stopped = CaptureToday.Read(store, status with { Collectors = [collector with { Job = new("browser", false, false, "not_loaded", null, null) }] }, TimeZoneInfo.Utc);
             var orphaned = CaptureToday.Read(store, status with { Collectors = [collector with { Job = new("browser", true, false, "not_loaded", null, null) }] }, TimeZoneInfo.Utc);
             Check(!stopped.Loaded && orphaned.Loaded, "a job left without its supervisor can still be stopped");
+
+            // What the guide for a new installation goes by.
+            Check(today is { Extension: null } && today.Collectors.Single().Seen, "a source that has run was seen");
+            var fresh = status with { Collectors = [collector with { Run = null, RecentRuns = [] }] };
+            var empty = new Store(Path.Combine(temp.FullName, "new"));
+            foreach (var one in new[] { store, empty })
+            {
+                Directory.CreateDirectory(one.BrowserExtension);
+                Directory.CreateDirectory(one.State);
+            }
+            Check(CaptureToday.Read(empty, fresh, TimeZoneInfo.Utc) is { Extension: { Refused: false } extension } unseen && !unseen.Collectors.Single().Seen &&
+                extension.Directory == ChromeExtension.DirectoryFor(empty), "an extension that never connected, and where to load it from");
+            bool Refused(Store one, long ago)
+            {
+                File.WriteAllText(one.ExtensionRefused, "");
+                File.SetLastWriteTimeUtc(one.ExtensionRefused, DateTimeOffset.FromUnixTimeMilliseconds(clock - ago).UtcDateTime);
+                return CaptureToday.Read(one, fresh, TimeZoneInfo.Utc).Extension!.Refused;
+            }
+            Check(Refused(empty, 30_000) && !Refused(empty, 120_000), "an extension loaded from elsewhere is knocking, then it stopped");
+            Check(!Refused(store, 30_000), "while the right one is connected, another copy doesn't matter");
         }
         finally { temp.Delete(recursive: true); }
         Console.WriteLine("ok");

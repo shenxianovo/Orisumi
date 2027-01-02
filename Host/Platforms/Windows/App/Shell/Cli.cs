@@ -62,7 +62,10 @@ internal sealed record AppConfiguration(string Executable, string Cli, string? S
     }
 }
 
-internal sealed class CliException(string message) : Exception(message);
+internal sealed class CliException(string message, int code = 1) : Exception(message) { internal int Code => code; }
+
+/// The person answered Windows' question with no.
+internal sealed class DeclinedException() : Exception;
 
 /// The limits are in seconds. Without one, a command that hangs would leave the last state on show for good.
 internal sealed class Cli(AppConfiguration configuration, int reading = 15, int acting = 90)
@@ -75,7 +78,38 @@ internal sealed class Cli(AppConfiguration configuration, int reading = 15, int 
         return today;
     }
 
-    internal Task Capture(string action) => Run(action, acting);
+    /// The first start registers a task, which takes an administrator: Windows asks the person, once.
+    internal async Task Capture(string action)
+    {
+        const int needsAdministrator = 5; // NeedsAdministratorException
+        try { await Run(action, acting); }
+        catch (CliException refused) when (refused.Code == needsAdministrator)
+        {
+            // What an elevated program says can't be read from here. Asked again, an ordinary one says what is wrong.
+            if (!await RunAsAdministrator(action)) await Run(action, acting);
+        }
+    }
+
+    private async Task<bool> RunAsAdministrator(string capture)
+    {
+        var start = new ProcessStartInfo(configuration.Cli) { Verb = "runas", UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden };
+        foreach (var argument in Arguments(capture)) start.ArgumentList.Add(argument);
+        Process? process;
+        try { process = await Task.Run(() => Process.Start(start)); }
+        catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223 /* ERROR_CANCELLED */) { throw new DeclinedException(); }
+        catch (System.ComponentModel.Win32Exception error) { throw new CliException($"Can't run {Path.GetFileName(configuration.Cli)}: {error.Message}"); }
+        if (process is null) return false;
+        using (process)
+        using (var over = new CancellationTokenSource(TimeSpan.FromSeconds(acting)))
+        try
+        {
+            await process.WaitForExitAsync(over.Token);
+            return process.ExitCode == 0;
+        }
+        catch (OperationCanceledException) { throw new CliException($"orisumi capture {capture} did not finish within {acting} seconds"); }
+    }
+
+    private string[] Arguments(string capture) => configuration.Store is { } store ? ["--store", store, "capture", capture] : ["capture", capture];
 
     private async Task<string> Run(string capture, int limit)
     {
@@ -88,9 +122,7 @@ internal sealed class Cli(AppConfiguration configuration, int reading = 15, int 
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
-        if (configuration.Store is { } store) { start.ArgumentList.Add("--store"); start.ArgumentList.Add(store); }
-        start.ArgumentList.Add("capture");
-        start.ArgumentList.Add(capture);
+        foreach (var argument in Arguments(capture)) start.ArgumentList.Add(argument);
 
         Process process;
         try { process = Process.Start(start) ?? throw new CliException($"Could not start {configuration.Cli}"); }
@@ -107,7 +139,7 @@ internal sealed class Cli(AppConfiguration configuration, int reading = 15, int 
                 // The CLI wraps its error at 80 columns when redirected; one line reads better in a menu or message box.
                 var message = string.Join(' ', (await errors.WaitAsync(over.Token)).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
                 if (message.StartsWith("orisumi: ", StringComparison.Ordinal)) message = message["orisumi: ".Length..];
-                throw new CliException(message.Length > 0 ? message : $"orisumi capture {capture} exited with code {process.ExitCode}");
+                throw new CliException(message.Length > 0 ? message : $"orisumi capture {capture} exited with code {process.ExitCode}", process.ExitCode);
             }
             return await output.WaitAsync(over.Token);
         }

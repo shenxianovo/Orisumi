@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- 首次安装有引导：Mac 和 Windows 装好后窗口自己打开，一次只说一件事，做完一步自动到下一步。Mac 的「辅助功能」和 Chrome 扩展都配一张跟着系统窗口的小卡片，应用图标和扩展文件夹按住就能拖过去。
+- Windows 第一次点「开始记录」时弹出系统授权，不再要求去管理员终端运行命令。
+- 扩展从别的文件夹加载、接不上时，窗口会说明原因。
+- Android 首次打开时依次带着打开使用情况权限、后台不受限、小米自启动、定位和通知使用权。后四项可以跳过，之后在当天列表底部继续设置。没装 Shizuku 时不再一直提示「点击没有在记录」。
+- Android 新增定位（`location`，被动接收加后台唤醒低频主动取点）、当前 Wi-Fi（`wifi`）、通知元数据（`notification`，不含标题和正文）、媒体播放会话（`media_session`）采集，以及 Android 15 使用日志中的媒体播放起止（`MEDIA_START`/`MEDIA_STOP`）；各通道按各自授权独立运行、共用全局暂停。
+- 界面文案重新过了一遍：「采集」「通道」这类内部说法换成日常用语，统一叫「记录」。Windows 的麦克风和摄像头使用记录不再写成「权限」。
+- `orisumi capture today` 增加 `extension`（扩展目录和是否被拒绝）和各来源的 `seen`（在本机是否运行过）。
+
 ## [8.0.0] - 2026-12-31
 
 **8.0 不提供 7.x 迁移。** 全新安装见[发布与更新](https://github.com/shenxianovo/Orisumi/blob/v8.0.0/Docs/content/docs/development/release.mdx#首次安装)。

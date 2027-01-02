@@ -58,9 +58,9 @@ internal static class BrowserServer
 
         async Task Serve(HttpListenerContext context)
         {
-            try { await Connect(context, origin, instance.Store.Root, snapshotInterval, heartbeatInterval, lifetime.Token); }
+            try { await Connect(context, origin, instance.Store, snapshotInterval, heartbeatInterval, lifetime.Token); }
             catch (Exception error) when (error is IOException or HttpListenerException or WebSocketException
-                or InvalidOperationException or SqliteException)
+                or InvalidOperationException or SqliteException or UnauthorizedAccessException)
             {
                 Console.Error.WriteLine($"orisumi: {error}");
                 context.Response.Abort();
@@ -68,13 +68,16 @@ internal static class BrowserServer
         }
     }
 
-    private static async Task Connect(HttpListenerContext context, string origin, string store,
+    private static async Task Connect(HttpListenerContext context, string origin, Store store,
         TimeSpan snapshotInterval, TimeSpan heartbeatInterval, CancellationToken stop)
     {
         var request = context.Request;
         if (request.RemoteEndPoint is not { Address: var peer } || !IPAddress.IsLoopback(peer) ||
             request.Headers.GetValues("Origin") is not [var supplied] || supplied != origin)
         {
+            // Only this instance's extension knows the port, so another ID is the same extension loaded from elsewhere.
+            if (request.IsWebSocketRequest && request.Headers["Origin"]?.StartsWith("chrome-extension://", StringComparison.Ordinal) == true)
+                File.Create(store.ExtensionRefused).Dispose();
             context.Response.StatusCode = (int)HttpStatusCode.Forbidden;
             context.Response.Close();
             return;
@@ -98,7 +101,7 @@ internal static class BrowserServer
         Task<ReadOnlyMemory<byte>?>? pending = null;
         try
         {
-            await BrowserConnection.Run(store, () => pending = Receive(socket, buffer), Send, snapshotInterval, heartbeatInterval, stop);
+            await BrowserConnection.Run(store.Root, () => pending = Receive(socket, buffer), Send, snapshotInterval, heartbeatInterval, stop);
         }
         finally
         {

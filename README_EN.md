@@ -110,7 +110,7 @@ orisumi-dev deploy
 orisumi-dev capture status
 ```
 
-After that, grant the Accessibility permission once and load the browser extension once, as described in the [development guide](https://docs.orisumi.dev/development). For the Windows toolchain see [Windows client](https://docs.orisumi.dev/development/windows), and for the phone app see [Android](https://docs.orisumi.dev/development#android).
+After that, the window walks you through the Accessibility permission and the browser extension, once each. The commands are in the [development guide](https://docs.orisumi.dev/development). For the Windows toolchain see [Windows client](https://docs.orisumi.dev/development/windows), and for the phone app see [Android](https://docs.orisumi.dev/development#android).
 
 If you want to use my version as it is, download it from [Releases](https://github.com/shenxianovo/Orisumi/releases) and follow [first install](https://docs.orisumi.dev/development/release#首次安装).
 

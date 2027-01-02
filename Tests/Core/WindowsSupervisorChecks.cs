@@ -298,7 +298,7 @@ internal static class WindowsSupervisorChecks
             task.FailCreate = true;
             task.Edits.Clear();
             try { await jobs.Set("fixture", fixture, default); throw new Exception("Expected denied registration"); }
-            catch (UnauthorizedAccessException error) when (error.HResult == denied && error.Message.Contains("管理员", StringComparison.Ordinal)) { }
+            catch (NeedsAdministratorException error) when (error.HResult == denied && error.Message.Contains("管理员", StringComparison.Ordinal)) { }
             Check(!File.Exists(files.Desired("fixture")) && task.Edits.SequenceEqual(["Register"]), "denied registration changes no desired state");
             task.FailCreate = false;
             await jobs.Set("fixture", fixture, default);

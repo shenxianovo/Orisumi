@@ -105,7 +105,7 @@ orisumi-dev deploy
 orisumi-dev capture status
 ```
 
-装好后给一次辅助功能权限，再加载一次浏览器扩展，步骤见[开发入口](https://docs.orisumi.dev/development)。Windows 的工具链见 [Windows 客户端](https://docs.orisumi.dev/development/windows)，手机应用见 [Android](https://docs.orisumi.dev/development#android)。
+装好后窗口会带着你打开辅助功能权限、装上浏览器扩展，各一次。命令见[开发入口](https://docs.orisumi.dev/development)。Windows 的工具链见 [Windows 客户端](https://docs.orisumi.dev/development/windows)，手机应用见 [Android](https://docs.orisumi.dev/development#android)。
 
 想原样用我这份，可以从 [Releases](https://github.com/shenxianovo/Orisumi/releases) 下载，步骤见[首次安装](https://docs.orisumi.dev/development/release#首次安装)。
 

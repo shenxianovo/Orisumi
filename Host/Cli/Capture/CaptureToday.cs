@@ -27,6 +27,8 @@ internal static partial class CaptureToday
     private const long JoinMs = 60_000;
     /// Reads are drawn as ticks; more than one in three minutes falls on the same place.
     private const long ReadMs = 3 * 60_000;
+    /// The extension knocks every 30 seconds.
+    private const long RefusedMs = 75_000;
     private const int IssueLimit = 6;
     private const int LatestLimit = 3;
 
@@ -66,6 +68,12 @@ internal static partial class CaptureToday
                 [.. streams[false].SelectMany(stream => stream.Rows)]);
         }).ToList();
 
+        var directory = ChromeExtension.DirectoryFor(store);
+        var refused = new FileInfo(store.ExtensionRefused);
+        var extension = !Directory.Exists(directory) ? null
+            // While the right one is connected, another copy that keeps knocking is in nobody's way.
+            : new Extension(directory, !sources.Exists(source => source is { Name: "browser", SinceUtcMs: not null }) && refused.Exists && now - new DateTimeOffset(refused.LastWriteTimeUtc).ToUnixTimeMilliseconds() < RefusedMs);
+
         // The computer's own source stands for the day: the others wait for their programs.
         var main = sources.FirstOrDefault(source => source.Name == Platforms.Current)?.Runs ?? [];
         var breaks = main.Skip(1).Select((run, index) => run[0] - main[index][1]).ToList();
@@ -79,7 +87,7 @@ internal static partial class CaptureToday
         // Also a job whose supervisor is gone: it would come back, so it must stay possible to stop it.
         var loaded = status.Collectors.Any(collector => collector.Job.Supervised || collector.Job.Registered);
         return new(status.Instance, status.Store, status.BuildIdentity, status.DisplayVersion, now, status.Health, headline, count, loaded, day,
-            main.Sum(run => run[1] - run[0]), breaks.Count, breaks.Sum(), sources.Sum(source => source.ReadFailures), latest, sources);
+            main.Sum(run => run[1] - run[0]), breaks.Count, breaks.Sum(), sources.Sum(source => source.ReadFailures), latest, sources, extension);
     }
 
     /// What the shells say first, as a code they translate, and how many sources it is about.
@@ -188,7 +196,7 @@ internal static partial class CaptureToday
         var state = collector.Problems.Count > 0 ? collector.Problems[0]
             : live ? Capturing : collector.Name == "browser" ? Waiting : Idle;
         var lost = state == ChannelDown ? named.FirstOrDefault(channel => channel.Down is not null) : null;
-        return new(collector.Name, collector.Health, state, lost?.Scope,
+        return new(collector.Name, collector.Health, state, collector.RecentRuns.Length > 0, lost?.Scope,
             live ? runs[^1][0] : null, live ? null : runs.Count > 0 ? runs[^1][1] : day.Start,
             streams.SelectMany(entry => entry.Rows).Concat(attached ?? []).Count(row => row.Kind == "read_failed" && row.Start >= day.Start), runs, named, Repeated(issues));
     }
@@ -219,10 +227,12 @@ internal static partial class CaptureToday
     private static string? FirstLine(string? text) => text?.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
 
     internal sealed record Today(string Instance, string Store, string BuildIdentity, string DisplayVersion, long GeneratedAtUtcMs, string Health, string Headline, int HeadlineCount,
-        bool Loaded, Day Day, long RecordedMs, int Breaks, long BrokenMs, int ReadFailures, List<Issue> Issues, List<Source> Collectors);
+        bool Loaded, Day Day, long RecordedMs, int Breaks, long BrokenMs, int ReadFailures, List<Issue> Issues, List<Source> Collectors, Extension? Extension);
+    /// Where Chrome has to load the extension from: its ID follows the path. `refused` while one loaded from elsewhere keeps knocking.
+    internal sealed record Extension(string Directory, bool Refused);
     internal sealed record Day(long Start, long End, long[] Hours);
-    /// `since` while it captures, otherwise `stopped`; `channel` names the one that is down.
-    internal sealed record Source(string Name, string Health, string State, string? Channel, long? SinceUtcMs, long? StoppedUtcMs, int ReadFailures,
+    /// `seen` once it has ever run on this device. `since` while it captures, otherwise `stopped`; `channel` names the one that is down.
+    internal sealed record Source(string Name, string Health, string State, bool Seen, string? Channel, long? SinceUtcMs, long? StoppedUtcMs, int ReadFailures,
         List<long[]> Runs, List<Channel> Channels, List<Issue> Issues);
     /// `profile` is set when the source read more than one browser profile, `down` while the channel can't be read.
     internal sealed record Channel(string Scope, string? Profile, List<long[]> On, List<Gap> Off, List<long> Reads, int ReadCount, string? Down);

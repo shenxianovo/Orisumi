@@ -12,8 +12,9 @@ internal static partial class ChromeExtension
         string.Concat(SHA256.HashData(PathBytes(absolutePath)).Take(16)
             .SelectMany(value => new[] { (char)('a' + (value >> 4)), (char)('a' + (value & 15)) }));
 
-    internal static string DirectoryFor(Instance instance) =>
-        DirectoryPaths.Resolve(instance.Store.BrowserExtension);
+    internal static string DirectoryFor(Instance instance) => DirectoryFor(instance.Store);
+
+    internal static string DirectoryFor(Store store) => DirectoryPaths.Resolve(store.BrowserExtension);
 
     internal static void PrintLocation(Instance instance, TextWriter output)
     {

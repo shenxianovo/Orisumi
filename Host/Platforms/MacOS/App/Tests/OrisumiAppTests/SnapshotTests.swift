@@ -43,6 +43,26 @@ final class SnapshotTests: XCTestCase {
         try capture()
     }
 
+    /// The window of a new installation at each step, and the cards.
+    func testGuide() throws {
+        let fresh = try example(headline: ("stopped", "all_off", 7), loaded: false) { source, _ in source["seen"] = false; source["runs"] = [[Int64]]() }
+        let begun = try example { source, _ in if source["name"] as? String == "browser" { source["seen"] = false } }
+        for language in Shell.words.languages.indices {
+            Shell.language = language
+            let name = Shell.words.languages[language], looks: [NSAppearance.Name] = language == 0 ? [.aqua, .darkAqua] : [.darkAqua]
+            func view(_ today: Today, trusted: Bool) -> AppWindow { AppWindow(model: .preview(today, guided: false, trusted: trusted), startsInMenuBar: false) }
+            render(view(fresh, trusted: false), name: "\(name)-guide1", appearances: looks)
+            render(view(begun, trusted: false), name: "\(name)-guide2", appearances: looks)
+            render(view(begun, trusted: true), name: "\(name)-guide3", size: NSSize(width: 780, height: 600), appearances: looks)
+            for (key, file) in [("card_switch", "/Applications/Safari.app"), ("card_picker", "/Applications/Safari.app"), ("card_folder", "/Library"), ("card_done", nil), ("card_next", nil)] {
+                let title = Shell.say(key == "card_next" ? "card_done" : key, "Orisumi"), note = Shell.say("\(key)_note")
+                render(CardView(face: CardFace(file: file.map { URL(fileURLWithPath: $0) }, title: title, note: note, spare: key == "card_switch" || key == "card_picker"), dragging: { _ in }, close: {}),
+                       name: "\(name)-\(key)", size: NSSize(width: 520, height: 136), appearances: looks)
+            }
+            try capture()
+        }
+    }
+
     /// Renders `today.json` saved from a real store (`orisumi capture today`), when ORISUMI_SNAPSHOT_DATA names its directory.
     func testRealData() throws {
         guard let path = ProcessInfo.processInfo.environment["ORISUMI_SNAPSHOT_DATA"] else {

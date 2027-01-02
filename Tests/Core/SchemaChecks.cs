@@ -32,7 +32,7 @@ internal static class SchemaChecks
         {
             var expectedKinds = new Dictionary<string, int>(StringComparer.Ordinal)
             {
-                ["android"] = 5,
+                ["android"] = 9,
                 ["antigravity"] = 3,
                 ["bilibili"] = 14,
                 ["browser"] = 9,
@@ -89,7 +89,7 @@ internal static class SchemaChecks
                         _ => "device"
                     };
                     var observation = kind.Shape == KindShape.Event ? "event" :
-                        schema.Source is "x" or "bilibili" or "chatgpt" or "statements" || kind.Name is "app" or "thread" or "conversation" or "page"
+                        schema.Source is "x" or "bilibili" or "chatgpt" or "statements" || kind.Name is "app" or "wifi" or "thread" or "conversation" or "page"
                         ? "sampled" : "continuous";
                     Check(Number(db, $"SELECT count(*) FROM _kinds WHERE name='{kind.Name}' AND observation='{observation}' AND identity_scope='{expectedScope}'") == 1,
                         $"{schema.Source}.{kind.Name} observation and identity scope");

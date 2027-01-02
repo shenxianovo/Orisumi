@@ -118,7 +118,7 @@ internal sealed class AndroidStream(QueryRange range, Action<Interval<PresenceSt
     {
         // The first change tells what was before it. Without any, an activity can only have come up on a screen that was on.
         var screen = uses.FirstOrDefault(u => u.Type is "SCREEN_ON" or "SCREEN_OFF" or "SHUTDOWN")?.Type is { } first ? first != "SCREEN_ON"
-            : uses.Length > 0 ? true : (bool?)null;
+            : uses.Any(u => u.Type is "RESUMED" or "PAUSED" or "STOPPED") ? true : (bool?)null;
         var locked = uses.FirstOrDefault(u => u.Type is "LOCKED" or "UNLOCKED")?.Type == "UNLOCKED";
         var state = (Name: State(), Since: start, Stamp: (FactStamp?)null);
         // In the order they came up. Two apps share the screen in split view and with a floating window.
@@ -128,6 +128,7 @@ internal sealed class AndroidStream(QueryRange range, Action<Interval<PresenceSt
         var last = (At: start, Stamp: (FactStamp?)null);
         foreach (var use in uses)
         {
+            if (use.Type is "MEDIA_START" or "MEDIA_STOP") continue;
             Rest(use.At);
             last = (use.At, use.Stamp);
             var key = (use.App.Id, use.Activity);
