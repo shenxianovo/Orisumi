@@ -20,8 +20,7 @@ if (args is ["--dev"])
 }
 #endif
 
-var config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "orisumi-viz");
-var site = JsonSerializer.Deserialize<Site>(File.ReadAllBytes(Path.Combine(config, "oidc.json")), JsonSerializerOptions.Web)!;
+var site = JsonSerializer.Deserialize<Site>(File.ReadAllBytes(Path.Combine(Site.Config, "oidc.json")), JsonSerializerOptions.Web)!;
 if (args is ["--check"])
 {
     try { await SiteCheck.Run(site); }
@@ -37,12 +36,15 @@ builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Logging.AddFilter(typeof(HomeCache).FullName, LogLevel.Information);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(new Store(Instance.ProductionRoot()));
-builder.Services.AddSingleton(sp => new Queries(sp.GetRequiredService<Store>(),
-    sp.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping));
+builder.Services.AddSingleton(sp =>
+{
+    var stopping = sp.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+    return new Queries(sp.GetRequiredService<Store>(), stopping, maps: Queries.Maps(stopping));
+});
 builder.Services.AddHostedService<HomeCache>();
 builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, site.Port));
 builder.Services.AddDataProtection().SetApplicationName("Orisumi.Viz")
-    .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(config, "keys")));
+    .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(Site.Config, "keys")));
 builder.Services.AddResponseCompression(compression =>
 {
     compression.EnableForHttps = true;
@@ -128,6 +130,9 @@ namespace Orisumi.Viz
 {
     internal sealed record Site(Uri PublicUrl, Uri Issuer, string ClientId, string ClientSecret, int Port)
     {
+        internal static readonly string Config =
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "orisumi-viz");
+
         public bool AcceptsHost(HostString host) =>
             string.Equals(host.Host, PublicUrl.Host, StringComparison.OrdinalIgnoreCase)
             && (host.Port ?? 443) == PublicUrl.Port;

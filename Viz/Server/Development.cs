@@ -16,7 +16,8 @@ internal static class Development
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
-        var queries = new Queries(new Store(root), app.Lifetime.ApplicationStopping, development: true);
+        var queries = new Queries(new Store(root), app.Lifetime.ApplicationStopping, development: true,
+            names: Path.Combine(Site.Config, "places.json"), maps: Queries.Maps(app.Lifetime.ApplicationStopping));
         app.MapMethods("/api/{**name}", ["GET", "POST"], (string name, HttpRequest request) =>
         {
             request.HttpContext.Response.Headers.CacheControl = "no-store";

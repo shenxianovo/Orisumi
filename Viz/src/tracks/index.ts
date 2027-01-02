@@ -4,12 +4,13 @@ import { agents } from "./agents"
 import { bilibili } from "./bilibili"
 import { browser, visits } from "./browser"
 import { liked } from "./liked"
+import { place, stayOf, type Stay } from "./place"
 import type { Rec, Track } from "./track"
 import { matchOf, valorant, type Game } from "./valorant"
 import { roomOf, vrchat, type Room } from "./vrchat"
 import { x } from "./x"
 
-export const tracks: Track[] = [...agents, x, bilibili, vrchat, valorant, browser, liked]
+export const tracks: Track[] = [place, ...agents, x, bilibili, vrchat, valorant, browser, liked]
 
 const known = new Map([...tracks, visits].map((t) => [t.key, t]))
 export const trackOf = (key: string): Track => known.get(key)!
@@ -17,13 +18,13 @@ export const trackPaints = new Map(tracks.flatMap(({ key, paint }) => (paint ? [
 export const timed = (r: Rec) => !trackOf(r.key).untimed
 
 type Point = Pick<Rec, "id" | "at" | "text" | "note" | "url" | "of" | "after" | "phone">
-type Lanes = { x: Point[]; bilibili: Point[]; rooms: Room[]; matches: Game[]; browser: Point[]; liked: Point[] }
+type Lanes = { places: Stay[]; x: Point[]; bilibili: Point[]; rooms: Room[]; matches: Game[]; browser: Point[]; liked: Point[] }
 
 export async function readTracks(from: string, to: string, signal?: AbortSignal): Promise<Rec[]> {
   const lanes = await get<Lanes>("tracks", { from, to }, signal)
   const on = ({ key, name }: Track, points: Point[]) => points.map((p) => ({ ...p, key, label: name }))
   return [
-    ...on(x, lanes.x), ...on(bilibili, lanes.bilibili), ...lanes.rooms.map(roomOf), ...lanes.matches.map(matchOf),
+    ...lanes.places.map(stayOf), ...on(x, lanes.x), ...on(bilibili, lanes.bilibili), ...lanes.rooms.map(roomOf), ...lanes.matches.map(matchOf),
     ...on(browser, lanes.browser), ...on(liked, lanes.liked),
   ]
 }

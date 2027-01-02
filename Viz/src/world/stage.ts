@@ -1,6 +1,6 @@
 // The canvas itself: camera, light, shadows and the passes a picture goes through. What stands on it is world.ts.
 import {
-  AmbientLight, Box3, Color, DirectionalLight, HalfFloatType, NoToneMapping, PCFShadowMap, PMREMGenerator, Ray, Scene, SRGBColorSpace, Vector3, Vector4, WebGLRenderer,
+  AmbientLight, Box3, Color, DirectionalLight, HalfFloatType, NoToneMapping, PCFShadowMap, PMREMGenerator, Ray, Scene, SRGBColorSpace, Vector3, Vector4, WebGLRenderer, type Object3D,
 } from "three"
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js"
 import { DepthOfFieldEffect, Effect, EffectComposer, EffectPass, RenderPass, SMAAEffect, ToneMappingEffect, ToneMappingMode, VignetteEffect } from "postprocessing"
@@ -67,13 +67,14 @@ export class Stage {
     this.ends.shallow.renderToScreen = true
   }
 
-  // The first scene pass draws into the composer's buffer. Compile those variants before the opening move.
-  prepare() {
+  // The first scene pass draws into the composer's buffer. Compile those variants before the opening move,
+  // or before something joins what is already there.
+  prepare(what: Object3D = this.scene) {
     if (this.renderer.getContext().isContextLost()) return
     const target = this.renderer.getRenderTarget()
     try {
       this.renderer.setRenderTarget(this.composer.inputBuffer)
-      return this.renderer.compileAsync(this.scene, this.rig.camera)
+      return this.renderer.compileAsync(what, this.rig.camera, this.scene)
     } finally {
       this.renderer.setRenderTarget(target)
     }

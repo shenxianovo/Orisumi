@@ -13,7 +13,7 @@ const figures = "grid grid-cols-[auto_auto] justify-start gap-x-8 gap-y-4 small:
 const list = "max-w-64 space-y-px text-[13px] small:max-w-none small:columns-[12rem] small:gap-x-6"
 
 // Hours with one decimal, or minutes when it is less than one: the part that counts is the large one.
-function Amount({ ms, small }: { ms: number; small?: boolean }) {
+export function Amount({ ms, small }: { ms: number; small?: boolean }) {
   const [big, rest] = (ms < 3_600_000 ? String(Math.floor(ms / 60_000)) : hours(ms)).split(".")
   return (
     <span className="shrink-0" title={duration(ms)}>

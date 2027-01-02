@@ -36,7 +36,7 @@ internal static class Tracks
     private static string Received(string? type, string? from) =>
         (type switch { "reply" => "收到回复", "quote" => "被引用", _ => "被提到" }) + " " + from;
 
-    internal static object Read(Store store, ViewRange view)
+    internal static object Read(Store store, ViewRange view, Places places)
     {
         // A match or room begun on the last day can still be in progress at six.
         var range = view.Range;
@@ -122,7 +122,7 @@ internal static class Tracks
 
         return new
         {
-            x = x.Points, bilibili = bilibili.Points, rooms = Rooms(store, extended), matches = Matches(store, extended),
+            places = places.Lane(view), x = x.Points, bilibili = bilibili.Points, rooms = Rooms(store, extended), matches = Matches(store, extended),
             browser = browser.Points, liked = liked.Points
         };
     }

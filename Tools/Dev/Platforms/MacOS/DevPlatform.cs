@@ -41,6 +41,8 @@ internal static class DevPlatform
         Test("MacOSInstance", Repository.DevTests),
         Test("MacOSObservation"),
         Test("VizService", Repository.VizTests),
+        Test("Map", Repository.VizTests),
+        Test("Places", Repository.VizTests),
         Test("WindowsApp", Repository.WindowsAppTests),
         new("Viz", (context, _) => Task.FromResult<(string, string[])[]>([
             .. TypeCheck(context.Checkout, DevCommand.VizDirectory),

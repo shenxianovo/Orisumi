@@ -8,14 +8,19 @@ using Orisumi.Query;
 
 namespace Orisumi.Viz;
 
-internal sealed class Queries(Store store, CancellationToken stopping, bool development = false)
+internal sealed class Queries(Store store, CancellationToken stopping, bool development = false, string? names = null, Maps? maps = null)
 {
     internal static readonly string Version = typeof(Queries).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
     private const int MaxNamesBytes = 1024 * 1024;
     private const int MaxBytes = 512 * 1024 * 1024;
     private MemoryCache cache = NewCache();
     internal static MemoryCache NewCache() => new(new MemoryCacheOptions { SizeLimit = MaxBytes });
+    // Everything in here can be fetched again.
+    internal static Maps Maps(CancellationToken stopping) => new(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "orisumi-viz", "maps"), new HttpClient(), stopping);
     private readonly SemaphoreSlim workers = new(4);
+    private readonly Places places = new(store, names);
+    private (long At, Spot[] Spots) spots;
     private readonly Dictionary<(MemoryCache Cache, string Key), Task<ArraySegment<byte>>> running = new();
     private int generation;
     internal int Generation => Volatile.Read(ref generation);
@@ -36,12 +41,29 @@ internal sealed class Queries(Store store, CancellationToken stopping, bool deve
     {
         if (HttpMethods.IsPost(request.Method) && name == "refresh")
         {
-            lock (running)
-            {
-                generation++;
-                cache.Dispose();
-                cache = NewCache();
-            }
+            Forget();
+            return Results.Json(new { });
+        }
+        if (maps != null && HttpMethods.IsGet(request.Method) && name.StartsWith("map/", StringComparison.Ordinal))
+        {
+            if (maps.Open(name[4..]) is not { } sheet) return Error(404, "没有这张地图");
+            // Asked for by its version, so it never changes. One made meanwhile is not kept under the old one.
+            request.HttpContext.Response.Headers.CacheControl = request.Query["v"] == sheet.Version.ToString() ? "private, max-age=31536000, immutable" : "no-store";
+            return Results.File(sheet.Path, name.EndsWith(".json", StringComparison.Ordinal) ? "application/json" : "application/octet-stream");
+        }
+        if (maps != null && HttpMethods.IsGet(request.Method) && name == "map")
+        {
+            try { return Results.Json(maps.Read(await Task.Run(Spots))); }
+            catch (Exception e) when (e is InvalidDataException or IOException or SqliteException) { return Error(502, e.Message); }
+        }
+        if (places.Writable && HttpMethods.IsPost(request.Method) && name == "places")
+        {
+            Places.Name? given;
+            try { given = await request.ReadFromJsonAsync<Places.Name>(request.HttpContext.RequestAborted); }
+            catch (Exception e) when (e is JsonException or BadHttpRequestException or InvalidOperationException) { given = null; }
+            if (given is not { Text: not null } || given.Text.Length > 40) return Error(400, "名字最多 40 个字。");
+            places.Rename(given with { Text = given.Text.Trim() });
+            Forget();
             return Results.Json(new { });
         }
         var activity = name == "activity";
@@ -74,6 +96,29 @@ internal sealed class Queries(Store store, CancellationToken stopping, bool deve
         catch (ArgumentException e) { return Error(400, e.Message); }
         catch (InvalidDataException e) { return Error(502, e.Message); }
         catch (OperationCanceledException) { return Error(504, "读取中止或超时"); }
+    }
+
+    private void Forget()
+    {
+        lock (running)
+        {
+            generation++;
+            cache.Dispose();
+            cache = NewCache();
+        }
+        lock (places) spots = default;
+    }
+
+    // The page asks every few seconds while a map is being made.
+    private Spot[] Spots()
+    {
+        var now = Environment.TickCount64;
+        lock (places)
+        {
+            if (spots.Spots == null || now - spots.At > 60_000)
+                spots = (now, [.. places.Read().Places.Where(p => p.Ms > 0).Select(p => new Spot(p.Lat, p.Lon, p.Ms))]);
+            return spots.Spots;
+        }
     }
 
     private static IResult Error(int code, string error) => Results.Json(new { error }, statusCode: code);
@@ -141,7 +186,7 @@ internal sealed class Queries(Store store, CancellationToken stopping, bool deve
                 throw new InvalidDataException($"不是 Orisumi 存储（没有 instance.json 或数据目录）：{store.Root}");
             QueryExecution.Run(timeout.Token, () =>
             {
-                if (!read.Raw) JsonSerializer.Serialize(bytes, read.Project(store), JsonSerializerOptions.Web);
+                if (!read.Raw) JsonSerializer.Serialize(bytes, read.Project(store, places), JsonSerializerOptions.Web);
                 else read.WriteRaw(store, new JsonOutput(row =>
                 {
                     bytes.Write(row);

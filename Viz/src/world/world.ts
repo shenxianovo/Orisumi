@@ -135,6 +135,7 @@ export class World {
   private halted?: number // and the time one was stopped at, also past days that have not got as far
   private panels?: (w: number, h: number) => Pad
   private frame = 0
+  private resting = false
   private nap = 0 // until something moves again
   private restless = false // since something has been asked for
   private last = 0
@@ -1229,9 +1230,15 @@ export class World {
     for (const f of this.frames) f()
   }
 
+  // Nothing moves while something else is looked at, which makes way for the same words.
+  rest(on: boolean) {
+    if (on === this.resting) return
+    this.resting = on
+    if (on) { cancelAnimationFrame(this.frame); clearTimeout(this.nap); this.frame = 0 } else { this.last = performance.now(); this.wake() }
+  }
   wake() {
     this.restless = true
-    if (this.frame || !this.parts) return
+    if (this.frame || !this.parts || this.resting) return
     clearTimeout(this.nap)
     if (!this.living) this.last = performance.now()
     const tick = (t: number) => {

@@ -9,7 +9,7 @@ import "./styles.css"
 const queries = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false, refetchOnWindowFocus: false } } })
 
 const root = createRootRoute()
-const world = createRoute({ getParentRoute: () => root, path: "/", validateSearch: placeOf, component: lazyRouteComponent(() => import("./App"), "App") }) // with all that draws in three dimensions
+const world = createRoute({ getParentRoute: () => root, path: "/", validateSearch: placeOf, component: lazyRouteComponent(() => import("./home"), "Home") }) // with all that draws in three dimensions
 const raw = createRoute({ getParentRoute: () => root, path: "/raw", validateSearch: rawViewOf, component: RawPage })
 const router = createRouter({
   routeTree: root.addChildren([world, raw]),

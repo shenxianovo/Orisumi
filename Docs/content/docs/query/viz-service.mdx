@@ -19,6 +19,10 @@ Linux 只运行接收端和站点。接收端读取启动时的 [同步配置](.
 
 站点时区由服务进程的 `TZ` 指定。浏览器按自己的时区查询。其他时区、未预计算的请求和没有同步标记的站点沿用[本机服务的缓存时间](./viz.mdx#本机服务)。
 
+## 地点
+
+站点上能看到[地点](./viz.mdx#地点)的全部停留和路，看不到起过的名字，也不能改名。服务器自己下载地图到服务账号的 `~/.cache/orisumi-viz/maps`，需要能访问 `build.protomaps.com`、`s3.amazonaws.com` 和 `huggingface.co`；最后一个不通时，房子只有 OpenStreetMap 画过的。
+
 ## 首次安装
 
 1. 在 Catnet 配好 HTTPS 入口、Casdoor 应用、Tailnet 权限和服务账号。登录回调用 `/auth/callback`，健康检查用 `/healthz`。服务账号的 `~/.config/orisumi-viz/oidc.json`（0600）包含 `publicUrl`、`issuer`、`clientId`、`clientSecret` 和数字 `port`。前两项都是 HTTPS 站点根地址。

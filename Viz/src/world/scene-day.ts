@@ -342,8 +342,9 @@ export class DayParts {
       tokens.push({ model: shape.model(r), x: b + 0.5, y: top, z: at, when: b, size: 1, turn: 0, record: r })
       spot(b + 0.5, top, at, 1, 1.2)
     }
-    // Names stand in one column beside the gantry.
-    const label = (text: string, z: number, more: Partial<Label> = {}): Label => ({ text, x: Math.max(to, home + 3.4) + 0.7, y: 0, z: z + 0.1, size: 1.45, on: "floor", color: tone.ink, max: 20, shrink: true, when: Math.min(to, now - 3), ...more })
+    // Names stand in one column beside the gantry, or on a lane that runs far past it.
+    const through = to > home + 24
+    const label = (text: string, z: number, more: Partial<Label> = {}): Label => ({ text, x: (through ? home + 3.4 : Math.max(to, home + 3.4)) + 0.7, y: through ? top + tall + 0.02 : 0, z: z + 0.1, size: 1.45, on: "floor", color: tone.ink, max: 20, shrink: true, when: Math.min(to, now - 3), ...more })
     const plate = (n: number) => 0.32 + Math.sqrt(n) * 0.42
 
     if (!rows) {

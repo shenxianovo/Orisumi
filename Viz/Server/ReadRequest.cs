@@ -20,6 +20,7 @@ internal sealed class ReadRequest
         ["messages"] = Period,
         ["conversation"] = ["ref", "time-zone"],
         ["tracks"] = Period,
+        ["places"] = Period,
         ["sites"] = Period,
         ["visits"] = [.. Period, "host", "browser"],
         ["show"] = ["ref"],
@@ -83,12 +84,12 @@ internal sealed class ReadRequest
 
     internal TimeSpan Lifetime(DateTimeOffset now)
     {
-        var end = view != null ? view.Start(view.Last.AddDays(name is "tracks" or "nights" or "pulse" ? 2 : 1))
+        var end = view != null ? view.Start(view.Last.AddDays(name is "tracks" or "places" or "nights" or "pulse" ? 2 : 1))
             : Get("to") is { } to ? QueryRange.Bounds(null, to, zone).To : null;
         return TimeSpan.FromMinutes(end <= now.ToUnixTimeMilliseconds() ? 10 : 1);
     }
 
-    internal object Project(Store store) => name switch
+    internal object Project(Store store, Places places) => name switch
     {
         "inventory" => Inventory.Read(store, zone),
         "activity" => Activity.Read(store, view!, Names!, Get("detail") == "1"),
@@ -98,7 +99,8 @@ internal sealed class ReadRequest
         "measures" => Measures.Read(store, view!),
         "messages" => Measures.Messages(store, view!),
         "conversation" => Measures.Conversation(store, Get("ref")!, zone),
-        "tracks" => Tracks.Read(store, view!),
+        "tracks" => Tracks.Read(store, view!, places),
+        "places" => places.Read(view!),
         "sites" => Tracks.Sites(store, view!),
         "visits" => Tracks.Visits(store, view!, Get("browser")!, Get("host")!),
         _ => throw new InvalidOperationException(name)

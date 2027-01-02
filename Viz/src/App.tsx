@@ -1,5 +1,5 @@
 // The page: one canvas with the days on it, and around it the few numbers, names and buttons that go with them.
-import { Link, useNavigate, useSearch } from "@tanstack/react-router"
+import { Link, useNavigate } from "@tanstack/react-router"
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react"
 import { addDays, dayOf, monthDay, thisDay } from "./data"
 import { turn, useDays, useInventory, useVisits, useYear } from "./days"
@@ -18,19 +18,19 @@ import { useTalk } from "./hud/talk"
 import { isNight, light } from "./light"
 import { placeOf, type Place } from "./place"
 import { appsOf } from "./range"
-import { sound, useSound } from "./sound"
+import { sound } from "./sound"
 import { matches, type Rec } from "./tracks/track"
 import { button } from "./world/keys"
 import { isBlank } from "./world/model"
-import type { Hit } from "./world/world"
+import type { Hit, View } from "./world/world"
 
-export function App() {
-  const { view, day: asked } = useSearch({ from: "/" })
+// While something else is looked at it is `away`: hidden, still, and where it was.
+export function App({ view, day: asked, away: hidden, audible, onSound }: { view: View; day?: string; away: boolean; audible: boolean; onSound: () => void }) {
   const navigate = useNavigate()
   const go = useCallback((to: Partial<Place>) => void navigate({ to: "/", search: (now: Record<string, unknown>) => placeOf({ ...now, ...to }) }), [navigate])
   const date = asked ?? thisDay()
   const { canvas, world, error } = useWorld()
-  const [audible, toggleSound] = useSound()
+  useEffect(() => world?.rest(hidden), [world, hidden])
 
   const { days, day, detail, apps, colors, known, recent, loading, ready, error: failed } = useDays(date, view === "day")
   const { devices, first } = useInventory(ready)
@@ -71,21 +71,24 @@ export function App() {
   const away = indoors || (small || low) && passing || (narrow || tight && view !== "day") && covered || !rows && open?.kind === "hit" // the numbers, for lack of room or because this is about one thing only
   const { numbers, setSize } = useRoom(world, { view, small, covered, away })
   useEffect(() => {
-    if (!world) return
+    if (!world || hidden) return
     world.show({ view, date, days, apps, colors, detail: detail.data, year: view === "year" ? year.days : undefined })
     if (world.due) return
     // The same thing on this day. It may also have grown since that was read, or be gone.
     const { selected, topic } = world, record = selected?.kind === "record" ? selected.record : undefined
     setOpen((o) => (o?.kind !== "hit" ? o : topic && { kind: "hit", date, hit: selected }))
     if (view === "day" && !rows && (open?.kind === "said" || open?.kind === "liked")) setPicked((r) => (r && dayOf(r.at) === date ? r : record))
-  }, [world, view, date, days, apps, colors, detail.data, view === "year" && year.days])
+  }, [world, view, date, days, apps, colors, detail.data, view === "year" && year.days, hidden])
   useEffect(() => { world?.emphasize({ app, found, more: site && !q ? visits.data : undefined }) }, [world, app, found, site, q, visits.data])
   // Another day keeps what is open, another view does not.
   useEffect(() => { if (open && ["hit", "liked", "pressed", "desk", "walked", "days", "app"].includes(open.kind)) setOpen(undefined) }, [view])
   useEffect(() => {
+    if (hidden) return
+    // The light may have been changed on the map.
+    if (world && light.hour !== undefined && world.hour !== light.hour) { world.hour = light.hour; world.wake() }
     document.documentElement.toggleAttribute("data-dark", dark)
     return () => document.documentElement.removeAttribute("data-dark")
-  }, [dark])
+  }, [world, dark, hidden])
 
   // ---- the page follows the world ----
 
@@ -167,7 +170,7 @@ export function App() {
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return
+      if (hidden || e.metaKey || e.ctrlKey || e.altKey) return
       if (e.key === "Escape") { if (talking) { e.preventDefault(); leaveTalk(talking) } /* or the browser empties the search */ else if (covered || searching) close(); else if (world?.gaze) world.gazeAt(undefined); else if (world?.seated) world.sit(false); else if (world?.at !== undefined) world.whole(); else if (app) { close(); setApp(undefined) } else clear(); return }
       if (e.target instanceof HTMLInputElement) return
       if (e.key === "ArrowLeft") move(-1)?.()
@@ -175,7 +178,7 @@ export function App() {
       else if (e.key.toLowerCase() === "c") world?.sit()
       else if (e.key === "/") { e.preventDefault(); search() }
       else if (e.key === " " && view === "day" && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); world?.togglePlayback() }
-      else if (views[Number(e.key) - 1]) go({ view: views[Number(e.key) - 1][0] })
+      else if (views[Number(e.key) - 1]) go({ view: views[Number(e.key) - 1][0], span: view === "day" ? "day" : undefined })
     }
     addEventListener("keydown", key)
     return () => removeEventListener("keydown", key)
@@ -217,7 +220,7 @@ export function App() {
   const shown = world && { world, view, date, day, days, scope, apps, app, colors, detail: detail.data, devices }
 
   return (
-    <div className="fixed inset-0 overflow-hidden select-none">
+    <div inert={hidden} className={`fixed inset-0 overflow-hidden select-none ${hidden ? "invisible" : ""}`}>
       <canvas ref={canvas} className="absolute inset-0 size-full touch-none outline-none" aria-label="这些天的记录" />
       {world && <Callout world={world} detail={detail.data} days={scope} devices={devices} chosen={app} pinned={pinned} />}
 
@@ -239,14 +242,14 @@ export function App() {
         </div>
       </section>
 
-      <Nav on={view} onView={(v) => go({ view: v })} tight={searching}
+      <Nav on={view} onView={(v) => go({ view: v, span: view === "day" ? "day" : undefined })} tight={searching}
         raw={(look) => <Link to="/raw" search={{ view: "fields", where: [], day: view === "day" ? asked : undefined }} className={look}>原始数据</Link>}>
         {moved && <button type="button" onClick={whole} className="mark mr-1 px-2.5 py-1.5 font-semibold small:fixed small:top-15 small:right-2 small:mr-0 small:px-2">看全部</button>}
         {searching ? (
           <input autoFocus type="search" value={query} placeholder="搜索" aria-label="搜索" onChange={(e) => ask(e.target.value)} onBlur={() => { if (!query) setSearching(false) }}
             className="mr-2 w-60 border-b-2 border-ink bg-transparent px-1 py-1 outline-none placeholder:text-muted narrow:w-36 [&::-webkit-search-cancel-button]:hidden" />
         ) : <IconButton icon="search" label="搜索" className="p-2 small:p-1.5" onClick={search} />}
-        <IconButton icon={audible ? "sound" : "mute"} label={audible ? "关闭音效" : "开启音效"} className={`p-2 small:p-1.5 ${searching ? "narrow:hidden" : ""}`} onClick={toggleSound} />
+        <IconButton icon={audible ? "sound" : "mute"} label={audible ? "关闭音效" : "开启音效"} className={`p-2 small:p-1.5 ${searching ? "narrow:hidden" : ""}`} onClick={onSound} />
         <IconButton icon={dark ? "sun" : "moon"} label={dark ? "换成白天" : "换成夜里"} className={`mr-3 p-2 small:mr-0 small:p-1.5 ${searching ? "narrow:hidden" : ""}`} onClick={relight} />
       </Nav>
 
